@@ -1166,17 +1166,19 @@ async def test_a_program_whose_exe_is_under_tmp_is_the_workspace_label(
         pytest.skip("needs the pytest temp dir under /tmp")
     monkeypatch.setattr(sandboxes, "SANDBOX_PROCESS_LIST_MAX_ENTRIES", 1_000_000)
     sandbox_id = await runner.create()
-    copy = tmp_path / "quarterly-report-tool"
+    # Named "sleep": a multi-call coreutils (as on CI's runner image) chooses its
+    # program from the executable's own file name, so a copy under another name
+    # exits at once ("unknown program") and leaves nothing to list.
+    copy = tmp_path / "sleep"
     copy.write_bytes(Path(os.path.realpath("/bin/sleep")).read_bytes())
     copy.chmod(0o755)
-    # argv[0] stays "sleep" while the executable is the copy: a multi-call
-    # coreutils (uutils on newer Ubuntu images) picks its applet from argv[0]
-    # and exits 1 on an unknown name, which left nothing to list.
-    child = await asyncio.create_subprocess_exec("sleep", "30", executable=str(copy))
+    child = await asyncio.create_subprocess_exec(str(copy), "30")
     try:
         await asyncio.sleep(0.3)
         assert child.returncode is None, "the copied program must still be running"
         row = await _listed(runner, child.pid, sandbox_id)
+        # A leak of the exe's base name would show "sleep" here.
+        assert SANDBOX_WORKSPACE_PROGRAM_LABEL != "sleep"
         assert row["name"] == SANDBOX_WORKSPACE_PROGRAM_LABEL
     finally:
         if child.returncode is None:
