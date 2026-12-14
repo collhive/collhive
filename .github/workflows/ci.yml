@@ -441,7 +441,9 @@ jobs:
       - name: update.sh smoke -- --dry-run (no docker/network side effects)
         if: steps.changes.outputs.docker == 'true'
         working-directory: /tmp/update-smoke/deploy
-        run: ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --dry-run
+        # --no-backup, as in the real run below: the smoke deployment's compose file
+        # has no postgres service, so the pre-update dump would refuse to run.
+        run: ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --dry-run --no-backup
 
       - name: update.sh smoke -- real run against the just-built backend image
         if: steps.changes.outputs.docker == 'true'
