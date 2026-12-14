@@ -1,0 +1,23 @@
+# Line-ending policy.
+#
+# Git for Windows defaults to core.autocrlf=true, which rewrites LF -> CRLF on
+# checkout. For files that are executed *inside a Linux container* that is not
+# cosmetic — it is a hard failure, and a badly misleading one:
+# `backend/docker-entrypoint.sh` becomes `#!/usr/bin/env bash\r`, and the
+# container dies with `/usr/bin/env: 'bash\r': No such file or directory` (or a
+# bare "no such file or directory" naming a file that visibly exists). The same
+# applies to any script COPYed into an image.
+#
+# So: force LF for everything the container executes or parses, regardless of
+# the host developer's platform or git config.
+#
+# Deliberately NOT using a repo-wide `* text=auto eol=lf` — that would
+# renormalise every tracked file and produce a large, review-hostile diff. This
+# is scoped to the files where CRLF actually breaks something.
+
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf
+Caddyfile text eol=lf
+docker-compose*.yml text eol=lf
+.env.example text eol=lf

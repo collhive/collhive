@@ -1,0 +1,102 @@
+# Shared .dockerignore for every Docker build in this repo.
+#
+# All three Dockerfiles (backend/Dockerfile, apps/admin/Dockerfile,
+# apps/web/Dockerfile) use the monorepo ROOT as their build context —
+# the frontends need to trace/transpile packages/*, and the backend needs
+# alembic.ini, which lives at the repo root. One shared .dockerignore
+# covering that single context is simpler than three divergent per-app files
+# that would need to stay in sync.
+
+# --- Version control / CI --------------------------------------------------
+.git
+.github
+
+# --- Node ---------------------------------------------------------------
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+**/*.tsbuildinfo
+**/coverage
+reports/
+
+# --- Python ---------------------------------------------------------------
+.venv
+backend/venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+*.egg-info
+
+# --- Env files — secrets never get baked into an image ---------------------
+# .env.example files are intentionally NOT excluded (they carry placeholders,
+# not secrets, and are harmless if present in a build context).
+**/.env
+**/.env.local
+# backend/.env.dev is the load-bearing line here — **/.env above does NOT
+# match it (different filename). backend/.env below is already covered by
+# **/.env above; listed for readability, as a likely secrets file.
+backend/.env.dev
+backend/.env
+
+# --- Logs / local state ---------------------------------------------------
+backend/logs
+apps/admin/certificates
+apps/web/certificates
+
+# --- Dev TLS certs — never tracked (.gitignore), but a local one would still
+# be carried into the builder layer by a `COPY . .` in both web Dockerfiles,
+# contradicting this file's own "secrets never get baked into an image"
+# framing. Excluded even though they never reach the final runtime stage
+# (multi-stage COPY --from=builder only takes .next/standalone + .next/static
+# + public/, not these).
+**/*.pem
+
+# --- Editors / OS ----------------------------------------------------------
+.vscode
+.idea
+.DS_Store
+
+# --- Docs (not read by any build step) --------------------------------------
+ux-assets/
+
+# --- Build-context trim (the maintainer's 2026-09-07 scope addition) --------------------------------------------------------------------
+# None of the below is read by any build step: the two Next apps' build
+# script is a plain `next build` (apps/admin/package.json,
+# apps/web/package.json — no eslint dependency, so `next build` doesn't even
+# read biome.json; and `.next` output-tracing only follows real source
+# imports, verified by grep — nothing under apps/**/src or packages/**/src
+# imports from scripts/ or docs/, root *.md references
+# below are comments, not code), and the backend image COPYs only
+# alembic.ini + backend/ (backend/Dockerfile, backend/docker-entrypoint.sh —
+# neither touches backend/tests or scripts/). Verify with
+# `python scripts/docker-context.py` (DEPLOYMENT.md's "Building from
+# source (development)" section) before adding to this section — anything
+# a Dockerfile's COPY names must stay out of this list.
+docs/
+# Root markdown — every root .md file is doc-only; none are COPY'd or read
+# by next build/npm ci/uv pip sync. .env.example files are unaffected (this
+# pattern only matches *.md).
+*.md
+backend/tests/
+**/e2e/
+.e2e/
+# Attachment ciphertext — the default
+# BLOB_DATA_PATH bind-mount target when running docker-compose.prod.yml
+# from a git checkout. Never a COPY source for any Dockerfile; excluding
+# it also keeps a real attachment corpus from ever being shipped to the
+# Docker daemon as build context.
+data/
+**/*.test.*
+**/*.spec.*
+**/vitest*.config.*
+# Every Dockerfile's RUN/ENTRYPOINT/CMD is grepped for `scripts/` — none
+# invoke anything here (npm ci, npm run build --workspace=..., alembic
+# upgrade head, uvicorn — see backend/docker-entrypoint.sh); nothing under
+# apps/**/src or packages/**/src imports from it either.
+scripts/
+packages/*/README.md
+.pre-commit-config.yaml
+.jscpd.json
+biome.json

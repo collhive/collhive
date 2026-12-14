@@ -1,0 +1,15 @@
+kind: service
+id: mcp-time
+name: Time and time zones (MCP server)
+description: Runs the published mcp-server-time MCP server unchanged, so the model can ask the time in
+  any time zone and convert between them. No credential is needed.
+version: 1.0.0
+requires:
+  definition_schema: 1
+  context_api: 1
+runtime: stdio_mcp
+entry: launch.yaml
+pip_packages: []
+npm_packages: []
+auth_type: none
+call_timeout_seconds: 30

@@ -1,0 +1,26 @@
+{
+  "name": "@collhive/chat-core",
+  "version": "0.0.1",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "dependencies": {
+    "@collhive/api-client": "*",
+    "@collhive/types": "*",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0"
+  },
+  "devDependencies": {
+    "@types/mdast": "^4.0.4",
+    "@types/react": "^19.2.14",
+    "typescript": "^6.0.3"
+  }
+}

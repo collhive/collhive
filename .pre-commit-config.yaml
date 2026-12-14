@@ -1,0 +1,258 @@
+# Pre-commit hooks configuration
+#
+# Split by stage (the maintainer's call, 2026-08-28): fast checks run on `git commit`,
+# the two full test suites (pytest, turbo-test) run on `git push` instead.
+# Reason: those two suites are 2000+ backend tests plus every JS package's
+# tests -- minutes, not seconds -- and `.git/hooks/` is the git COMMON DIR,
+# shared by every `git worktree` of this checkout, so paying that cost on
+# every commit lands on every worktree, including ones agents are actively
+# working in. Everything else here (ruff, biome, check-single-component,
+# trailing-whitespace, etc.) runs in seconds and stays on commit, so nothing
+# leaves the machine unverified on push while committing stays usable.
+# Do NOT move pytest/turbo-test back to the commit stage -- that defeats the
+# point of this split. If you need fast local test feedback, run the specific
+# test file directly (see docs/claude-roles/CLAUDE-CODER.md's "Dev loop" note), not the hook.
+#
+# Runs on: git commit (fast checks) AND git push (pytest, turbo-test)
+# Documentation: https://pre-commit.com
+# Install: pre-commit install
+#   `default_install_hook_types` below means a single `pre-commit install`
+#   wires BOTH the pre-commit and pre-push git hooks in one call -- omitting
+#   it would silently install only the commit hook and the push hooks would
+#   never run. `make install` already calls `pre-commit install` and needs
+#   no change to pick this up.
+# Manual run: pre-commit run --all-files [--hook-stage pre-commit|pre-push]
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  # ============================================================================
+  # Python: Ruff Linter & Formatter
+  # ============================================================================
+  # Ruff: Fast Python linter + formatter (written in Rust)
+  # Docs: https://docs.astral.sh/ruff/
+  # `rev` must track the `ruff` version pinned in backend/requirements-dev.lock
+  # — pre-commit fetches its own ruff from this GitHub repo,
+  # independent of the venv, so nothing enforces the pair mechanically. When
+  # bumping ruff in pyproject.toml's [dependency-groups].dev, regenerate the
+  # locks (./backend/compile-lock.sh) and update this `rev` to match in the
+  # same change.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.5
+    hooks:
+      # Ruff linter: detects style issues, unused imports, type errors
+      # --fix: Auto-fix common issues (unused imports, sorting, formatting)
+      - id: ruff
+        args: [--fix]
+      # Ruff formatter: standardizes code formatting (like Black)
+      - id: ruff-format
+
+  # ============================================================================
+  # Python: import boundary contracts
+  # ============================================================================
+  # import-linter, config in .importlinter: backend.automations must not
+  # import backend.api/backend.main/backend.worker; backend.api must not
+  # import backend.worker. Fast (no servers, no DB) — stays on the commit
+  # stage, unlike pytest/turbo-test below. `npm run lint:imports` is the
+  # same command by hand; see docs/claude-roles/CLAUDE-CODER.md for the rule this enforces
+  # ("new loops register with a role" / the package-boundary rationale).
+  - repo: local
+    hooks:
+      - id: lint-imports
+        name: import boundary contracts (import-linter)
+        entry: lint-imports --config .importlinter
+        language: system
+        files: "^backend/.*\\.py$"
+        pass_filenames: false
+
+  # ============================================================================
+  # Python: service-layer rule
+  # ============================================================================
+  # `scripts/check-db-access.py --strict` is the same check CI's lint job runs:
+  # no runtime `sqlalchemy` / `backend.db.*` import outside backend/services/,
+  # backend/db/, backend/bus/ and backend/tests/. Runs on the commit stage like
+  # the neighbouring lint hooks (a sub-second AST scan, no servers, no DB), so a
+  # violation fails locally even while CI is dark; before this nothing local
+  # ran it (`npm run lint:db-access` only reports).
+  - repo: local
+    hooks:
+      - id: check-db-access
+        name: service-layer rule (no sqlalchemy outside backend/services)
+        entry: python3 scripts/check-db-access.py --strict
+        language: system
+        files: "^(backend/.*\\.py|scripts/check-db-access\\.py)$"
+        pass_filenames: false
+
+  # Every dependency CollHive ships must carry a licence AGPL-3.0 can include
+  # (CollHive is AGPL-3.0-only, decision 2026-12-10). Runs only when a lock or
+  # the script changes; CI's Type sync job runs it against the runtime lock.
+  - repo: local
+    hooks:
+      - id: check-licences
+        name: dependency licences (AGPL-3.0 compatible)
+        entry: .venv/bin/python scripts/check-licences.py
+        language: system
+        files: "^(backend/requirements(-dev)?\\.lock|package-lock\\.json|scripts/check-licences\\.py)$"
+        pass_filenames: false
+
+  # ============================================================================
+  # JavaScript/TypeScript: Biome
+  # ============================================================================
+  # Biome: Ultra-fast unified linter, formatter, and bundler (written in Rust)
+  # --write: Auto-fix linting errors and format code
+  # Docs: https://biomejs.dev/
+  - repo: local
+    hooks:
+      - id: biome
+        name: biome check and format
+        entry: npx biome check --write --no-errors-on-unmatched
+        language: system
+        files: "\\.(?:js|jsx|ts|tsx|json|md)$"
+        types: [file]
+        exclude: "^(packages/types/generated/|packages/types/schema/|node_modules/|dist/|\\.next)"
+      - id: check-single-component
+        name: one React component per .tsx file
+        entry: node scripts/check-single-component.mjs
+        language: system
+        files: "\\.tsx$"
+        pass_filenames: false
+      - id: check-colors
+        name: apps/admin colour tokens (no raw slate/white/hex/rgba)
+        entry: node apps/admin/scripts/check-colors.cjs
+        language: system
+        # Whole apps/admin tree (e2e/node_modules/.next/.turbo/test-results
+        # excluded, matching check-colors.cjs's own SKIP_DIRS), every
+        # colour-bearing extension the script scans — widened from
+        # `^apps/admin/(app|lib)/.*\.tsx?$` (that
+        # narrower pattern meant editing check-colors.cjs/
+        # check-colors.allowlist.json ITSELF, or any file under
+        # components/hooks/test-support, never re-ran this hook at all).
+        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/).*\.(ts|tsx|css|cjs|mjs|js)$'
+        pass_filenames: false
+      - id: check-brand-copies
+        name: no hand copies of packages/brand tokens (--color-* redeclared, brand hex/rgb literals)
+        entry: node scripts/check-brand-copies.mjs
+        language: system
+        # Any colour-bearing source under apps/ or packages/ (the script walks
+        # the whole tree itself and skips packages/brand, tests, e2e and build
+        # output), plus the script, its allowlist and the token file it reads
+        # brand values from.
+        files: '^((apps|packages)/.*\.(css|ts|tsx|js|jsx|cjs|mjs)|scripts/check-brand-copies\..*)$'
+        pass_filenames: false
+      - id: check-no-dialog-inputs
+        name: epic guard — no dialog (ConfirmModal/role="dialog") with typed input
+        entry: node apps/admin/scripts/check-no-dialog-inputs.cjs
+        language: system
+        # Same tree/skip-dirs as check-colors above (.tsx only — JSX
+        # doesn't appear in this repo's .ts files); the script itself
+        # walks the whole apps/admin/*.tsx tree regardless of which
+        # specific files changed, so pass_filenames is irrelevant here
+        # too, but the `files` pattern still gates WHETHER this hook
+        # runs at all on a given commit.
+        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/|scripts/).*\.tsx$'
+        pass_filenames: false
+      - id: check-radius
+        name: apps/admin sharp corners (no rounded-{sm,md,lg,xl,2xl,3xl}/-full outside the allowlist)
+        entry: node apps/admin/scripts/check-radius.cjs
+        language: system
+        # Same tree/skip-dirs as check-colors above, .tsx only (same
+        # reason as check-no-dialog-inputs: Tailwind class strings live
+        # in JSX, not .ts files).
+        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/|scripts/).*\.tsx$'
+        pass_filenames: false
+
+  # ============================================================================
+  # General: File & Merge Conflict Checks
+  # ============================================================================
+  # Standard pre-commit hooks for common issues
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      # Remove trailing whitespace
+      - id: trailing-whitespace
+      # Ensure files end with a newline
+      - id: end-of-file-fixer
+      # Validate YAML syntax
+      - id: check-yaml
+      # Validate JSON syntax
+      - id: check-json
+      # Detect merge conflict markers
+      - id: check-merge-conflict
+      # Catch leftover debug print/pdb statements
+      - id: debug-statements
+      # Enforce test file naming convention: test_*.py or *_test.py
+      - id: name-tests-test
+        args: [--pytest-test-first]
+        # conftest.py is not a test file; backend/tests/fixtures/ holds shared
+        # test helpers (no_own_session.py, persona_access.py), not tests.
+        exclude: "^backend/tests/(conftest\\.py|fixtures/)"
+
+  # ============================================================================
+  # Tests: Python Backend (pre-push -- see header comment)
+  # ============================================================================
+  # Run all Python backend tests (contracts + integration). ~2000 tests,
+  # several minutes -- deliberately on pre-push, not pre-commit.
+  - repo: local
+    hooks:
+      - id: pytest
+        name: pytest
+        entry: pytest -n auto --dist loadfile backend/tests/
+        language: system
+        files: "backend/"
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+  # ============================================================================
+  # Tests: JavaScript/TypeScript (pre-push -- see header comment)
+  # ============================================================================
+  # Run all JavaScript/TypeScript tests via Turbo -- deliberately on
+  # pre-push, not pre-commit (see header comment).
+  - repo: local
+    hooks:
+      - id: turbo-test
+        name: turbo test
+        entry: npm run test
+        language: system
+        files: "\\.(?:js|jsx|ts|tsx|json)$"
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+  # ============================================================================
+  # e2e specs: typecheck only (pre-push -- see header comment)
+  # ============================================================================
+  # `apps/admin/e2e/**` is excluded from vitest collection and `next build`
+  # doesn't typecheck it either (Next only typechecks files reachable from a
+  # page/route), so a spec can silently rot -- a bad type never fails
+  # anything short of actually running the harness by hand against live
+  # servers. This runs `tsc --noEmit` against the dedicated
+  # `apps/admin/e2e/tsconfig.json` -- seconds, no servers, no browser -- so a
+  # broken spec fails HERE instead of going unnoticed until someone runs the
+  # e2e suite. `turbo run build --filter` first
+  # because `e2e/fixtures/adminApi.ts` imports `@collhive/api-client`'s built
+  # `dist/` output, not its source -- without this the tsc run below fails
+  # with a spurious "Cannot find module" instead of a real spec error.
+  #
+  # Root `npm run typecheck:e2e` ALSO typechecks the shared
+  # `e2e/mock-llm/` server (its own `e2e/tsconfig.json`) that
+  # `apps/admin/e2e/fixtures/mockLlm.ts` imports across the workspace
+  # boundary, AND the `apps/web/e2e/`
+  # tree -- its own fixtures import BOTH `@collhive/api-client`'s built
+  # `dist/` output AND `apps/admin/e2e/fixtures/{adminApi,mockLlm,db}.ts`
+  # across the app boundary (deliberate reuse, not a typo -- see those
+  # fixtures' own docstrings), so the SAME `turbo run build --filter`
+  # prerequisite applies. One hook covers all three e2e trees -- both run
+  # every push regardless of which files changed (`always_run: true`
+  # bypasses `files` filtering entirely; `files` here is documentary only,
+  # since `pass_filenames: false` means it never gates which paths get
+  # passed to the entry command).
+  - repo: local
+    hooks:
+      - id: tsc-e2e
+        name: typecheck e2e specs
+        entry: bash -c 'npx turbo run build --filter=@collhive/api-client && npm run typecheck:e2e'
+        language: system
+        files: "^(apps/admin/e2e/|apps/web/e2e/|e2e/)"
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

@@ -1,0 +1,19 @@
+import { expect, type Locator, type Page } from "@playwright/test";
+
+/**
+ * Types *text* into the composer and sends it with Enter, once the Send
+ * button is enabled.
+ *
+ * The composer textarea stays enabled (placeholder "Message…")
+ * while a turn is in flight, and streamed text is visible before the final
+ * `response` frame. So a spec can no longer use "the textarea is usable" as
+ * its "previous turn finished" wait: a `fill` + Enter that lands mid-turn is
+ * not sent. Send is enabled only once the engine can send again, so waiting on
+ * it after filling is the real signal. Use this for every message after the
+ * first in a page session.
+ */
+export async function sendMessage(page: Page, textarea: Locator, text: string): Promise<void> {
+  await textarea.fill(text);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  await textarea.press("Enter");
+}

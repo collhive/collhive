@@ -1,0 +1,610 @@
+/* CollHive design tokens — canonical spec in UX.md §Design Tokens.
+   UX.md is the human-readable spec; this file is the canonical artefact.
+   Edits land in both — file change first, UX.md update in the same PR.
+
+   Theming: :root below
+   carries the dark palette (the long-standing default — unauthenticated/
+   legacy surfaces and every consumer that never sets `data-theme` keep
+   rendering exactly as before). `:root[data-theme="light"]` overrides
+   colour tokens only for the admin portal's light theme (the
+   merged palette) — components, spacing, sizes and corners are unaffected,
+   and this block only ever applies where something has actually set
+   `data-theme="light"` on an ancestor element (only `apps/admin` does).
+   The `system` preference (default) is handled by the
+   `@media (prefers-color-scheme: light)` block further down — scoped to
+   `:root[data-theme="system"]`, an EXPLICIT opt-in attribute value,
+   deliberately not "attribute absent OR system": the inline bootstrap
+   scripts of the surfaces that offer the theme switch — apps/admin and,
+    apps/web (both built by `@collhive/brand/theme`'s
+   `buildThemeInitScript`) — always write one of the three literal values,
+   including "system" itself, before first paint, so requiring the literal
+   costs them nothing. It is what keeps this file byte-for-byte inert for
+   every consumer that does NOT offer the switch yet: Electron (until
+   it gets the switch), and `packages/chat-ui` rendered there, never write `data-theme` in
+   any form, so neither the light block above nor the media block below
+   ever matches their root — an "absent attribute" selector would NOT
+   have that property (the original
+   `:not([data-theme="dark"]):not([data-theme="light"])` scoping matched
+   absent too, so it fired on the then dark-pinned `apps/web` under any
+   light-preference OS). An explicit `data-theme="dark"` or `"light"`
+   always wins over the OS preference. See
+   `UX.md` §Brand Identity for the human-readable spec and the
+   theme-switch contract. */
+
+:root {
+  /* ── Color: Core ──────────────────────────────────────────────────────── */
+  --color-ink: #0d0f12;
+  --color-slate: #1a1f28;
+  --color-stone: #e6e6e5;
+  --color-warm-authority: #c8ab6b;
+  --color-sand-accent: #e2dbc8;
+
+  /* ── Color: Chrome / Surface / Elevated (new, carried over
+     verbatim from the merged dark palette, the
+     --color-slate split). --color-chrome is the sidebar/assistant-panel
+     frame; --color-surface is content floating on the ground (dialogs,
+     sticky save bar, footnotes); --color-surface-elevated is one step up
+     from surface (kebab menus, the sticky table header). All three equal
+     the pre-existing --color-slate in dark by construction — so introducing them changes no
+     dark rendering; nothing in apps/admin consumes them yet (they
+     are for the shell/primitives migration). --color-accent-text is the accent
+     colour (--color-warm-authority) used as literal foreground text/icon
+     colour rather than as a fill — identical to the fill in dark, darkened
+     in light for 4.5:1 (see the light block below). --color-on-accent is
+     the fixed ink text that sits ON a solid accent fill (e.g. a primary
+     button) — it does not flip with the theme; it is its own constant. */
+  --color-chrome: #1a1f28;
+  --color-surface: #1a1f28;
+  --color-surface-elevated: #20262f;
+  --color-accent-text: #c8ab6b;
+  --color-on-accent: #0d0f12;
+
+  /* ── Color: Semantic ──────────────────────────────────────────────────── */
+  --color-bg-primary: var(--color-ink);
+  --color-bg-secondary: var(--color-slate);
+  --color-bg-light: var(--color-stone);
+  --color-accent: var(--color-warm-authority);
+  --color-accent-soft: var(--color-sand-accent);
+
+  /* ── Color: Text ──────────────────────────────────────────────────────── */
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #a8a8a8;
+  /* #949494, not the pre-existing #5c5c5c: #5c5c5c measured
+     2.9:1 as body copy against the ground/surface backgrounds it is used
+     against — well under the 4.5:1 AA floor for text. #949494 clears
+     4.5:1 against ground (6.33:1), surface/chrome (5.45:1) AND
+     surface-elevated (5.02:1) — the tightest of the three, since
+     surface-elevated is the lightest background text-muted sits on in
+     dark (#949494's margin over the 4.5 floor on
+     elevated is 0.52). Verified by
+     packages/brand/src/tokens.contrast.test.ts. This is a real, visible
+     change to every "muted" label in the dark theme (deliberately in
+     scope — the whole point) — everything else in dark is
+     pixel-unchanged. */
+  --color-text-muted: #949494;
+  --color-text-on-light: var(--color-ink);
+
+  /* ── Color: Status ────────────────────────────────────────────────────── */
+  --color-success: #4caf7d;
+  --color-ok: var(--color-success);
+  /* #e26565, not the pre-existing #e05c5c (closing the last open pair
+     from the contrast audit): #e05c5c measured 4.24:1 as
+     literal text on --color-surface-elevated — under the 4.5:1 floor.
+     Same hue and saturation (HSL 0deg / 68%), lightness 62% -> 64%: the
+     smallest 0.5-point lightness step that clears 4.5:1 on every dark
+     background it is painted on — ground 5.74, surface/chrome 4.95,
+     elevated 4.55. Light keeps its own #c0392b (override below), which
+     already clears 4.61:1 on elevated. Verified by
+     tokens.contrast.test.ts. Residual, recorded rather than hidden: the
+     two chat-ui buttons that paint --color-text-primary ON a solid
+     --color-error fill (LocalToolsTab's Revoke, TokensPanel's Disconnect)
+     were already under 4.5:1 there (3.59:1) and drop to 3.34:1 — a
+     fill-plus-text pair a chat-ui restyle redraws. */
+  --color-error: #e26565;
+  /* --color-error-on-elevated: --color-error itself, used as literal foreground text on
+     `--color-surface-elevated` (the ConfirmModal panel background),
+     measured 4.2435:1 in dark at its earlier value #e05c5c (--color-error itself
+     clears 4.55:1 there; this token stays,
+     unchanged, for its existing consumers and its wider margin) — under the 4.5 floor the design's own
+     contrast walk enforces everywhere else (measured on the real
+     Deactivate dialog: rgb(224,92,92) on rgb(32,38,47)). Same root
+     cause as UserAvatar/PersonaAvatar/StatusBadge's fill-vs-text bug
+     class, but there is no wash to drop to transparent here (this
+     token IS the text, not a background) — so the fix is a lighter red
+     for exactly this "error text on an elevated dark surface" job, the
+     same way --color-accent-text exists alongside
+     --color-warm-authority. Light reuses the ordinary --color-error
+     (#c0392b), which already clears 4.6096:1 against
+     --color-surface-elevated there. Verified >=5.0:1 in dark
+     (ConfirmModal.test.tsx).
+
+     Widened: the identical bug reappeared as
+     "--color-error as literal text on a translucent wash of itself"
+     nested inside a SECOND wash — StatusBadge.tsx's error/rbac_denied/
+     failed variants and Pill.tsx's error variant paint --color-error on
+     --pill-wash-error, and when that pill sits inside Card.tsx's own 3%
+     wash (the Overview's Recent Activity list) the composite measures
+     4.23-4.25:1 in dark, same as MetricCard.tsx's "bad" delta pill in
+     its own 3%-wash card. This token already clears --color-ink and
+     --color-surface directly (6.43:1 / 5.53:1 dark, 4.95:1 / 5.17:1
+     light — tokens.contrast.test.ts's own pairs), which is enough
+     headroom to absorb an extra translucent wash on top without
+     dropping under 4.5 — verified against the real composited
+     backgrounds above, not just the bare token pair. Those three
+     components now read this token instead of --color-error. */
+  --color-error-on-elevated: #e57373;
+  --color-warning: #c8ab6b;
+  /* #5e90c0, not the pre-existing #5c8fbf (same class as
+     --color-error above): #5c8fbf measured 4.45:1 as text on
+     --color-surface-elevated. Same hue and saturation, lightness
+     55.5% -> 56%, the smallest step that clears 4.5:1 there (4.51;
+     ground 5.69, surface/chrome 4.90). Light keeps #2f6fa3 (4.54 on
+     elevated). */
+  --color-info: #5e90c0;
+  --color-attention: #fb923c;
+  --color-attention-soft: #fed7aa;
+  --color-debug: #a78bfa;
+  --color-debug-soft: rgba(167, 139, 250, 0.25);
+
+  /* ── Color: Categorical (visualization) ──────────────────────────────── */
+  --color-trace-clarify: #8ecae6;
+  --color-trace-tool: #a8b4c8;
+  --color-method-patch: #a78bfa;
+
+  /* ── Color: Borders ───────────────────────────────────────────────────── */
+  /* rgba(255,255,255,0.35), not the pre-existing rgba(255,255,255,0.08)
+    8% white measured ~1.2:1 against both the ground and
+     surface backgrounds it borders — well under the 3:1 AA floor for UI
+     components. 35% clears 3:1 against ground (3.19:1), surface/chrome
+     (3.20:1) AND surface-elevated (3.15:1). This is a real, visible
+     change to every hairline border in the dark theme (deliberately in
+     scope — the whole point: sidebar/topbar dividers, card/table/input
+     borders, the filter-row and search-field outlines all get a more
+     visible line) — everything else in dark is pixel-unchanged. Verified
+     by packages/brand/src/tokens.contrast.test.ts. */
+  --color-border-dark: rgba(255, 255, 255, 0.35);
+  --color-border-light: rgba(0, 0, 0, 0.1);
+  /* rgba(200,171,107,0.54), not the pre-existing 0.4 (the third pair — raised, superseding the earlier
+     reclassification): 40% of the accent fill measured
+     2.32:1 against ground and 2.31:1 against surface, under the 3:1 floor
+     for UI components, which left the selected/active states that rely on
+     this border alone (AgentPanelToggle active, SkillListRow selected, the
+     providers card selected) and the chat bubbles' tails under AA. 54% is
+     the smallest 1-point alpha step that clears 3:1 on every dark
+     background: ground 3.28, surface/chrome 3.14, elevated 3.03. Same
+     gold; only the mix changes. Light overrides it below (the gold fill
+     cannot reach 3:1 on the light grounds even fully opaque — 2.01:1 —
+     so light mixes the light theme's own darkened accent instead).
+     Verified by tokens.contrast.test.ts. */
+  --color-border-accent: rgba(200, 171, 107, 0.54);
+
+  /* ── Typography: Families ─────────────────────────────────────────────── */
+  --font-display: "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", monospace;
+
+  /* ── Typography: Scale ────────────────────────────────────────────────── */
+  /* --text-xs/-2xl and --tracking-wider: --text-xs measured 11px, --text-2xl
+     32px, --tracking-wider 0.12em against a real `next build` — all
+     three are real Tailwind v4 theme keys (confirmed by
+     getComputedStyle measurements landing exactly on these literals, not
+     a browser default), so the fix is the TOKEN's value, not a per-site
+     override — this repo's established precedent for a token that is
+     simply wrong (the --color-text-muted/--color-border-dark
+     fix took the same shape, and said so explicitly: "a real, visible
+     change ... wherever [it] is used today"). --text-xs is used ONLY
+     under apps/admin (115 files) — apps/web/apps/desktop/packages/
+     chat-ui/packages/ui carry zero `text-xs`/`text-2xl`/`tracking-wider`
+     usages between them (grep, before this change), so this is scoped
+     to the admin restyle by construction, not by promise. --text-2xl's
+     six OTHER (earlier) consumers are page `<h1>`s
+     (`app/admin/{page,audit/page,system/page,models/page,providers/page,
+     branding/page}.tsx`) — the exact same role as `PageHeader.tsx`'s own
+     title, so this fix corrects the SAME latent bug there too, not just
+     in the new primitive. One real, identified collision: `Field.tsx`'s
+     OWN label used the (until now, coincidentally correct at 11px)
+     `text-xs` utility for the field label's 11px value —
+     fixed there to an explicit `text-[11px]` literal (see that file) so
+     this token change doesn't silently regress it to 12px.
+
+     --text-xl RETIRED: the --text-2xl fix directly above made it numerically
+     identical to --text-xl's own long-standing 24px (unchanged since
+     the very first brand-token commit — the two were distinct,
+     24 and 32, until the fix above), a literal duplicate rung with no
+     design-driven value of its own — the page-header h1 is the ONLY 24px definition anywhere in the design, and
+     it's what --text-2xl already tracks. --text-xl's own ~13 earlier
+     consumers (`<h1 className="text-xl font-bold ...">` — MCP server/
+     persona/skills/blocks/automations detail-page headings, none of
+     them primitives) were moved onto `text-2xl` instead — the exact
+     same "page/detail-view h1" role the six pre-existing `text-2xl` h1
+     consumers and `PageHeader.tsx`'s own title already serve.
+
+     The font-size is unchanged ("still renders at 24px"), but the swap is
+     not a "zero pixel change" overall. Tailwind v4 pairs a LINE-HEIGHT with each named
+     rung from its own default theme (`--text-xl--line-height: calc(1.75
+     / 1.25)` → 33.6px at 24px font-size; `--text-2xl--line-height: calc(2
+     / 1.5)` → 32px at the same 24px), and this preset only ever
+     overrode the font-size half of each pair, never the line-height —
+     confirmed by rendering both classes side by side in a real browser:
+     identical 24px font-size, 33.6px vs 32px line-height. Every one of
+     the 13 migrated headings therefore loses 1.6px of line box, not
+     zero — cosmetic, not worth a `--text-2xl--line-height` override to
+     chase the old (itself accidental, never design-specified) 33.6px
+     back. Removed from the Tailwind
+     preset's fontSize scale too (`tailwind.preset.cjs`) — a future
+     `text-xl` usage now falls back to Tailwind's own stock default
+     (1.25rem/20px) rather than reviving this duplicate. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 48px;
+
+  /* ── Typography: Weight ───────────────────────────────────────────────── */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ── Typography: Tracking ─────────────────────────────────────────────── */
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.08em;
+  /* 0.12em -> 0.06em —
+     matches the uppercase-label tracking
+     (`.field label`, `.pill`, `.grouplabel`, ...) exactly. Its
+     documented ORIGINAL purpose, the sidebar brand wordmark
+     (`AdminShell.tsx`'s "COLLHIVE STUDIO"), never actually consumed this token
+     via the utility class — it sets `letterSpacing: "0.12em"` as an
+     explicit literal — so that one site is unaffected either way. */
+  --tracking-wider: 0.06em;
+
+  /* ── Spacing ──────────────────────────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ── Border radius ────────────────────────────────────────────────────── */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* ── Shadows ──────────────────────────────────────────────────────────── */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.6);
+  --shadow-accent: 0 0 0 1px rgba(200, 171, 107, 0.3), 0 4px 16px rgba(200, 171, 107, 0.1);
+
+  /* ── Color: Automation Composer (the design handoff's §Design Tokens — bundle removed 2026-09-08) ──
+     Deliberately a separate, slightly-different near-black warm palette from the
+     core tokens above — this is the handoff's own dedicated system for the
+     composer screen only. Do not substitute the core --color-ink/-slate/etc.
+     tokens for these, and do not use these tokens outside the composer. */
+  --color-composer-canvas: #0b0a09;
+  --color-composer-surface: #0d0b0a;
+  --color-composer-chrome: #100e0c;
+  --color-composer-card: #191614;
+  --color-composer-card-selected: #1b1712;
+  --color-composer-field: #141110;
+  --color-composer-logic-surface: #16151c;
+  --color-composer-logic-surface-selected: #1a1922;
+  --color-composer-segment-on: #2f2820;
+
+  --color-composer-hairline: #221f1c;
+  --color-composer-border: #2a2521;
+  --color-composer-border-strong: #3b352e;
+  --color-composer-logic-border: #383a52;
+  --color-composer-accent-border: #4a3f26;
+  --color-composer-danger-border: #4a3226;
+  --color-composer-path-blue-border: #2d4351;
+  --color-composer-grid-dot: #1c1917;
+  /* Not in the handoff's Borders table, but required for the toolbar's
+     ACTIVE status-pill border. */
+  --color-composer-ok-border: #2f4a2c;
+
+  --color-composer-text: #ebe5da;
+  --color-composer-text-secondary: #d4cdc2;
+  --color-composer-text-muted: #a89f94;
+  --color-composer-text-dim: #968d83;
+  --color-composer-text-dim-2: #9a9187;
+  /* The dim/faint/ghost greys below were 4.1 down to 1.7:1 on the composer
+     grounds (probe). They now step down strictly in brightness,
+     dim-2/dim-3 (#9a9187) > dim (#968d83) > faint (#908780) > ghost (#8a8177),
+     and each clears 4.5:1 on every composer fill but --color-composer-segment-on
+     (the lit view-switch segment, which only ever holds --color-composer-text);
+     tokens.contrast.test.ts gates both the ordering and the ratios.
+     the config panel's "Runs as you · read-only" footnote
+     body copy ("body 11px/1.55 #6f6862"), the one
+     text hex the other composer tokens never needed. */
+  --color-composer-text-dim-3: #9a9187;
+  --color-composer-text-faint: #908780;
+  --color-composer-text-ghost: #8a8177;
+  --color-composer-text-ghost-2: #8a8177;
+
+  --color-composer-accent: #d9b878;
+  --color-composer-accent-ink: #1a1512;
+  /* The accent as TEXT. Dark: the gold itself. Light overrides it with the
+     darkened --color-accent-text, since the light accent is a fill. */
+  --color-composer-accent-text: #d9b878;
+  --color-composer-path-blue: #5f8fa8;
+  --color-composer-path-blue-text: #7fa8bd;
+  --color-composer-logic: #8c8fb0;
+  --color-composer-logic-text: #9d9fbd;
+  --color-composer-logic-text-2: #8183a0;
+  --color-composer-ok: #7fa66f;
+  --color-composer-danger: #c9564b;
+  --color-composer-danger-text: #cf7f70;
+  /* Text on the danger fill (the discard confirm, alert banner, issue markers). */
+  --color-composer-danger-ink: #0b0a09;
+  --color-composer-neutral-glyph: #c9c1b6;
+
+  /* Accent washes (rgba, per the handoff's alpha list). */
+  --color-composer-accent-wash-05: rgba(217, 184, 120, 0.05);
+  --color-composer-accent-wash-07: rgba(217, 184, 120, 0.07);
+  /* Not in the handoff's wash list (§Design Tokens groups washes as
+     .05/.07/.09/.1/.11/.14/.16/.2), but required verbatim by §Design
+     Tokens' own Shadows entry: "0 0 0 3px rgba(217,184,120,.08)" — the
+     Board card / Canvas node selection ring. */
+  --color-composer-accent-wash-08: rgba(217, 184, 120, 0.08);
+  --color-composer-accent-wash-09: rgba(217, 184, 120, 0.09);
+  --color-composer-accent-wash-10: rgba(217, 184, 120, 0.1);
+  --color-composer-accent-wash-11: rgba(217, 184, 120, 0.11);
+  --color-composer-accent-wash-14: rgba(217, 184, 120, 0.14);
+  --color-composer-accent-wash-16: rgba(217, 184, 120, 0.16);
+  --color-composer-accent-wash-20: rgba(217, 184, 120, 0.2);
+  --color-composer-blue-wash-07: rgba(95, 143, 168, 0.07);
+  --color-composer-blue-wash-09: rgba(95, 143, 168, 0.09);
+  --color-composer-blue-wash-10: rgba(95, 143, 168, 0.1);
+  --color-composer-blue-wash-12: rgba(95, 143, 168, 0.12);
+  --color-composer-blue-wash-14: rgba(95, 143, 168, 0.14);
+  --color-composer-danger-wash-07: rgba(201, 86, 75, 0.07);
+  --color-composer-danger-wash-09: rgba(201, 86, 75, 0.09);
+  --color-composer-logic-wash-10: rgba(140, 143, 176, 0.1);
+  /* Not in the handoff's wash list, but required by the ACTIVE status pill
+     background ("background rgba(127,166,111,.1)"). */
+  --color-composer-ok-wash-10: rgba(127, 166, 111, 0.1);
+
+  /* ── Typography: Automation Composer ─────────────────────────────────── */
+  --font-composer-sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-composer-mono: "IBM Plex Mono", monospace;
+}
+
+/* ── Light theme (the merged palette) ────
+   Explicit `data-theme="light"` on an ancestor (in practice, only
+   apps/admin's <html>, set by its theme switch — UX.md §Brand Identity)
+   always wins, regardless of the OS preference. Values are the merged
+   light palette, with token-level fixes for the contrast audit (see the
+   matching dark-block comments above for the measured ratios):
+     - --color-text-muted: #646464, not the originally decided
+       #8a8a8a (3.1:1) — #646464 clears 4.5:1 against ground (5.38:1),
+       surface (5.63:1), chrome (4.80:1) AND surface-elevated (5.02:1).
+     - --color-border-dark: rgba(13,15,18,0.48), not the originally
+       decided rgba(13,15,18,0.10) (1.23:1) — 48% clears 3:1
+       against ground (3.31:1), surface (3.34:1), chrome (3.23:1) AND
+       surface-elevated (3.26:1).
+     - --color-border-accent: rgba(111,89,50,0.71) — 71%
+       of the light --color-accent-text (#6f5932, the gold darkened for
+       the light grounds), since the gold fill itself stays under 3:1 on
+       them even fully opaque (2.01:1). The earlier value, inherited from
+       dark, was rgba(200,171,107,0.4) at 1.30:1. 71% is the smallest
+       1-point alpha step that clears 3:1 on every light background:
+       ground 3.23, surface 3.31, chrome 3.02, elevated 3.10.
+     - --color-error / --color-info keep their own light values; their
+       dark raises above do not apply here.
+   --color-warm-authority (the accent FILL) is deliberately left
+   unchanged — the merged palette keeps the same gold in both themes.
+   --color-on-accent is also left unchanged (#0d0f12 in both themes — see
+   its own comment above). Verified by tokens.contrast.test.ts. */
+:root[data-theme="light"] {
+  --color-ink: #f6f4ef;
+  --color-chrome: #ebe7de;
+  --color-surface: #fbf9f5;
+  --color-surface-elevated: #efece5;
+  --color-accent-text: #6f5932;
+
+  --color-text-primary: #0d0f12;
+  --color-text-secondary: #4a4a4a;
+  --color-text-muted: #646464;
+
+  --color-border-dark: rgba(13, 15, 18, 0.48);
+  --color-border-accent: rgba(111, 89, 50, 0.71);
+
+  --color-success: #27764a;
+  --color-error: #c0392b;
+  --color-error-on-elevated: #c0392b;
+  --color-attention: #bd3f0c;
+  --color-info: #2f6fa3;
+
+  /* Automation composer: the composer palette above is dark
+     only, so every composer screen kept its dark ground in the light theme.
+     Each token gets a light value by role, from the core light tokens where one
+     exists (so a core change carries over) and fixed values only for the
+     composer's violet "logic" hue, which has no core token. Text roles all land on
+     --color-text-secondary / -muted (>=5.4:1 on the light grounds); the accent
+     is the gold fill (--color-warm-authority) with --color-on-accent ink — a
+     composer TEXT in the accent reads --color-accent-text instead. Washes are
+     color-mix() of the role colour, as the admin portal draws them. */
+  --color-composer-canvas: var(--color-ink);
+  --color-composer-surface: var(--color-surface);
+  --color-composer-chrome: var(--color-chrome);
+  --color-composer-card: var(--color-surface);
+  --color-composer-card-selected: color-mix(in srgb, var(--color-warm-authority) 12%, var(--color-surface));
+  --color-composer-field: var(--color-surface-elevated);
+  --color-composer-logic-surface: color-mix(in srgb, #5a5e8c 6%, var(--color-surface));
+  --color-composer-logic-surface-selected: color-mix(in srgb, #5a5e8c 12%, var(--color-surface));
+  --color-composer-segment-on: color-mix(in srgb, var(--color-warm-authority) 22%, var(--color-surface));
+  --color-composer-hairline: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+  --color-composer-border: var(--color-border-dark);
+  --color-composer-border-strong: var(--color-border-dark);
+  --color-composer-logic-border: #5a5e8c;
+  --color-composer-accent-border: var(--color-border-accent);
+  --color-composer-danger-border: color-mix(in srgb, var(--color-error) 50%, transparent);
+  --color-composer-path-blue-border: color-mix(in srgb, var(--color-info) 55%, transparent);
+  --color-composer-grid-dot: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+  --color-composer-ok-border: color-mix(in srgb, var(--color-success) 50%, transparent);
+  --color-composer-text: var(--color-text-primary);
+  --color-composer-text-secondary: var(--color-text-secondary);
+  --color-composer-text-muted: var(--color-text-secondary);
+  --color-composer-text-dim: var(--color-text-secondary);
+  --color-composer-text-dim-2: var(--color-text-muted);
+  --color-composer-text-dim-3: var(--color-text-muted);
+  --color-composer-text-faint: var(--color-text-muted);
+  --color-composer-text-ghost: var(--color-text-muted);
+  --color-composer-text-ghost-2: var(--color-text-muted);
+  --color-composer-accent: var(--color-warm-authority);
+  --color-composer-accent-ink: var(--color-on-accent);
+  --color-composer-accent-text: var(--color-accent-text);
+  --color-composer-path-blue: var(--color-info);
+  --color-composer-path-blue-text: #1f5f86;
+  --color-composer-logic: #5a5e8c;
+  --color-composer-logic-text: #4b4f7a;
+  --color-composer-logic-text-2: #5a5e8c;
+  --color-composer-ok: #1d6a41;
+  --color-composer-danger: var(--color-error);
+  --color-composer-danger-text: #a93226;
+  --color-composer-danger-ink: #ffffff;
+  --color-composer-neutral-glyph: var(--color-text-secondary);
+  --color-composer-accent-wash-05: color-mix(in srgb, var(--color-warm-authority) 5%, transparent);
+  --color-composer-accent-wash-07: color-mix(in srgb, var(--color-warm-authority) 7%, transparent);
+  --color-composer-accent-wash-08: color-mix(in srgb, var(--color-warm-authority) 8%, transparent);
+  --color-composer-accent-wash-09: color-mix(in srgb, var(--color-warm-authority) 9%, transparent);
+  --color-composer-accent-wash-10: color-mix(in srgb, var(--color-warm-authority) 10%, transparent);
+  --color-composer-accent-wash-11: color-mix(in srgb, var(--color-warm-authority) 11%, transparent);
+  --color-composer-accent-wash-14: color-mix(in srgb, var(--color-warm-authority) 14%, transparent);
+  --color-composer-accent-wash-16: color-mix(in srgb, var(--color-warm-authority) 16%, transparent);
+  --color-composer-accent-wash-20: color-mix(in srgb, var(--color-warm-authority) 20%, transparent);
+  --color-composer-blue-wash-07: color-mix(in srgb, var(--color-info) 7%, transparent);
+  --color-composer-blue-wash-09: color-mix(in srgb, var(--color-info) 9%, transparent);
+  --color-composer-blue-wash-10: color-mix(in srgb, var(--color-info) 10%, transparent);
+  --color-composer-blue-wash-12: color-mix(in srgb, var(--color-info) 12%, transparent);
+  --color-composer-blue-wash-14: color-mix(in srgb, var(--color-info) 14%, transparent);
+  --color-composer-danger-wash-07: color-mix(in srgb, var(--color-error) 7%, transparent);
+  --color-composer-danger-wash-09: color-mix(in srgb, var(--color-error) 9%, transparent);
+  --color-composer-logic-wash-10: color-mix(in srgb, #5a5e8c 10%, transparent);
+  --color-composer-ok-wash-10: color-mix(in srgb, var(--color-success) 10%, transparent);
+}
+
+/* `system` (default) follows the OS preference LIVE via this media query,
+   with no JS required for the colours themselves — but ONLY once
+   `data-theme` literally equals "system" on the root, never merely
+   because the attribute is absent.
+   The admin's and the web chat's inline bootstrap
+   scripts (`@collhive/brand/theme`'s `buildThemeInitScript`) always write
+   one of the three literal values, including "system" itself, before
+   first paint, so neither ever renders with the attribute absent — this
+   selector costs them nothing. A consumer without the switch (Electron
+   until it gets the switch, and `packages/chat-ui` rendered there) never sets
+   `data-theme` in any form, so its root is always attribute-absent and
+   this rule never matches there: it stays on the dark `:root` defaults
+   regardless of the OS preference.
+   The original scoping — `:not([data-theme="dark"]):not([data-theme=
+   "light"])` — matched "absent" as well as "system", so it fired on
+   every non-admin consumer under a light-preference OS; requiring the
+   literal "system" value closes that. An explicit "dark" or "light" on
+   an ancestor still always wins over prefers-color-scheme, same as
+   before. Declarations here MUST stay identical to the
+   `:root[data-theme="light"]` block above — tokens.contrast.test.ts
+   asserts the two never drift, and tokens.theme-scope.test.ts asserts this
+   selector requires the "system" attribute and that no light-only rule
+   ever applies to a bare `:root`. */
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --color-ink: #f6f4ef;
+    --color-chrome: #ebe7de;
+    --color-surface: #fbf9f5;
+    --color-surface-elevated: #efece5;
+    --color-accent-text: #6f5932;
+
+    --color-text-primary: #0d0f12;
+    --color-text-secondary: #4a4a4a;
+    --color-text-muted: #646464;
+
+    --color-border-dark: rgba(13, 15, 18, 0.48);
+    --color-border-accent: rgba(111, 89, 50, 0.71);
+
+    --color-success: #27764a;
+    --color-error: #c0392b;
+    --color-error-on-elevated: #c0392b;
+    --color-attention: #bd3f0c;
+    --color-info: #2f6fa3;
+
+    /* Automation composer: the composer palette above is dark
+       only, so every composer screen kept its dark ground in the light theme.
+       Each token gets a light value by role, from the core light tokens where one
+       exists (so a core change carries over) and fixed values only for the
+       composer's violet "logic" hue, which has no core token. Text roles all land on
+       --color-text-secondary / -muted (>=5.4:1 on the light grounds); the accent
+       is the gold fill (--color-warm-authority) with --color-on-accent ink — a
+       composer TEXT in the accent reads --color-accent-text instead. Washes are
+       color-mix() of the role colour, as the admin portal draws them. */
+    --color-composer-canvas: var(--color-ink);
+    --color-composer-surface: var(--color-surface);
+    --color-composer-chrome: var(--color-chrome);
+    --color-composer-card: var(--color-surface);
+    --color-composer-card-selected: color-mix(in srgb, var(--color-warm-authority) 12%, var(--color-surface));
+    --color-composer-field: var(--color-surface-elevated);
+    --color-composer-logic-surface: color-mix(in srgb, #5a5e8c 6%, var(--color-surface));
+    --color-composer-logic-surface-selected: color-mix(in srgb, #5a5e8c 12%, var(--color-surface));
+    --color-composer-segment-on: color-mix(in srgb, var(--color-warm-authority) 22%, var(--color-surface));
+    --color-composer-hairline: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+    --color-composer-border: var(--color-border-dark);
+    --color-composer-border-strong: var(--color-border-dark);
+    --color-composer-logic-border: #5a5e8c;
+    --color-composer-accent-border: var(--color-border-accent);
+    --color-composer-danger-border: color-mix(in srgb, var(--color-error) 50%, transparent);
+    --color-composer-path-blue-border: color-mix(in srgb, var(--color-info) 55%, transparent);
+    --color-composer-grid-dot: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+    --color-composer-ok-border: color-mix(in srgb, var(--color-success) 50%, transparent);
+    --color-composer-text: var(--color-text-primary);
+    --color-composer-text-secondary: var(--color-text-secondary);
+    --color-composer-text-muted: var(--color-text-secondary);
+    --color-composer-text-dim: var(--color-text-secondary);
+    --color-composer-text-dim-2: var(--color-text-muted);
+    --color-composer-text-dim-3: var(--color-text-muted);
+    --color-composer-text-faint: var(--color-text-muted);
+    --color-composer-text-ghost: var(--color-text-muted);
+    --color-composer-text-ghost-2: var(--color-text-muted);
+    --color-composer-accent: var(--color-warm-authority);
+    --color-composer-accent-ink: var(--color-on-accent);
+    --color-composer-accent-text: var(--color-accent-text);
+    --color-composer-path-blue: var(--color-info);
+    --color-composer-path-blue-text: #1f5f86;
+    --color-composer-logic: #5a5e8c;
+    --color-composer-logic-text: #4b4f7a;
+    --color-composer-logic-text-2: #5a5e8c;
+    --color-composer-ok: #1d6a41;
+    --color-composer-danger: var(--color-error);
+    --color-composer-danger-text: #a93226;
+    --color-composer-danger-ink: #ffffff;
+    --color-composer-neutral-glyph: var(--color-text-secondary);
+    --color-composer-accent-wash-05: color-mix(in srgb, var(--color-warm-authority) 5%, transparent);
+    --color-composer-accent-wash-07: color-mix(in srgb, var(--color-warm-authority) 7%, transparent);
+    --color-composer-accent-wash-08: color-mix(in srgb, var(--color-warm-authority) 8%, transparent);
+    --color-composer-accent-wash-09: color-mix(in srgb, var(--color-warm-authority) 9%, transparent);
+    --color-composer-accent-wash-10: color-mix(in srgb, var(--color-warm-authority) 10%, transparent);
+    --color-composer-accent-wash-11: color-mix(in srgb, var(--color-warm-authority) 11%, transparent);
+    --color-composer-accent-wash-14: color-mix(in srgb, var(--color-warm-authority) 14%, transparent);
+    --color-composer-accent-wash-16: color-mix(in srgb, var(--color-warm-authority) 16%, transparent);
+    --color-composer-accent-wash-20: color-mix(in srgb, var(--color-warm-authority) 20%, transparent);
+    --color-composer-blue-wash-07: color-mix(in srgb, var(--color-info) 7%, transparent);
+    --color-composer-blue-wash-09: color-mix(in srgb, var(--color-info) 9%, transparent);
+    --color-composer-blue-wash-10: color-mix(in srgb, var(--color-info) 10%, transparent);
+    --color-composer-blue-wash-12: color-mix(in srgb, var(--color-info) 12%, transparent);
+    --color-composer-blue-wash-14: color-mix(in srgb, var(--color-info) 14%, transparent);
+    --color-composer-danger-wash-07: color-mix(in srgb, var(--color-error) 7%, transparent);
+    --color-composer-danger-wash-09: color-mix(in srgb, var(--color-error) 9%, transparent);
+    --color-composer-logic-wash-10: color-mix(in srgb, #5a5e8c 10%, transparent);
+    --color-composer-ok-wash-10: color-mix(in srgb, var(--color-success) 10%, transparent);
+  }
+}

@@ -1,0 +1,1422 @@
+#!/usr/bin/env bash
+# CollHive — host update script, shipped as a release asset.
+#
+# What it handles: three images, a version-pinned compose file so .env is never
+# touched, a two-stage QA/prod release model (--qa selects the newest GitHub prerelease),
+# a Caddyfile customisation guard (the compose services/images were renamed, and the
+# file's reverse_proxy upstreams point at them), and health measured through the backend
+# container itself (it publishes no port — see docker-compose.prod.yml's file header).
+#
+# Run from the deployment directory (where .env, docker-compose.yml and Caddyfile live —
+# the same directory "Installing a published release" in DEPLOYMENT.md has you set up):
+#
+#   ./update.sh                # upgrade to the latest PRODUCTION release
+#   ./update.sh 0.3.0          # or a specific version (no leading v)
+#   ./update.sh --qa           # upgrade to the latest QA (prerelease) build
+#   ./update.sh --no-backup    # skip the pre-update pg_dump
+#   ./update.sh --dry-run      # print what would happen, touching nothing
+#   ./update.sh --force        # reinstall even if already on the target version
+#   ./update.sh --allow-downgrade  # allow installing an OLDER version than what's running
+#   ./update.sh --accept-caddyfile # install the release's Caddyfile without comparing it
+#                                   # against any baseline (see step 5 in DEPLOYMENT.md)
+#   ./update.sh --strict-probe     # fail the update if either hostname isn't reachable
+#                                   # through Caddy afterward (advisory-only by default)
+#
+# See DEPLOYMENT.md "Upgrading a running deployment" for the full walkthrough and
+# "What update.sh does" for a step-by-step of exactly what this runs.
+#
+# Design note: every side effect in this script is routed through the one run() helper
+# below (dry-run echoes instead of executing) — with a handful of narrow, documented
+# exceptions where a step has real try/fallback branching that a single command can't
+# express (the Caddyfile-customisation stop and pg_dump's temp-then-rename in install_assets
+# and _pg_dump_to, do_backup's postgres-not-running start-and-wait branching with its own two
+# distinct die messages, apply_caddyfile_reload's "skip if no caddy service", and
+# self_update's "can't write here, save a .new copy instead" fallback): those gate their own
+# body on $DRY_RUN directly, same shape as run(), rather than forcing branching logic through
+# one call.
+set -euo pipefail
+
+GITHUB_REPO="collhive/collhive"
+COMPOSE_FILE="docker-compose.yml"
+CADDY_FILE="Caddyfile"
+# Sibling override file `docker compose` would auto-merge under a BARE `docker compose up`
+# (no -f at all) -- but this script always passes its own `-f "$COMPOSE_FILE"`, which per
+# Compose's own documented behaviour SUPPRESSES that automatic merge entirely (an operator's own docker-compose.override.yml -- a port remap, an extra service --
+# was silently ignored by every real invocation this script made). See compose() below.
+COMPOSE_OVERRIDE_FILE="docker-compose.override.yml"
+# The canonical LOCAL name for the .env.example-equivalent asset, used for --assets-dir and
+# as the filename this script normalises whatever GitHub actually calls it to (see
+# ENV_EXAMPLE_ASSET_CANDIDATES below).
+ENV_EXAMPLE="env.example"
+ASSET_NAMES=(docker-compose.yml Caddyfile env.example update.sh)
+
+# GitHub rewrites a leading-dot asset filename on upload: an asset uploaded as
+# `.env.example` comes back named `default.env.example`. release-qa.yml uploads it as `env.example` (no leading dot)
+# specifically to dodge this going forward, but this script stays tolerant of a release
+# that predates that fix (or any future GitHub behaviour change) by trying each of these
+# names, in order, against the live release. Order matters: the first one found wins.
+ENV_EXAMPLE_ASSET_CANDIDATES=(env.example default.env.example .env.example)
+
+# The record of what update.sh itself last installed as Caddyfile — the baseline the
+# customisation guard diffs the operator's current Caddyfile against when it exists (see
+# caddyfile_is_customised). Dotfile, deployment-local, never shipped by a release.
+CADDYFILE_SIDECAR=".caddyfile-installed-by-update.sh"
+
+# ASSETS_DIR: when set, skip GitHub entirely and take the four release assets from this
+# directory instead (the requested version is then taken as given, not resolved against a
+# real release, and "docker compose pull" is skipped too — see do_pull_and_up). This is
+# what CI's docker-build job uses to smoke-test this script against images it just built,
+# and it's what makes this script exercisable offline, with no live GitHub release and no
+# registry access.
+ASSETS_DIR="${ASSETS_DIR:-}"
+
+DRY_RUN=false
+NO_BACKUP=false
+FORCE=false
+QA_MODE=false
+ALLOW_DOWNGRADE=false
+ACCEPT_CADDYFILE=false
+STRICT_PROBE=false
+VERSION_ARG=""
+
+# Set by resolve_version() / main(), read later in the run.
+TARGET_VERSION=""
+BACKUP_DIR=""
+TMP_DIR=""
+STAMP=""
+# Set by fetch_release_caddyfile() on failure / caddyfile_is_customised() -- read by
+# install_assets() to compose an accurate stop message.
+CADDYFILE_FETCH_REASON=""
+CADDYFILE_CUSTOMISED_REASON=""
+# Set by do_backup() when IT had to start postgres itself (the stack was stopped) -- read by
+# print_rollback() so its "up -d postgres" line can say that's a no-op when that's already
+# the case.
+POSTGRES_STARTED_FOR_BACKUP=false
+
+log() { printf '[update.sh] %s\n' "$*" >&2; }
+die() { printf '[update.sh] ERROR: %s\n' "$*" >&2; exit 1; }
+# Every line a --dry-run would otherwise print as it previews a step goes through this.
+dryrun_note() { printf '[dry-run] %s\n' "$*"; }
+
+# Every wait loop's own *_POLL_INTERVAL_SECONDS constant is passed straight to `sleep`
+# inside a `while` whose exit condition is time-based, never attempt-counted -- a 0 (or
+# negative, or non-numeric) interval would spin that loop hammering `docker compose
+# exec`/`ps` with no delay at all until its deadline, which is never what an override is
+# for. Called once, right after each constant is defined below, rather than
+# validated ad hoc inside each loop. Accepts a fractional value (e.g. "0.05") -- `sleep`
+# itself takes one fine -- so this is checked with a regex/string comparison throughout,
+# never bash's `(( ))`, which is integer-only and would error out on a fractional operand
+# (scripts/test-update-sh.sh deliberately uses a fast fractional poll
+# interval so a "healthy" scenario's success never depends on wall-clock speed).
+_require_positive_interval() {
+  local name="$1" value="$2"
+  # An explicit if/fi, not a bare `[[ ]] &&` (fetch_assets's own comment on this exact
+  # trap, elsewhere in this file, applies verbatim here too): a false `[[ ]] && die` as a
+  # function's LAST statement would become the function's own nonzero return, which
+  # `set -e` treats as a real failure at the (untested) call site -- so this stays an
+  # explicit if/fi on principle, not because it was ever caught failing that way; it
+  # wasn't. The genuine committed defect here was narrower:
+  # the FIRST version of this guard matched only `^[0-9]+$` -- integers -- and rejected the
+  # fractional poll interval (0.05, see scripts/test-update-sh.sh) this whole mechanism
+  # exists to allow, with `HEALTH_POLL_INTERVAL_SECONDS must be a positive integer number
+  # of seconds (got '0.05')`. Widened to accept a fractional value below; `sleep` itself
+  # takes one fine, so this is checked with a regex/string comparison throughout, never
+  # bash's `(( ))`, which is integer-only and would error out on that same fractional
+  # operand.
+  if [[ ! "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]] || [[ "$value" =~ ^0(\.0+)?$ ]]; then
+    die "$name must be a positive number of seconds (got '$value')."
+  fi
+}
+
+# The single choke point for most side effects this script performs: `run "<description>"
+# -- <real argv...>`. --dry-run prints the description and does nothing; otherwise the real
+# argv runs (a plain external command, or a shell function defined below — bash dispatches
+# both identically through "$@", which is what lets a step needing output redirection
+# (pg_dump) be a tiny real function while still going through this one gate).
+run() {
+  local desc="$1"
+  shift
+  if [[ "${1:-}" == "--" ]]; then
+    shift
+  fi
+  if $DRY_RUN; then
+    dryrun_note "$desc"
+  else
+    "$@"
+  fi
+}
+
+# THE single place every real `docker compose` invocation in this script goes through
+# -- `compose <args...>` == `docker compose -f "$COMPOSE_FILE" [-f
+# "$COMPOSE_OVERRIDE_FILE"] <args...>`, adding the override file's own -f ONLY when it
+# actually exists next to $COMPOSE_FILE, so a bare `docker compose up` and this script's own
+# `up` end up merging the exact same files. Kept as a plain function (not routed through
+# run()) so every caller -- reads, `run "desc" -- compose ...` calls, and the handful of
+# direct-branching call sites (do_backup, apply_caddyfile_reload, check_caddy_after_up) --
+# can use it identically via bash's normal "$@" dispatch.
+compose() {
+  local args=(-f "$COMPOSE_FILE") profile
+  [[ -f "$COMPOSE_OVERRIDE_FILE" ]] && args+=(-f "$COMPOSE_OVERRIDE_FILE")
+  # Opt-in profiles (`chat-runners`, `environments`; chat-runner slice): the
+  # COMPOSE_PROFILES of the environment, else of .env -- the same variable a bare
+  # `docker compose up` honours. Passed explicitly so the services of those profiles are
+  # pulled, recreated and verified by THIS script too, instead of keeping the old image.
+  for profile in $(compose_profiles); do
+    args+=(--profile "$profile")
+  done
+  docker compose "${args[@]}" "$@"
+}
+
+# The profiles to run, one per line ("" when none). Defined before use at call time only.
+compose_profiles() {
+  local raw="${COMPOSE_PROFILES:-}"
+  [[ -n "$raw" ]] || raw=$(read_env_var COMPOSE_PROFILES)
+  tr ',' '\n' <<<"$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' || true
+}
+
+# After `up -d`, every service of an enabled opt-in profile must be present: a runner that
+# stayed on the old image (or never started) would run old code against the new schema.
+verify_profile_services() {
+  local profile svc missing=()
+  for profile in $(compose_profiles); do
+    case "$profile" in
+      chat-runners) svcs=(chat-runner) ;;
+      environments) svcs=(sandbox-runner egress-proxy) ;;
+      *) svcs=() ;;
+    esac
+    for svc in "${svcs[@]}"; do
+      [[ -n "$(compose ps -q "$svc" 2>/dev/null)" ]] || missing+=("$svc")
+    done
+  done
+  if ((${#missing[@]})); then
+    log "ERROR: these services of an enabled compose profile are not running after the update: ${missing[*]} (COMPOSE_PROFILES=$(compose_profiles | paste -sd, -))."
+    return 1
+  fi
+}
+
+# Reads KEY= from .env, CR- and quote-stripped (a CRLF .env, or a quoted value like
+# DOMAIN="example.com", is common enough that every reader should handle it the same way —
+# ONE helper, not several copies of the same three parameter expansions).
+read_env_var() {
+  local key="$1" raw
+  raw=$(grep -E "^${key}=" .env 2>/dev/null | tail -n1 | cut -d= -f2-)
+  raw="${raw%$'\r'}"
+  raw="${raw%\"}"; raw="${raw#\"}"
+  raw="${raw%\'}"; raw="${raw#\'}"
+  printf '%s' "$raw"
+}
+
+# BLOB_UID/BLOB_GID -- pinned to match
+# the `collhive` account backend/Dockerfile's runtime stage creates
+# (`useradd --system --uid 10001 ...`). Keep these two literals in sync
+# with that file if it's ever changed -- there is no single source of
+# truth shared between a Dockerfile and a shell script, so this comment
+# is it.
+BLOB_UID=10001
+BLOB_GID=10001
+
+# Ensures the BLOB_DATA_PATH host directory (default ./data/blobs) exists
+# and is owned by the backend container's fixed uid/gid BEFORE compose ever
+# starts it -- the bug this closes: Compose
+# creates a missing bind-mount source root-owned (the daemon runs as
+# root), the backend container runs as non-root `USER collhive`, and the
+# entrypoint's own writability check then fails on the very first `up -d`
+# (or the first upgrade that introduces the mount) with a crash loop.
+#
+# Tries plain `chown` first (this script is already root -- rare but
+# possible, e.g. inside another container), then `sudo -n` (non-interactive:
+# never blocks waiting for a password this script has no way to prompt
+# for). If BOTH fail, this function itself fails and `do_pull_and_up`
+# stops BEFORE `up -d` -- deliberately NEVER falling back to a
+# world-writable `chmod 1777` (a world-LISTABLE
+# blob root would let any local user on this host enumerate every
+# attachment owner's user id via `ls`, even though the individual files
+# stay locked down at 0600 -- a real information leak, not a hardening
+# shortcut worth taking to avoid one more manual step).
+_ensure_blob_dir_ownership() {
+  local blob_dir abs_dir
+  blob_dir=$(read_env_var BLOB_DATA_PATH)
+  blob_dir="${blob_dir:-./data/blobs}"
+  mkdir -p "$blob_dir"
+  abs_dir=$(cd "$blob_dir" 2>/dev/null && pwd -P || printf '%s' "$blob_dir")
+
+  if chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir" 2>/dev/null; then
+    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} (the backend container's fixed uid/gid)."
+    return 0
+  fi
+  if sudo -n chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir" 2>/dev/null; then
+    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} via passwordless sudo (the backend container's fixed uid/gid)."
+    return 0
+  fi
+
+  log "ERROR: $blob_dir is not owned by ${BLOB_UID}:${BLOB_GID} (the backend's fixed, non-root uid/gid) and this script could not fix it itself -- plain chown failed (not root) and passwordless sudo isn't available either. Refusing to start the stack with the wrong owner rather than falling back to a world-writable directory."
+  log "Run this yourself, then re-run $0:"
+  log "  sudo chown -R ${BLOB_UID}:${BLOB_GID} $abs_dir"
+  return 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: update.sh [version] [options]
+
+  version            SemVer to install (e.g. 0.3.0, no leading v), or "latest"
+                      (default: latest PRODUCTION release).
+
+Options:
+  --qa                Install the latest QA release (newest GitHub prerelease) instead of
+                       the latest production one. Mutually exclusive with an explicit
+                       version. NOTE: because promoting a QA release (promote-prod.yml)
+                       flips its OWN prerelease flag to false, --qa can resolve to a version
+                       OLDER than what you're already running right after a promotion (the
+                       just-promoted build is no longer a prerelease, so the "newest
+                       prerelease" search can land on an earlier, still-pending one). See
+                       --allow-downgrade below.
+  --no-backup          Skip the pre-update pg_dump.
+  --dry-run            Print every command this would run, without running it.
+  --force              Reinstall even if already on the target version.
+  --allow-downgrade    Allow installing a version OLDER than what's currently running
+                        (refused by default — migrations only ever run forward, so an
+                        older backend against an already-migrated-forward database is very
+                        likely to break at startup; this does not roll back the schema).
+  --accept-caddyfile    Install the release's Caddyfile without comparing it against any
+                        baseline, and record it as the new baseline (the sidecar file).
+                        Use this when the customisation guard can't resolve a baseline to
+                        compare against (e.g. the currently-installed release shipped no
+                        Caddyfile asset at all) and you've confirmed by hand — reviewing
+                        Caddyfile.new from the failed run first — that installing it is
+                        correct.
+  --strict-probe        After a healthy backend, fail the update (and roll back) if either
+                        hostname isn't reachable through Caddy. Off by default: that probe
+                        is advisory only, since the host running update.sh often can't reach
+                        its own public hostname (no NAT hairpinning, split-horizon DNS) even
+                        when everything is actually fine.
+  --assets-dir DIR      Skip GitHub entirely; take docker-compose.yml, Caddyfile,
+                        env.example and update.sh from this directory instead, and skip
+                        `docker compose pull` (the referenced images are assumed already
+                        present locally). Requires an explicit version argument — there is
+                        no release to resolve "latest"/"--qa" against. (offline / CI)
+  -h, --help            Show this help.
+
+GitHub:
+  The repository and its releases are public: this script needs no GitHub account, token
+  or CLI, only curl and jq. It reads GitHub's unauthenticated API, which allows 60
+  requests per hour per IP address; if that limit is hit it says so, and a retry later
+  works.
+EOF
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) DRY_RUN=true; shift ;;
+      --no-backup) NO_BACKUP=true; shift ;;
+      --force) FORCE=true; shift ;;
+      --qa) QA_MODE=true; shift ;;
+      --allow-downgrade) ALLOW_DOWNGRADE=true; shift ;;
+      --accept-caddyfile) ACCEPT_CADDYFILE=true; shift ;;
+      --strict-probe) STRICT_PROBE=true; shift ;;
+      --assets-dir)
+        [[ $# -ge 2 ]] || die "--assets-dir requires a value"
+        ASSETS_DIR="$2"
+        shift 2
+        ;;
+      --assets-dir=*) ASSETS_DIR="${1#*=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      --*) die "Unknown option: $1 (see --help)" ;;
+      *)
+        [[ -z "$VERSION_ARG" ]] || die "Unexpected extra argument: $1"
+        VERSION_ARG="${1#v}"
+        shift
+        ;;
+    esac
+  done
+  if [[ "$VERSION_ARG" == "latest" ]]; then
+    VERSION_ARG=""
+  fi
+  if $QA_MODE && [[ -n "$VERSION_ARG" ]]; then
+    die "--qa and an explicit version are mutually exclusive."
+  fi
+  if [[ -n "$ASSETS_DIR" && -z "$VERSION_ARG" ]]; then
+    die "--assets-dir requires an explicit version argument (e.g. './update.sh 9.9.9 --assets-dir DIR') -- there is no GitHub release to resolve \"latest\"/\"--qa\" against."
+  fi
+}
+
+# --- semver -----------------------------------------------------------------------------
+
+looks_like_semver() {
+  [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+# True (exit 0) if semver $1 is strictly older than semver $2. Both must already look like
+# X.Y.Z (checked by the caller via looks_like_semver) -- this does no validation itself.
+semver_lt() {
+  local a="$1" b="$2"
+  [[ "$a" == "$b" ]] && return 1
+  local -a A B
+  IFS=. read -r -a A <<<"$a"
+  IFS=. read -r -a B <<<"$b"
+  local i ai bi
+  for i in 0 1 2; do
+    ai="${A[$i]:-0}"; bi="${B[$i]:-0}"
+    if ((10#$ai < 10#$bi)); then return 0; fi
+    if ((10#$ai > 10#$bi)); then return 1; fi
+  done
+  return 1
+}
+
+# --- GitHub access -----------------------------------------------------------------------
+
+require_curl_jq() {
+  command -v curl >/dev/null 2>&1 || die "curl not found on PATH (needed to read GitHub's release API)."
+  command -v jq >/dev/null 2>&1 || die "jq not found on PATH (needed to read GitHub's release API)."
+}
+
+GITHUB_RATE_LIMIT_MESSAGE="GitHub's unauthenticated API rate limit (60 requests per hour per IP address) was reached. Wait a while and run this script again."
+
+# GET one GitHub API URL, unauthenticated (the repository is public), printing the body.
+# Returns 0 on a 2xx, 2 on the unauthenticated rate limit (an HTTP 429, or a 403 whose
+# x-ratelimit-remaining header is 0) and 1 on any other failure (no network, 404, other
+# 403, ...). Needs $TMP_DIR, which main() creates first.
+github_api_get() {
+  local url="$1" out code hdr
+  out="$(mktemp "$TMP_DIR/api-XXXXXX")" || return 1
+  hdr="$(mktemp "$TMP_DIR/hdr-XXXXXX")" || { rm -f "$out"; return 1; }
+  code=$(curl -sS -L --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' \
+    -D "$hdr" -o "$out" -w '%{http_code}' "$url") \
+    || { rm -f "$out" "$hdr"; return 1; }
+  case "$code" in
+    2??) rm -f "$hdr"; cat "$out"; rm -f "$out"; return 0 ;;
+    429) rm -f "$out" "$hdr"; return 2 ;;
+    403)
+      # Only a 403 that says the quota is used up is the rate limit; any other 403 is a plain failure.
+      if grep -qi '^x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$' "$hdr"; then
+        rm -f "$out" "$hdr"; return 2
+      fi
+      rm -f "$out" "$hdr"; return 1 ;;
+    *) rm -f "$out" "$hdr"; return 1 ;;
+  esac
+}
+
+# Dies with the rate-limit message when github_api_get's status $1 is 2, else with $2.
+github_api_die() {
+  if (($1 == 2)); then
+    die "$GITHUB_RATE_LIMIT_MESSAGE"
+  fi
+  die "$2"
+}
+
+# Newest non-draft, non-prerelease release's tag ("prod") -- the same release
+# promote-prod.yml's --latest flag marks. Sets TARGET_VERSION (no leading v). In
+# --dry-run, prints the command that would resolve it and leaves TARGET_VERSION empty --
+# the rest of the dry run then shows "<resolved at update time>" wherever the real version
+# would otherwise appear.
+fetch_latest_prod_version() {
+  if $DRY_RUN; then
+    dryrun_note "curl -sS -L --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+    return
+  fi
+  require_curl_jq
+  local tag json
+  json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/latest") \
+    || github_api_die $? "Failed to look up the latest production release via the GitHub API."
+  tag=$(printf '%s' "$json" | jq -r '.tag_name') \
+    || die "Failed to look up the latest production release via the GitHub API."
+  [[ -n "$tag" && "$tag" != "null" ]] || die "Could not determine the latest production release's tag."
+  TARGET_VERSION="${tag#v}"
+}
+
+# Newest non-draft PRE-release's tag ("--qa") -- CollHive cuts QA as a GitHub prerelease
+# (release-qa.yml) and only marks it "latest" once promote-prod.yml flips it. There is no
+# single-release REST endpoint for "the latest prerelease" (only .../releases/latest, which
+# explicitly excludes prereleases), so this lists releases (newest first) and takes the
+# first prerelease. NOTE: right after a promotion, the just-promoted release is no
+# longer a prerelease, so this can resolve to an OLDER version than what's running -- the
+# downgrade guard in main() is what catches that, not this function.
+fetch_latest_qa_version() {
+  if $DRY_RUN; then
+    dryrun_note "curl -sS -L --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30"
+    dryrun_note "# then: jq -r '[.[] | select(.prerelease and (.draft|not))][0].tag_name'"
+    return
+  fi
+  require_curl_jq
+  local tag json
+  json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30") \
+    || github_api_die $? "Failed to look up the latest QA (prerelease) release via the GitHub API."
+  tag=$(printf '%s' "$json" | jq -r '[.[] | select(.prerelease and (.draft|not))][0].tag_name') \
+    || die "Failed to look up the latest QA (prerelease) release via the GitHub API."
+  [[ -n "$tag" && "$tag" != "null" ]] || die "No QA (prerelease) release found for $GITHUB_REPO."
+  TARGET_VERSION="${tag#v}"
+}
+
+resolve_version() {
+  if [[ -n "$ASSETS_DIR" ]]; then
+    TARGET_VERSION="$VERSION_ARG"
+    return
+  fi
+  if [[ -n "$VERSION_ARG" ]]; then
+    TARGET_VERSION="$VERSION_ARG"
+  elif $QA_MODE; then
+    fetch_latest_qa_version
+  else
+    fetch_latest_prod_version
+  fi
+}
+
+# What version is currently deployed here, read from CONFIGURATION -- `docker compose
+# config` (falls back to a plain grep of the compose file on disk if docker/compose isn't
+# available, e.g. for a --dry-run preview with no daemon at all) -- NEVER from a running
+# container's own state. A crash-looping backend (e.g. stuck
+# behind a refused migration) is still "on" whatever version its image tag says regardless
+# of its runtime state, and inspecting the container itself risked reading a stale or
+# misleading value instead of the deployment's own configured intent. See
+# backend_container_state() below for the SEPARATE "is it actually running" check used to
+# decide whether "already on target" is safe to report.
+current_version() {
+  local ref
+  if command -v docker >/dev/null 2>&1 && [[ -f "$COMPOSE_FILE" ]]; then
+    ref=$(compose config 2>/dev/null \
+      | grep -E '^[[:space:]]*image:[[:space:]]*.*collhive-backend:' | head -n1 \
+      | sed -E 's/^[[:space:]]*image:[[:space:]]*//')
+  fi
+  if [[ -z "${ref:-}" && -f "$COMPOSE_FILE" ]]; then
+    ref=$(grep -E '^[[:space:]]*image:[[:space:]]*.*collhive-backend:' "$COMPOSE_FILE" 2>/dev/null | head -n1 | sed -E 's/^[[:space:]]*image:[[:space:]]*//')
+  fi
+  if [[ -z "${ref:-}" ]]; then
+    printf '<unknown>'
+  else
+    printf '%s' "${ref##*:}"
+  fi
+}
+
+# Is the backend container actually RUNNING right now (not crash-looping, not absent)?
+# Used only to decide whether "current == target" is safe to report as "nothing to do" -- a
+# crash-looping backend must never be reported as already current. Empty output means
+# "unknown" (no docker, or the service doesn't exist yet) -- main() treats that the same as
+# "not running" for the short-circuit.
+backend_container_state() {
+  command -v docker >/dev/null 2>&1 || { printf ''; return; }
+  [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
+  compose ps backend --format '{{.State}}' 2>/dev/null | head -n1
+}
+
+# Is the postgres service's container actually RUNNING right now? Same "empty means
+# not-running/unknown" convention as backend_container_state() above, but read BEFORE the
+# backup step so it can decide whether IT needs to start postgres itself (a
+# stopped stack -- `docker compose stop` before upgrading, a legitimate sequence -- used to
+# reach pg_dump anyway and die with a message that blamed pg_dump for what was really "the
+# container was never up"). Real `docker compose ps --format '{{.State}}' <svc>` prints
+# NOTHING AT ALL for a stopped/never-started service (only running containers are listed by
+# default, unlike `docker compose ps -a`), so empty output here means "not running", exactly
+# like backend_container_state()'s empty-string case.
+postgres_container_state() {
+  command -v docker >/dev/null 2>&1 || { printf ''; return; }
+  [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
+  compose ps --format '{{.State}}' postgres 2>/dev/null | head -n1
+}
+
+# Does this deployment even HAVE a postgres service at all? Same idea as caddy_in_compose()
+# above -- an external-Postgres topology (DATABASE_URL pointed at a managed/external
+# database, see DEPLOYMENT.md) has no postgres service in the compose file, so do_backup
+# below must not try to "start" a service that was never defined (the old
+# "could not start postgres" die message was actively misleading there -- there was nothing
+# to start).
+postgres_in_compose() {
+  command -v docker >/dev/null 2>&1 || return 1
+  # Capture, THEN match -- never `| grep -q` directly.
+  # `grep -q` exits the instant it matches; the producer (still writing, on a multi-line
+  # services list) then gets SIGPIPE and exits 128+13=141, which `set -o pipefail` (line
+  # near the top of this file) reports as the PIPELINE's status -- turning a successful
+  # lookup that happened to match early into an apparent failure. Confirmed live: `postgres`
+  # is the FIRST line `docker compose config --services` prints in the shipped compose
+  # file, so this exact pattern here was intermittently dying with "no postgres service" on
+  # a real, fully-configured deployment -- not a test artifact, not a slow host, a real bug.
+  local services
+  services=$(compose config --services 2>/dev/null) || return 1
+  grep -qx postgres <<<"$services"
+}
+
+# --- Pre-update backup ---------------------------------------------------------------------
+
+# Starts JUST postgres (do_backup's own doing -- do_pull_and_up brings the rest of the stack
+# up later regardless of whether this ran) and waits for its own compose healthcheck
+# (pg_isready, docker-compose.prod.yml) to report "healthy", polling `docker compose ps
+# --format '{{.Health}}' postgres`. Bounded at POSTGRES_START_MAX_SECONDS (default 60) -- both constants are overridable via env purely so
+# scripts/test-update-sh.sh can shrink the window; a real deployment never needs to set
+# either.
+POSTGRES_START_MAX_SECONDS="${POSTGRES_START_MAX_SECONDS:-60}"
+POSTGRES_START_POLL_INTERVAL_SECONDS="${POSTGRES_START_POLL_INTERVAL_SECONDS:-2}"
+_require_positive_interval "POSTGRES_START_POLL_INTERVAL_SECONDS" "$POSTGRES_START_POLL_INTERVAL_SECONDS"
+
+# Deadline is $SECONDS-based, not a manually incremented counter -- see
+# wait_for_caddy_running()'s own comment for why that matters. Elapsed/total in the log line
+# stay relative to THIS function's own start either way.
+wait_for_postgres_health() {
+  local start=$SECONDS deadline=$((SECONDS + POSTGRES_START_MAX_SECONDS)) health
+  while ((SECONDS < deadline)); do
+    health=$(compose ps --format '{{.Health}}' postgres 2>/dev/null | head -n1)
+    log "[$((SECONDS - start))s/${POSTGRES_START_MAX_SECONDS}s] postgres health: ${health:-<none>}"
+    [[ "$health" == "healthy" ]] && return 0
+    sleep "$POSTGRES_START_POLL_INTERVAL_SECONDS"
+  done
+  return 1
+}
+
+# Real function (not inlined) so run() can dispatch to it uniformly. Writes to a .tmp name
+# and renames only on success -- streaming straight to the
+# real destination would leave a 0-byte or truncated "dump" behind if pg_dump failed
+# partway, since the shell creates/truncates a `>` redirect target before the command even
+# runs.
+_pg_dump_to() {
+  local dest="$1" tmp="${1}.tmp"
+  # $POSTGRES_USER/$POSTGRES_DB below must expand inside the POSTGRES CONTAINER's own
+  # shell (this sh -c runs there via `compose exec`), not in this script -- deliberately
+  # single-quoted. shellcheck's usual "sh -c" recognition, which would otherwise suppress
+  # SC2016 on its own, doesn't see through the compose() wrapper (a plain command starting
+  # with `docker` there, not a user-defined function) -- hence the explicit disable below.
+  # shellcheck disable=SC2016
+  if compose exec -T postgres sh -c \
+    'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > "$tmp"; then
+    mv "$tmp" "$dest"
+  else
+    rm -f "$tmp"
+    die "pg_dump failed; aborting before touching anything else. (Pass --no-backup to skip this step, at your own risk.)"
+  fi
+}
+
+do_backup() {
+  local postgres_state="$1" dir
+  dir="backups/pre-update-${STAMP}"
+  BACKUP_DIR="$dir"
+
+  # An external-Postgres topology (DATABASE_URL pointed elsewhere -- see
+  # DEPLOYMENT.md) has no postgres service in the compose file at all -- don't try to
+  # "start" one, and don't let the OLD, misleading message ("could not start postgres")
+  # blame a service that was never defined. Checked regardless of $DRY_RUN (a structural
+  # fact about this deployment, not a preview of an action) -- same convention as
+  # caddy_in_compose() elsewhere in this script.
+  if ! postgres_in_compose; then
+    die "This deployment has no postgres service (an external-Postgres topology) -- pass --no-backup, or dump your own database yourself before upgrading."
+  fi
+
+  # A backup needs postgres actually running. Gated on $DRY_RUN directly, not run()
+  # (documented exception -- see the file header): starting postgres and waiting for it to
+  # become healthy is real try/fallback branching with two distinct die messages, not one
+  # command a single run() call could express.
+  if $DRY_RUN; then
+    dryrun_note "docker compose -f $COMPOSE_FILE ps --format '{{.State}}' postgres  -- if not 'running': docker compose -f $COMPOSE_FILE up -d postgres, then wait <= ${POSTGRES_START_MAX_SECONDS}s for its healthcheck (docker compose ps --format '{{.Health}}' postgres) before the dump below; left running afterward either way"
+  elif [[ "$postgres_state" != "running" ]]; then
+    log "postgres is not running; starting it for the backup."
+    if ! compose up -d postgres; then
+      die "Could not start postgres for the pre-update backup (docker compose up -d postgres failed). Either start it yourself first (docker compose up -d postgres) and re-run, or pass --no-backup to skip the backup at your own risk."
+    fi
+    if ! wait_for_postgres_health; then
+      die "postgres was started for the pre-update backup but never reported healthy within ${POSTGRES_START_MAX_SECONDS}s. Either start it yourself and confirm it becomes healthy (docker compose up -d postgres), then re-run, or pass --no-backup to skip the backup at your own risk."
+    fi
+    POSTGRES_STARTED_FOR_BACKUP=true
+    log "postgres is now running and healthy -- leaving it running (the update's own 'docker compose up -d --remove-orphans' step below starts everything else; see the rollback block if the update fails before then)."
+  fi
+
+  run "mkdir -p $dir" -- mkdir -p "$dir"
+  run "docker compose -f $COMPOSE_FILE exec -T postgres pg_dump ... > $dir/collhive.dump (via a .tmp + rename)" -- _pg_dump_to "$dir/collhive.dump"
+
+  # Reminder, not a copy: PGCRYPTO_KEY / MESSAGE_ENCRYPTION_KEY are what make this dump
+  # meaningful (see DEPLOYMENT.md "Backups") -- this script deliberately does not copy
+  # them anywhere, they belong in a separate durable location (secrets manager, vault).
+  if $DRY_RUN; then
+    dryrun_note "reminder: $dir/collhive.dump is only restorable with the SAME PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY currently in .env -- back those up separately (not copied by this script; see DEPLOYMENT.md 'Backups')"
+  else
+    log "Wrote $dir/collhive.dump"
+    log "REMINDER: this dump is only restorable with the SAME PGCRYPTO_KEY / MESSAGE_ENCRYPTION_KEY currently in .env -- back those up separately (not copied here; see DEPLOYMENT.md 'Backups')."
+  fi
+
+  # Attachment ciphertext written on this release lives
+  # under BLOB_DATA_PATH (default ./data/blobs), NOT in this dump -- this
+  # script does not copy it (too large to copy on every upgrade). A real
+  # backup is the dump above PLUS that directory, copied with your own
+  # backup tooling -- see DEPLOYMENT.md "Backups".
+  if $DRY_RUN; then
+    dryrun_note "note: BLOB_DATA_PATH (default ./data/blobs) is NOT part of this dump -- back it up separately with your own tooling; see DEPLOYMENT.md 'Backups'"
+  else
+    log "NOTE: BLOB_DATA_PATH (default ./data/blobs) is NOT part of this dump -- back it up separately with your own tooling; see DEPLOYMENT.md 'Backups'."
+  fi
+}
+
+# --- Fetch + install release assets ---------------------------------------------------------
+
+# Downloads/copies docker-compose.yml, Caddyfile, env.example and update.sh into $1.
+# Assets are looked up by name in the release's metadata and downloaded from each one's
+# public `browser_download_url`; a name the release does not carry is caught by the
+# existence check after the downloads, below.
+fetch_assets() {
+  local dest="$1"
+
+  if [[ -n "$ASSETS_DIR" ]]; then
+    log "--assets-dir=$ASSETS_DIR set: using local assets instead of GitHub."
+    local f
+    for f in "${ASSET_NAMES[@]}"; do
+      [[ -f "$ASSETS_DIR/$f" ]] || die "--assets-dir ($ASSETS_DIR) is missing $f"
+      cp "$ASSETS_DIR/$f" "$dest/$f"
+    done
+    return
+  fi
+
+  local tag="v${TARGET_VERSION:-<resolved at update time>}"
+
+  if $DRY_RUN; then
+    dryrun_note "curl -sS -L --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag"
+    dryrun_note "# then, for each asset's public 'browser_download_url': curl -fsSL --connect-timeout 10 --max-time 300 -o $dest/<name> <browser_download_url>"
+    dryrun_note "verify docker-compose.yml, Caddyfile and update.sh actually landed, and find whichever of ${ENV_EXAMPLE_ASSET_CANDIDATES[*]} this release actually shipped for env.example (GitHub renames a leading-dot asset name on upload)"
+    return
+  fi
+
+  require_curl_jq
+  local release_json name asset_url
+  release_json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag") \
+    || github_api_die $? "Failed to fetch release $tag metadata from the GitHub API."
+  for name in docker-compose.yml Caddyfile update.sh; do
+    asset_url=$(printf '%s' "$release_json" | jq -r --arg n "$name" '.assets[] | select(.name==$n) | .browser_download_url')
+    [[ -n "$asset_url" && "$asset_url" != "null" ]] || die "Release $tag has no asset named $name."
+    curl -fsSL --connect-timeout 10 --max-time 300 -o "$dest/$name" "$asset_url" \
+      || die "Failed to download asset $name from release $tag."
+  done
+  local candidate found_env=""
+  for candidate in "${ENV_EXAMPLE_ASSET_CANDIDATES[@]}"; do
+    asset_url=$(printf '%s' "$release_json" | jq -r --arg n "$candidate" '.assets[] | select(.name==$n) | .browser_download_url')
+    if [[ -n "$asset_url" && "$asset_url" != "null" ]]; then
+      curl -fsSL --connect-timeout 10 --max-time 300 -o "$dest/$candidate" "$asset_url" \
+        || die "Failed to download asset $candidate from release $tag."
+      found_env="$candidate"
+      break
+    fi
+  done
+  [[ -n "$found_env" ]] || log "Release $tag has no ${ENV_EXAMPLE}-equivalent asset -- there will be nothing to warn about new .env keys against."
+
+  # Verify what actually landed.
+  local f
+  for f in docker-compose.yml Caddyfile update.sh; do
+    [[ -f "$dest/$f" ]] || die "Release $tag did not provide $f (asset missing or renamed)."
+  done
+  if [[ ! -f "$dest/$ENV_EXAMPLE" ]]; then
+    local candidate
+    for candidate in "${ENV_EXAMPLE_ASSET_CANDIDATES[@]}"; do
+      if [[ "$candidate" != "$ENV_EXAMPLE" && -f "$dest/$candidate" ]]; then
+        mv "$dest/$candidate" "$dest/$ENV_EXAMPLE"
+        break
+      fi
+    done
+  fi
+  # Tidy up any OTHER candidate copies that may also have been downloaded (only one should ever exist
+  # on a well-formed release, but don't leave stray files behind either way). Written as an
+  # explicit if/fi, not a bare `[[ ]] && rm -f` -- fetch_assets is called as an untested bare
+  # statement in main(), and a false condition on the LAST thing a function executes becomes
+  # that function's own (nonzero) return status, which set -e then treats as a real failure
+  # at the call site with no die() and no error message. Verified the hard way: an earlier
+  # draft of this exact loop silently killed the whole script here, right after a completely
+  # successful download, with `fetch_assets` never reaching its return at all.
+  local candidate
+  for candidate in "${ENV_EXAMPLE_ASSET_CANDIDATES[@]}"; do
+    if [[ "$candidate" != "$ENV_EXAMPLE" && -f "$dest/$candidate" ]]; then
+      rm -f "$dest/$candidate"
+    fi
+  done
+}
+
+# Downloads just the Caddyfile from the release currently installed here (version $1) into
+# $2. Returns failure (never dies) and sets CADDYFILE_FETCH_REASON to a human-readable
+# explanation -- the caller (caddyfile_is_customised) treats an unresolvable lookup as
+# "customised", not as a reason to crash the whole update, and surfaces the reason in its
+# own stop message (e.g. "release v0.0.1 has no Caddyfile asset" when the installed
+# release has no Caddyfile asset attached).
+fetch_release_caddyfile() {
+  local version="$1" dest="$2"
+  CADDYFILE_FETCH_REASON=""
+
+  if [[ -z "$version" || "$version" == "<unknown>" ]]; then
+    CADDYFILE_FETCH_REASON="the currently-installed version could not be determined"
+    return 1
+  fi
+  if [[ -n "$ASSETS_DIR" ]]; then
+    CADDYFILE_FETCH_REASON="--assets-dir is set -- this lookup needs GitHub, which offline mode deliberately skips"
+    return 1
+  fi
+
+  local tag="v${version}"
+  if ! command -v curl >/dev/null 2>&1; then
+    CADDYFILE_FETCH_REASON="curl is not on PATH"
+    return 1
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    CADDYFILE_FETCH_REASON="jq is not on PATH"
+    return 1
+  fi
+  local release_json asset_url rc=0
+  release_json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag" 2>/dev/null) || rc=$?
+  if ((rc == 2)); then
+    CADDYFILE_FETCH_REASON="$GITHUB_RATE_LIMIT_MESSAGE"
+    return 1
+  fi
+  if ((rc != 0)) || [[ -z "$release_json" ]]; then
+    CADDYFILE_FETCH_REASON="could not reach the GitHub API"
+    return 1
+  fi
+  asset_url=$(printf '%s' "$release_json" | jq -r '.assets[] | select(.name=="Caddyfile") | .browser_download_url' 2>/dev/null)
+  if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
+    CADDYFILE_FETCH_REASON="release $tag has no Caddyfile asset"
+    return 1
+  fi
+  curl -fsSL --connect-timeout 10 --max-time 300 -o "$dest" "$asset_url" 2>/dev/null || { CADDYFILE_FETCH_REASON="the download failed"; return 1; }
+
+  if [[ ! -f "$dest" ]]; then
+    CADDYFILE_FETCH_REASON="the download did not produce a usable file"
+    return 1
+  fi
+  return 0
+}
+
+# Warn about any KEY= present in the new env.example but absent from the current .env.
+# Never touches .env itself -- informational only.
+warn_new_env_keys() {
+  local example="$1" key
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    grep -q "^${key}=" .env 2>/dev/null \
+      || log "New variable in this release's env.example, not present in .env: $key (see $example for its default)"
+  done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$example" | sed 's/=$//')
+}
+
+# Is the operator's CURRENT Caddyfile customised (e.g. `tls internal` for "Internal / no
+# public DNS") relative to what update.sh should treat as its own baseline?
+#
+#  - If $CADDYFILE_SIDECAR exists (written every time this script itself last replaced
+#    Caddyfile), compare against THAT -- fast, no network needed.
+#  - If not (this deployment has never been updated by update.sh before), NEVER default to
+#    "unchanged": fetch the CURRENTLY-INSTALLED release's own
+#    shipped Caddyfile instead (via current_version()) and compare against THAT. If it
+#    can't be resolved, treat the deployment as customised and stop -- the safe default is
+#    "don't silently overwrite", not "assume it's fine". Sets CADDYFILE_CUSTOMISED_REASON
+#    to "differs" (a real baseline was found and doesn't match) or "unresolvable" (no
+#    baseline could be obtained at all) so install_assets can print the right stop message
+#    for each (these need different advice).
+caddyfile_is_customised() {
+  CADDYFILE_CUSTOMISED_REASON=""
+
+  if [[ -f "$CADDYFILE_SIDECAR" ]]; then
+    if cmp -s "$CADDY_FILE" "$CADDYFILE_SIDECAR"; then
+      return 1
+    fi
+    CADDYFILE_CUSTOMISED_REASON="differs"
+    return 0
+  fi
+
+  local baseline="$TMP_DIR/previous-release-caddyfile"
+  if fetch_release_caddyfile "$(current_version)" "$baseline"; then
+    if cmp -s "$CADDY_FILE" "$baseline"; then
+      return 1
+    fi
+    CADDYFILE_CUSTOMISED_REASON="differs"
+    return 0
+  fi
+
+  CADDYFILE_CUSTOMISED_REASON="unresolvable"
+  log "Could not resolve the currently-installed release's own Caddyfile to compare against (${CADDYFILE_FETCH_REASON:-no baseline recorded here yet}) -- treating $CADDY_FILE as customised, out of caution."
+  return 0
+}
+
+# Applies the Caddyfile customisation guard FIRST (a stale Caddyfile whose
+# reverse_proxy upstreams point at renamed compose services takes both hostnames down with
+# every container reporting healthy), before touching anything else, so a detected
+# customisation genuinely changes nothing -- not even the compose file. Only once that
+# check clears (or --accept-caddyfile overrides it) does this back up (stamped .bak.$STAMP)
+# and replace the compose file and Caddyfile together, and warn about newly-added
+# .env keys.
+install_assets() {
+  local src="$1"
+
+  if [[ ! -f "$src/$COMPOSE_FILE" || ! -f "$src/$CADDY_FILE" ]]; then
+    # Only reachable in a plain (no --assets-dir) --dry-run: nothing was actually
+    # downloaded to preview against yet (fetch_assets skips the real download there). A
+    # real run, and an --assets-dir dry run (fetch_assets copies for real either way --
+    # see above), always have both files.
+    dryrun_note "resolve whether $CADDY_FILE is customised (sidecar compare, or fetch the currently-installed release's own Caddyfile -- see caddyfile_is_customised), unless --accept-caddyfile is set; if customised, keep yours, write $CADDY_FILE.new, print the diff (incl. just the reverse_proxy line changes), and stop"
+    dryrun_note "cp $COMPOSE_FILE $COMPOSE_FILE.bak.$STAMP && mv <downloaded $COMPOSE_FILE> $COMPOSE_FILE"
+    dryrun_note "cp $CADDY_FILE $CADDY_FILE.bak.$STAMP && write the new $CADDY_FILE IN PLACE (cat >, not mv) && cp $CADDY_FILE $CADDYFILE_SIDECAR"
+    dryrun_note "warn about any new env.example key not yet in .env"
+    return
+  fi
+
+  if $ACCEPT_CADDYFILE; then
+    log "--accept-caddyfile: installing the release's Caddyfile without comparing it against any baseline."
+  elif caddyfile_is_customised; then
+    run "cp $src/$CADDY_FILE $CADDY_FILE.new" -- cp "$src/$CADDY_FILE" "$CADDY_FILE.new"
+    if [[ "$CADDYFILE_CUSTOMISED_REASON" == "unresolvable" ]]; then
+      if ! $DRY_RUN; then
+        log "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
+        diff -u "$CADDY_FILE" "$src/$CADDY_FILE" || true
+      fi
+      die "Could not determine whether $CADDY_FILE has been customised (see the message above). If you have NOT changed it by hand, re-run with --accept-caddyfile to install $CADDY_FILE.new and record it as the baseline. If you HAVE, review the diff above (and $CADDY_FILE.new) first, merge your changes into it, then re-run with --accept-caddyfile. Nothing else was changed."
+    fi
+    log "Caddyfile has been customised locally (differs from what update.sh should treat as its own baseline) -- NOT overwriting it, and not touching $COMPOSE_FILE either."
+    if ! $DRY_RUN; then
+      log "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
+      diff -u "$CADDY_FILE" "$src/$CADDY_FILE" || true
+      local rp_diff
+      # Deliberately NOT `grep -n`: prefixing with a LINE NUMBER makes every reverse_proxy
+      # line "differ" the moment an earlier line shifts the numbering (e.g. the operator's
+      # own customisation adds a line above it) -- diffing on bare content only shows lines
+      # whose TEXT actually changed.
+      rp_diff="$(diff <(grep 'reverse_proxy' "$CADDY_FILE") <(grep 'reverse_proxy' "$src/$CADDY_FILE") 2>/dev/null || true)"
+      if [[ -n "$rp_diff" ]]; then
+        log "--- routing (reverse_proxy) lines that changed -- these are what to merge into your customisation ---"
+        printf '%s\n' "$rp_diff" >&2
+      fi
+    fi
+    die "Caddyfile customisation detected. Merge the changes above ($CADDY_FILE.new) into your $CADDY_FILE by hand, then re-run ./update.sh -- or, once reviewed, re-run with --accept-caddyfile to install $CADDY_FILE.new directly and record it as the new baseline. Nothing else was changed."
+  fi
+
+  run "cp $COMPOSE_FILE $COMPOSE_FILE.bak.$STAMP" -- cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak.$STAMP"
+  run "mv $src/$COMPOSE_FILE $COMPOSE_FILE" -- mv "$src/$COMPOSE_FILE" "$COMPOSE_FILE"
+  run "cp $CADDY_FILE $CADDY_FILE.bak.$STAMP" -- cp "$CADDY_FILE" "$CADDY_FILE.bak.$STAMP"
+  # Written IN PLACE (cat >, not mv): docker-compose.prod.yml bind-mounts this file
+  # into the caddy container. A `mv` from $TMP_DIR (usually a different filesystem) swaps
+  # the destination's INODE rather than editing it, and a running container's bind mount
+  # keeps following the OLD, now-unlinked inode until the container is recreated -- so a
+  # plain `mv` here can leave Caddy silently serving the previous Caddyfile forever. `cat >`
+  # truncates and rewrites the SAME inode, which a bind mount sees immediately; Caddy still
+  # needs telling to re-read it, though -- see apply_caddyfile_reload, called from main()
+  # after the stack is back up.
+  run "write the new $CADDY_FILE in place (cat >, preserving the inode Caddy's bind mount is attached to)" -- _write_caddyfile_in_place "$src/$CADDY_FILE"
+  run "cp $CADDY_FILE $CADDYFILE_SIDECAR" -- cp "$CADDY_FILE" "$CADDYFILE_SIDECAR"
+
+  if [[ -f "$src/$ENV_EXAMPLE" ]]; then
+    warn_new_env_keys "$src/$ENV_EXAMPLE"
+  fi
+}
+
+_write_caddyfile_in_place() {
+  cat "$1" > "$CADDY_FILE"
+}
+
+# --- Pull, restart, wait for health ----------------------------------------------------------
+
+# Returns failure (never lets a pull/up failure fall through silently) so main() can
+# route it through the SAME log-tail + rollback-block failure handler as a health-check
+# failure, instead of `set -e` just killing the script mid-upgrade with no guidance.
+do_pull_and_up() {
+  if [[ -n "$ASSETS_DIR" ]]; then
+    log "--assets-dir set: images are assumed already present locally (offline/CI) -- skipping 'docker compose pull'."
+  else
+    run "docker compose -f $COMPOSE_FILE pull" -- compose pull || return 1
+  fi
+  # Create+chown BLOB_DATA_PATH BEFORE
+  # `up -d` -- the FIRST upgrade that introduces this mount is exactly the
+  # moment Compose would otherwise create it root-owned and the backend's
+  # own entrypoint check would crash-loop on it. Stops HERE, before
+  # touching compose at all, if ownership could not be fixed (no chmod-1777
+  # fallback -- see _ensure_blob_dir_ownership).
+  run "mkdir -p \${BLOB_DATA_PATH:-./data/blobs} && chown ${BLOB_UID}:${BLOB_GID} (sudo -n as a fallback; stops here if both fail)" -- _ensure_blob_dir_ownership || return 1
+  run "docker compose -f $COMPOSE_FILE up -d --remove-orphans" -- compose up -d --remove-orphans || return 1
+  run "verify the services of the enabled compose profiles (COMPOSE_PROFILES) are running" -- verify_profile_services || return 1
+}
+
+caddy_in_compose() {
+  command -v docker >/dev/null 2>&1 || return 1
+  # Capture, then match -- see postgres_in_compose()'s own comment for why. caddy is defined LAST in the shipped compose file, which happened to
+  # make this specific call luckier in practice (grep must read every earlier line before
+  # it can match, so the producer is usually done by the time grep -q would exit) -- but
+  # "usually" is exactly the kind of load/ordering-dependent luck this fix removes.
+  local services
+  services=$(compose config --services 2>/dev/null) || return 1
+  grep -qx caddy <<<"$services"
+}
+
+# Applies the just-installed Caddyfile. install_assets writes it in place specifically
+# so the running container's bind mount stays valid (see the comment there) -- but Caddy
+# doesn't watch the file for changes on its own, so it still needs telling. `caddy reload`
+# is the lighter of the two options docker-compose.prod.yml's own topology supports (no
+# container restart, Caddy's own supported mechanism for exactly this) over
+# `--force-recreate caddy`. Skips gracefully, not fatally, when this deployment has no
+# caddy service at all (e.g. "Replacing Caddy with an existing ingress" in DEPLOYMENT.md).
+apply_caddyfile_reload() {
+  if $DRY_RUN; then
+    dryrun_note "docker compose -f $COMPOSE_FILE exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile  # skipped if this deployment has no running caddy service"
+    return 0
+  fi
+  if ! caddy_in_compose; then
+    return 0
+  fi
+  local cid
+  cid=$(compose ps -q caddy 2>/dev/null || true)
+  if [[ -z "$cid" ]]; then
+    log "caddy is defined in $COMPOSE_FILE but wasn't running before this update -- the 'docker compose up' above starts it fresh with the new Caddyfile already in place, so no reload is needed."
+    return 0
+  fi
+  if compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; then
+    log "Caddy reloaded the new Caddyfile."
+  else
+    log "WARNING: 'caddy reload' failed -- Caddy may still be serving the OLD Caddyfile. Restart it by hand: docker compose -f $COMPOSE_FILE restart caddy"
+  fi
+}
+
+# Is caddy actually RUNNING (not restarting/exited) right now? A crash-looping Caddy
+# (DOMAIN == ADMIN_DOMAIN -- "ambiguous site definition"; or something else already holding
+# 80/443) is invisible to wait_for_health above, since the backend has no dependency on
+# Caddy and answers its own healthcheck regardless. Same "empty means not running" reading
+# as backend_container_state()/postgres_container_state() above -- real `docker compose ps
+# --format ...` (no `-a`) prints nothing for a container that isn't currently up.
+caddy_container_state() {
+  command -v docker >/dev/null 2>&1 || { printf ''; return; }
+  [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
+  compose ps --format '{{.State}}' caddy 2>/dev/null | head -n1
+}
+
+# Caddy's state BEFORE this update touches anything -- read with
+# `-a`/`--all`, UNLIKE caddy_container_state() above, specifically so "never existed at all"
+# (a genuinely NEW caddy service -- `-a` shows nothing either) can be told apart from
+# "exists, but isn't running" (the operator deliberately stopped it, e.g. `docker compose
+# stop caddy`, before running this script -- `-a` shows its real last state, e.g. "exited").
+# check_caddy_after_up() uses this distinction to decide whether the post-update gate below
+# applies at all: a caddy the operator had already taken down on purpose shouldn't make the
+# WHOLE update fail just because it's still down afterward, but a caddy that's either
+# already running OR brand new must still come up clean.
+caddy_container_state_before_update() {
+  command -v docker >/dev/null 2>&1 || { printf ''; return; }
+  [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
+  compose ps -a --format '{{.State}}' caddy 2>/dev/null | head -n1
+}
+
+# Polls caddy_container_state() for up to CADDY_HEALTH_MAX_SECONDS (default 30 -- much
+# shorter than the backend's own health window: by the time wait_for_health has returned,
+# caddy (started by the SAME `docker compose up -d` call) has had that whole window to come
+# up too, so this only needs to cover the tail of its own, much faster, startup). Both
+# constants overridable via env purely so scripts/test-update-sh.sh can shrink the window; a
+# real deployment never needs to set either. Uses $SECONDS (bash's own wall-clock counter,
+# running since the WHOLE script started) for the deadline itself -- not a manually
+# incremented counter, which drifts short of real elapsed time the moment one iteration
+# (the `docker compose ps` call itself) takes non-trivial wall time -- while
+# still logging elapsed/total relative to THIS function's own start, same shape as before.
+CADDY_HEALTH_MAX_SECONDS="${CADDY_HEALTH_MAX_SECONDS:-30}"
+CADDY_HEALTH_POLL_INTERVAL_SECONDS="${CADDY_HEALTH_POLL_INTERVAL_SECONDS:-2}"
+_require_positive_interval "CADDY_HEALTH_POLL_INTERVAL_SECONDS" "$CADDY_HEALTH_POLL_INTERVAL_SECONDS"
+
+wait_for_caddy_running() {
+  local start=$SECONDS deadline=$((SECONDS + CADDY_HEALTH_MAX_SECONDS)) state
+  while ((SECONDS < deadline)); do
+    state=$(caddy_container_state)
+    log "[$((SECONDS - start))s/${CADDY_HEALTH_MAX_SECONDS}s] caddy state: ${state:-<none>}"
+    [[ "$state" == "running" ]] && return 0
+    sleep "$CADDY_HEALTH_POLL_INTERVAL_SECONDS"
+  done
+  return 1
+}
+
+# Called from main() right after the backend reports healthy, with caddy's OWN
+# pre-update state (from caddy_container_state_before_update(), read during preflight).
+# Skips gracefully, not fatally, when this deployment has no caddy
+# service at all -- same convention as apply_caddyfile_reload()/probe_via_caddy() above.
+# ALSO skips -- logging why -- when caddy demonstrably existed but was NOT running before
+# this update even started: that's the operator having deliberately taken it down, and this
+# update is not the place to second-guess that. Otherwise (already running, OR genuinely new
+# -- never existed before) the gate applies: on a genuine failure, prints caddy's own last
+# 30 log lines and the two most likely causes, then returns failure -- main() routes that
+# through handle_failure(), the SAME rollback-block path a pull/up or backend-health failure
+# takes (this "counts as" a health failure, not a separate, easy-to-miss
+# warning).
+check_caddy_after_up() {
+  local caddy_state_before="$1"
+  if $DRY_RUN; then
+    dryrun_note "docker compose ps --format '{{.State}}' caddy  -- polled every ${CADDY_HEALTH_POLL_INTERVAL_SECONDS}s for up to ${CADDY_HEALTH_MAX_SECONDS}s; skipped if this deployment has no caddy service, or if caddy was already stopped (deliberately) before this update; on failure, prints caddy's last 30 log lines"
+    return 0
+  fi
+  caddy_in_compose || return 0
+  if [[ -n "$caddy_state_before" && "$caddy_state_before" != "running" ]]; then
+    log "caddy was not running before this update started (state: $caddy_state_before) -- treating that as deliberate and skipping the post-update running check."
+    return 0
+  fi
+  wait_for_caddy_running && return 0
+  log "Caddy is not running (see the state above). Likely causes: (1) DOMAIN and ADMIN_DOMAIN resolve to the SAME hostname -- Caddy logs \"ambiguous site definition\" and refuses to start; (2) something else on this host already has port 80 or 443 bound. Last 30 Caddy log lines:"
+  compose logs --no-color --tail=30 caddy || true
+  return 1
+}
+
+# Best-effort verification that both hostnames are actually reachable THROUGH Caddy after
+# the upgrade -- NOT fatal by default: the failure modes
+# below are common and don't mean the upgrade itself failed -- no NAT hairpinning (the
+# default on most cloud hosts when DOMAIN resolves to a public/elastic IP -- the instance
+# often can't reach itself on it), split-horizon/internal DNS resolving the hostname
+# differently here than for real clients, curl simply not being installed, or a transient
+# network blip. Pass --strict-probe to make a failed probe fail the whole update (and roll
+# back) instead of just warning. Skips entirely (not even a warning) when this deployment
+# has no caddy service (caller checks caddy_in_compose first) or DOMAIN/ADMIN_DOMAIN aren't
+# set in .env (a non-default topology -- see "Replacing Caddy with an existing ingress").
+probe_via_caddy() {
+  local domain admin_domain public_url environment scheme
+  domain=$(read_env_var DOMAIN)
+  admin_domain=$(read_env_var ADMIN_DOMAIN)
+  public_url=$(read_env_var PUBLIC_URL)
+  environment=$(read_env_var ENVIRONMENT)
+
+  if [[ -z "$domain" || -z "$admin_domain" ]]; then
+    log "DOMAIN/ADMIN_DOMAIN not set in .env -- skipping the through-Caddy reachability probe."
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    log "WARNING: curl not found on PATH -- skipping the through-Caddy reachability probe (advisory only; pass --strict-probe if a missing curl should fail the update)."
+    return 1
+  fi
+
+  scheme="https"
+  [[ "$public_url" == http://* ]] && scheme="http"
+  local curl_extra=()
+  if [[ "$scheme" == "https" && "$environment" != "production" && "$environment" != "prod" ]]; then
+    # Caddy's own local CA ("tls internal", the "Internal / no public DNS" recipe's Local
+    # CA option) -- curl won't trust it without -k. That recipe's plain-HTTP sub-option
+    # never reaches this branch at all (scheme is "http" there, not "https").
+    curl_extra+=(-k)
+  fi
+
+  local host ok=true
+  for host in "$domain" "$admin_domain"; do
+    if $DRY_RUN; then
+      dryrun_note "curl -fsS ${curl_extra[*]:-} -o /dev/null $scheme://$host/"
+      continue
+    fi
+    if curl -fsS "${curl_extra[@]}" -o /dev/null "$scheme://$host/" 2>/dev/null; then
+      log "Reachable through Caddy: $scheme://$host/"
+    else
+      log "WARNING: could not reach $scheme://$host/ through Caddy after the update. This is often benign, not a real failure -- likely causes: this host can't reach its own public hostname (no NAT hairpinning for $host from here, common on cloud hosts), split-horizon/internal DNS resolving $host differently than real clients will, or a transient network blip. Verify from a real client if you're unsure. Not treated as a failure by default; pass --strict-probe to make this fatal."
+      ok=false
+    fi
+  done
+  $ok
+}
+
+# The backend publishes no port (docker-compose.prod.yml's file header) -- reached the same
+# way its own healthcheck reaches it, from inside the container. GET /api/health can return
+# HTTP 200 with {"status":"degraded",...} when the database ping fails
+# (backend/api/health.py), so this parses the body and requires status=="ok", not just a
+# successful request. It asks for ?probe=liveness (database + bus only): the upgrade gate
+# must not wait on, or fail for, the chat_runner check (no runner alive / a waiting queue),
+# which is informational for the container.
+backend_health_status() {
+  compose exec -T backend python -c \
+    "import json,urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health?probe=liveness', timeout=3))['status'])" \
+    2>/dev/null
+}
+
+backend_log_shows_migration_in_progress() {
+  # Capture, then match -- see postgres_in_compose()'s own comment for why. This one fails in the DANGEROUS direction: an early "alembic" line in
+  # the 20-line tail -> grep -q exits -> SIGPIPE -> pipeline reports failure -> this
+  # function wrongly says "no migration in progress" -> wait_for_health does NOT extend the
+  # window, which is the one case the extension mechanism exists for.
+  local tail
+  tail=$(compose logs --no-color --tail=20 backend 2>/dev/null) || return 1
+  grep -qi 'alembic' <<<"$tail"
+}
+
+# Time-based, not attempt-based: HEALTH_MAX_SECONDS (default
+# 600 = 10 minutes) is the normal window, but if the backend's own log tail still shows an
+# alembic migration running as that window closes, the deadline EXTENDS (by another
+# HEALTH_MAX_SECONDS each time, up to HEALTH_ABSOLUTE_MAX_SECONDS total) rather than
+# aborting a genuinely-still-working migration. All three are overridable via env purely so
+# scripts/test-update-sh.sh can exercise this without a real multi-minute wait -- a real
+# deployment never needs to set any of them. The backend entrypoint runs `alembic upgrade
+# head` before binding a port (backend/docker-entrypoint.sh), so a REFUSED MIGRATION (e.g.
+# 0099's persona-name collision guard -- see DEPLOYMENT.md) means `exec` above keeps failing
+# ("unreachable") for the whole window rather than ever seeing "degraded" -- the failure
+# branch in main() then prints the container's own log tail, which carries the migration's
+# RuntimeError verbatim.
+HEALTH_MAX_SECONDS="${HEALTH_MAX_SECONDS:-600}"
+HEALTH_POLL_INTERVAL_SECONDS="${HEALTH_POLL_INTERVAL_SECONDS:-2}"
+HEALTH_ABSOLUTE_MAX_SECONDS="${HEALTH_ABSOLUTE_MAX_SECONDS:-3600}"
+_require_positive_interval "HEALTH_POLL_INTERVAL_SECONDS" "$HEALTH_POLL_INTERVAL_SECONDS"
+
+# Deadline (and its extension) are $SECONDS-based, not a manually
+# incremented counter that assumes every iteration takes exactly
+# HEALTH_POLL_INTERVAL_SECONDS -- the `docker compose exec` health probe itself can take
+# real wall time, and a counter that ignores that drifts SHORT of the real deadline (more
+# polls than the window actually allows). $SECONDS is bash's own wall-clock counter, running
+# since the WHOLE script started, so `start` below captures where it stood on entry and
+# every logged elapsed/total figure stays relative to THAT, unchanged from before.
+wait_for_health() {
+  if $DRY_RUN; then
+    dryrun_note "docker compose exec -T backend python -c '...GET /api/health...'  # polled every ${HEALTH_POLL_INTERVAL_SECONDS}s for up to ${HEALTH_MAX_SECONDS}s, extended (up to ${HEALTH_ABSOLUTE_MAX_SECONDS}s total) for as long as the backend's own log keeps showing an alembic migration in progress"
+    return 0
+  fi
+
+  local status start=$SECONDS deadline=$((SECONDS + HEALTH_MAX_SECONDS)) absolute_deadline=$((SECONDS + HEALTH_ABSOLUTE_MAX_SECONDS))
+  # Two nested loops, not one with a pre-emptive "about to hit the deadline" check: the old pre-emptive check compared HEALTH_POLL_INTERVAL_SECONDS against
+  # the deadline inside bash's integer-only `(( ))`, which errors out the moment that
+  # interval is fractional (scripts/test-update-sh.sh now uses 0.05s so a "healthy"
+  # scenario's success never depends on wall-clock speed). The interval is now used ONLY as
+  # a `sleep` argument (a plain string, fractional or not) -- the extend decision is made
+  # exactly once, right when the inner loop's own deadline is actually reached, which is
+  # both simpler and equally correct: either way, the decision is "would extending help,
+  # RIGHT NOW that we've hit the wall".
+  while true; do
+    while ((SECONDS < deadline)); do
+      status=$(backend_health_status || echo "unreachable")
+      log "[$((SECONDS - start))s/$((deadline - start))s] backend health: $status"
+      [[ "$status" == "ok" ]] && return 0
+      sleep "$HEALTH_POLL_INTERVAL_SECONDS"
+    done
+    if ((deadline < absolute_deadline)) && backend_log_shows_migration_in_progress; then
+      deadline=$((deadline + HEALTH_MAX_SECONDS))
+      ((deadline > absolute_deadline)) && deadline=$absolute_deadline
+      log "Backend log shows a migration still in progress -- extending the health window to $((deadline - start))s."
+      continue
+    fi
+    return 1
+  done
+}
+
+# Prints the container log tail (best-effort) and the rollback block, then dies with
+# $1 -- the ONE place a post-install failure (pull/up or backend health; and, with
+# --strict-probe, the Caddy reachability probe) ends up, so nothing after install_assets
+# can ever fail silently.
+handle_failure() {
+  local reason="$1"
+  if $DRY_RUN; then
+    dryrun_note "docker compose logs --no-color --tail=100 backend"
+  else
+    compose logs --no-color --tail=100 backend || true
+  fi
+  print_rollback
+  die "$reason"
+}
+
+# Ordering: down everything first (so a broken new backend isn't churning while we
+# restore config), THEN restore the old compose/Caddyfile, THEN bring postgres up alone to
+# pg_restore into it, THEN bring the rest up under the restored (old) images -- restoring
+# files while the failed new version is still running risks it retrying against
+# half-reverted config; restoring the data before the old images are back up risks the OLD
+# backend racing a migration against a database still mid-restore. `down --remove-orphans`
+# too: on a rename release (shaped), the OLD compose file being restored may define
+# services under different names than what's currently running, and a plain `down` only
+# stops what ITS OWN file defines.
+print_rollback() {
+  # This recipe is advice for a HUMAN to type by hand (or paste), not another compose()
+  # call this script makes itself -- so it needs the real, literal -f flag(s) spelled out
+  # here rather than relying on the compose() function (which won't exist in their shell).
+  # Same conditional as compose() itself: include the override file's own
+  # -f if one is sitting next to $COMPOSE_FILE, so this recipe matches what the script
+  # itself has been running against the whole time.
+  local compose_f=(-f "$COMPOSE_FILE")
+  [[ -f "$COMPOSE_OVERRIDE_FILE" ]] && compose_f+=(-f "$COMPOSE_OVERRIDE_FILE")
+  cat <<EOF
+
+--------------------------------------------------------------------------------
+UPDATE FAILED. To roll back:
+
+  docker compose ${compose_f[*]} down --remove-orphans
+  mv $COMPOSE_FILE.bak.$STAMP $COMPOSE_FILE
+  mv $CADDY_FILE.bak.$STAMP $CADDY_FILE
+EOF
+  if [[ -n "$BACKUP_DIR" ]]; then
+    if $POSTGRES_STARTED_FOR_BACKUP; then
+      cat <<EOF
+  # postgres was left running after this script started it for the pre-update backup (the
+  # stack was stopped when the update began) -- but the 'down --remove-orphans'
+  # step above already stops it again, so by the time you reach the line below, postgres
+  # is down and this command does real work; it is not a no-op to skip.
+EOF
+    fi
+    cat <<EOF
+  docker compose ${compose_f[*]} up -d postgres
+  # Wait for postgres to report healthy, then restore the pre-update dump. The keys must
+  # already be the SAME PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY that were in .env when the
+  # dump was taken (see DEPLOYMENT.md "Restoring a dump") -- put them back in .env FIRST if
+  # you changed them:
+  docker compose ${compose_f[*]} exec -T postgres sh -c 'pg_restore -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --clean --if-exists' < $BACKUP_DIR/collhive.dump
+EOF
+  fi
+  cat <<EOF
+  docker compose ${compose_f[*]} up -d --remove-orphans
+EOF
+  if [[ -z "$BACKUP_DIR" ]]; then
+    cat <<EOF
+
+No pre-update dump was taken (--no-backup), so a schema-changing migration cannot be undone
+this way -- restore from your own most recent backup instead (see DEPLOYMENT.md "Backups").
+EOF
+  fi
+  echo "--------------------------------------------------------------------------------"
+}
+
+# Replaces this script with the one just downloaded/copied, last, only once everything else
+# has succeeded. If $0's real path isn't writable, the new copy is saved next to it instead
+# of being lost when $src is cleaned up.
+self_update() {
+  local src="$1" self_path
+  self_path=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")
+
+  if $DRY_RUN; then
+    dryrun_note "mv $src/update.sh $self_path  # (falls back to ./update.sh.new next to it if $self_path isn't writable)"
+    return
+  fi
+
+  if mv "$src/update.sh" "$self_path" 2>/dev/null; then
+    chmod +x "$self_path" 2>/dev/null || true
+    log "update.sh replaced with the v${TARGET_VERSION} release copy at $self_path"
+  elif cp "$src/update.sh" "./update.sh.new" 2>/dev/null; then
+    log "Could not replace $self_path (not writable?). The new version was saved to $(pwd)/update.sh.new -- review it, then 'mv update.sh.new update.sh && chmod +x update.sh'."
+  else
+    log "Could not replace $self_path, and could not save the new copy either. Re-download update.sh from the release page."
+  fi
+}
+
+main() {
+  parse_args "$@"
+
+  [[ -f "$COMPOSE_FILE" ]] || die "$COMPOSE_FILE not found in $(pwd) -- run this from the deployment directory (where .env, $COMPOSE_FILE, and $CADDY_FILE live)."
+  [[ -f .env ]] || die ".env not found in $(pwd) -- run this from the deployment directory."
+  [[ -f "$CADDY_FILE" ]] || die "$CADDY_FILE not found in $(pwd) -- run this from the deployment directory."
+
+  if $DRY_RUN; then
+    dryrun_note "command -v docker && docker compose version"
+  else
+    command -v docker >/dev/null 2>&1 || die "docker not found on PATH."
+    docker compose version >/dev/null 2>&1 || die "'docker compose' (the Compose plugin) is not available."
+  fi
+
+  # A bare `docker compose up` auto-merges a sibling docker-compose.override.yml --
+  # this script's own explicit `-f "$COMPOSE_FILE"` (via compose() above) would otherwise
+  # silently suppress that merge entirely. Purely informational -- compose() itself decides
+  # whether to add the override file's own -f on every call, this just tells the operator it
+  # noticed.
+  if [[ -f "$COMPOSE_OVERRIDE_FILE" ]]; then
+    log "$COMPOSE_OVERRIDE_FILE found next to $COMPOSE_FILE -- every compose call below also passes -f $COMPOSE_OVERRIDE_FILE, same as a bare 'docker compose up' would."
+  fi
+
+  # DOMAIN == ADMIN_DOMAIN (case-insensitively) makes the generated
+  # Caddyfile define the SAME site block twice -- Caddy refuses to adapt it ("ambiguous
+  # site definition: <host>") and Docker restarts it forever, while every other container
+  # (and this script's own backend-only health check below) reports fine. Two independent
+  # halves: (1) EMPTINESS only matters when Caddy is actually part of this deployment -- a
+  # caddy-less "Replacing Caddy with an existing ingress" topology (DEPLOYMENT.md) may
+  # legitimately leave one or both unset, so that half is gated on caddy_in_compose()
+  # (which needs docker, hence running this AFTER the docker-present check above). (2)
+  # EQUALITY runs whenever BOTH happen to be set, regardless of topology -- two hostnames
+  # that are set at all must never be the same value, Caddy or not. Compared case-
+  # insensitively; either value carrying a scheme or a port (anything but a bare hostname
+  # -- `://` or a colon aren't valid in one) is ITSELF a preflight error, not silently
+  # normalised away.
+  local domain admin_domain
+  domain=$(read_env_var DOMAIN)
+  admin_domain=$(read_env_var ADMIN_DOMAIN)
+  if caddy_in_compose; then
+    if [[ -z "$domain" || -z "$admin_domain" ]]; then
+      die "DOMAIN and ADMIN_DOMAIN must both be set in .env when caddy is part of this deployment (e.g. chat.example.com and admin.example.com)."
+    fi
+  fi
+  if [[ -n "$domain" && -n "$admin_domain" ]]; then
+    local bare_hostname_re='^[A-Za-z0-9.-]+$'
+    if [[ ! "$domain" =~ $bare_hostname_re || ! "$admin_domain" =~ $bare_hostname_re ]]; then
+      die "DOMAIN and ADMIN_DOMAIN must be bare hostnames only -- no scheme, no port (got DOMAIN='$domain', ADMIN_DOMAIN='$admin_domain'; e.g. chat.example.com, not https://chat.example.com or chat.example.com:8443)."
+    fi
+    # Normalise before comparing (s): lowercased via `tr`, not
+    # bash 4+'s `${var,,}` -- this script's shebang doesn't claim bash >= 4, and `${var,,}`
+    # is a PARSE error on bash 3.2 (macOS's shipped /bin/bash), which would kill the whole
+    # script before it printed anything, on exactly the platform least likely to run
+    # `docker compose` locally but most likely to run this script BY HAND to inspect one.
+    # A trailing root-zone dot ("chat.example.com.") is also stripped -- DNS treats it as
+    # the SAME name as "chat.example.com", so without this an operator who wrote one with
+    # a trailing dot and the other without would sail past this exact check.
+    local domain_norm admin_domain_norm
+    domain_norm=$(printf '%s' "${domain%.}" | tr '[:upper:]' '[:lower:]')
+    admin_domain_norm=$(printf '%s' "${admin_domain%.}" | tr '[:upper:]' '[:lower:]')
+    if [[ "$domain_norm" == "$admin_domain_norm" ]]; then
+      die "DOMAIN and ADMIN_DOMAIN must be two different hostnames pointing at this host (e.g. chat.example.com and admin.example.com)."
+    fi
+  fi
+
+  # Created unconditionally, before anything that could need it -- including the API
+  # response files version resolution writes, not just fetch_assets/install_assets below.
+  TMP_DIR=$(mktemp -d)
+  trap 'rm -rf "$TMP_DIR"' EXIT
+  STAMP="$(date +%Y%m%d-%H%M%S)"
+
+  # Fail before any backup when GitHub will be needed but curl/jq are missing.
+  if [[ -z "$ASSETS_DIR" ]] && ! $DRY_RUN; then require_curl_jq; fi
+
+  if [[ -n "$ASSETS_DIR" ]]; then
+    log "--assets-dir=$ASSETS_DIR set: skipping GitHub entirely."
+  fi
+
+  resolve_version
+
+  local current target_display backend_state postgres_state caddy_state_before
+  current="$(current_version)"
+  target_display="${TARGET_VERSION:-<resolved at update time>}"
+  backend_state="$(backend_container_state)"
+  # Preflight: recorded here (not re-read inside do_backup) so "is postgres running"
+  # is answered once, up front, same as backend_state above.
+  postgres_state="$(postgres_container_state)"
+  # Preflight: caddy's state BEFORE this update touches anything -- read with `-a`
+  # (see caddy_container_state_before_update()'s own comment) so check_caddy_after_up() can
+  # tell "already running" / "genuinely new" apart from "deliberately stopped already".
+  caddy_state_before="$(caddy_container_state_before_update)"
+  log "Current: $current"
+  log "Target:  $target_display"
+  if [[ -n "$backend_state" && "$backend_state" != "running" ]]; then
+    log "WARNING: the backend container's state is '$backend_state', not 'running' -- it may be crash-looping (e.g. behind a previously refused migration). Not treating this deployment as already up to date."
+  fi
+
+  if [[ -n "$TARGET_VERSION" ]]; then
+    if looks_like_semver "$current" && looks_like_semver "$TARGET_VERSION"; then
+      if semver_lt "$TARGET_VERSION" "$current"; then
+        if ! $ALLOW_DOWNGRADE; then
+          die "Target $TARGET_VERSION is OLDER than the currently-installed $current -- refusing a downgrade. Migrations only ever run forward (there is no schema-downgrade path this script can drive), so installing an older backend against an already-migrated-forward database is very likely to break at startup. Pass --allow-downgrade if you really mean this -- you may also need to restore a pre-upgrade database dump separately; see DEPLOYMENT.md 'Restoring a dump'."
+        fi
+        log "--allow-downgrade: installing $TARGET_VERSION over the newer $current anyway. This does NOT roll back the database schema -- if anything between $TARGET_VERSION and $current added a migration, restore a pre-upgrade dump yourself first if you need that too."
+      fi
+    elif [[ "$current" != "<unknown>" ]]; then
+      log "Skipping the downgrade guard: '$current' or '$target_display' isn't a plain X.Y.Z version, so the two can't be compared."
+    fi
+  fi
+
+  if [[ -n "$TARGET_VERSION" && "$current" == "$TARGET_VERSION" && "$backend_state" == "running" ]] && ! $FORCE; then
+    log "Already on $TARGET_VERSION -- nothing to do (pass --force to reinstall anyway)."
+    exit 0
+  fi
+
+  if $NO_BACKUP; then
+    log "--no-backup: skipping the pre-update dump."
+  else
+    do_backup "$postgres_state"
+  fi
+
+  fetch_assets "$TMP_DIR"
+  install_assets "$TMP_DIR"
+
+  if ! do_pull_and_up; then
+    handle_failure "docker compose pull/up failed -- see the log tail and rollback block above."
+  fi
+
+  apply_caddyfile_reload
+
+  if ! wait_for_health; then
+    handle_failure "backend did not become healthy after the update."
+  fi
+
+  if ! check_caddy_after_up "$caddy_state_before"; then
+    handle_failure "caddy did not report running after the update -- see the log excerpt and likely causes above."
+  fi
+
+  if caddy_in_compose; then
+    if ! probe_via_caddy && $STRICT_PROBE; then
+      handle_failure "backend is healthy, but --strict-probe is set and one or more hostnames were not reachable through Caddy after the update -- see the WARNING lines above."
+    fi
+  fi
+
+  log "backend is healthy."
+  if $DRY_RUN; then
+    dryrun_note "docker compose ps"
+  else
+    compose ps || true
+  fi
+  log "Now running $target_display"
+  self_update "$TMP_DIR"
+}
+
+main "$@"

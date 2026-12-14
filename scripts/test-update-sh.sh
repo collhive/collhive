@@ -1,0 +1,2110 @@
+#!/usr/bin/env bash
+# scripts/test-update-sh.sh — exercises update.sh
+# end to end with --dry-run and --assets-dir, against fake deployment
+# directories and a stub docker/curl on PATH (a shell function recording every call). No
+# bats dependency, plain bash -- each test is a function; a PASS/FAIL tally prints at the
+# end and the script exits 1 if anything failed.
+#
+# Deliberately NO `set -e`: this harness's own job is to observe update.sh
+# failing in controlled ways and keep going -- a `set -e`-triggered early exit here would
+# silently drop every test after the one that tripped it, with no FAIL line and no tally.
+# Every assertion helper below reports via `fail()` and returns normally; the loop over all
+# tests always runs to completion. `set -u`/`pipefail` stay on (undefined vars and a failed
+# pipe stage are still bugs in the HARNESS, not signal from update.sh under test).
+#
+# Run from anywhere; every path below is resolved relative to the repo root.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+UPDATE_SH="$REPO_ROOT/update.sh"
+
+[[ -f "$UPDATE_SH" ]] || { echo "FATAL: $UPDATE_SH not found" >&2; exit 1; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS_COUNT=0
+FAIL_COUNT=0
+CURRENT_TEST=""
+
+fail() {
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  printf 'FAIL: %s -- %s\n' "$CURRENT_TEST" "$*" >&2
+}
+
+# --- assertion helpers (never abort the suite -- see the file header) ----------------------
+
+assert_eq() {
+  local got="$1" want="$2" what="$3"
+  [[ "$got" == "$want" ]] || fail "$what: got [$got], want [$want]"
+}
+
+assert_contains() {
+  local haystack="$1" needle="$2" what="$3"
+  [[ "$haystack" == *"$needle"* ]] || fail "$what: expected to contain [$needle]"
+}
+
+assert_not_contains() {
+  local haystack="$1" needle="$2" what="$3"
+  [[ "$haystack" != *"$needle"* ]] || fail "$what: expected NOT to contain [$needle]"
+}
+
+assert_file_exists() {
+  local f="$1" what="$2"
+  [[ -f "$f" ]] || fail "$what: expected file to exist: $f"
+}
+
+assert_file_absent() {
+  local f="$1" what="$2"
+  [[ ! -e "$f" ]] || fail "$what: expected file to be absent: $f"
+}
+
+assert_file_contains() {
+  local f="$1" needle="$2" what="$3"
+  [[ -f "$f" ]] || { fail "$what: file missing: $f"; return; }
+  grep -qF -- "$needle" "$f" || fail "$what: $f does not contain [$needle]"
+}
+
+assert_file_eq() {
+  local f="$1" want_file="$2" what="$3"
+  [[ -f "$f" ]] || { fail "$what: file missing: $f"; return; }
+  cmp -s "$f" "$want_file" || fail "$what: $f differs from $want_file"
+}
+
+# For asserting on stamped filenames (X.bak.<stamp>) where the exact stamp isn't known to
+# the test.
+assert_glob_match() {
+  local pattern="$1" what="$2"
+  compgen -G "$pattern" > /dev/null || fail "$what: expected a file matching $pattern"
+}
+
+assert_no_glob_match() {
+  local pattern="$1" what="$2"
+  compgen -G "$pattern" > /dev/null && fail "$what: expected no file matching $pattern"
+  return 0
+}
+
+# --- fake command bins -----------------------------------------------------------------------
+# Each test gets its own FAKE_BIN/DOCKER_STUB_DIR/RELEASE_STUB_DIR/CURL_STUB_DIR under a fresh
+# case directory (see new_case below) so calls.log and canned responses never leak between
+# tests. The stubs themselves are written once, into $WORK/bin, and read their behaviour
+# from env vars pointing at the per-test control directories.
+
+FAKE_BIN="$WORK/bin"
+mkdir -p "$FAKE_BIN"
+
+cat > "$FAKE_BIN/docker" <<'STUB'
+#!/usr/bin/env bash
+# Fake `docker` -- records every invocation, and answers the subset of `docker`/`docker
+# compose` subcommands update.sh actually calls, driven by files under $DOCKER_STUB_DIR
+# (set by the test). All state is FILE-based (no real docker daemon involved):
+#
+#   running-services      newline list of services `ps -q <svc>` should report as present
+#   backend-state          `ps backend --format '{{.State}}'` / `ps --format '{{.State}}'
+#                            backend` output (default: running)
+#   postgres-state          `ps --format '{{.State}}' postgres` output (default: running --
+#                            empty content means "not running", exactly like real
+#                            `docker compose ps --format ...` on a stopped service, which
+#                            prints nothing at all)
+#   postgres-health-sequence / postgres-health-call-count   `ps --format '{{.Health}}'
+#                            postgres` output, one line consumed per call
+#                            (clamped to the last line once exhausted; default: healthy)
+#   caddy-state             `ps --format '{{.State}}' caddy` (no `-a`) output -- the
+#                            POST-update check (default: running; empty content
+#                            means "not running", same convention as postgres-state above)
+#   caddy-state-all         `ps -a --format '{{.State}}' caddy` output -- the PRE-update
+#                            snapshot (default: running), kept as a SEPARATE
+#                            control file from caddy-state above precisely so a test can set
+#                            them differently (e.g. "exited" before, still not running after
+#                            -- deliberately disabled, gate skips)
+#   caddy-logs-content       extra content appended to caddy's OWN `logs ... caddy` output
+#                            (kept separate from logs-content, which is the
+#                            backend's; distinguished by the trailing service-name arg)
+#   -f docker-compose.override.yml   `compose()`'s own -f loop is exercised
+#                            for real here -- the stub consumes EVERY leading `-f FILE` pair
+#                            (not just one) before dispatching on the actual subcommand, so
+#                            a test can assert on the override file's -f showing up verbatim
+#                            in calls.log
+#   compose-services        `config --services` output (default: postgres\nbackend)
+#   compose-services-slow   `config --services` output that reproduces the SIGPIPE race
+#                            -- prints "postgres", sleeps 0.3s
+#                            (long enough for a `| grep -qx postgres` to have already
+#                            matched line 1 and exited), THEN writes 21 more lines. Takes
+#                            priority over compose-services when both are set.
+#   compose-file-override    `config` (no --services) output override (default: cat the
+#                            real -f FILE)
+#   current-image           legacy: `docker inspect` output (kept for back-compat; update.sh
+#                            no longer calls `docker inspect` itself as of a later change)
+#   pull-fail / up-fail      make `pull` / `up` exit 1 (also covers `up -d postgres`)
+#   pg-dump-fail / pg-dump-output   control the postgres `exec` branch
+#   health-sequence / health-call-count   control the backend `exec` branch, one line
+#                            consumed per call (clamped to the last line once exhausted)
+#   logs-content             extra content appended to `logs` output (e.g. an "alembic ..."
+#                            line, or a migration RuntimeError)
+#   caddy-reload-fail       make `exec -T caddy caddy reload ...` exit 1
+set -euo pipefail
+dir="${DOCKER_STUB_DIR:?DOCKER_STUB_DIR not set}"
+mkdir -p "$dir"
+printf '%s\n' "$*" >> "$dir/calls.log"
+
+if [[ "${1:-}" == "compose" ]]; then
+  shift
+  compose_file=""
+  compose_override_file=""
+  # Loop, not a single `if`: compose() now passes -f TWICE when
+  # docker-compose.override.yml exists next to the main file, and every leading -f pair
+  # must be consumed before the real subcommand (ps/up/pull/...) is reached below.
+  while [[ "${1:-}" == "-f" || "${1:-}" == "--profile" ]]; do
+    if [[ "$1" == "--profile" ]]; then
+      shift 2
+      continue
+    fi
+    if [[ -z "$compose_file" ]]; then
+      compose_file="$2"
+    else
+      compose_override_file="$2"
+    fi
+    shift 2
+  done
+  case "${1:-}" in
+    version) exit 0 ;;
+    down) exit 0 ;;
+    ps)
+      shift
+      if [[ "${1:-}" == "-q" ]]; then
+        svc="${2:-}"
+        if [[ -f "$dir/running-services" ]] && grep -qx "$svc" "$dir/running-services"; then
+          printf 'fakecid-%s\n' "$svc"
+        fi
+        exit 0
+      fi
+      # Generic `ps [-a] [--format FMT] [SVC]` -- FMT, SVC and -a/--all can appear in ANY
+      # order (real `docker compose ps` accepts that; update.sh itself uses multiple orders:
+      # backend_container_state says `ps backend --format ...`,
+      # postgres_container_state/wait_for_postgres_health say `ps --format ... postgres`,
+      # caddy_container_state_before_update says `ps -a --format ... caddy`)
+      # -- scan for all three rather than assuming a fixed position.
+      ps_format=""; ps_svc=""; ps_all=false
+      ps_args=("$@")
+      for ((ps_i = 0; ps_i < ${#ps_args[@]}; ps_i++)); do
+        if [[ "${ps_args[$ps_i]}" == "--format" ]]; then
+          ps_format="${ps_args[$((ps_i + 1))]}"
+          ps_i=$((ps_i + 1))
+          continue
+        fi
+        if [[ "${ps_args[$ps_i]}" == "-a" || "${ps_args[$ps_i]}" == "--all" ]]; then
+          ps_all=true
+          continue
+        fi
+        [[ "${ps_args[$ps_i]}" != -* ]] && ps_svc="${ps_args[$ps_i]}"
+      done
+      if [[ "$ps_format" == '{{.State}}' && "$ps_svc" == "backend" ]]; then
+        if [[ -f "$dir/backend-state" ]]; then
+          cat "$dir/backend-state"
+        else
+          printf 'running\n'
+        fi
+        exit 0
+      fi
+      if [[ "$ps_format" == '{{.State}}' && "$ps_svc" == "postgres" ]]; then
+        if [[ -f "$dir/postgres-state" ]]; then
+          cat "$dir/postgres-state"
+        else
+          printf 'running\n'
+        fi
+        exit 0
+      fi
+      if [[ "$ps_format" == '{{.State}}' && "$ps_svc" == "caddy" ]]; then
+        # -a (caddy-state-all, 's PRE-update snapshot) is a SEPARATE control
+        # file from the non -a form (caddy-state, the POST-update check) -- see
+        # caddy_container_state_before_update()'s own comment for why the two must be able
+        # to differ (telling "genuinely new" apart from "deliberately stopped already").
+        if $ps_all; then
+          if [[ -f "$dir/caddy-state-all" ]]; then
+            cat "$dir/caddy-state-all"
+          else
+            printf 'running\n'
+          fi
+        else
+          if [[ -f "$dir/caddy-state" ]]; then
+            cat "$dir/caddy-state"
+          else
+            printf 'running\n'
+          fi
+        fi
+        exit 0
+      fi
+      if [[ "$ps_format" == '{{.Health}}' && "$ps_svc" == "postgres" ]]; then
+        seqfile="$dir/postgres-health-sequence"
+        countfile="$dir/postgres-health-call-count"
+        n=0
+        [[ -f "$countfile" ]] && n=$(cat "$countfile")
+        n=$((n + 1))
+        printf '%s\n' "$n" > "$countfile"
+        if [[ -f "$seqfile" ]]; then
+          total=$(wc -l < "$seqfile")
+          idx=$n
+          [[ "$idx" -gt "$total" ]] && idx=$total
+          status=$(sed -n "${idx}p" "$seqfile")
+        else
+          status="healthy"
+        fi
+        printf '%s\n' "$status"
+        exit 0
+      fi
+      printf 'NAME  IMAGE  STATUS\n'
+      exit 0
+      ;;
+    config)
+      shift
+      if [[ "${1:-}" == "--services" ]]; then
+        if [[ -f "$dir/compose-services-slow" ]]; then
+          # Reproduces the exact SIGPIPE race a `| grep -q`
+          # consumer is vulnerable to under `set -o pipefail` -- print the line a
+          # `grep -qx postgres` would match FIRST, sleep just long enough for a
+          # fast-exiting grep to have already read it and closed its end of the pipe, THEN
+          # keep writing many more lines. A real multi-service `docker compose config
+          # --services` under real CPU contention races the exact same way; the sleep here
+          # just makes it land deterministically every time instead of only sometimes.
+          printf 'postgres\n'
+          sleep 0.3
+          printf 'backend\n'
+          for ((extra_i = 1; extra_i <= 20; extra_i++)); do
+            printf 'extra-service-%d\n' "$extra_i"
+          done
+          exit 0
+        fi
+        if [[ -f "$dir/compose-services" ]]; then
+          cat "$dir/compose-services"
+        else
+          printf 'postgres\nbackend\n'
+        fi
+        exit 0
+      fi
+      if [[ -f "$dir/compose-file-override" ]]; then
+        cat "$dir/compose-file-override"
+      elif [[ -n "$compose_file" && -f "$compose_file" ]]; then
+        cat "$compose_file"
+      fi
+      exit 0
+      ;;
+    pull)
+      [[ -f "$dir/pull-fail" ]] && exit 1
+      exit 0
+      ;;
+    up)
+      [[ -f "$dir/up-fail" ]] && exit 1
+      exit 0
+      ;;
+    logs)
+      # Trailing arg is the service name (backend or caddy) -- respond with that service's
+      # own canned content (check_caddy_after_up's tail=30 needs to differ from
+      # the backend's usual tail, so a test can assert on caddy's OWN log excerpt).
+      logs_svc="${*: -1}"
+      if [[ "$logs_svc" == "caddy" ]]; then
+        printf '%s\n' "fake caddy log line"
+        [[ -f "$dir/caddy-logs-content" ]] && cat "$dir/caddy-logs-content"
+      else
+        printf '%s\n' "fake backend log line"
+        [[ -f "$dir/logs-content" ]] && cat "$dir/logs-content"
+      fi
+      exit 0
+      ;;
+    exec)
+      shift
+      [[ "${1:-}" == "-T" ]] && shift
+      svc="${1:-}"; shift || true
+      if [[ "$svc" == "postgres" ]]; then
+        [[ -f "$dir/pg-dump-fail" ]] && exit 1
+        if [[ -f "$dir/pg-dump-output" ]]; then
+          cat "$dir/pg-dump-output"
+        else
+          printf 'FAKE PG DUMP BYTES\n'
+        fi
+        exit 0
+      fi
+      if [[ "$svc" == "backend" ]]; then
+        seqfile="$dir/health-sequence"
+        countfile="$dir/health-call-count"
+        n=0
+        [[ -f "$countfile" ]] && n=$(cat "$countfile")
+        n=$((n + 1))
+        printf '%s\n' "$n" > "$countfile"
+        if [[ -f "$seqfile" ]]; then
+          total=$(wc -l < "$seqfile")
+          idx=$n
+          [[ "$idx" -gt "$total" ]] && idx=$total
+          status=$(sed -n "${idx}p" "$seqfile")
+        else
+          status="ok"
+        fi
+        if [[ "$status" == "unreachable" ]]; then
+          exit 1
+        fi
+        printf '%s\n' "$status"
+        exit 0
+      fi
+      if [[ "$svc" == "caddy" ]]; then
+        [[ -f "$dir/caddy-reload-fail" ]] && exit 1
+        exit 0
+      fi
+      exit 0
+      ;;
+    *) exit 0 ;;
+  esac
+fi
+
+if [[ "${1:-}" == "inspect" ]]; then
+  if [[ -f "$dir/current-image" ]]; then
+    cat "$dir/current-image"
+  fi
+  exit 0
+fi
+
+exit 0
+STUB
+chmod +x "$FAKE_BIN/docker"
+
+cat > "$FAKE_BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+# Fake `curl` -- serves the unauthenticated GitHub API and asset downloads from release
+# fixtures under $RELEASE_STUB_DIR: releases/<tag>/<asset-name> files, plus prod-tag /
+# qa-tag files naming the latest production / prerelease tag. An API call writes its body
+# to the -o file and prints the HTTP status when -w '%{http_code}' is given, like real
+# curl; $CURL_STUB_DIR/api-status forces that status (e.g. 403) for every API call, and
+# $CURL_STUB_DIR/api-ratelimit-remaining (if present) is sent as the x-ratelimit-remaining
+# response header into the -D file.
+# Every argv line is logged to $CURL_STUB_DIR/calls.log. Any other http(s):// URL is
+# probe_via_caddy's reachability probe: it succeeds unless $CURL_STUB_DIR/probe-fail exists.
+set -euo pipefail
+dir="${CURL_STUB_DIR:?CURL_STUB_DIR not set}"
+rel="${RELEASE_STUB_DIR:?RELEASE_STUB_DIR not set}"
+mkdir -p "$dir"
+printf '%s\n' "$*" >> "$dir/calls.log"
+args=("$@")
+out="" want_code=false hdr=""
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    -o) out="${args[$((i + 1))]}" ;;
+    -w) want_code=true ;;
+    -D) hdr="${args[$((i + 1))]}" ;;
+    --connect-timeout|--max-time) ;;  # accepted and ignored; -L needs no handling
+  esac
+done
+url="${*: -1}"
+api_reply() { # status, body
+  local status="$1" body="$2"
+  [[ -f "$dir/api-status" ]] && { status="$(cat "$dir/api-status")"; body='{"message":"rate limit"}'; }
+  if [[ -n "$hdr" ]]; then
+    { printf 'HTTP/2 %s\r\n' "$status"
+      [[ -f "$dir/api-ratelimit-remaining" ]] && printf 'x-ratelimit-remaining: %s\r\n' "$(cat "$dir/api-ratelimit-remaining")"
+      printf '\r\n'; } > "$hdr"
+  fi
+  if [[ -n "$out" ]]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+  if $want_code; then printf '%s' "$status"; fi
+  if [[ "$status" != 2* ]] && ! $want_code; then exit 22; fi
+  exit 0
+}
+case "$url" in
+  */releases/latest)
+    if [[ -f "$dir/prod-json" ]]; then api_reply 200 "$(cat "$dir/prod-json")"; fi
+    [[ -f "$rel/prod-tag" ]] || api_reply 404 '{}'
+    api_reply 200 "{\"tag_name\": \"$(tr -d '\n' < "$rel/prod-tag")\"}"
+    ;;
+  *"/releases?per_page="*)
+    [[ -f "$rel/qa-tag" ]] || api_reply 404 '{}'
+    api_reply 200 "[{\"tag_name\": \"$(tr -d '\n' < "$rel/qa-tag")\", \"prerelease\": true, \"draft\": false}]"
+    ;;
+  */releases/tags/*)
+    tag="${url##*/releases/tags/}"
+    [[ -d "$rel/releases/$tag" ]] || api_reply 404 '{}'
+    assets=""
+    for f in "$rel/releases/$tag"/*; do
+      [[ -f "$f" ]] || continue
+      n="$(basename "$f")"
+      assets+="{\"name\": \"$n\", \"browser_download_url\": \"https://github.com/download/$tag/$n\"},"
+    done
+    api_reply 200 "{\"assets\": [${assets%,}]}"
+    ;;
+  https://github.com/download/*)
+    path="${url#https://github.com/download/}"
+    [[ -f "$rel/releases/$path" ]] || exit 22
+    cp "$rel/releases/$path" "$out"
+    ;;
+  http://*|https://*)
+    [[ -f "$dir/probe-fail" ]] && exit 1
+    exit 0
+    ;;
+  *) echo "curl stub: unhandled URL: $url" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$FAKE_BIN/curl"
+
+# Fake `chown`/`sudo` -- deterministic control over update.sh's
+# chown-then-sudo-then-refuse ownership fix for BLOB_DATA_PATH
+# (no chmod-1777 fallback). Driven by CHOWN_STUB_DIR (set
+# by new_case, same shape as the other *_STUB_DIR vars) so each test can
+# choose independently whether plain chown and/or `sudo -n chown` succeed,
+# without depending on whether THIS host actually has root/passwordless
+# sudo (it doesn't, and shouldn't need to, for this suite to be
+# deterministic). Every call is also logged to calls.log so a test can
+# assert on exactly what update.sh attempted, in order.
+cat > "$FAKE_BIN/chown" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+dir="${CHOWN_STUB_DIR:?CHOWN_STUB_DIR not set}"
+mkdir -p "$dir"
+printf 'chown %s
+' "$*" >> "$dir/calls.log"
+[[ -f "$dir/chown-fail" ]] && exit 1
+exit 0
+STUB
+chmod +x "$FAKE_BIN/chown"
+
+cat > "$FAKE_BIN/sudo" <<'STUB'
+#!/usr/bin/env bash
+# Only ever called here as `sudo -n chown ...` -- anything else is a
+# harness bug, not a real invocation this stub needs to emulate.
+set -euo pipefail
+dir="${CHOWN_STUB_DIR:?CHOWN_STUB_DIR not set}"
+mkdir -p "$dir"
+printf 'sudo %s
+' "$*" >> "$dir/calls.log"
+[[ -f "$dir/sudo-fail" ]] && exit 1
+exit 0
+STUB
+chmod +x "$FAKE_BIN/sudo"
+
+export PATH="$FAKE_BIN:$PATH"
+
+# update.sh's health poll defaults to 600s/2s (10 minutes) -- far too slow for a test suite.
+# HEALTH_MAX_SECONDS/HEALTH_POLL_INTERVAL_SECONDS/HEALTH_ABSOLUTE_MAX_SECONDS exist in
+# update.sh purely so this harness can shrink that window; a real deployment never sets any
+# of them.
+#
+# GENEROUS deadline (>= 60s), FAST poll (0.05s) -- (the
+# coordinator's own load-8 repro: 51/63 with "never healthy"/"exit 1, no dump" failures).
+# The root cause was never a slow HOST -- every "eventually healthy" scenario's stub
+# answers deterministically after a FIXED, small number of calls (the health-sequence /
+# health-call-count files below, consumed one line per call, never per second), so success
+# genuinely never depends on wall-clock speed AT ALL... except that the OLD deadlines here
+# (4s window, 1s poll) left razor-thin real-clock margin: under a loaded box, a single
+# `docker compose exec` fork+exec can itself take longer than the entire 4s window,
+# consuming the whole budget before the fixed-length stub sequence had a chance to reach
+# its "ok"/"healthy"/"running" line -- indistinguishable, from update.sh's own point of
+# view, from a genuinely wedged backend/postgres/caddy. A fast 0.05s poll costs nothing on a
+# quiet host (a "healthy" scenario still finishes in a handful of calls, sub-second) and
+# gives a loaded one ~1200x the number of poll attempts inside the same 60s instead of 4 --
+# margin, not magic. The three "never healthy"/"fails to start" scenarios below get the
+# OPPOSITE treatment: a deterministically-unhealthy stub (never any "ok"/"healthy"/
+# "running" line at all) plus a SHORT, test-local override (run_update's leading-KEY=VALUE
+# convention above) so the test still fails fast -- correctness there is asserted on the
+# die MESSAGE only, never on exact elapsed-time text, so it's independent of which deadline
+# was actually used.
+export HEALTH_MAX_SECONDS=60
+export HEALTH_POLL_INTERVAL_SECONDS=0.05
+export HEALTH_ABSOLUTE_MAX_SECONDS=120
+
+# Same reasoning as above, for do_backup's postgres-start wait: its own default
+# is 60s/2s.
+export POSTGRES_START_MAX_SECONDS=60
+export POSTGRES_START_POLL_INTERVAL_SECONDS=0.05
+
+# Same reasoning again, for check_caddy_after_up's post-up wait: its own
+# default is 30s/2s.
+export CADDY_HEALTH_MAX_SECONDS=60
+export CADDY_HEALTH_POLL_INTERVAL_SECONDS=0.05
+
+# --- fixtures ------------------------------------------------------------------------------
+
+FIXTURES="$WORK/fixtures"
+mkdir -p "$FIXTURES/assets-v1" "$FIXTURES/assets-v2"
+
+cat > "$FIXTURES/assets-v1/docker-compose.yml" <<'EOF'
+services:
+  backend:
+    image: ghcr.io/collhive/collhive-backend:1.0.0
+EOF
+cat > "$FIXTURES/assets-v1/Caddyfile" <<'EOF'
+chat.example.com {
+	handle { reverse_proxy web:3001 }
+}
+admin.example.com {
+	handle { reverse_proxy admin:3000 }
+}
+EOF
+cat > "$FIXTURES/assets-v1/env.example" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+PGCRYPTO_KEY=
+EOF
+cat > "$FIXTURES/assets-v1/update.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "FIXTURE-UPDATE-SH-v1"
+EOF
+
+cp -r "$FIXTURES/assets-v1/." "$FIXTURES/assets-v2/"
+sed -i 's/collhive-backend:1.0.0/collhive-backend:2.0.0/' "$FIXTURES/assets-v2/docker-compose.yml"
+cat > "$FIXTURES/assets-v2/env.example" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+PGCRYPTO_KEY=
+NEWLY_ADDED_KEY=
+EOF
+# V2 also renames a reverse_proxy target (simulating a compose/Caddyfile rename)
+# so the customisation-guard's "highlight just the routing lines that changed" behaviour
+# has something real to surface.
+cat > "$FIXTURES/assets-v2/Caddyfile" <<'EOF'
+chat.example.com {
+	handle { reverse_proxy web:3001 }
+}
+admin.example.com {
+	handle { reverse_proxy adminportal:3000 }
+}
+# V2: reverse_proxy admin:3000 -> adminportal:3000 (simulated rename)
+EOF
+cat > "$FIXTURES/assets-v2/update.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "FIXTURE-UPDATE-SH-v2"
+EOF
+
+# A more realistic Caddyfile shape (two reverse_proxy lines per site block, matching the
+# real Caddyfile) than assets-v1/v2's above, purely for
+# test_reverse_proxy_diff_ignores_line_number_shifts: a customisation that inserts a
+# line ABOVE existing reverse_proxy lines shifts their line numbers, which is exactly what
+# exposed the `grep -n` bug -- assets-v1/v2's simpler 2-line Caddyfiles never shift anything
+# since their one customisation line is always appended at the very end.
+mkdir -p "$FIXTURES/rp-v1" "$FIXTURES/rp-v2"
+cp "$FIXTURES/assets-v1/docker-compose.yml" "$FIXTURES/rp-v1/docker-compose.yml"
+cp "$FIXTURES/assets-v1/env.example" "$FIXTURES/rp-v1/env.example"
+cp "$FIXTURES/assets-v1/update.sh" "$FIXTURES/rp-v1/update.sh"
+cp "$FIXTURES/assets-v2/docker-compose.yml" "$FIXTURES/rp-v2/docker-compose.yml"
+cp "$FIXTURES/assets-v2/env.example" "$FIXTURES/rp-v2/env.example"
+cp "$FIXTURES/assets-v2/update.sh" "$FIXTURES/rp-v2/update.sh"
+cat > "$FIXTURES/rp-v1/Caddyfile" <<'EOF'
+chat.example.com {
+	reverse_proxy /api/* backend:8000
+	reverse_proxy web-chat:3001
+}
+admin.example.com {
+	reverse_proxy /api/* backend:8000
+	reverse_proxy web:3000
+}
+EOF
+cat > "$FIXTURES/rp-v2/Caddyfile" <<'EOF'
+chat.example.com {
+	reverse_proxy /api/* backend:8000
+	reverse_proxy web:3001
+}
+admin.example.com {
+	reverse_proxy /api/* backend:8000
+	reverse_proxy admin:3000
+}
+EOF
+
+# --- deployment-dir + stub-dir scaffolding --------------------------------------------------
+
+CASE_N=0
+CASE_DEPLOY_DIR=""
+# Sets CASE_DEPLOY_DIR (and exports the three *_STUB_DIR vars) as globals rather than
+# returning the path via command substitution -- `dir=$(new_case)` would run this function
+# in a subshell, and the `export`s below would then vanish the moment that subshell exits.
+new_case() {
+  CASE_N=$((CASE_N + 1))
+  local case_dir="$WORK/case-$CASE_N"
+  mkdir -p "$case_dir/deploy"
+  export DOCKER_STUB_DIR="$case_dir/docker-stub"
+  export RELEASE_STUB_DIR="$case_dir/release-stub"
+  export CURL_STUB_DIR="$case_dir/curl-stub"
+  export CHOWN_STUB_DIR="$case_dir/chown-stub"
+  mkdir -p "$DOCKER_STUB_DIR" "$RELEASE_STUB_DIR" "$CURL_STUB_DIR" "$RELEASE_STUB_DIR/releases" "$CHOWN_STUB_DIR"
+  CASE_DEPLOY_DIR="$case_dir/deploy"
+}
+
+# Copies a fixture directory's asset files into $RELEASE_STUB_DIR/releases/<tag>/ -- a named
+# copy per file, not a glob (harmless now that env.example has no leading dot to be
+# skipped by a bare `assets/*`, but named copies also make it trivial for a test to omit
+# one asset deliberately -- see test_missing_required_asset_dies_loudly).
+seed_release() {
+  local tag="$1" fixture_dir="$2"
+  mkdir -p "$RELEASE_STUB_DIR/releases/$tag"
+  local name
+  for name in docker-compose.yml Caddyfile env.example update.sh; do
+    [[ -f "$fixture_dir/$name" ]] && cp "$fixture_dir/$name" "$RELEASE_STUB_DIR/releases/$tag/$name"
+  done
+}
+
+# Populates a deploy dir with .env / docker-compose.yml (backend image tag $2) / Caddyfile
+# ($3, default a stock one) / a copy of the REAL update.sh (never the repo original -- a
+# successful non-dry-run self-update must never be able to touch the committed file). Also
+# seeds a matching RELEASE_STUB_DIR "previous release" fixture for v$2 (no-sidecar path
+# fetches the CURRENTLY-installed release's own Caddyfile to compare against) -- a test
+# that wants to exercise "unresolvable" or "genuinely customised relative to that baseline"
+# should remove/overwrite $RELEASE_STUB_DIR/releases/v$2 itself after calling this.
+seed_deploy_dir() {
+  local dir="$1" backend_tag="$2" caddy_content="${3:-}"
+  # DOMAIN/ADMIN_DOMAIN default to two distinct hostnames so every earlier test keeps
+  # passing update.sh's new preflight guard unmodified -- tests specifically about that
+  # guard overwrite/append their own values afterward (read_env_var's `tail
+  # -n1` makes a later line win over this default).
+  cat > "$dir/.env" <<EOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+EOF
+  cat > "$dir/docker-compose.yml" <<EOF
+services:
+  backend:
+    image: ghcr.io/collhive/collhive-backend:${backend_tag}
+EOF
+  if [[ -n "$caddy_content" ]]; then
+    # %s\n, not just %s: $caddy_content usually comes from a $(...) command substitution
+    # (e.g. "$(cat file)"), which STRIPS a trailing newline -- writing it back without one
+    # would make this file byte-DIFFERENT from a real `cp` of a fixture that has one (every
+    # fixture here does, via heredoc), causing a spurious cmp -s mismatch downstream.
+    printf '%s\n' "$caddy_content" > "$dir/Caddyfile"
+  else
+    cp "$FIXTURES/assets-v1/Caddyfile" "$dir/Caddyfile"
+  fi
+  cp "$UPDATE_SH" "$dir/update.sh"
+  chmod +x "$dir/update.sh"
+
+  mkdir -p "$RELEASE_STUB_DIR/releases/v$backend_tag"
+  cp "$dir/Caddyfile" "$RELEASE_STUB_DIR/releases/v$backend_tag/Caddyfile"
+}
+
+# Runs the deploy dir's OWN update.sh copy (never the repo original) with the given args,
+# capturing combined stdout+stderr into $OUT and the exit code into $CODE.
+# Leading KEY=VALUE arguments (before the first real update.sh arg) are exported ONLY for
+# this one invocation's subshell -- never mutating this harness's own environment -- so a
+# test that needs a deliberately-SHORT deadline (a "never healthy" scenario, which must
+# fail fast rather than inherit the generous default below) can override just that one
+# constant without disturbing every other test. Real update.sh
+# arguments never look like KEY=VALUE (versions, flags, and --assets-dir's path argument
+# never contain "="), so the split is unambiguous.
+run_update() {
+  local dir="$1"; shift
+  local -a envs=()
+  while [[ $# -gt 0 && "$1" == *=* ]]; do
+    envs+=("$1")
+    shift
+  done
+  if [[ ${#envs[@]} -gt 0 ]]; then
+    OUT="$(cd "$dir" && env "${envs[@]}" ./update.sh "$@" 2>&1)"
+  else
+    OUT="$(cd "$dir" && ./update.sh "$@" 2>&1)"
+  fi
+  CODE=$?
+}
+
+run_test() {
+  CURRENT_TEST="$1"
+  local before_fail=$FAIL_COUNT
+  "$1"
+  if [[ $FAIL_COUNT -eq $before_fail ]]; then
+    PASS_COUNT=$((PASS_COUNT + 1))
+    printf 'PASS: %s\n' "$1"
+  fi
+}
+
+# =============================================================================================
+# Tests
+# =============================================================================================
+
+test_resolve_prod_version() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.4.0"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'v0.4.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Current: 0.4.0" "current version line"
+  assert_contains "$OUT" "Target:  0.4.0" "target version line"
+  assert_contains "$OUT" "Already on 0.4.0" "short-circuit message"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/latest" "prod resolves through releases/latest"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log")" "per_page" "prod resolution must not list releases"
+}
+
+test_resolve_qa_version() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.5.0"
+  printf 'v0.5.0\n' > "$RELEASE_STUB_DIR/qa-tag"
+
+  run_update "$dir" --qa
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Already on 0.5.0" "short-circuit message"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases?per_page=" "--qa resolves through the release list"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log")" "releases/latest" "qa resolution must not call releases/latest"
+}
+
+test_resolve_explicit_version_no_release_lookup() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.6.0"
+
+  run_update "$dir" v0.6.0   # leading "v" must be stripped
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Target:  0.6.0" "explicit version used verbatim (v-stripped)"
+  assert_contains "$OUT" "Already on 0.6.0" "short-circuit message"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "releases/latest" "explicit version must not look up the latest release"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "per_page" "explicit version must not list releases"
+}
+
+test_runs_without_gh_or_token_and_sends_no_authorization() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.7.0"
+  printf 'v0.7.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  # A `gh` that records any use and fails, ahead of everything on PATH, and a GITHUB_TOKEN
+  # in both the environment and .env: update.sh must use neither.
+  local sentinel="$WORK/gh-sentinel-$CASE_N"
+  mkdir -p "$sentinel"
+  printf '#!/usr/bin/env bash\necho gh-was-called >> "%s/used"\nexit 1\n' "$sentinel" > "$sentinel/gh"
+  chmod +x "$sentinel/gh"
+  printf 'GITHUB_TOKEN=ghp_should_never_be_sent\n' >> "$dir/.env"
+
+  run_update "$dir" "PATH=$sentinel:$PATH" "GITHUB_TOKEN=ghp_should_never_be_sent"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Already on 0.7.0" "short-circuit message"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/latest" "should resolve through the public API"
+  assert_file_absent "$sentinel/used" "gh must never be invoked"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log")" "Authorization" "no Authorization header may be sent"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log")" "ghp_should_never_be_sent" "no token may reach curl"
+  assert_contains "$(cat "$CURL_STUB_DIR/calls.log")" "Accept: application/vnd.github+json" "the API Accept header is sent"
+}
+
+test_api_rate_limit_gets_one_clear_message() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.7.0"
+  printf '403' > "$CURL_STUB_DIR/api-status"
+  printf '0' > "$CURL_STUB_DIR/api-ratelimit-remaining"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on a rate-limited API"
+  assert_contains "$OUT" "rate limit (60 requests per hour per IP address) was reached" "should explain the unauthenticated rate limit"
+  assert_contains "$OUT" "run this script again" "should say to retry later"
+}
+
+test_api_429_gets_the_rate_limit_message() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.7.0"
+  printf '429' > "$CURL_STUB_DIR/api-status"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on a 429"
+  assert_contains "$OUT" "rate limit (60 requests per hour per IP address) was reached" "a 429 is the rate limit"
+}
+
+test_api_403_without_exhausted_quota_is_a_generic_failure() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "0.7.0"
+  printf '403' > "$CURL_STUB_DIR/api-status"
+  printf '42' > "$CURL_STUB_DIR/api-ratelimit-remaining"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on a 403"
+  assert_not_contains "$OUT" "rate limit (60 requests per hour per IP address) was reached" "a 403 with quota left is not the rate limit"
+}
+
+test_already_current_exit_0_no_side_effects() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+
+  run_update "$dir" 1.0.0
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "no compose backup should be made"
+  # `docker compose version`/`config` are still checked as preflight/version-read (real
+  # behaviour) -- what must NOT happen is anything that touches the stack itself.
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "pull" "must not pull"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" "must not start anything"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "exec" "must not exec into any container"
+}
+
+test_already_current_but_crash_looping_does_not_short_circuit() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v1.0.0" "$FIXTURES/assets-v1"
+  printf 'restarting\n' > "$DOCKER_STUB_DIR/backend-state"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 1.0.0
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "WARNING: the backend container's state is 'restarting'" "should name the crash-looping state"
+  assert_not_contains "$OUT" "Already on 1.0.0 -- nothing to do" "a crash-looping backend must never be reported as already current"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "should proceed to actually bring the stack up"
+}
+
+test_force_reinstalls_even_when_current() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v1.0.0" "$FIXTURES/assets-v1"
+  printf 'v1.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 1.0.0 --force
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_glob_match "$dir/docker-compose.yml.bak.*" "--force should still back up and replace the compose file (stamped)"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "pull" "--force should still pull"
+}
+
+test_backup_taken_by_default() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'CUSTOM DUMP CONTENT\n' > "$DOCKER_STUB_DIR/pg-dump-output"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  local dump
+  dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
+  [[ -n "$dump" ]] || { fail "backup dump file not found under $dir/backups"; return; }
+  assert_file_contains "$dump" "CUSTOM DUMP CONTENT" "dump file should hold pg_dump's stdout"
+  assert_contains "$OUT" "REMINDER" "backup step should print the key-custody reminder"
+  find "$dir/backups" -name '*.tmp' | while read -r f; do fail "leftover .tmp dump file: $f"; done
+}
+
+test_no_backup_flag_skips_dump() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" --no-backup
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_absent "$dir/backups" "--no-backup must not create a backups dir"
+  # Preflight still records postgres's state for free (a bare `ps --format ...` read, same as
+  # backend_state's own always-on check) -- what --no-backup must actually avoid is STARTING
+  # or DUMPING from postgres (these two assertions replace a single, now
+  # over-broad "must not contain postgres at all" check that a harmless preflight read would
+  # otherwise fail).
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d postgres" "--no-backup must not start postgres"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "exec -T postgres" "--no-backup must not exec into postgres"
+}
+
+# --- a stopped stack's postgres is started (only for the pre-update backup) ---
+
+test_stopped_stack_starts_postgres_for_backup() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  # Real `docker compose ps --format ... <svc>` prints NOTHING for a stopped service --
+  # an empty control file reproduces that exactly (see the docker stub's own header comment).
+  : > "$DOCKER_STUB_DIR/postgres-state"
+  printf 'CUSTOM DUMP CONTENT\n' > "$DOCKER_STUB_DIR/pg-dump-output"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "postgres is not running; starting it for the backup." "should name the real cause, not blame pg_dump"
+  assert_contains "$OUT" "postgres is now running and healthy" "should confirm it came up"
+  local dump
+  dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
+  [[ -n "$dump" ]] || { fail "backup dump file not found under $dir/backups"; return; }
+  assert_file_contains "$dump" "CUSTOM DUMP CONTENT" "the dump should still have been taken, after postgres came up"
+  assert_contains "$OUT" "Now running 2.0.0" "the update itself should still succeed"
+
+  # Order of calls: state check -> start -> health poll -> the dump's own exec -> pull -> the
+  # final "up -d --remove-orphans" that brings the rest of the stack up.
+  local state_line up_pg_line health_line dump_line pull_line up_all_line
+  state_line=$(grep -n '^compose -f docker-compose.yml ps --format {{.State}} postgres$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  up_pg_line=$(grep -n '^compose -f docker-compose.yml up -d postgres$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  health_line=$(grep -n '^compose -f docker-compose.yml ps --format {{.Health}} postgres$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  dump_line=$(grep -n '^compose -f docker-compose.yml exec -T postgres ' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  pull_line=$(grep -n '^compose -f docker-compose.yml pull$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  up_all_line=$(grep -n '^compose -f docker-compose.yml up -d --remove-orphans$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  for pair in "state_line:$state_line" "up_pg_line:$up_pg_line" "health_line:$health_line" "dump_line:$dump_line" "pull_line:$pull_line" "up_all_line:$up_all_line"; do
+    [[ -n "${pair#*:}" ]] || fail "expected call missing from calls.log: ${pair%%:*}"
+  done
+  if [[ -n "$state_line" && -n "$up_pg_line" && -n "$health_line" && -n "$dump_line" && -n "$pull_line" && -n "$up_all_line" ]]; then
+    [[ "$state_line" -lt "$up_pg_line" ]] || fail "the state check must come before starting postgres"
+    [[ "$up_pg_line" -lt "$health_line" ]] || fail "starting postgres must come before waiting on its healthcheck"
+    [[ "$health_line" -lt "$dump_line" ]] || fail "the healthcheck must come before the dump itself"
+    [[ "$dump_line" -lt "$pull_line" ]] || fail "the dump must come before the image pull"
+    [[ "$pull_line" -lt "$up_all_line" ]] || fail "the pull must come before the final 'up -d --remove-orphans'"
+  fi
+}
+
+test_postgres_fails_to_start_dies_cleanly() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  : > "$DOCKER_STUB_DIR/postgres-state"   # not running
+  : > "$DOCKER_STUB_DIR/up-fail"          # `docker compose up -d postgres` itself fails
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when postgres can't be started"
+  assert_contains "$OUT" "Could not start postgres for the pre-update backup" "should name the real cause, not blame pg_dump"
+  assert_not_contains "$OUT" "pg_dump failed" "the misleading pg_dump-blaming message must not appear -- postgres never ran, so pg_dump was never even invoked"
+  assert_contains "$OUT" "docker compose up -d postgres" "should point at the first remedy"
+  assert_contains "$OUT" "--no-backup" "should point at the second remedy"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "exec -T postgres" "must never have reached pg_dump itself"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "nothing else should have been touched"
+  assert_file_absent "$dir/backups" "no backup dir should have been created"
+}
+
+test_no_backup_flag_with_stopped_stack_proceeds_without_starting_postgres() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  : > "$DOCKER_STUB_DIR/postgres-state"   # stack (incl. postgres) is stopped
+
+  run_update "$dir" --no-backup
+
+  assert_eq "$CODE" "0" "exit code -- --no-backup must proceed even with postgres stopped"
+  assert_file_absent "$dir/backups" "--no-backup must not create a backups dir"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d postgres" "--no-backup must not start postgres even when it's stopped"
+  assert_contains "$OUT" "Now running 2.0.0" "the update should still proceed to bring the (whole) stack up"
+}
+
+test_running_stack_backup_does_not_start_postgres_regression() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  # No postgres-state override -- the stub's own default ("running") mirrors the common
+  # case: a normal update against an already-running stack.
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d postgres" "a running stack's postgres must never be (re)started by the backup step (regression)"
+  assert_not_contains "$OUT" "postgres is not running" "must not claim postgres needed starting when it was already running"
+  local dump
+  dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
+  [[ -n "$dump" ]] || fail "backup dump file not found under $dir/backups"
+}
+
+# --- DOMAIN == ADMIN_DOMAIN (ambiguous Caddy site definition) -----------------
+
+test_equal_domains_die_at_preflight_nothing_touched() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # Override ADMIN_DOMAIN to match DOMAIN (both chat.example.com) -- read_env_var's `tail
+  # -n1` makes this appended line win over seed_deploy_dir's own distinct default.
+  printf 'ADMIN_DOMAIN=chat.example.com\n' >> "$dir/.env"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when DOMAIN == ADMIN_DOMAIN"
+  assert_contains "$OUT" "DOMAIN and ADMIN_DOMAIN must be two different hostnames" "should name the real cause, not let Caddy crash-loop silently"
+  assert_contains "$OUT" "chat.example.com and admin.example.com" "should show the example fix"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "nothing should have been touched"
+  assert_file_absent "$dir/backups" "no backup dir should have been created"
+  # the equality check now runs AFTER the docker-present check (it needs
+  # caddy_in_compose() for the emptiness half), so docker IS invoked -- but only for
+  # read-only lookups (compose version, config --services), never anything mutating.
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" "must not start anything"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "pull" "must not pull"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "exec" "must not exec into any container"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "api.github.com" "GitHub must never even be reached -- this dies before version resolution"
+}
+
+test_caddy_restarting_after_up_is_a_health_failure() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- not about the no-baseline path
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0
+' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"   # backend becomes healthy fine
+  printf 'caddy
+backend
+postgres
+' > "$DOCKER_STUB_DIR/compose-services"
+  printf 'restarting
+' > "$DOCKER_STUB_DIR/caddy-state"   # crash-looping (e.g. ambiguous site definition)
+  printf 'ERROR http.adapters.caddyfile ambiguous site definition: chat.example.com
+' > "$DOCKER_STUB_DIR/caddy-logs-content"
+
+  # Deterministically-unhealthy stub (caddy-state never "running") -- a SHORT local
+  # override keeps this fast; every assertion below is on message
+  # TEXT, never on exact elapsed-time strings.
+  run_update "$dir" CADDY_HEALTH_MAX_SECONDS=1
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when caddy never reports running"
+  assert_contains "$OUT" "Caddy is not running" "should call out caddy specifically -- the backend was healthy the whole time"
+  assert_contains "$OUT" "DOMAIN and ADMIN_DOMAIN resolve to the SAME hostname" "should name the first likely cause"
+  assert_contains "$OUT" "port 80 or 443 bound" "should name the second likely cause"
+  assert_contains "$OUT" "ambiguous site definition: chat.example.com" "should surface caddy's OWN log excerpt, not just the backend's"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "must count as a health failure -- same rollback block as any other"
+  local content
+  content=$(cat "$dir/update.sh")
+  assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+}
+
+test_caddy_running_after_up_passes() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy
+backend
+postgres
+' > "$DOCKER_STUB_DIR/compose-services"
+  printf 'running
+' > "$DOCKER_STUB_DIR/caddy-state"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Now running 2.0.0" "should succeed all the way through with caddy running"
+  assert_not_contains "$OUT" "Caddy is not running" "must not claim a failure when caddy IS running"
+}
+
+test_no_caddy_service_skips_caddy_check() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'backend
+postgres
+' > "$DOCKER_STUB_DIR/compose-services"   # no caddy service at all
+  : > "$DOCKER_STUB_DIR/caddy-state"   # would read as "not running" if the check ever ran -- must not be reached
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code -- the caddy check must be SKIPPED, not failed, when there is no caddy service (same convention as apply_caddyfile_reload/probe_via_caddy)"
+  assert_not_contains "$OUT" "Caddy is not running" "must not even attempt the check"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "ps --format {{.State}} caddy" "must never even query caddy's state"
+}
+
+# --- docker-compose.override.yml is honoured -----------------------
+
+test_compose_override_file_is_picked_up() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'services: {}\n' > "$dir/docker-compose.override.yml"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "docker-compose.override.yml found next to docker-compose.yml" "should tell the operator it noticed the override file"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "compose -f docker-compose.yml -f docker-compose.override.yml up -d --remove-orphans" "the override file's own -f must actually reach docker compose, on every real invocation"
+}
+
+# --- hostname validation refinements ------------------------------
+
+test_empty_domain_dies_when_caddy_in_compose() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # Overwrite .env with ADMIN_DOMAIN left unset entirely (seed_deploy_dir's own default
+  # sets both) -- caddy IS part of this deployment, so the emptiness half of the guard
+  # must apply.
+  cat > "$dir/.env" <<ENVEOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+DOMAIN=chat.example.com
+ENVEOF
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- ADMIN_DOMAIN is unset and caddy is part of this deployment"
+  assert_contains "$OUT" "DOMAIN and ADMIN_DOMAIN must both be set in .env when caddy is part of this deployment" "should name the emptiness-specific cause"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "nothing should have been touched"
+}
+
+test_empty_domains_ok_when_no_caddy_service() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cat > "$dir/.env" <<ENVEOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+ENVEOF
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'backend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"   # no caddy service at all
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code -- DOMAIN/ADMIN_DOMAIN may legitimately be unset in a caddy-less (ingress-replacement) topology"
+  assert_not_contains "$OUT" "must both be set" "must not apply the emptiness half when caddy isn't part of this deployment"
+}
+
+test_equal_domains_die_even_without_caddy_service() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  printf 'ADMIN_DOMAIN=chat.example.com\n' >> "$dir/.env"
+  printf 'backend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"   # no caddy service at all
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- the equality half applies whenever BOTH are set, Caddy or not"
+  assert_contains "$OUT" "DOMAIN and ADMIN_DOMAIN must be two different hostnames" "should still catch the equality even in a caddy-less topology"
+}
+
+test_domains_equal_case_insensitively_die() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cat > "$dir/.env" <<ENVEOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+DOMAIN=Chat.Example.com
+ADMIN_DOMAIN=chat.example.com
+ENVEOF
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- same hostname differing only by case must still be caught"
+  assert_contains "$OUT" "DOMAIN and ADMIN_DOMAIN must be two different hostnames" "should compare case-insensitively"
+}
+
+test_domain_with_scheme_dies_hostnames_only() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cat > "$dir/.env" <<ENVEOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+DOMAIN=https://chat.example.com
+ADMIN_DOMAIN=admin.example.com
+ENVEOF
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- a scheme is not a bare hostname"
+  assert_contains "$OUT" "must be bare hostnames only -- no scheme, no port" "should reject a scheme with its own dedicated message, not silently strip it"
+}
+
+test_domain_with_port_dies_hostnames_only() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cat > "$dir/.env" <<ENVEOF
+POSTGRES_USER=collhive
+POSTGRES_DB=collhive
+PGCRYPTO_KEY=already-set-in-env
+DOMAIN=chat.example.com:8443
+ADMIN_DOMAIN=admin.example.com
+ENVEOF
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- a port suffix is not a bare hostname"
+  assert_contains "$OUT" "must be bare hostnames only -- no scheme, no port" "should reject a port with the SAME dedicated message as a scheme"
+}
+
+# --- caddy's pre-update state gates the post-update check ----------
+
+test_caddy_deliberately_stopped_before_update_skips_gate() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+  printf 'exited\n' > "$DOCKER_STUB_DIR/caddy-state-all"   # PRE-update: existed, but wasn't running -- deliberate
+  : > "$DOCKER_STUB_DIR/caddy-state"                         # POST-update: still not running -- must not matter
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code -- a caddy the operator had already stopped on purpose must not fail the WHOLE update just because it's still down"
+  assert_contains "$OUT" "caddy was not running before this update started" "should log why it's skipping"
+  assert_contains "$OUT" "treating that as deliberate" "should name the reasoning"
+  assert_not_contains "$OUT" "Caddy is not running" "must never reach the failure branch at all"
+  assert_contains "$OUT" "Now running 2.0.0" "the update itself should still succeed"
+}
+
+test_caddy_new_service_never_starting_still_fails() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+  : > "$DOCKER_STUB_DIR/caddy-state-all"   # PRE-update: never existed at all -- genuinely NEW
+  : > "$DOCKER_STUB_DIR/caddy-state"       # POST-update: never came up either
+
+  # Deterministically-unhealthy stub (caddy-state never "running") -- a SHORT local
+  # override keeps this fast; every assertion below is on message
+  # TEXT, never on exact elapsed-time strings.
+  run_update "$dir" CADDY_HEALTH_MAX_SECONDS=1
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- a brand NEW caddy service that never starts must still fail the update ('or is new' clause)"
+  assert_not_contains "$OUT" "treating that as deliberate" "a genuinely new service is not the same as a deliberately-stopped one"
+  assert_contains "$OUT" "Caddy is not running" "should still reach the failure branch"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "must count as a real health failure"
+}
+
+# --- minors -------------------------------------------------------------------
+
+test_postgres_started_but_never_healthy_dies_with_message() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  : > "$DOCKER_STUB_DIR/postgres-state"   # not running -- update.sh will try to start it
+  printf 'starting\nstarting\nstarting\nstarting\n' > "$DOCKER_STUB_DIR/postgres-health-sequence"   # never healthy
+
+  # Deterministically-unhealthy stub (never "healthy") -- a SHORT local override keeps this fast; the assertion below is on the die MESSAGE text only,
+  # never on the exact "within Xs" figure, so it's independent of which deadline was used.
+  run_update "$dir" POSTGRES_START_MAX_SECONDS=1
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- postgres starts but never reports healthy"
+  assert_contains "$OUT" "postgres was started for the pre-update backup but never reported healthy" "should use the distinct never-healthy message, not the could-not-start one"
+  assert_not_contains "$OUT" "Could not start postgres" "must not conflate the two distinct failure messages"
+  assert_contains "$OUT" "docker compose up -d postgres" "should still point at the first remedy"
+  assert_contains "$OUT" "--no-backup" "should still point at the second remedy"
+  assert_file_absent "$dir/backups" "no backup dir should have been created"
+}
+
+test_external_postgres_topology_gets_accurate_remedy() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  printf 'backend\n' > "$DOCKER_STUB_DIR/compose-services"   # external Postgres -- no postgres service at all
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- there is no postgres service to back up"
+  assert_contains "$OUT" "This deployment has no postgres service" "should name the real, structural cause"
+  assert_contains "$OUT" "--no-backup" "should point at the first remedy"
+  assert_contains "$OUT" "dump your own database" "should point at the second remedy"
+  assert_not_contains "$OUT" "Could not start postgres" "must not use the misleading old message when there was never a service to start"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "nothing should have been touched"
+  assert_file_absent "$dir/backups" "no backup dir should have been created"
+}
+
+# --- SIGPIPE-under-pipefail (the real cause of the flakiness) -
+
+# `postgres_in_compose()` (and caddy_in_compose()/backend_log_shows_migration_in_progress())
+# used to be a plain `producer | grep -q ...` -- `grep -q` exits the INSTANT it matches, so
+# on a multi-line services list where "postgres" isn't the last line, the still-writing
+# producer gets SIGPIPE and exits 141, which `set -o pipefail` reports as the PIPELINE's own
+# status -- turning a successful "yes, postgres is a service" lookup into an apparent
+# failure. This is exactly the load-dependent-looking flakiness earlier rounds attributed to
+# a slow host; it was a real race, reproducible without any load at all given the right
+# timing. The docker stub's `compose-services-slow` control file (see its own header
+# comment) manufactures that timing deterministically -- this test is RED against the old
+# `| grep -qx postgres` code (fails reliably, not just sometimes) and GREEN against the
+# fixed capture-then-match version, on every run, load or no load.
+test_postgres_in_compose_survives_slow_multiline_services() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  : > "$DOCKER_STUB_DIR/compose-services-slow"   # postgres IS present -- just slow to say so
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code -- postgres_in_compose() must not be fooled by SIGPIPE into reporting 'no postgres service'"
+  assert_not_contains "$OUT" "This deployment has no postgres service" "the SIGPIPE-corrupted exit status must never be read as -- there is no postgres service"
+  local dump
+  dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
+  [[ -n "$dump" ]] || fail "backup dump file not found under $dir/backups -- postgres_in_compose() wrongly said postgres wasn't there"
+}
+
+test_env_key_warning() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"   # v2's env.example adds NEWLY_ADDED_KEY
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "should warn about the new env.example key"
+  assert_not_contains "$OUT" "New variable in this release's env.example, not present in .env: PGCRYPTO_KEY" "must not warn about a key already present in .env"
+}
+
+test_caddyfile_unchanged_gets_replaced() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"   # no sidecar yet -- seed_deploy_dir auto-seeds v1.0.0's own Caddyfile as the baseline
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_eq "$dir/Caddyfile" "$FIXTURES/assets-v2/Caddyfile" "Caddyfile should be replaced with the new one"
+  assert_glob_match "$dir/Caddyfile.bak.*" "old Caddyfile should be backed up (stamped)"
+  assert_file_eq "$dir/.caddyfile-installed-by-update.sh" "$FIXTURES/assets-v2/Caddyfile" "sidecar should record what was installed"
+
+  # Second update, unchanged since the first (now via the sidecar path, not the fetch path):
+  # must replace cleanly again (no stop).
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "2.0.0" "$(cat "$FIXTURES/assets-v2/Caddyfile")"
+  cp "$FIXTURES/assets-v2/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  # v3.0.0 -- content borrowed from the v1 fixture (just so it visibly differs from v2's),
+  # but a HIGHER version number than "current" (2.0.0): using v1.0.0 here would be a
+  # DOWNGRADE by semver, which the guard now correctly refuses regardless of --force, and
+  # that's not what this half of the test is about.
+  seed_release "v3.0.0" "$FIXTURES/assets-v1"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" --force
+
+  assert_eq "$CODE" "0" "exit code (second, unchanged-Caddyfile update)"
+  assert_file_eq "$dir/Caddyfile" "$FIXTURES/assets-v1/Caddyfile" "unchanged Caddyfile should be replaced again with no stop"
+}
+
+test_caddyfile_first_run_unresolvable_previous_release_stops() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  rm -rf "$RELEASE_STUB_DIR/releases/v1.0.0"   # no baseline to compare against -- must NOT default to "unchanged"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when the previous release's Caddyfile can't be resolved"
+  assert_contains "$OUT" "Could not resolve the currently-installed release's own Caddyfile" "should explain why it's treating this as customised"
+  assert_contains "$OUT" "Could not determine whether Caddyfile has been customised" "should use the UNRESOLVABLE-specific stop message, not the generic 'customisation detected' one (the two causes get different advice)"
+  assert_contains "$OUT" "--accept-caddyfile" "should point at the escape hatch"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "compose file must be untouched"
+}
+
+test_caddyfile_customisation_message_shows_reverse_proxy_diff() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  # Operator's Caddyfile == v1's shipped one PLUS a real hand-edit (customised) -- no
+  # sidecar, so the fetch-the-previous-release path is exercised, comparing against the
+  # TRUE v1.0.0 baseline (not a copy of whatever's on disk).
+  local customised
+  customised="$(cat "$FIXTURES/assets-v1/Caddyfile"; echo "# operator customisation: tls internal")"
+  seed_deploy_dir "$dir" "1.0.0" "$customised"
+  # seed_deploy_dir auto-seeds the "previous release" fixture from whatever's on disk --
+  # which here is the CUSTOMISED content. Override it with the TRUE v1.0.0 release (what
+  # was actually shipped), or the guard would compare the operator's file against a copy of
+  # itself and never detect anything.
+  seed_release "v1.0.0" "$FIXTURES/assets-v1"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"   # v2 also renames a reverse_proxy target
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on Caddyfile customisation"
+  assert_contains "$OUT" "Caddyfile customisation detected" "should stop"
+  assert_contains "$OUT" "routing (reverse_proxy) lines that changed" "should call out the routing-specific diff"
+  assert_contains "$OUT" "adminportal:3000" "the routing diff should name the NEW reverse_proxy target"
+  assert_contains "$OUT" "admin:3000" "the routing diff should name the OLD reverse_proxy target too"
+}
+
+test_caddyfile_customised_is_kept_and_stops() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # Steady-state path: a REAL sidecar already exists (this deployment WAS updated by
+  # update.sh before), then the operator hand-edited it since.
+  cp "$FIXTURES/assets-v1/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  { cat "$FIXTURES/assets-v1/Caddyfile"; echo "# operator customisation: tls internal"; } > "$dir/Caddyfile"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  local original_caddy_sum original_compose_sum
+  original_caddy_sum=$(cksum < "$dir/Caddyfile")
+  original_compose_sum=$(cksum < "$dir/docker-compose.yml")
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on Caddyfile customisation"
+  assert_contains "$OUT" "Caddyfile customisation detected" "should explain why it stopped"
+  assert_file_exists "$dir/Caddyfile.new" "new Caddyfile should be saved as .new"
+  assert_file_eq "$dir/Caddyfile.new" "$FIXTURES/assets-v2/Caddyfile" ".new should be the release's Caddyfile"
+  assert_eq "$(cksum < "$dir/Caddyfile")" "$original_caddy_sum" "operator's Caddyfile must be untouched"
+  assert_eq "$(cksum < "$dir/docker-compose.yml")" "$original_compose_sum" "compose file must be untouched too (guard runs before any install)"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "compose must not have been backed up either"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "pull" "must stop before ever pulling/starting anything"
+}
+
+test_caddyfile_written_in_place_and_reloaded() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+  printf 'caddy\n' > "$DOCKER_STUB_DIR/running-services"
+  local inode_before
+  inode_before=$(stat -c %i "$dir/Caddyfile")
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  local inode_after
+  inode_after=$(stat -c %i "$dir/Caddyfile")
+  assert_eq "$inode_after" "$inode_before" "Caddyfile must be written IN PLACE (cat >), not replaced via mv (bind-mount inode survival)"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "exec -T caddy caddy reload" "should reload caddy once it's running with the new Caddyfile"
+}
+
+test_probe_via_caddy_failure_is_advisory_by_default() {
+  # the through-Caddy probe is best-effort by default -- a
+  # successful backend upgrade must never be reported as UPDATE FAILED just because this
+  # HOST can't reach its own public hostname (no NAT hairpinning on most cloud hosts,
+  # split-horizon DNS, etc).
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+  cat >> "$dir/.env" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+ENVIRONMENT=production
+PUBLIC_URL=https://chat.example.com
+EOF
+  : > "$CURL_STUB_DIR/probe-fail"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "a probe failure must NOT fail the update by default"
+  assert_contains "$OUT" "WARNING: could not reach https://chat.example.com/ through Caddy" "should name the unreachable hostname"
+  assert_contains "$OUT" "likely causes" "should explain the likely (often benign) causes"
+  assert_contains "$OUT" "Now running 2.0.0" "the upgrade itself should still be reported as successful"
+  assert_not_contains "$OUT" "UPDATE FAILED" "must not print the rollback block for an advisory-only probe failure"
+  assert_file_contains "$dir/update.sh" "FIXTURE-UPDATE-SH-v2" "self-update should still happen -- the probe failing must not block it"
+}
+
+test_strict_probe_makes_probe_failure_fatal() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'caddy\nbackend\npostgres\n' > "$DOCKER_STUB_DIR/compose-services"
+  cat >> "$dir/.env" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+ENVIRONMENT=production
+PUBLIC_URL=https://chat.example.com
+EOF
+  : > "$CURL_STUB_DIR/probe-fail"
+
+  run_update "$dir" --strict-probe
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- --strict-probe should make an unreachable hostname fatal"
+  assert_contains "$OUT" "--strict-probe is set" "should explain why it's now fatal"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
+}
+
+test_pull_then_up_with_remove_orphans() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  local pull_line up_line
+  pull_line=$(grep -n '^compose -f docker-compose.yml pull$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  up_line=$(grep -n '^compose -f docker-compose.yml up -d --remove-orphans$' "$DOCKER_STUB_DIR/calls.log" | head -n1 | cut -d: -f1)
+  [[ -n "$pull_line" ]] || fail "pull was never called"
+  [[ -n "$up_line" ]] || fail "up -d --remove-orphans was never called"
+  if [[ -n "$pull_line" && -n "$up_line" ]]; then
+    [[ "$pull_line" -lt "$up_line" ]] || fail "pull must happen before up (pull@$pull_line, up@$up_line)"
+  fi
+}
+
+# --- BLOB_DATA_PATH created + chowned before `up -d` --
+
+test_blob_dir_chown_succeeds_directly() {
+  # "chown-ok" case: plain `chown` succeeds (this
+  # script is already root, or -- as here -- the stub simply says yes) --
+  # `sudo` must never even be invoked.
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  # Deliberately do NOT pre-create $dir/data/blobs -- this is the exact
+  # "fresh install / first upgrade that introduces the mount" condition
+  # the mount check closes: nothing has created it yet.
+  assert_file_absent "$dir/data/blobs" "precondition: blob dir must not exist yet"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  [[ -d "$dir/data/blobs" ]] || fail "BLOB_DATA_PATH directory was not created"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "chown 10001:10001" "chown must be called with the pinned uid:gid"
+  assert_not_contains "$(cat "$CHOWN_STUB_DIR/calls.log" 2>/dev/null || true)" "sudo" \
+    "sudo must never be invoked when plain chown already succeeded"
+  # Must happen strictly before `up -d` -- sequential by construction in
+  # do_pull_and_up, but assert the directory exists at all only after a
+  # run that reached `up -d` (proves this step didn't silently abort the
+  # upgrade rather than just running too late).
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "must still reach up -d"
+}
+
+test_blob_dir_falls_back_to_sudo_when_plain_chown_fails() {
+  # "sudo-ok" case: plain chown fails (not root --
+  # the ordinary case on a real host), passwordless sudo succeeds.
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  : > "$CHOWN_STUB_DIR/chown-fail"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  [[ -d "$dir/data/blobs" ]] || fail "BLOB_DATA_PATH directory was not created"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "chown 10001:10001" "plain chown must still be attempted first"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "sudo -n chown 10001:10001" \
+    "sudo -n chown must be tried after plain chown fails"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "must still reach up -d"
+}
+
+test_blob_dir_stops_before_up_when_chown_and_sudo_both_fail() {
+  # "both-fail" case -- the one MUST NOT fall
+  # back to a world-writable chmod. update.sh must stop BEFORE `up -d`,
+  # non-zero exit, naming the exact fix command.
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  : > "$CHOWN_STUB_DIR/chown-fail"
+  : > "$CHOWN_STUB_DIR/sudo-fail"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "1" "exit code -- must refuse to proceed with the wrong owner"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "chown 10001:10001" "plain chown must be attempted"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "sudo -n chown 10001:10001" "sudo -n chown must be attempted"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" \
+    "must NEVER reach up -d with the wrong owner still in place"
+  assert_contains "$OUT" "sudo chown -R 10001:10001" "must print the exact fix command"
+  assert_contains "$OUT" "$dir/data/blobs" "the fix command must name the real, absolute path"
+  assert_not_contains "$OUT" "chmod 1777" "must NEVER fall back to a world-writable directory"
+}
+
+test_blob_dir_respects_custom_blob_data_path() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'BLOB_DATA_PATH=./custom-blobs\n' >> "$dir/.env"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  [[ -d "$dir/custom-blobs" ]] || fail "custom BLOB_DATA_PATH directory was not created"
+  assert_file_absent "$dir/data/blobs" "must not fall back to the default path once BLOB_DATA_PATH is set"
+}
+
+test_blob_dir_step_is_previewed_not_executed_in_dry_run() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" --dry-run
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_absent "$dir/data/blobs" "dry-run must not actually create the blob directory"
+  assert_contains "$OUT" "chown 10001:10001" "dry-run should still preview the blob-dir step"
+}
+
+test_pull_failure_triggers_rollback() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  : > "$DOCKER_STUB_DIR/pull-fail"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when docker compose pull fails"
+  assert_contains "$OUT" "docker compose pull/up failed" "should name what failed"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" "up -d --remove-orphans" "must not attempt 'up' after a failed pull"
+}
+
+test_up_failure_triggers_rollback() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  : > "$DOCKER_STUB_DIR/up-fail"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when docker compose up fails"
+  assert_contains "$OUT" "docker compose pull/up failed" "should name what failed"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
+}
+
+test_rollback_block_ordering_and_stamped_names() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  printf 'unreachable\nunreachable\nunreachable\nunreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+
+  # Deterministically-unhealthy stub (never "ok") -- a SHORT local override keeps this fast; every assertion below is on the rollback block's TEXT, never
+  # on exact elapsed-time strings, so it's independent of which deadline was used.
+  run_update "$dir" HEALTH_MAX_SECONDS=1
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit"
+  local down_line restore_compose_line restore_caddy_line up_pg_line pg_restore_line up_line
+  down_line=$(grep -n '^  docker compose -f docker-compose.yml down --remove-orphans$' <<<"$OUT" | head -n1 | cut -d: -f1)
+  restore_compose_line=$(grep -n '^  mv docker-compose.yml.bak\.' <<<"$OUT" | head -n1 | cut -d: -f1)
+  restore_caddy_line=$(grep -n '^  mv Caddyfile.bak\.' <<<"$OUT" | head -n1 | cut -d: -f1)
+  up_pg_line=$(grep -n '^  docker compose -f docker-compose.yml up -d postgres$' <<<"$OUT" | head -n1 | cut -d: -f1)
+  pg_restore_line=$(grep -n 'pg_restore' <<<"$OUT" | head -n1 | cut -d: -f1)
+  up_line=$(grep -n '^  docker compose -f docker-compose.yml up -d --remove-orphans$' <<<"$OUT" | head -n1 | cut -d: -f1)
+  for pair in "down_line:$down_line" "restore_compose_line:$restore_compose_line" "restore_caddy_line:$restore_caddy_line" "up_pg_line:$up_pg_line" "pg_restore_line:$pg_restore_line" "up_line:$up_line"; do
+    [[ -n "${pair#*:}" ]] || fail "rollback block missing expected line: ${pair%%:*}"
+  done
+  if [[ -n "$down_line" && -n "$restore_compose_line" && -n "$restore_caddy_line" && -n "$up_pg_line" && -n "$pg_restore_line" && -n "$up_line" ]]; then
+    [[ "$down_line" -lt "$restore_compose_line" ]] || fail "down must come before restoring files"
+    [[ "$restore_compose_line" -lt "$up_pg_line" ]] || fail "restore must come before 'up -d postgres'"
+    [[ "$up_pg_line" -lt "$pg_restore_line" ]] || fail "'up -d postgres' must come before pg_restore (ordering)"
+    [[ "$pg_restore_line" -lt "$up_line" ]] || fail "pg_restore must come before the final 'up -d --remove-orphans'"
+  fi
+  [[ -f "$dir/docker-compose.yml.bak" ]] && fail "the .bak name must be STAMPED, not the bare old name"
+  assert_glob_match "$dir/docker-compose.yml.bak.*" "a stamped .bak SHOULD exist"
+}
+
+test_assets_dir_skips_pull() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- this test is not about the no-baseline path
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "pull" "--assets-dir must skip docker compose pull (offline)"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "--assets-dir must still bring the stack up"
+  assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "api.github.com" "--assets-dir must never touch GitHub"
+}
+
+test_health_degraded_then_ok() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- this test is not about the no-baseline path
+  printf 'degraded\ndegraded\nok\n' > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code"
+  # NOT asserting the leading "[0s/...]" elapsed-time prefix: under
+  # severe host contention, even the FIRST poll's own fork+exec can occasionally take over
+  # a real second by the time this line is logged, making it "[1s/...]" instead of
+  # "[0s/...]" -- correctness here is "a degraded poll was logged, then ok", never the
+  # exact wall-clock figure attached to it.
+  assert_contains "$OUT" "backend health: degraded" "should log the first degraded poll"
+  assert_contains "$OUT" "backend health: ok" "should eventually see ok"
+  assert_contains "$OUT" "backend is healthy" "should report healthy"
+  assert_contains "$OUT" "Now running 2.0.0" "should report the version now running"
+}
+
+test_health_extends_on_migration_in_progress() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- this test is not about the no-baseline path
+  # 50 "unreachable" lines, THEN "ok" (clamped forever once the sequence is exhausted --
+  # see the docker stub's own header comment) -- this must survive the
+  # FIRST base window (HEALTH_MAX_SECONDS, overridden to 1s below) regardless of host
+  # speed, so extension is genuinely exercised rather than skipped because the sequence
+  # happened to reach "ok" before the deadline. 50 is comfortably above even a very fast
+  # host's call rate at the harness's 0.05s poll interval (well under ~20 calls/s in
+  # practice, once fork+exec overhead is counted) within one real second.
+  local i
+  { for ((i = 0; i < 50; i++)); do echo unreachable; done; echo ok; } > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'INFO alembic.runtime.migration: Running upgrade abc -> def
+' > "$DOCKER_STUB_DIR/logs-content"
+
+  # HEALTH_MAX_SECONDS overridden to a SHORT 1s (the base window) so the first extension is
+  # reliably triggered quickly -- HEALTH_ABSOLUTE_MAX_SECONDS is deliberately left at the
+  # generous global default (120s) so however many more 1s extensions it takes to actually
+  # reach call 51 (however slow the host is) still comfortably fits; success genuinely
+  # never depends on wall-clock SPEED, only on wall-clock BUDGET, which 120s amply provides.
+  run_update "$dir" HEALTH_MAX_SECONDS=1 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code -- should have extended the window instead of giving up"
+  assert_contains "$OUT" "extending the health window" "should log that it extended the deadline"
+  assert_contains "$OUT" "backend is healthy" "should eventually succeed"
+}
+
+test_health_failure_prints_logs_and_rollback() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- this test is not about the no-baseline path
+  printf 'unreachable\nunreachable\nunreachable\nunreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'RuntimeError: Cannot add the personas.name uniqueness index (migration 0099)\n' > "$DOCKER_STUB_DIR/logs-content"
+
+  # A deterministically-unhealthy stub (the sequence above never contains "ok", and the
+  # log content never contains "alembic" so extension never triggers either) -- a SHORT
+  # local override keeps this fast without asserting on exact timing
+  # anywhere below; the global HEALTH_MAX_SECONDS=60 default is for scenarios that DO
+  # eventually succeed, not this one.
+  run_update "$dir" HEALTH_MAX_SECONDS=1 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when health never reaches ok"
+  assert_contains "$OUT" "RuntimeError: Cannot add the personas.name uniqueness index" "should surface the backend's own log tail (migration refusal)"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
+  local content
+  content=$(cat "$dir/update.sh")
+  assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+}
+
+test_downgrade_refused_by_default() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "2.0.0"
+
+  run_update "$dir" 1.0.0
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit -- a downgrade must be refused by default"
+  assert_contains "$OUT" "is OLDER than the currently-installed" "should explain it's a downgrade"
+  assert_contains "$OUT" "--allow-downgrade" "should point at the escape hatch"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "must not have touched anything"
+}
+
+test_downgrade_allowed_with_flag() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "2.0.0"
+  seed_release "v1.0.0" "$FIXTURES/assets-v1"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 1.0.0 --allow-downgrade
+
+  assert_eq "$CODE" "0" "exit code -- --allow-downgrade should let it proceed"
+  assert_contains "$OUT" "--allow-downgrade: installing 1.0.0 over the newer 2.0.0 anyway" "should log that it's overriding the guard"
+  assert_contains "$OUT" "Now running 1.0.0" "should have actually installed the older version"
+}
+
+test_self_update_only_on_success() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"   # steady-state sidecar -- this test is not about the no-baseline path
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_contains "$dir/update.sh" "FIXTURE-UPDATE-SH-v2" "update.sh should have been replaced with the fetched copy on success"
+}
+
+test_dry_run_touches_nothing() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  local before_compose before_caddy before_update_sh
+  before_compose=$(cksum < "$dir/docker-compose.yml")
+  before_caddy=$(cksum < "$dir/Caddyfile")
+  before_update_sh=$(cksum < "$dir/update.sh")
+
+  run_update "$dir" --dry-run
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "[dry-run]" "should print dry-run notes"
+  assert_eq "$(cksum < "$dir/docker-compose.yml")" "$before_compose" "dry-run must not touch the compose file"
+  assert_eq "$(cksum < "$dir/Caddyfile")" "$before_caddy" "dry-run must not touch the Caddyfile"
+  assert_eq "$(cksum < "$dir/update.sh")" "$before_update_sh" "dry-run must not self-update"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "dry-run must not create any .bak file"
+  assert_file_absent "$dir/backups" "dry-run must not create a backups dir"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" "dry-run must never actually run docker compose up"
+}
+
+test_dry_run_with_assets_dir_previews_real_diff() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # Give it a real, matching sidecar so the "no baseline yet" network path (which
+  # --assets-dir can never resolve, by design) doesn't make this dry run preview a stop --
+  # this test is about dry-run's own no-mutation guarantee, not about the no-baseline path.
+  cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+
+  run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2" --dry-run
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Current: 1.0.0" "current version should still be reported"
+  assert_contains "$OUT" "Target:  2.0.0" "target version is known immediately (explicit, no network)"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "dry-run + assets-dir must still not mutate anything"
+}
+
+test_missing_required_files_preflight() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  mkdir -p "$dir"
+  cp "$UPDATE_SH" "$dir/update.sh"
+  chmod +x "$dir/update.sh"
+  # No docker-compose.yml, no .env, no Caddyfile.
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit with no deployment files present"
+  assert_contains "$OUT" "docker-compose.yml not found" "should name the missing file"
+}
+
+# --- GitHub renames a leading-dot asset name -----
+
+test_env_example_asset_renamed_by_github_is_found() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # Simulate a release shipped under the OLD (pre-fix) asset name: GitHub rewrote a leading
+  # "." to "default." on upload. No "env.example" asset present at all under that name -- only
+  # "default.env.example".
+  mkdir -p "$RELEASE_STUB_DIR/releases/v2.0.0"
+  cp "$FIXTURES/assets-v2/docker-compose.yml" "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
+  cp "$FIXTURES/assets-v2/Caddyfile" "$RELEASE_STUB_DIR/releases/v2.0.0/Caddyfile"
+  cp "$FIXTURES/assets-v2/update.sh" "$RELEASE_STUB_DIR/releases/v2.0.0/update.sh"
+  cp "$FIXTURES/assets-v2/env.example" "$RELEASE_STUB_DIR/releases/v2.0.0/default.env.example"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir"
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "warn_new_env_keys must still fire even though the real asset was named default.env.example"
+}
+
+test_missing_required_asset_dies_loudly() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # The release fixture (tag directory) exists -- so the lookup succeeds -- but is
+  # missing a REQUIRED asset (Caddyfile). Must not silently proceed.
+  mkdir -p "$RELEASE_STUB_DIR/releases/v2.0.0"
+  cp "$FIXTURES/assets-v2/docker-compose.yml" "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
+  cp "$FIXTURES/assets-v2/update.sh" "$RELEASE_STUB_DIR/releases/v2.0.0/update.sh"
+  cp "$FIXTURES/assets-v2/env.example" "$RELEASE_STUB_DIR/releases/v2.0.0/env.example"
+  # Caddyfile deliberately omitted.
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit when a required asset is missing"
+  assert_contains "$OUT" "has no asset named Caddyfile" "should name the missing asset explicitly"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "pull" "must not proceed to pull/up with a broken asset set"
+}
+
+# --- the Caddyfile guard's escape hatch (--accept-caddyfile) --------------------------
+
+test_accept_caddyfile_installs_when_unresolvable() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  rm -rf "$RELEASE_STUB_DIR/releases/v1.0.0"   # no baseline to compare against -- would normally stop
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" --accept-caddyfile
+
+  assert_eq "$CODE" "0" "--accept-caddyfile should let an otherwise-unresolvable first run proceed"
+  assert_contains "$OUT" "--accept-caddyfile: installing the release's Caddyfile" "should log that the flag overrode the guard"
+  assert_file_eq "$dir/Caddyfile" "$FIXTURES/assets-v2/Caddyfile" "the release's Caddyfile should actually be installed"
+  assert_file_eq "$dir/.caddyfile-installed-by-update.sh" "$FIXTURES/assets-v2/Caddyfile" "the sidecar should be recorded, unblocking future runs"
+}
+
+test_unresolvable_caddyfile_names_missing_asset_reason() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  # The fixture exists for v1.0.0 (so the lookup succeeds) but carries NO Caddyfile
+  # asset at all -- the shape of a release that predates the dotless upload.
+  rm -f "$RELEASE_STUB_DIR/releases/v1.0.0/Caddyfile"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit"
+  assert_contains "$OUT" "release v1.0.0 has no Caddyfile asset" "should name the SPECIFIC reason, not just a generic 'could not resolve'"
+  assert_contains "$OUT" "--accept-caddyfile" "should point at the escape hatch"
+  assert_contains "$OUT" "If you have NOT changed it by hand" "the unresolvable-specific message should differ from the genuinely-differs one"
+}
+
+# --- the reverse_proxy diff must not be polluted by line-number shifts -----------------
+
+test_reverse_proxy_diff_ignores_line_number_shifts() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  # The operator's own `tls internal` line is inserted ABOVE the reverse_proxy lines in each
+  # site block, shifting every subsequent line number down by one -- with `grep -n`, this
+  # makes ALL FOUR reverse_proxy lines look "changed" even though two are byte-identical to
+  # rp-v1's. See the rp-v1/rp-v2 fixtures' own header comment.
+  local customised
+  customised="$(sed -e '1a\	tls internal' -e '5a\	tls internal' "$FIXTURES/rp-v1/Caddyfile")"
+  seed_deploy_dir "$dir" "1.0.0" "$customised"
+  seed_release "v1.0.0" "$FIXTURES/rp-v1"   # override seed_deploy_dir's auto-seed with the TRUE (uncustomised) baseline
+  seed_release "v2.0.0" "$FIXTURES/rp-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+
+  run_update "$dir"
+
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-zero exit on Caddyfile customisation"
+  assert_contains "$OUT" "routing (reverse_proxy) lines that changed" "should call out the routing-specific diff"
+  # The FULL diff above the routing-specific section legitimately shows /api/* as unified-
+  # diff CONTEXT (unchanged lines are expected there) -- scope this assertion to just the
+  # routing-specific section itself, which is the actual claim under test.
+  local routing_section
+  routing_section=$(printf '%s\n' "$OUT" | sed -n '/routing (reverse_proxy) lines that changed/,$p')
+  assert_contains "$routing_section" "reverse_proxy web:3001" "should show the new chat-side target"
+  assert_contains "$routing_section" "reverse_proxy admin:3000" "should show the new admin-side target"
+  assert_not_contains "$routing_section" "reverse_proxy /api/* backend:8000" "the UNCHANGED /api/* lines must not appear in the routing-specific diff -- only what actually changed"
+}
+
+# --- the downgrade guard logs when it can't parse a version, instead of silently skipping ---
+
+test_downgrade_guard_skip_is_logged_for_non_semver() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v2.0.0-rc1" "$FIXTURES/assets-v2"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 2.0.0-rc1
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Skipping the downgrade guard" "a non-X.Y.Z target should be called out, not silently ignored"
+}
+
+# =============================================================================================
+
+test_health_gate_asks_for_the_liveness_probe_not_the_chat_runner_check() {
+  # The upgrade gate judges database + bus only, so a
+  # deployment with no chat runner (or a waiting queue) can still be upgraded.
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v1.1.0" "$FIXTURES/assets-v2"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+
+  run_update "$dir" 1.1.0
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "api/health?probe=liveness" "the gate must use the liveness probe"
+}
+
+test_enabled_compose_profiles_are_passed_and_their_services_verified() {
+  # COMPOSE_PROFILES in .env is honoured by update.sh
+  # explicitly, and the runner containers must be running after the update.
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v1.1.0" "$FIXTURES/assets-v2"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'COMPOSE_PROFILES=chat-runners\n' >> "$dir/.env"
+  printf 'chat-runner\n' > "$DOCKER_STUB_DIR/running-services"
+
+  run_update "$dir" 1.1.0
+
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "--profile chat-runners" "the profile must be passed to compose"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "ps -q chat-runner" "the runner containers must be verified"
+}
+
+test_a_missing_profile_service_fails_the_update() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  seed_release "v1.1.0" "$FIXTURES/assets-v2"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'COMPOSE_PROFILES=environments,chat-runners\n' >> "$dir/.env"
+  printf 'sandbox-runner\negress-proxy\n' > "$DOCKER_STUB_DIR/running-services"
+
+  run_update "$dir" 1.1.0
+
+  assert_not_contains "$CODE" "0" "a runner that is not running must fail the update"
+  assert_contains "$OUT" "chat-runner" "should name the missing service"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "--profile environments" "both profiles are passed"
+}
+
+run_test test_resolve_prod_version
+run_test test_resolve_qa_version
+run_test test_resolve_explicit_version_no_release_lookup
+run_test test_runs_without_gh_or_token_and_sends_no_authorization
+run_test test_api_rate_limit_gets_one_clear_message
+run_test test_api_429_gets_the_rate_limit_message
+run_test test_api_403_without_exhausted_quota_is_a_generic_failure
+run_test test_already_current_exit_0_no_side_effects
+run_test test_already_current_but_crash_looping_does_not_short_circuit
+run_test test_force_reinstalls_even_when_current
+run_test test_backup_taken_by_default
+run_test test_no_backup_flag_skips_dump
+run_test test_stopped_stack_starts_postgres_for_backup
+run_test test_postgres_fails_to_start_dies_cleanly
+run_test test_no_backup_flag_with_stopped_stack_proceeds_without_starting_postgres
+run_test test_running_stack_backup_does_not_start_postgres_regression
+run_test test_equal_domains_die_at_preflight_nothing_touched
+run_test test_caddy_restarting_after_up_is_a_health_failure
+run_test test_caddy_running_after_up_passes
+run_test test_no_caddy_service_skips_caddy_check
+run_test test_compose_override_file_is_picked_up
+run_test test_empty_domain_dies_when_caddy_in_compose
+run_test test_empty_domains_ok_when_no_caddy_service
+run_test test_equal_domains_die_even_without_caddy_service
+run_test test_domains_equal_case_insensitively_die
+run_test test_domain_with_scheme_dies_hostnames_only
+run_test test_domain_with_port_dies_hostnames_only
+run_test test_caddy_deliberately_stopped_before_update_skips_gate
+run_test test_caddy_new_service_never_starting_still_fails
+run_test test_postgres_started_but_never_healthy_dies_with_message
+run_test test_external_postgres_topology_gets_accurate_remedy
+run_test test_postgres_in_compose_survives_slow_multiline_services
+run_test test_env_key_warning
+run_test test_caddyfile_unchanged_gets_replaced
+run_test test_caddyfile_first_run_unresolvable_previous_release_stops
+run_test test_caddyfile_customisation_message_shows_reverse_proxy_diff
+run_test test_caddyfile_customised_is_kept_and_stops
+run_test test_caddyfile_written_in_place_and_reloaded
+run_test test_probe_via_caddy_failure_is_advisory_by_default
+run_test test_strict_probe_makes_probe_failure_fatal
+run_test test_pull_then_up_with_remove_orphans
+run_test test_blob_dir_chown_succeeds_directly
+run_test test_blob_dir_falls_back_to_sudo_when_plain_chown_fails
+run_test test_blob_dir_stops_before_up_when_chown_and_sudo_both_fail
+run_test test_blob_dir_respects_custom_blob_data_path
+run_test test_blob_dir_step_is_previewed_not_executed_in_dry_run
+run_test test_pull_failure_triggers_rollback
+run_test test_up_failure_triggers_rollback
+run_test test_rollback_block_ordering_and_stamped_names
+run_test test_assets_dir_skips_pull
+run_test test_health_degraded_then_ok
+run_test test_health_extends_on_migration_in_progress
+run_test test_health_failure_prints_logs_and_rollback
+run_test test_downgrade_refused_by_default
+run_test test_downgrade_allowed_with_flag
+run_test test_self_update_only_on_success
+run_test test_dry_run_touches_nothing
+run_test test_dry_run_with_assets_dir_previews_real_diff
+run_test test_missing_required_files_preflight
+run_test test_env_example_asset_renamed_by_github_is_found
+run_test test_missing_required_asset_dies_loudly
+run_test test_accept_caddyfile_installs_when_unresolvable
+run_test test_unresolvable_caddyfile_names_missing_asset_reason
+run_test test_reverse_proxy_diff_ignores_line_number_shifts
+run_test test_downgrade_guard_skip_is_logged_for_non_semver
+run_test test_health_gate_asks_for_the_liveness_probe_not_the_chat_runner_check
+run_test test_enabled_compose_profiles_are_passed_and_their_services_verified
+run_test test_a_missing_profile_service_fails_the_update
+
+echo
+echo "================================================================"
+printf '%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[[ "$FAIL_COUNT" -eq 0 ]]

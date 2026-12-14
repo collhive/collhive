@@ -1,0 +1,49 @@
+import { defineConfig, devices } from "@playwright/test";
+
+/**
+ * Browser-level e2e harness for the admin portal. Local-only — scoped to `apps/admin`;
+ * it is deliberately not wired into a CI job, so it is NOT part of
+ * `turbo test` or the pre-commit/pre-push hooks. Run it by hand:
+ *
+ *   npm run test:e2e --workspace apps/admin
+ *
+ * It drives a REAL backend and a REAL `next start` admin portal — this
+ * config starts neither (see `globalSetup` below), because both need
+ * state this harness's own tests depend on being stable across a whole
+ * run (a live Postgres, dev-bypass auth) rather than spun up fresh per
+ * run. See `docs/claude-roles/CLAUDE-CODER.md` "e2e (admin portal)" for the exact two
+ * commands to start them and the env each needs.
+ */
+
+const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+const backendURL = process.env.E2E_BACKEND_URL ?? "http://localhost:8000";
+
+// Exposed so fixtures/specs that need to reach the backend directly (the
+// REST-level test, the DB seeding helper) don't hardcode the default.
+process.env.E2E_BACKEND_URL = backendURL;
+
+export default defineConfig({
+  testDir: "./e2e",
+  // The backend is a single dev instance and tests create/delete their own
+  // admin entities (roles, skills, servers, providers) — running specs in
+  // parallel workers would race on shared state (e.g. two tests granting/
+  // revoking the same dev-admin session). One worker, no parallel files.
+  workers: 1,
+  fullyParallel: false,
+  retries: 0,
+  reporter: [["list"]],
+  globalSetup: require.resolve("./e2e/globalSetup.ts"),
+  globalTeardown: require.resolve("./e2e/globalTeardown.ts"),
+  use: {
+    baseURL,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+    video: "off",
+  },
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
+});

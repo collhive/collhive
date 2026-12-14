@@ -1,0 +1,58 @@
+kind: workspace
+id: text-tools
+name: Text tools
+description: Counts words and lines in a file with the standard Unix tools, and runs Python with the requests library.
+version: 1.0.0
+requires:
+  definition_schema: 1
+base_image: debian:trixie-slim
+packages:
+  - jq
+python_enabled: true
+pip_packages:
+  - requests>=2,<3
+internet_access: false
+exec_tool_enabled: true
+max_instances: 3
+tools:
+  - name: count_words
+    description: Counts the words in a file under /work.
+    input_schema:
+      type: object
+      properties:
+        path:
+          type: string
+          description: The file to count, relative to /work.
+      required:
+        - path
+    argv_template:
+      - wc
+      - -w
+      - '{path}'
+    timeout_seconds: 30
+    read_only: true
+  - name: count_matches
+    description: Counts the lines of a file that contain a pattern.
+    input_schema:
+      type: object
+      properties:
+        pattern:
+          type: string
+        path:
+          type: string
+        ignore_case:
+          type: boolean
+      required:
+        - pattern
+        - path
+    argv_template:
+      - grep
+      - -c
+      - when: ignore_case
+        tokens:
+          - -i
+      - -e
+      - '{pattern}'
+      - '{path}'
+    timeout_seconds: 30
+    read_only: true

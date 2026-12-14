@@ -1,0 +1,156 @@
+# CollHive reverse proxy — docker-compose.prod.yml.
+#
+# Written from the Caddy v2 docs' site-block / reverse_proxy /
+# global-options / env-var-placeholder syntax — the specific claims below
+# about scheme-prefixed addresses disabling automatic HTTPS, duplicate-
+# address parse errors, and the `email` option requiring a non-empty
+# argument were each checked against caddyserver.com's own docs; see
+# DEPLOYMENT.md for citations.
+
+# ---------------------------------------------------------------------------
+# Global options.
+# ---------------------------------------------------------------------------
+# ACME_EMAIL is REQUIRED (docker-compose.prod.yml enforces this with
+# `${ACME_EMAIL:?...}`), not optional. A bare `email` directive with no
+# argument is a Caddyfile PARSE ERROR (Caddy refuses to start at all, not
+# just skip the option) — and Caddyfile placeholder substitution has no
+# "omit this directive if the variable is empty" form, so an empty
+# ACME_EMAIL can't be handled by leaving the directive in and hoping Caddy
+# tolerates a blank value. This global block is parsed unconditionally, even
+# for an "Internal / no public DNS" deployment (below) where the http://
+# scheme on both site addresses means ACME is never actually invoked either
+# way — any syntactically valid address satisfies the parser in that case.
+{
+	email {$ACME_EMAIL}
+}
+
+# Routing model: SUBDOMAINS, not path-based `/admin`.
+# ---------------------------------------------------------------------------
+# Path-based routing (`/` -> the employee web app, `/admin` -> admin portal)
+# was the alternative considered. Checked against the real apps/admin
+# source, it does NOT work as-is:
+#   - apps/admin sets no Next `basePath`. Its pages already live under an
+#     internal `/admin/*` URL space (app/admin/**), but two things escape
+#     that prefix:
+#       1. static asset requests the browser makes for admin pages
+#          (`/_next/static/...`) are NOT prefixed with `/admin` — a Caddy
+#          `handle_path /admin/*` block would strand every admin JS/CSS
+#          chunk under the fallback (employee web app) route and 404 it.
+#       2. the OIDC redirect callback lives at `/auth/callback`
+#          (apps/admin/app/auth/callback/page.tsx), completely outside
+#          `/admin` — the admin login flow would 404 on the fallback route.
+#   - Fixing this properly means giving apps/admin a Next `basePath: "/admin"`
+#     (and updating its own asset/callback references) — a real app code
+#     change, out of scope for this containerization phase.
+# Subdomains route by Host header instead, so each app owns its entire path
+# space with zero collisions and no apps/admin code change. This is the
+# "subdomain variant", the cleaner option.
+#
+# Two DNS A/AAAA records required, both -> this proxy's public IP:
+#   {$DOMAIN}        (the employee web app — the employee chat surface; e.g. chat.acme.com)
+#   {$ADMIN_DOMAIN}  (admin portal; e.g. admin.acme.com)
+#
+# ⚠️  PUBLIC_URL (backend env, see .env.example) MUST equal the scheme and
+# host this deployment is actually reached on for {$DOMAIN} — never
+# {$ADMIN_DOMAIN} — the employee web app's session cookie is host-scoped
+# to whichever host issues it, and public_url drives that host. Left unset,
+# docker-compose.prod.yml now defaults PUBLIC_URL to https://${DOMAIN}
+# correctly on its own for THIS Caddyfile's normal (public DNS, automatic
+# HTTPS) mode — you only need to touch it in .env.example when the actual
+# scheme/host differs from that default: a non-Caddy deployment, OR this
+# same Caddyfile run in "Internal / no public DNS" mode (DEPLOYMENT.md),
+# which serves {$DOMAIN} over plain http:// — there the derived https://
+# default is simply WRONG and must be overridden (e.g.
+# PUBLIC_URL=http://chat.internal) or it gets seeded into
+# tenant_config.public_url on first boot and sticks. See the PUBLIC_URL
+# comment in .env.example for the full chain; this is not specific to this
+# Caddyfile, just noted here because it's easy to reverse the two
+# hostnames.
+#
+# Local / internal deployment with no public DNS (no ACME reachability): see
+# DEPLOYMENT.md "Internal / no public DNS" for the full recipe. Summary: use
+# an EXPLICIT `http://` scheme on both site addresses below (e.g.
+# `http://{$DOMAIN} { ... }`) — an explicit scheme disables Caddy's
+# automatic HTTPS for that site (verified against caddyserver.com/docs/
+# caddyfile/concepts). Do NOT change the addresses to bare `:80` — two site
+# blocks both addressed `:80` is a DUPLICATE ADDRESS, which Caddy rejects as
+# a parse-time error and refuses to start (also verified against the same
+# docs page) — `:80` is a single address, not "any host on port 80", so it
+# cannot be reused for two different sites in one Caddyfile.
+#
+# /api + /ws are routed here by DEFAULT on BOTH site blocks — not an opt-in
+# "native client exposure" toggle.
+# ---------------------------------------------------------------------------
+# Why these are not an opt-in: /api and /ws are ALREADY
+# publicly reachable either way, just via a longer hop — browser -> Caddy ->
+# the Next.js app's own rewrites() -> backend:8000 (see
+# apps/admin/next.config.ts / apps/web/next.config.ts). Commenting these
+# blocks out didn't remove any exposure; it only added a hop. The real
+# security boundary (locked decision) is that
+# the **backend container publishes no port** — true whether or not Caddy
+# routes directly to it.
+#
+# Why route here anyway: CollHive depends heavily on WebSocket — employee chat
+# (/ws/chat), the admin assistant (/ws/admin/agent), and
+# the local MCP relay all ride it. A Next.js `rewrites()` proxying a
+# WebSocket *upgrade* is known to work under `next dev` (that's what local
+# development uses today) but that is NOT evidence it works under `next
+# start`/standalone in production, and this cannot be tested on this
+# machine (no Docker). Caddy's `reverse_proxy` proxies WebSocket upgrades
+# natively and reliably (it forwards the `Upgrade`/`Connection` handshake
+# headers automatically — nothing below overrides or strips them). Routing
+# /api + /ws at Caddy on both hostnames removes this entire risk class
+# instead of leaving it for the maintainer to discover on a real box.
+#
+# The Next.js `rewrites()` in both apps are NOT deleted or made
+# unreachable by this — they remain live as: (a) the mechanism local `npm
+# run dev` still relies on (no Caddy in that flow), and (b) a fallback if
+# an operator ever runs one of these images without the bundled Caddy in
+# front of it. In THIS compose topology, Caddy's routes below intercept
+# /api and /ws before the request ever reaches the Next.js server, so the
+# build-time-baked `BACKEND_URL` inside each app's standalone bundle is not
+# on the critical path for browser traffic here — see DEPLOYMENT.md for the
+# implication that has for anyone assembling their OWN compose file around
+# our published web images.
+#
+# Native clients (Electron / mobile): with these routes active by default,
+# a native client's "workspace URL" is simply https://{$DOMAIN} — no extra
+# port, no separate step to opt into. (Deliberately NOT {$ADMIN_DOMAIN} —
+# native clients are employee chat clients; they use the same backend
+# routes the employee web app does.)
+#
+# Trailing fallback blocks use Caddy's documented `handle { ... }` idiom (a
+# `handle` with no matcher is the fallback route for a `handle` group) —
+# verified against caddyserver.com/docs/caddyfile/directives/handle —
+# rather than a bare trailing `reverse_proxy`. Behaviourally identical here
+# (a matched `handle` block never falls through to directives outside the
+# `handle` group either way), but the wrapped form is robust to future
+# directives being added to either site block without silently changing
+# the fallback's precedence.
+
+{$DOMAIN} {
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle /ws/* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy web:3001
+	}
+}
+
+{$ADMIN_DOMAIN} {
+	# The admin portal makes its own /api calls and
+	# runs the Admin MCP Assistant over /ws/admin/agent — both need routing
+	# here too, not just on {$DOMAIN}.
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle /ws/* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy studio:3000
+	}
+}

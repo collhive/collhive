@@ -1,0 +1,500 @@
+# CollHive — production compose stack.
+#
+# Copy .env.example to .env and fill it in before running this file — five
+# backend/main.py boot guards (RuntimeError on startup) require specific
+# vars to be set; see .env.example for the full list and the key-custody
+# warning on PGCRYPTO_KEY / MESSAGE_ENCRYPTION_KEY.
+#
+# Security default (locked decision): the backend
+# publishes NO port. Caddy routes /api + /ws to it directly on both
+# hostnames by default (./Caddyfile) — this is where BOTH browser traffic
+# (via each Next.js app's own origin) AND native clients (Electron/mobile,
+# via https://$DOMAIN) reach it. See DEPLOYMENT.md "Exposing the backend for
+# native clients".
+
+# The project name: fixed, so container, volume and network names do not
+# follow the directory this file sits in.
+name: collhive
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-collhive}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-collhive}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-collhive} -d ${POSTGRES_DB:-collhive}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    # No `ports:` — internal only. To reach the bundled Postgres from the
+    # host for debugging, add e.g. `ports: ["127.0.0.1:5432:5432"]` locally
+    # (don't publish it beyond localhost in production).
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: collhive-backend:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Postgres bundled by default, but replaceable (locked decision): set
+      # DATABASE_URL directly in .env to point at an external instance
+      # instead — see DEPLOYMENT.md "Using an external Postgres".
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-collhive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-collhive}}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      PUBLIC_URL: ${PUBLIC_URL:-https://${DOMAIN:?Set DOMAIN in .env}}
+      # Bare hostnames, passed through in addition to PUBLIC_URL above -- docker-entrypoint.sh compares these two directly and
+      # refuses to start if they're equal, the SAME failure update.sh's own preflight
+      # catches before an UPGRADE, but a fresh `docker compose up` never runs update.sh at
+      # all. Deliberately empty-default (`:-`, not `:?`) rather than required: a
+      # caddy-less "Replacing Caddy with an existing ingress" topology may not set
+      # ADMIN_DOMAIN at all, and the entrypoint's own check treats "either unset" as
+      # nothing to compare -- never REQUIRING a value this backend doesn't otherwise need.
+      DOMAIN: ${DOMAIN:-}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-}
+      PGCRYPTO_KEY: ${PGCRYPTO_KEY:?Set PGCRYPTO_KEY in .env — see the key-custody warning in .env.example}
+      MESSAGE_ENCRYPTION_KEY: ${MESSAGE_ENCRYPTION_KEY:?Set MESSAGE_ENCRYPTION_KEY in .env — see the key-custody warning in .env.example}
+      WEB_SESSION_SIGNING_KEY: ${WEB_SESSION_SIGNING_KEY:?Set WEB_SESSION_SIGNING_KEY in .env}
+      DEV_AUTH_BYPASS: ${DEV_AUTH_BYPASS:-false}
+      # The live bus's ONE dedicated LISTEN connection uses
+      # this DIRECT Postgres URL when set, DATABASE_URL otherwise. Set it only when
+      # DATABASE_URL goes through PgBouncer in transaction mode, which does not
+      # support LISTEN — see DEPLOYMENT.md "The live bus". Empty means unset.
+      BUS_DATABASE_URL: ${BUS_DATABASE_URL:-}
+      # Chat runner: this service's in-process runner's
+      # slots, and how often it polls the queue. Numeric: real defaults here too.
+      CHAT_RUNNER_CONCURRENCY: ${CHAT_RUNNER_CONCURRENCY:-32}
+      CHAT_RUNNER_POLL_SECONDS: ${CHAT_RUNNER_POLL_SECONDS:-3}
+      # /api/health's chat_runner check is down when the oldest queued turn has
+      # waited longer than this many seconds.
+      CHAT_QUEUE_STALL_SECONDS: ${CHAT_QUEUE_STALL_SECONDS:-60}
+      # Deliberately EMPTY by default, not derived from DOMAIN — this feeds tenant_config.frontend_url, which OUTRANKS
+      # public_url for post-login/post-logout redirects, so a DOMAIN-derived
+      # default here would silently break the plain-HTTP "Internal / no
+      # public DNS" recipe even though PUBLIC_URL itself is http:// there;
+      # PUBLIC_URL's own fallback (get_frontend_url()) already covers the
+      # default topology. Passed through UNRESOLVED (a plain empty default): the
+      # backend's resolve_web_allowed_origin() is the one place the value is read.
+      WEB_ALLOWED_ORIGIN: ${WEB_ALLOWED_ORIGIN:-}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_REQUEST_BODIES: ${LOG_REQUEST_BODIES:-false}
+      # First-boot local-accounts bootstrap (it
+      # was missing from this passthrough, so compose could not
+      # pass it into the container even when set in .env). See .env.example
+      # and DEPLOYMENT.md's first-boot steps.
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      # Numeric passthrough — gets its REAL default here too,
+      # not just `${SETUP_TOKEN_TTL_HOURS:-}` — kept in sync with
+      # backend/constants.py's DEFAULT_SETUP_TOKEN_TTL_HOURS by
+      # backend/tests/unit/test_compose_env_passthrough.py. Belt and braces:
+      # backend/services/auth_local.py::_setup_token_ttl now reads this
+      # through env_int (empty/unset -> the same default either way), but a
+      # numeric var should never rely SOLELY on the Python-side default when
+      # compose can just as easily supply the real one.
+      SETUP_TOKEN_TTL_HOURS: ${SETUP_TOKEN_TTL_HOURS:-24}
+      # Trusted reverse-proxy allowlist for X-Forwarded-For — see backend/docker-entrypoint.sh and DEPLOYMENT.md.
+      # Defaults to loopback-only if unset, which under THIS compose
+      # topology means every login shares one rate-limit bucket (Caddy's
+      # own container address) — set it once you know Caddy's address, or
+      # to `*` (safe here: the backend publishes no port, so Caddy is the
+      # only thing that can ever reach it).
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
+      # Execution environments — opt-in. Empty URL (the
+      # default) means no sandbox runner: environments report "sandbox runner
+      # not configured" and nothing else changes. To enable, start the
+      # `sandbox-runner` service below (`--profile environments`) and set
+      # SANDBOX_RUNNER_URL=http://sandbox-runner:8100 plus the SAME
+      # SANDBOX_RUNNER_TOKEN on both services — with ENVIRONMENT=production the
+      # backend refuses to boot with a URL set and no token (or the dev default),
+      # and refuses plain http:// to any host but the internal `sandbox-runner`
+      # (a remote runner needs https://; SANDBOX_RUNNER_TLS_CA names a private CA).
+      SANDBOX_RUNNER_URL: ${SANDBOX_RUNNER_URL:-}
+      SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-}
+      SANDBOX_RUNNER_TLS_CA: ${SANDBOX_RUNNER_TLS_CA:-}
+    # `default` is every other service's network; `sandbox` is the internal
+    # network shared only with the sandbox runner (and a split-out worker).
+    networks:
+      - default
+      - sandbox
+    expose:
+      - "8000"
+    # No `ports:` — see the file header. Reachable on the internal compose
+    # network as `backend:8000` (matches both Next apps' default BACKEND_URL
+    # build arg and the Caddyfile's default /api + /ws routes).
+    healthcheck:
+      # ?probe=liveness: database + bus only - the chat_runner check is informational and must never make the container unhealthy.
+      # GET /api/health can return HTTP 200 with {"status":"degraded",...}
+      # when the database ping fails (backend/api/health.py) — urlopen()
+      # alone only raises on a non-2xx status, so it would report "healthy"
+      # with the database down. Parse the body and require status=="ok".
+      test: ["CMD", "python", "-c", "import json,urllib.request,sys; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health?probe=liveness', timeout=3))['status'] == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    volumes:
+      - backend_logs:/app/backend/logs
+      # BLOB_DATA_PATH (host-side, optional — default ./data/blobs next to
+      # this file) is where attachment ciphertext actually lives as of
+      # the filesystem-default backend (BLOB_STORE=filesystem) —
+      # a bind mount, not a named volume, deliberately: this is the part
+      # of the deployment that grows and that operators back up with
+      # their own tools (see DEPLOYMENT.md "Backups"), so it belongs on a
+      # visible host path rather than inside Docker's own volume storage.
+      # Fixed container path (/data/blobs — backend/constants.py's
+      # DEFAULT_BLOB_DIR) on every service that needs it; see
+      # DEPLOYMENT.md's "Process roles" opt-in split example for the
+      # `worker` service's identical mount.
+      - ${BLOB_DATA_PATH:-./data/blobs}:/data/blobs
+
+  # The sandbox runner (topology decision 2026-10-12) —
+  # OPT-IN via the `environments` compose profile, so `docker compose up -d`
+  # without `--profile environments` never starts it and an existing install
+  # is unchanged. Same image as the backend, its own process role
+  # (`python -m backend.sandbox_runner`, which the entrypoint starts for
+  # PROCESS_ROLE=sandbox-runner without migrations). It is the ONLY service
+  # with the Docker socket, and it has no database access (no DATABASE_URL,
+  # nothing to reach Postgres with). Its API is a small CollHive API, never the
+  # Docker API, so the socket's power stays inside this one process.
+  # Internal only: no `ports:`, no Caddy route, and only on the `sandbox`
+  # network (not `default`): the backend reaches it as `sandbox-runner:8100`.
+  # Every route needs `Authorization: Bearer $SANDBOX_RUNNER_TOKEN`; with
+  # ENVIRONMENT=production it refuses to boot without a token (or with the
+  # dev default). `${SANDBOX_RUNNER_TOKEN:-}` rather than `:?`: compose
+  # interpolates every service, profiled or not, so a `:?` here would break
+  # `up` on every install that never enables environments — the boot refusal
+  # is in Python.
+  sandbox-runner:
+    image: collhive-backend:local
+    profiles: [environments]
+    restart: unless-stopped
+    # Same image as `backend`, built by that service — starting after it also
+    # makes sure the local image exists before this one needs it.
+    depends_on:
+      backend:
+        condition: service_started
+    command: ["python", "-m", "backend.sandbox_runner"]
+    environment:
+      PROCESS_ROLE: sandbox-runner
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-}
+      SANDBOX_RUNNER_BIND: ${SANDBOX_RUNNER_BIND:-0.0.0.0:8100}
+      # Which sandboxes this runner owns (a short slug). Only needed when
+      # another runner shares this Docker daemon; empty = "default".
+      SANDBOX_RUNNER_ID: ${SANDBOX_RUNNER_ID:-}
+      # Which GPUs this runner offers its sandboxes: none, all, or a
+      # list such as nvidia:0,amd:renderD129. Empty = none.
+      SANDBOX_RUNNER_GPUS: ${SANDBOX_RUNNER_GPUS:-}
+      # Serve TLS (both or neither) — only needed when callers reach this
+      # runner from another host; paths inside this container.
+      SANDBOX_RUNNER_TLS_CERT: ${SANDBOX_RUNNER_TLS_CERT:-}
+      SANDBOX_RUNNER_TLS_KEY: ${SANDBOX_RUNNER_TLS_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # The OCI runtime of every sandbox: runc (default) or runsc (gVisor,
+      # recommended where the host can install it). Anything else refuses to boot.
+      ENVIRONMENT_RUNTIME: ${ENVIRONMENT_RUNTIME:-runc}
+      # The most output one command may produce; it is killed at the cap.
+      ENVIRONMENT_EXEC_MAX_OUTPUT_BYTES: ${ENVIRONMENT_EXEC_MAX_OUTPUT_BYTES:-1048576}
+      # Internet access for sandboxes (egress): the egress
+      # proxy below, found by this container name AND its collhive.egress_proxy
+      # label. An internet-enabled sandbox gets its own internal network with
+      # only the proxy on it; without the proxy such a start is refused.
+      EGRESS_PROXY_CONTAINER: collhive-egress-proxy
+      # The proxy's listen address: the runner points each sandbox's
+      # HTTP(S)_PROXY at its port. Keep it identical on both services.
+      EGRESS_PROXY_BIND: ${EGRESS_PROXY_BIND:-0.0.0.0:3128}
+      # The private range per-sandbox networks are carved from (one /29
+      # each); change it only if it collides with a network the host or the
+      # proxy must reach.
+      ENVIRONMENT_SANDBOX_NETWORK_POOL: ${ENVIRONMENT_SANDBOX_NETWORK_POOL:-10.213.0.0/16}
+    # The container runs as the image's non-root user (10001); the socket is
+    # owned by the host's `docker` group, so that group is added by number —
+    # set DOCKER_GID in .env to the host's value (`getent group docker | cut -d: -f3`).
+    group_add:
+      - "${DOCKER_GID:-999}"
+    networks:
+      - sandbox
+    expose:
+      - "8100"
+    # The image's own HEALTHCHECK probes the backend's :8000, which this
+    # process does not serve — probe the runner's /healthz instead (`ok` only
+    # while Docker answers), with the token every route requires, at the bind
+    # host (loopback when it binds every interface); https when it serves TLS,
+    # without checking the certificate (the probe never leaves the container).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,ssl,json,urllib.request,sys; h,_,port=(os.environ.get('SANDBOX_RUNNER_BIND') or '0.0.0.0:8100').rpartition(':'); h=h.strip('[]'); h='127.0.0.1' if h in ('', '0.0.0.0', '::') else h; h='['+h+']' if ':' in h else h; tls=bool(os.environ.get('SANDBOX_RUNNER_TLS_CERT')); req=urllib.request.Request(('https' if tls else 'http')+'://'+h+':'+port+'/healthz', headers={'Authorization':'Bearer '+os.environ.get('SANDBOX_RUNNER_TOKEN','')}); sys.exit(0 if json.load(urllib.request.urlopen(req, timeout=3, context=ssl._create_unverified_context() if tls else None))['status'] == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    volumes:
+      - backend_logs:/app/backend/logs
+      # The shared egress rules file: this runner WRITES each
+      # sandbox network's egress rule here, the egress proxy reads it. The
+      # volume is seeded from the image's /run/collhive-egress, owned by the
+      # runner's user (10001). A fixed path — no env var.
+      - egress_rules:/run/collhive-egress
+      # The Docker socket — mounted here and NOWHERE else.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # The egress proxy (decisions 2026-10-13 and
+  # 2026-10-14) — OPT-IN with the sandbox runner, in the `environments`
+  # profile. Same image, its own process role (`python -m
+  # backend.egress_proxy`): CollHive's own HTTP(S) forward proxy, the ONLY way
+  # out of a sandbox with "Internet access". It connects only to public
+  # addresses (never CollHive's networks, RFC 1918, loopback, link-local and
+  # cloud metadata, CGNAT or IPv6 ULA), only on ports 80 and 443, to exactly
+  # the address it checked. No database, no Docker socket, no `ports:`.
+  # Networks: ONLY `egress` (its way out) here — never `default`, never
+  # `sandbox`; the runner connects it to each internet-enabled sandbox's own
+  # internal network at runtime, as `egress-proxy`. The fixed container_name
+  # and the label are how the runner finds it (EGRESS_PROXY_CONTAINER above).
+  egress-proxy:
+    image: collhive-backend:local
+    profiles: [environments]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    container_name: collhive-egress-proxy
+    labels:
+      collhive.egress_proxy: "true"
+    command: ["python", "-m", "backend.egress_proxy"]
+    environment:
+      PROCESS_ROLE: egress-proxy
+      EGRESS_PROXY_BIND: ${EGRESS_PROXY_BIND:-0.0.0.0:3128}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # The image's own non-root user (10001); nothing to write but its log.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - egress
+    expose:
+      - "3128"
+    # Bounded container log: the proxy logs per connection, so
+    # its stdout must never grow without limit (its app.log line budget is
+    # in backend/constants.py, EGRESS_PROXY_LOG_*).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # The image's own HEALTHCHECK probes the backend's :8000; probe the
+    # proxy's own port instead (a TCP connect on loopback, nothing sent).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,socket; p=(os.environ.get('EGRESS_PROXY_BIND') or '0.0.0.0:3128').rpartition(':')[2]; socket.create_connection(('127.0.0.1', int(p)), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    volumes:
+      - backend_logs:/app/backend/logs
+      # The per-sandbox egress rules, written by the sandbox runner: READ-ONLY here. Missing or invalid means every connection
+      # is refused (fail closed).
+      - egress_rules:/run/collhive-egress:ro
+
+  # Chat runners - OPT-IN capacity via the `chat-runners`
+  # compose profile, so `docker compose up -d` without `--profile chat-runners`
+  # never starts one and an existing install is unchanged: the `backend` service
+  # (PROCESS_ROLE unset = `all`) already runs an in-process chat runner that
+  # claims from the same queue. Add replicas to run MORE chat turns at once
+  # (each runner has CHAT_RUNNER_CONCURRENCY slots, default 32):
+  #
+  #   COMPOSE_PROFILES=chat-runners  and  CHAT_RUNNER_REPLICAS=3  in .env, then
+  #   docker compose up -d
+  #
+  # (`--profile chat-runners up -d --scale chat-runner=3` works for a one-off, but
+  # is NOT remembered: update.sh reads COMPOSE_PROFILES and CHAT_RUNNER_REPLICAS.)
+  #
+  # Same image, `PROCESS_ROLE=worker` with `WORKER_ROLES=chat` (this process runs
+  # chat turns and nothing else, no HTTP). It needs everything a turn needs - the
+  # SAME `PGCRYPTO_KEY` and `MESSAGE_ENCRYPTION_KEY` as the backend (it decrypts
+  # the user's messages and credentials), the SAME blob mount (attachments),
+  # the live bus (`BUS_DATABASE_URL`, direct Postgres, never through PgBouncer in
+  # transaction mode), and the sandbox runner's address when environments are on.
+  # It never migrates: it waits for the backend's migrations (depends_on) and for
+  # the schema to reach head. No `ports:`, no `container_name` (so --scale works).
+  # Scale it to 0 (or never start it) to get back to the single-container shape
+  # - the in-process runner is always there.
+  chat-runner:
+    image: collhive-backend:local
+    profiles: [chat-runners]
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    command: ["python", "-m", "backend.worker"]
+    # How many replicas `docker compose up` (and update.sh) keeps - persisted in
+    # .env as CHAT_RUNNER_REPLICAS, so an upgrade does not drop back to one.
+    deploy:
+      replicas: ${CHAT_RUNNER_REPLICAS:-1}
+    # A graceful stop hands the turns it did not finish back to the queue
+    # (checkpoints kept, not counted as a crash) inside this window.
+    stop_grace_period: 15s
+    environment:
+      PROCESS_ROLE: worker
+      WORKER_ROLES: chat
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-collhive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-collhive}}
+      BUS_DATABASE_URL: ${BUS_DATABASE_URL:-}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      PGCRYPTO_KEY: ${PGCRYPTO_KEY:?Set PGCRYPTO_KEY in .env — see the key-custody warning in .env.example}
+      MESSAGE_ENCRYPTION_KEY: ${MESSAGE_ENCRYPTION_KEY:?Set MESSAGE_ENCRYPTION_KEY in .env — see the key-custody warning in .env.example}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # Slots per runner (turns it runs at once) and how often it looks at the
+      # queue without a wake-up. Numeric passthroughs carry their real default.
+      CHAT_RUNNER_CONCURRENCY: ${CHAT_RUNNER_CONCURRENCY:-32}
+      CHAT_RUNNER_POLL_SECONDS: ${CHAT_RUNNER_POLL_SECONDS:-3}
+      # Environments: a chat turn drives its sandbox from the runner.
+      SANDBOX_RUNNER_URL: ${SANDBOX_RUNNER_URL:-}
+      SANDBOX_RUNNER_TOKEN: ${SANDBOX_RUNNER_TOKEN:-}
+      SANDBOX_RUNNER_TLS_CA: ${SANDBOX_RUNNER_TLS_CA:-}
+    networks:
+      - default
+      - sandbox
+    # The image's own HEALTHCHECK probes the backend's :8000, which this process
+    # does not serve. Whether a runner is alive is what `/api/health`'s
+    # `chat_runner` check and the dashboard's "Chat runners" panel report.
+    healthcheck:
+      disable: true
+    volumes:
+      - backend_logs:/app/backend/logs
+      # The SAME attachment mount as the backend, at the same container path.
+      - ${BLOB_DATA_PATH:-./data/blobs}:/data/blobs
+
+  studio:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+      args:
+        BACKEND_URL: http://backend:8000
+    image: collhive-studio:local
+    restart: unless-stopped
+    # Set at run time as well as build time — see the long note on the
+    # `web` service below. The admin portal has no server-side backend
+    # fetch today (its data loads client-side via Caddy), so this is currently
+    # belt-and-braces rather than load-bearing; it is set anyway so that adding
+    # one server component that reads `process.env.BACKEND_URL` cannot silently
+    # break this app the way it broke the employee web app.
+    environment:
+      BACKEND_URL: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_started
+    expose:
+      - "3000"
+    # No `ports:` — fronted by Caddy. For local testing without Caddy,
+    # temporarily add `ports: ["3000:3000"]`.
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        BACKEND_URL: http://backend:8000
+    image: collhive-web:local
+    restart: unless-stopped
+    # BACKEND_URL is needed at BUILD time (above) *and* at RUN time (here) —
+    # they are two different consumers and setting only the build arg is a
+    # silent, total breakage of this app:
+    #   - build time: next.config.ts `rewrites()` is baked into
+    #     routes-manifest.json.
+    #   - RUN time: `src/lib/branding.ts` runs SERVER-SIDE (the /login page is
+    #     an async server component) and reads `process.env.BACKEND_URL` on
+    #     every request. With only the build arg set, this is `undefined` in
+    #     the container, falls back to `http://localhost:8000` — which is the
+    #     employee web app container itself, where nothing listens — and every
+    #     page renders "Can't reach the server. The backend may be unavailable
+    #     or misconfigured." Caddy is irrelevant here: this fetch never leaves
+    #     the container, so no amount of proxy config can fix it. The admin
+    #     portal has no equivalent server-side fetch (see its own `studio`
+    #     service above), so it does not need this at run time the way the
+    #     employee web app does.
+    environment:
+      BACKEND_URL: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_started
+    expose:
+      - "3001"
+    # No `ports:` — fronted by Caddy. For local testing without Caddy,
+    # temporarily add `ports: ["3001:3001"]`.
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - studio
+      - web
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env (the employee web app hostname)}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN in .env (the admin portal hostname)}
+      # Required, not optional: ./Caddyfile's global `email` option is a
+      # Caddyfile parse error with no argument, and there is no "omit if
+      # empty" form of Caddyfile placeholder substitution — an empty
+      # ACME_EMAIL would leave a bare `email` directive and Caddy would
+      # fail to start, even in "Internal / no public DNS" mode where ACME
+      # itself never actually fires. See .env.example's ACME_EMAIL comment.
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env (required by Caddy's global email option, even for internal/no-ACME deployments)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    # This is the ONLY service in the stack that publishes ports — one
+    # hostname pair, one cert pair, one exposed port range (locked decision).
+    # Delete this service entirely and route to
+    # studio:3000 / web:3001 / backend:8000 directly if you have an
+    # existing corporate ingress — see DEPLOYMENT.md.
+
+# `sandbox`: internal — no route off the host — and
+# shared only by the backend (and a split-out worker) and the sandbox runner.
+networks:
+  sandbox:
+    internal: true
+    # A small fixed subnet (64 addresses; members are the backend, a worker and
+    # the runner), not a /16 from Docker's default pool: an auto-assigned
+    # 172.x.0.0/16 can shadow a remote network in that range (a VPN, the IdP,
+    # an MCP server), which then becomes unreachable from the backend and the
+    # host. Set SANDBOX_NETWORK_SUBNET in .env if this range is taken where
+    # you deploy. Compose needs a real value here — an empty subnet is not
+    # "auto" — so the default is a concrete, rarely used range.
+    ipam:
+      config:
+        - subnet: ${SANDBOX_NETWORK_SUBNET:-172.31.255.192/26}
+
+  # `egress` (egress): the egress proxy's way out, and its
+  # ONLY compose network (no other service joins it). Not internal. A small
+  # fixed subnet for the same reason as `sandbox` above; set
+  # EGRESS_NETWORK_SUBNET in .env if this range is taken where you deploy.
+  # Created only with `--profile environments`.
+  egress:
+    ipam:
+      config:
+        - subnet: ${EGRESS_NETWORK_SUBNET:-172.31.255.128/26}
+
+volumes:
+  postgres_data:
+  backend_logs:
+  # The sandbox runner writes, the egress proxy reads.
+  egress_rules:
+  caddy_data:
+  caddy_config:

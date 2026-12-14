@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in CollHive does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "A security problem? Do not file it here: use the Security tab → Report a vulnerability."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. As an admin, open …
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CollHive version
+      description: Admin → Overview shows it.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options:
+        - Admin portal (CollHive Studio)
+        - Employee web app
+        - Desktop app
+        - Mobile app
+        - Backend / API
+        - Deployment (compose, update.sh)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Backend log lines around the failure (`docker compose logs backend`), with secrets removed. The `request_id` helps.
+      render: text

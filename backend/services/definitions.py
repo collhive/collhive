@@ -1,0 +1,617 @@
+"""Importing and exporting definitions.
+
+A **definition** is an importable workspace (execution environment) or service,
+described by ``definition.yaml`` and, for a service, its entry file
+(``backend/schemas/definitions.py`` is the format, ``backend/definitions/package.py``
+reads and writes the file). This module is the one owner of the three operations:
+
+- **preview** parses the file and runs the *very validators a create runs*
+  (``validate_create`` of the environment and service layers), writing nothing, and
+  reports what the definition is and needs. A definition that would fail to import
+  fails here, with the same ``{code, field, message}`` and ``field`` a path into the
+  definition (``tools[0].argv_template``).
+- **import** creates the record through the existing create services, so every
+  existing rule applies: an environment *disabled*; a service *disabled and
+  unpublished* with its build and first version queued as a normal create does. The
+  record and its provenance row (``definition_imports``) are written in one
+  transaction. A taken display name is a ``ConflictError`` (409). A definition
+  never carries an OAuth client: an OAuth service is created with its endpoints and
+  the admin enters the client id and secret afterwards.
+- **export** writes the zip of an existing record's *live* settings - never a
+  secret value, an OAuth client, an API key or ``enabled``.
+
+The audit row of an import, ``definition_imported``, carries the kind, server id,
+definition id and version and the files' hashes - never the source text.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from uuid import UUID
+
+from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import select
+
+from backend.constants import (
+    DEFAULT_DEFINITION_EXPORT_VERSION,
+    DEFAULT_SERVICE_CALL_NPROC,
+    DEFINITION_ID_MAX_LENGTH,
+    SERVICE_CONTEXT_API_VERSION,
+    SERVICE_SOURCE_FILE_NODE,
+    SERVICE_SOURCE_FILE_PYTHON,
+    SERVICE_SOURCE_FILE_STDIO_MCP,
+)
+from backend.db.constants import (
+    AdminActionStatus,
+    AdminActionType,
+    ServiceNetworkAccess,
+    ServiceRuntime,
+)
+from backend.db.models.services import ServiceRevision
+from backend.definitions.errors import DefinitionError, DefinitionRefusalCode
+from backend.definitions.fetch import audit_url
+from backend.definitions.package import (
+    ParsedDefinition,
+    build_definition_zip,
+    parse_definition_upload,
+)
+from backend.environments.service_validation import resolve_network_access
+from backend.environments.stdio_mcp_spec import LaunchSpecError, image_packages, parse_launch_spec
+from backend.schemas.definition_provenance import DefinitionFileInfo
+from backend.schemas.definitions import (
+    DEFINITION_ID_PATTERN,
+    DEFINITION_VERSION_PATTERN,
+    DefinitionImportResponse,
+    DefinitionNeeds,
+    DefinitionPreviewResponse,
+    DefinitionRefusal,
+    DefinitionRequires,
+    DefinitionTool,
+    ServiceDefinition,
+    WorkspaceDefinition,
+)
+from backend.schemas.execution_environments import (
+    ExecutionEnvironmentCreate,
+    ExecutionEnvironmentResponse,
+)
+from backend.schemas.tool_services import ServiceCreate, ServiceResponse
+from backend.services import execution_environments as environments
+from backend.services import service_secrets
+from backend.services import tool_services as services
+from backend.services._session import session
+from backend.services.actor import Actor
+from backend.services.definition_imports import ImportOrigin, ImportRecord
+from backend.services.errors import NotFoundError, ValidationError
+from backend.telemetry.writer import write_admin_action
+
+_DEFINITION_ID_RE = re.compile(DEFINITION_ID_PATTERN)
+_VERSION_RE = re.compile(DEFINITION_VERSION_PATTERN)
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_TABLES = ["mcp_servers", "definition_imports"]
+
+#: The create validators name the entry file's text ``source``; a definition names it ``entry``.
+_FIELD_RENAMES = {"source": "entry"}
+
+
+def definition_refusal(error: DefinitionError) -> ValidationError:
+    return ValidationError(
+        error.message,
+        detail=DefinitionRefusal(
+            code=error.code, field=error.field, message=error.message
+        ).model_dump(),
+    )
+
+
+def _refuse(code: DefinitionRefusalCode, field: str | None, message: str) -> ValidationError:
+    return definition_refusal(DefinitionError(code, field, message))
+
+
+def _in_definition_terms(exc: ValidationError) -> ValidationError:
+    """A create validator's refusal with its ``field`` named as the definition names it."""
+    detail = exc.detail
+    field = detail.get("field") if isinstance(detail, dict) else None
+    if isinstance(field, str):
+        # `source` is the whole entry file; `source.package` a part of a launch spec.
+        head, dot, rest = field.partition(".")
+        if head in _FIELD_RENAMES:
+            return ValidationError(
+                str(exc),
+                status_code=exc.status_code,
+                detail={**detail, "field": _FIELD_RENAMES[head] + dot + rest},
+            )
+    return exc
+
+
+def parse_upload(data: bytes) -> ParsedDefinition:
+    try:
+        return parse_definition_upload(data)
+    except DefinitionError as exc:
+        raise definition_refusal(exc) from exc
+
+
+# --- definition -> create body ---------------------------------------------------------------
+
+
+def environment_create_body(
+    definition: WorkspaceDefinition, display_name: str, runner_id: UUID | None = None
+) -> ExecutionEnvironmentCreate:
+    """The body an environment create takes for *definition*: disabled, named *display_name*, on
+    *runner_id* (None: follow the default runner)."""
+    return ExecutionEnvironmentCreate(
+        display_name=display_name,
+        enabled=False,
+        runner_id=runner_id,
+        cpus=definition.cpus,
+        memory_mib=definition.memory_mib,
+        work_mib=definition.work_mib,
+        gpu=definition.gpu,
+        base_image=definition.base_image,
+        packages=definition.packages,
+        python_enabled=definition.python_enabled,
+        node_enabled=definition.node_enabled,
+        pip_packages=definition.pip_packages,
+        npm_packages=definition.npm_packages,
+        allow_install_scripts=definition.allow_install_scripts,
+        files=list(definition.files),
+        internet_access=definition.internet_access,
+        exec_tool_enabled=definition.exec_tool_enabled,
+        idle_timeout_seconds=definition.idle_timeout_seconds,
+        max_lifetime_seconds=definition.max_lifetime_seconds,
+        max_instances=definition.max_instances,
+        helper_max_count=definition.helper_max_count,
+        helper_max_bytes=definition.helper_max_bytes,
+        tools=list(definition.tools),
+    )
+
+
+def service_create_body(
+    definition: ServiceDefinition,
+    source: str,
+    display_name: str,
+    runner_id: UUID | None = None,
+) -> ServiceCreate:
+    """The body a service create takes for *definition* and its entry file: disabled,
+    named *display_name*, without an OAuth client, on *runner_id* (None: follow the default
+    runner)."""
+    # The lifecycle settings a definition does not state are the create's own defaults.
+    stated = {
+        field: value
+        for field in ("session_idle_seconds", "session_max_lifetime_seconds")
+        if (value := getattr(definition, field)) is not None
+    }
+    return ServiceCreate(
+        display_name=display_name,
+        runtime=definition.runtime,
+        enabled=False,
+        runner_id=runner_id,
+        cpus=definition.cpus,
+        source=source,
+        base_image=definition.base_image,
+        packages=definition.packages,
+        pip_packages=definition.pip_packages,
+        npm_packages=definition.npm_packages,
+        allow_install_scripts=definition.allow_install_scripts,
+        network_allowlist=definition.network_allowlist,
+        network_access=definition.network_access,
+        call_timeout_seconds=definition.call_timeout_seconds,
+        max_concurrent_calls=definition.max_concurrent_calls,
+        memory_mib=definition.memory_mib,
+        call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+        idle_timeout_seconds=definition.idle_timeout_seconds,
+        max_lifetime_seconds=definition.max_lifetime_seconds,
+        lifecycle=definition.lifecycle,
+        max_warm_sessions=definition.max_warm_sessions,
+        **stated,
+        auth_type=definition.auth_type,  # type: ignore[arg-type]
+        credential_scope=definition.credential_scope,
+        credential_scheme=definition.credential_scheme,
+        credential_header=definition.credential_header,
+        oauth_authorize_url=definition.oauth_authorize_url,
+        oauth_token_url=definition.oauth_token_url,
+        oauth_scopes=definition.oauth_scopes,
+    )
+
+
+def _needs(
+    definition: WorkspaceDefinition | ServiceDefinition, source: str | None = None
+) -> DefinitionNeeds:
+    if isinstance(definition, ServiceDefinition):
+        pip_packages, npm_packages = definition.pip_packages, definition.npm_packages
+        if definition.runtime == ServiceRuntime.STDIO_MCP:
+            # The one package its launch spec names (the preview shows what is installed).
+            try:
+                pip_packages, npm_packages = image_packages(parse_launch_spec(source or ""))
+            except LaunchSpecError:
+                pass
+        return DefinitionNeeds(
+            pip_packages=pip_packages,
+            npm_packages=npm_packages,
+            packages=definition.packages,
+            allow_install_scripts=definition.allow_install_scripts,
+            network_allowlist=definition.network_allowlist,
+            network_access=resolve_network_access(
+                definition.network_access, definition.network_allowlist
+            ),
+            call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+            cpus=definition.cpus,
+            memory_mib=definition.memory_mib,
+            auth_type=definition.auth_type,
+            credential_scope=definition.credential_scope,
+            secrets=definition.secrets,
+            tools_read_from_code=True,
+        )
+    return DefinitionNeeds(
+        pip_packages=definition.pip_packages,
+        npm_packages=definition.npm_packages,
+        packages=definition.packages,
+        allow_install_scripts=definition.allow_install_scripts,
+        files=list(definition.files),
+        internet_access=definition.internet_access,
+        cpus=definition.cpus,
+        memory_mib=definition.memory_mib,
+        work_mib=definition.work_mib,
+        gpu=definition.gpu,
+        tools=[tool.name for tool in definition.tools],
+    )
+
+
+# --- preview and import ----------------------------------------------------------------------
+
+
+def _validated(parsed: ParsedDefinition, display_name: str) -> None:
+    """The create validators of the definition's kind, on *display_name*."""
+    definition = parsed.definition
+    try:
+        if isinstance(definition, ServiceDefinition):
+            services.validate_create(
+                service_create_body(definition, parsed.source or "", display_name),
+                defer_oauth_client=True,
+                declared_secrets=len(definition.secrets),
+            )
+        else:
+            environments.validate_create(environment_create_body(definition, display_name))
+    except ValidationError as exc:
+        raise _in_definition_terms(exc) from exc
+
+
+async def preview_definition(data: bytes) -> DefinitionPreviewResponse:
+    """What a definition file is and needs. Writes nothing. Raises ``ValidationError``
+    (422) when the file or the definition is refused - the refusals an import would
+    give. A definition this CollHive cannot run (a newer ``context`` API) is returned
+    with ``compatible=false`` and the reason."""
+    parsed = parse_upload(data)
+    definition = parsed.definition
+    if parsed.incompatible is None:
+        _validated(parsed, definition.name)
+    return DefinitionPreviewResponse(
+        kind=definition.kind,
+        id=definition.id,
+        name=definition.name,
+        description=definition.description,
+        version=definition.version,
+        requires=definition.requires,
+        compatible=parsed.incompatible is None,
+        incompatible=(
+            DefinitionRefusal(
+                code=parsed.incompatible.code,
+                field=parsed.incompatible.field,
+                message=parsed.incompatible.message,
+            )
+            if parsed.incompatible is not None
+            else None
+        ),
+        files=parsed.files,
+        source=parsed.source,
+        entry=definition.entry if isinstance(definition, ServiceDefinition) else None,
+        needs=_needs(definition, parsed.source),
+    )
+
+
+async def import_definition(
+    actor: Actor,
+    data: bytes,
+    display_name: str | None = None,
+    *,
+    origin: ImportOrigin | None = None,
+    runner_id: UUID | None = None,
+) -> DefinitionImportResponse:
+    """Create the record a definition describes, disabled (a service also unpublished).
+
+    The display name is *display_name* when given, else the definition's. Raises
+    ``ValidationError`` (422) for a refused file or definition, ``ConflictError``
+    (409) when the display name is taken by any tool source. *origin* is the
+    catalogue source the files were downloaded from, recorded as provenance. *runner_id*
+    is the runner the record is created on (None: the default runner); a
+    size the definition asks for that exceeds that runner's maximum is refused, naming the
+    numbers, so the admin can pick a bigger runner."""
+    parsed = parse_upload(data)
+    if parsed.incompatible is not None:
+        raise definition_refusal(parsed.incompatible)
+    definition = parsed.definition
+    name = (display_name or "").strip() or definition.name
+    record = ImportRecord(
+        kind=definition.kind,
+        definition_id=definition.id,
+        definition_version=definition.version,
+        files=parsed.files,
+        source=origin.source_url if origin else None,
+        source_id=origin.source_id if origin else None,
+    )
+    try:
+        if isinstance(definition, ServiceDefinition):
+            created: ServiceResponse | ExecutionEnvironmentResponse = await services.create_service(
+                actor,
+                service_create_body(definition, parsed.source or "", name, runner_id),
+                provenance=record,
+                defer_oauth_client=True,
+                declared_secrets=len(definition.secrets),
+            )
+        else:
+            created = await environments.create_execution_environment(
+                actor, environment_create_body(definition, name, runner_id), provenance=record
+            )
+    except ValidationError as exc:
+        raise _in_definition_terms(exc) from exc
+    write_admin_action(
+        admin_user_id=actor.id,
+        action_type=AdminActionType.DEFINITION_IMPORTED,
+        status=AdminActionStatus.CONFIRMED,
+        confirmed_payload={
+            "kind": definition.kind,
+            "server_id": str(created.id),
+            "display_name": created.display_name,
+            "definition_id": definition.id,
+            "definition_version": definition.version,
+            "files": [f.model_dump() for f in parsed.files],
+            **(
+                {"source_id": str(origin.source_id), "source": audit_url(origin.source_url)}
+                if origin
+                else {}
+            ),
+        },
+        tables_written=_TABLES,
+    )
+    return DefinitionImportResponse(kind=definition.kind, server_id=created.id)
+
+
+# --- export ----------------------------------------------------------------------------------
+
+
+@dataclass
+class ExportedDefinition:
+    filename: str
+    content: bytes
+    definition_id: str
+    version: str
+    files: list[DefinitionFileInfo]
+
+
+def slug_of(display_name: str, fallback: str) -> str:
+    """A definition id generated from a display name: lower-case letters, digits and
+    hyphens. Generated on the fly, never stored."""
+    slug = _SLUG_RE.sub("-", display_name.lower()).strip("-")[:DEFINITION_ID_MAX_LENGTH]
+    slug = slug.strip("-")
+    return slug if slug and _DEFINITION_ID_RE.fullmatch(slug) else fallback
+
+
+def _export_identity(
+    display_name: str,
+    fallback: str,
+    definition_id: str | None,
+    version: str | None,
+    imported_version: str | None,
+) -> tuple[str, str]:
+    chosen_id = (definition_id or "").strip() or slug_of(display_name, fallback)
+    if not _DEFINITION_ID_RE.fullmatch(chosen_id):
+        raise _refuse(
+            "definition_id_invalid",
+            "definition_id",
+            "The definition id is lower-case letters, digits and hyphens, starting with a "
+            "letter or digit, at most 63 characters.",
+        )
+    chosen_version = (
+        (version or "").strip() or imported_version or DEFAULT_DEFINITION_EXPORT_VERSION
+    )
+    if not _VERSION_RE.fullmatch(chosen_version) or len(chosen_version) > 64:
+        raise _refuse("version_invalid", "version", "The version is a semantic version like 1.2.0.")
+    return chosen_id, chosen_version
+
+
+def _packaged(
+    definition: WorkspaceDefinition | ServiceDefinition, source: str | None
+) -> ExportedDefinition:
+    content, files = build_definition_zip(definition, source)
+    return ExportedDefinition(
+        filename=f"{definition.id}-{definition.version}.zip",
+        content=content,
+        definition_id=definition.id,
+        version=definition.version,
+        files=files,
+    )
+
+
+async def export_environment(
+    environment_id: UUID, *, definition_id: str | None = None, version: str | None = None
+) -> ExportedDefinition:
+    """The zip of an execution environment's live settings. ``NotFoundError`` (404);
+    ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
+    environment = await environments.get_execution_environment(environment_id)
+    chosen_id, chosen_version = _export_identity(
+        environment.display_name,
+        "workspace",
+        definition_id,
+        version,
+        environment.imported_from.definition_version if environment.imported_from else None,
+    )
+    try:
+        definition = WorkspaceDefinition(
+            kind="workspace",
+            id=chosen_id,
+            name=environment.display_name,
+            description="",
+            version=chosen_version,
+            requires=DefinitionRequires(definition_schema=1),
+            base_image=environment.base_image,
+            packages=environment.packages,
+            python_enabled=environment.python_enabled,
+            node_enabled=environment.node_enabled,
+            pip_packages=environment.pip_packages,
+            npm_packages=environment.npm_packages,
+            allow_install_scripts=environment.allow_install_scripts,
+            files=list(environment.files),
+            internet_access=environment.internet_access,
+            exec_tool_enabled=environment.exec_tool_enabled,
+            idle_timeout_seconds=environment.idle_timeout_seconds,
+            max_lifetime_seconds=environment.max_lifetime_seconds,
+            max_instances=environment.max_instances,
+            helper_max_count=environment.helper_max_count,
+            helper_max_bytes=environment.helper_max_bytes,
+            # Only what the record states: a record on the runner's default
+            # exports no size, so the file still imports into an older CollHive.
+            cpus=environment.cpus,
+            memory_mib=environment.memory_mib,
+            work_mib=environment.work_mib,
+            gpu=environment.gpu,
+            tools=[
+                DefinitionTool(
+                    name=t.name,
+                    description=t.description,
+                    input_schema=t.input_schema,
+                    argv_template=t.argv_template,
+                    timeout_seconds=t.timeout_seconds,
+                    read_only=t.read_only,
+                    destructive=t.destructive,
+                )
+                for t in environment.tools
+            ],
+        )
+    except PydanticValidationError as exc:
+        raise _export_invalid(exc) from exc
+    return _packaged(definition, None)
+
+
+async def _export_source(service: ServiceResponse, revision_id: UUID | None) -> str:
+    """The code to export: the chosen version's, else the published version's, else the draft."""
+    async with session() as db:
+        wanted = revision_id
+        if wanted is None and service.published_revision is not None:
+            wanted = service.published_revision.id
+        if wanted is None:
+            return service.source
+        revision = (
+            await db.execute(
+                select(ServiceRevision).where(
+                    ServiceRevision.id == wanted, ServiceRevision.service_id == service.id
+                )
+            )
+        ).scalar_one_or_none()
+        if revision is None:
+            raise NotFoundError("Revision not found")
+        return revision.source
+
+
+async def export_service(
+    service_id: UUID,
+    *,
+    definition_id: str | None = None,
+    version: str | None = None,
+    revision_id: UUID | None = None,
+) -> ExportedDefinition:
+    """The zip of a service: the code of *revision_id*, else of the published version,
+    else of the draft, with the service's current settings. ``secrets`` lists the
+    names the service stores or its code reads, never a value. ``NotFoundError`` (404);
+    ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
+    service = await services.get_service(service_id)
+    source = await _export_source(service, revision_id)
+    chosen_id, chosen_version = _export_identity(
+        service.display_name,
+        "service",
+        definition_id,
+        version,
+        service.imported_from.definition_version if service.imported_from else None,
+    )
+    overview = await service_secrets.list_secrets(service_id)
+    # The names the service stores, plus those the EXPORTED code reads (which may be another
+    # version's than the draft the service's own missing list is computed from).
+    names = sorted(
+        {s.name for s in overview.secrets}
+        | set(service_secrets.referenced_names(source, service.runtime))
+    )
+    return _packaged(_service_definition(service, chosen_id, chosen_version, names), source)
+
+
+def _service_definition(
+    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+) -> ServiceDefinition:
+    try:
+        return _build_service_definition(service, chosen_id, chosen_version, names)
+    except PydanticValidationError as exc:
+        raise _export_invalid(exc) from exc
+
+
+def _export_invalid(exc: PydanticValidationError) -> ValidationError:
+    error = exc.errors(include_input=False, include_url=False, include_context=False)[0]
+    loc = tuple(error["loc"])
+    field = ".".join(str(p) for p in loc) or None
+    return _refuse(
+        "export_invalid",
+        field,
+        f"This record cannot be written as a definition ({field or 'the definition'}: "
+        f"{str(error['msg'])[:200]}).",
+    )
+
+
+def _build_service_definition(
+    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+) -> ServiceDefinition:
+    return ServiceDefinition(
+        kind="service",
+        id=chosen_id,
+        name=service.display_name,
+        description="",
+        version=chosen_version,
+        requires=DefinitionRequires(definition_schema=1, context_api=SERVICE_CONTEXT_API_VERSION),
+        runtime=service.runtime,
+        entry={
+            ServiceRuntime.NODE: SERVICE_SOURCE_FILE_NODE,
+            ServiceRuntime.STDIO_MCP: SERVICE_SOURCE_FILE_STDIO_MCP,
+        }.get(service.runtime, SERVICE_SOURCE_FILE_PYTHON),
+        base_image=service.base_image,
+        packages=service.packages,
+        # A stdio MCP service names its package in the launch spec, not in the lists.
+        pip_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.pip_packages,
+        npm_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.npm_packages,
+        allow_install_scripts=service.allow_install_scripts,
+        network_allowlist=service.network_allowlist,
+        # Only when the allowlist does not already say it (in practice `public_web`): a none or
+        # allowlist export needs nothing new, so it still imports into an older CollHive.
+        network_access=(
+            None
+            if service.network_access == resolve_network_access(None, service.network_allowlist)
+            else service.network_access  # type: ignore[arg-type]
+        ),
+        auth_type=service.auth_type or "none",  # type: ignore[arg-type]
+        credential_scope=service.credential_scope,  # type: ignore[arg-type]
+        credential_scheme=service.credential_scheme,  # type: ignore[arg-type]
+        credential_header=service.credential_header,
+        oauth_authorize_url=service.oauth_authorize_url,
+        oauth_token_url=service.oauth_token_url,
+        oauth_scopes=service.oauth_scopes,
+        call_timeout_seconds=service.call_timeout_seconds,
+        max_concurrent_calls=service.max_concurrent_calls,
+        memory_mib=service.memory_mib,
+        call_nproc=(
+            None if service.call_nproc == DEFAULT_SERVICE_CALL_NPROC else service.call_nproc
+        ),
+        cpus=service.cpus,
+        idle_timeout_seconds=service.idle_timeout_seconds,
+        max_lifetime_seconds=service.max_lifetime_seconds,
+        lifecycle=service.lifecycle,
+        session_idle_seconds=service.session_idle_seconds,
+        session_max_lifetime_seconds=service.session_max_lifetime_seconds,
+        max_warm_sessions=service.max_warm_sessions,
+        # A service open to the whole web has no secret (the credential guard): a name its
+        # code happens to read is not declared, or the definition would refuse its own import.
+        secrets=[] if service.network_access == ServiceNetworkAccess.PUBLIC_WEB else names,
+    )

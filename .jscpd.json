@@ -1,0 +1,23 @@
+{
+  "path": [
+    "apps/admin",
+    "apps/web",
+    "packages/chat-ui",
+    "packages/api-client",
+    "packages/chat-core",
+    "packages/brand"
+  ],
+  "format": ["typescript", "tsx", "javascript", "jsx"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/.next/**",
+    "**/dist/**",
+    "**/.turbo/**",
+    "**/out/**",
+    "**/build/**",
+    "packages/types/generated/**",
+    "**/*.d.ts"
+  ],
+  "reporters": ["console", "json", "html"],
+  "output": "reports/jscpd"
+}

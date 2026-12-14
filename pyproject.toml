@@ -1,0 +1,159 @@
+[project]
+name = "collhive"
+# PEP 621 requires *some* version when not `dynamic`; this repo is never
+# built or published (see [tool.uv] below), so this value is inert — it is
+# read by nothing and must never become a quiet third opinion alongside the
+# CalVer contract / version endpoint.
+version = "0"
+license = "AGPL-3.0-only"
+requires-python = ">=3.13"
+# Runtime dependencies — moved verbatim from the old
+# backend/requirements.txt "Runtime" section. This is the set the production
+# Docker image installs (backend/requirements.lock, compiled from this file
+# by backend/compile-lock.sh). Dev-only tooling (lint, tests) lives in
+# [dependency-groups].dev below, never here.
+dependencies = [
+  "packaging>=25.0",
+  "fastapi>=0.115.0",
+  "PyJWT[crypto]>=2.8.0",
+  "uvicorn[standard]>=0.30.0",
+  "pydantic>=2.9.0",
+  # Pydantic-ai 2.40.0: the 1.x hold is lifted. 1.x
+  # was pinned because RunUsage.cost: Decimal | None (new in 2.x) broke
+  # JSONB audit persistence via dataclasses.asdict(result.usage); fixed by
+  # the _usage_to_jsonable/_coerce_decimals chokepoint in backend/agents/llm.py.
+  # The transitive `anthropic<1.0.0` pin that came with the hold is also
+  # gone — 2.33.0+ is compatible with anthropic>=1.0.0.
+  # Extras: the groq / mistral / cohere / huggingface / xai
+  # provider kinds' pydantic-ai provider classes import their vendor client
+  # library, which the base `pydantic-ai` meta-package does not pull in.
+  # 2.55.0: public create_async_httpx2_client() (2.54) and
+  # Mistral SDK errors mapped to ModelHTTPError/ModelAPIError (2.52), which
+  # the retry transport builds on; Anthropic's max_tokens default rises
+  # from 4096 to the model's output maximum (2.52) — accepted, nothing in
+  # CollHive relied on 4096.
+  "pydantic-ai[groq,mistral,cohere,huggingface,xai]>=2.63.0",
+  "sqlalchemy[asyncio]>=2.0",
+  "alembic>=1.13.0",
+  "asyncpg>=0.29.0",
+  "cryptography>=42.0.0",
+  "httpx>=0.27.0",
+  # Httpx2: the backend's and worker's client for the
+  # sandbox runner's API (backend/sandbox_runner/client.py).
+  # Already in both locks transitively (pydantic-ai's
+  # create_async_httpx2_client); the direct floor makes the use explicit.
+  "httpx2>=2.12.0",
+  # Aiodocker: the async Docker client the
+  # sandbox runner drives session containers with. Imported ONLY by
+  # backend/sandbox_runner/docker_backend.py (an import-linter contract in
+  # .importlinter), so nothing but the runner can reach Docker.
+  "aiodocker>=0.27.0",
+  # The official MCP Python SDK: CollHive's MCP client speaks
+  # Streamable HTTP (SSE replies, initialize, Mcp-Session-Id) and the legacy
+  # HTTP+SSE transport through it. Imported ONLY by backend/mcp_client/transport.py
+  # (an import-linter contract in .importlinter). It was already in the image
+  # transitively (fastmcp-slim, via pydantic-ai); the direct floor makes the
+  # dependency explicit. The floor is the version both locks resolve to: the
+  # runtime lock had kept 1.29.0 and the dev lock 1.29.1, because
+  # `uv pip compile` keeps each output file's existing pins, so the two
+  # locks drifted apart; a floor both must move to aligns them. Capped below
+  # 2: mcp 2.x is a breaking rewrite of the client API transport.py is
+  # written against (an uncapped floor let the runtime lock jump to it).
+  "mcp>=1.30.0,<2",
+  "python-dotenv>=1.0",
+  "PyYAML>=6.0",
+  "python-multipart>=0.0.9",
+  "beautifulsoup4>=4.12.0",
+  # Linear-time regex engine (no catastrophic backtracking) — used for the
+  # automation condition `matches` operator, whose pattern is user-supplied and
+  # evaluated inside an unattended background run. Python's `re` backtracks:
+  # `(a+)+$` against 31 chars takes ~132s and would stall the whole event loop.
+  "google-re2>=1.1",
+  # Argon2id password hashing for local accounts. Maintained
+  # CFFI bindings to the reference Argon2 implementation; PasswordHasher()'s
+  # defaults (time_cost=3, memory_cost=64 MiB, parallelism=4) are used as-is.
+  "argon2-cffi>=23.1.0",
+  # Cron expressions for the Scheduled trigger: 5-field parse + next occurrence, read in a zoneinfo
+  # zone.
+  # Small pure-Python library with no dependencies (v2.8 released 2026-11-05).
+  "cronsim>=2.8",
+  # IANA zone data for zoneinfo ("America/New_York" must resolve in the image no
+  # matter what the base OS ships).
+  "tzdata>=2025.2",
+]
+
+# PEP 735 dependency groups — local development dependencies,
+# never published, never installed in the production image. Deliberately
+# [dependency-groups] and not [project.optional-dependencies]: extras are
+# optional features for consumers of a published package, and nothing
+# consumes this repo as one (see [tool.uv] below) — these are dev tooling,
+# full stop.
+[dependency-groups]
+dev = [
+  "ruff>=0.9.0",
+  "pytest>=9.0.0",
+  "pytest-asyncio>=1.0.0",
+  # Runs backend/tests/ in parallel, one database per worker.
+  "pytest-xdist>=3.6.0",
+  # A per-test timeout, so a test that awaits forever fails by name instead
+  # of hanging the whole run. Configured in [tool.pytest.ini_options].
+  "pytest-timeout>=2.4.0",
+  "psycopg2-binary>=2.9.0",
+  # Runs backend/tests/ + turbo-test on every `git commit` (previously declared nowhere,
+  # so no clean checkout could actually run the documented hook). Bumping its
+  # version here does NOT change what
+  # .pre-commit-config.yaml's `ruff` hook runs — pre-commit fetches its own
+  # ruff from the ruff-pre-commit GitHub repo at the pinned `rev`, independent
+  # of this venv. Keep the two in sync by hand; see the `rev` comment in
+  # .pre-commit-config.yaml.
+  "pre-commit>=4.0.0",
+  # Enforces the package-boundary contracts in .importlinter: backend.automations must not import backend.api/
+  # backend.main/backend.worker; backend.api must not import
+  # backend.worker. Runs via `npm run lint:imports` (a pre-commit hook,
+  # fast stage) — see docs/claude-roles/CLAUDE-CODER.md.
+  "import-linter>=2.0",
+]
+
+# This repo is deliberately NOT an installable package — no
+# [build-system], no wheel is ever built. CollHive ships as Docker images to
+# self-hosted operators, never as a published package; the one
+# thing that made this repo installable (`cli/`) was deleted 2026-08-25.
+# `[project]` here exists purely to declare dependencies for `uv pip compile`
+# / `uv pip sync` — packaging it would add failure modes (editable-install
+# .pth staleness, a built wheel's contents diverging from the copied source
+# in the Docker image) with nothing to buy back except making cwd-independent
+# imports work, and that's a single documented constraint elsewhere
+# (alembic.ini's `prepend_sys_path`, backend/Dockerfile's WORKDIR note) that
+# has caused no incident. Verified: `uv pip compile` and
+# `uv pip sync --require-hashes` both work fine with `package = false` and no
+# [build-system] — no build backend is ever invoked.
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["backend"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# B008: function calls in default args — common pattern in FastAPI/SQLAlchemy
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+# Migrations are frozen snapshots — skip import sorting and long-line checks
+"backend/db/migrations/versions/*.py" = ["E501", "I"]
+
+[tool.pytest.ini_options]
+# Per-test timeouts: a hung test fails by name
+# instead of hanging the whole run (and the pre-push hook) for an hour or more.
+# `signal` fails a hung ASYNC test after 600 s and keeps the worker. It cannot
+# interrupt a sync C-level wait (a psycopg2 call blocked in libpq retries on
+# EINTR), so faulthandler at 900 s is the backstop: it dumps every stack and
+# ends that worker; xdist replaces it and the run continues, the test reported
+# as a crashed worker. 600 s is generous (the slowest measured setup is ~170 s);
+# a test that needs longer carries its own @pytest.mark.timeout(...).
+timeout = 600
+timeout_method = "signal"
+faulthandler_timeout = 900
+faulthandler_exit_on_timeout = true

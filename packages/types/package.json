@@ -1,0 +1,16 @@
+{
+  "name": "@collhive/types",
+  "version": "0.0.1",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "main": "./index.ts",
+  "scripts": {
+    "export-openapi": "cd ../.. && .venv/bin/python3 backend/export_openapi.py",
+    "codegen": "npm run export-openapi && openapi-ts -f ./openapi-ts.config.mjs",
+    "build": "echo 'types: no build step required (source exports only)'"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "^0.97.1"
+  }
+}

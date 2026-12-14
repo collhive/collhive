@@ -1,0 +1,664 @@
+{
+  "_comment": "one argv template per case, read by BOTH backend/tests/unit/test_environment_argv_groups.py (the server's validate_tools) and apps/admin/lib/executionEnvironments.test.ts (the client mirror). Each case has at most one fault; both sides must refuse it at the same field (the client's own path for it: formPathOf maps an input_schema property to its parameter row) (or both accept it).",
+  "cases": [
+    {
+      "label": "a group on an optional parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "quality": {
+            "type": "integer"
+          }
+        },
+        "required": ["input"]
+      },
+      "argv_template": [
+        "convert",
+        "{input}",
+        {
+          "when": "quality",
+          "tokens": ["-quality", "{quality}"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "a group on an optional boolean",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "strip": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "convert",
+        {
+          "when": "strip",
+          "tokens": ["--strip"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "a group on a required boolean",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "strip": {
+            "type": "boolean"
+          }
+        },
+        "required": ["strip"]
+      },
+      "argv_template": [
+        "convert",
+        {
+          "when": "strip",
+          "tokens": ["--strip"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "an optional parameter outside a group",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "w": {
+            "type": "integer"
+          }
+        }
+      },
+      "argv_template": ["resize", "{w}x"],
+      "error": null
+    },
+    {
+      "label": "a group's token uses another optional parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "b": {
+            "type": "string"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "a",
+          "tokens": ["{a}", "{b}"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "exactly 64 tokens, counting a group's",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        {
+          "when": "f",
+          "tokens": ["a", "b"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "escaped braces in a group's token",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "f",
+          "tokens": ["{{literal}}"]
+        }
+      ],
+      "error": null
+    },
+    {
+      "label": "a group as the program",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "argv_template": [
+        {
+          "when": "f",
+          "tokens": ["x"]
+        }
+      ],
+      "error": {
+        "code": "argv_program_templated",
+        "field": "tools[0].argv_template[0]"
+      }
+    },
+    {
+      "label": "a program starting with '-'",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "argv_template": ["-rf"],
+      "error": {
+        "code": "argv_program_templated",
+        "field": "tools[0].argv_template[0]"
+      }
+    },
+    {
+      "label": "a group with no tokens",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "f",
+          "tokens": []
+        }
+      ],
+      "error": {
+        "code": "argv_group_invalid",
+        "field": "tools[0].argv_template[1]"
+      }
+    },
+    {
+      "label": "a group on an unknown parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "nope",
+          "tokens": ["-v"]
+        }
+      ],
+      "error": {
+        "code": "argv_group_condition_unknown",
+        "field": "tools[0].argv_template[1].when"
+      }
+    },
+    {
+      "label": "a group on no parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "",
+          "tokens": ["-v"]
+        }
+      ],
+      "error": {
+        "code": "argv_group_condition_unknown",
+        "field": "tools[0].argv_template[1].when"
+      }
+    },
+    {
+      "label": "a group on a required non-boolean parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "integer"
+          }
+        },
+        "required": ["q"]
+      },
+      "argv_template": [
+        "x",
+        "{q}",
+        {
+          "when": "q",
+          "tokens": ["-v"]
+        }
+      ],
+      "error": {
+        "code": "argv_group_condition_required",
+        "field": "tools[0].argv_template[2].when"
+      }
+    },
+    {
+      "label": "a boolean placeholder",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": ["x", "{f}"],
+      "error": {
+        "code": "argv_boolean_placeholder",
+        "field": "tools[0].argv_template[1]"
+      }
+    },
+    {
+      "label": "a boolean placeholder inside a token",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": ["x", "--flag={f}"],
+      "error": {
+        "code": "argv_boolean_placeholder",
+        "field": "tools[0].argv_template[1]"
+      }
+    },
+    {
+      "label": "a boolean placeholder inside a group",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          },
+          "g": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "g",
+          "tokens": ["{f}"]
+        }
+      ],
+      "error": {
+        "code": "argv_boolean_placeholder",
+        "field": "tools[0].argv_template[1].tokens[0]"
+      }
+    },
+    {
+      "label": "an unknown placeholder inside a group",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "f",
+          "tokens": ["{zz}"]
+        }
+      ],
+      "error": {
+        "code": "argv_placeholder_unknown",
+        "field": "tools[0].argv_template[1].tokens[0]"
+      }
+    },
+    {
+      "label": "a bad brace inside a group",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "f",
+          "tokens": ["{oops"]
+        }
+      ],
+      "error": {
+        "code": "argv_template_invalid",
+        "field": "tools[0].argv_template[1].tokens[0]"
+      }
+    },
+    {
+      "label": "a parameter used nowhere",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        }
+      },
+      "argv_template": ["x"],
+      "error": {
+        "code": "argv_parameter_unused",
+        "field": "tools[0].argv_template"
+      }
+    },
+    {
+      "label": "65 tokens, counting a group's",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        "x",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        "y",
+        {
+          "when": "f",
+          "tokens": ["a", "b"]
+        }
+      ],
+      "error": {
+        "code": "argv_template_invalid",
+        "field": "tools[0].argv_template"
+      }
+    },
+    {
+      "label": "a group on a required non-boolean parameter used nowhere else",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "integer"
+          }
+        },
+        "required": ["q"]
+      },
+      "argv_template": [
+        "x",
+        {
+          "when": "q",
+          "tokens": ["-v"]
+        }
+      ],
+      "error": {
+        "code": "argv_group_condition_required",
+        "field": "tools[0].argv_template[1].when"
+      }
+    },
+    {
+      "label": "a group as the program, naming a parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          }
+        }
+      },
+      "argv_template": [
+        {
+          "when": "f",
+          "tokens": ["x"]
+        }
+      ],
+      "error": {
+        "code": "argv_program_templated",
+        "field": "tools[0].argv_template[0]"
+      }
+    },
+    {
+      "label": "a group as the program, its token naming a parameter",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "f": {
+            "type": "boolean"
+          },
+          "a": {
+            "type": "string"
+          }
+        }
+      },
+      "argv_template": [
+        {
+          "when": "f",
+          "tokens": ["{a}"]
+        }
+      ],
+      "error": {
+        "code": "argv_program_templated",
+        "field": "tools[0].argv_template[0]"
+      }
+    },
+    {
+      "label": "a string default starting with '-'",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "p": {
+            "type": "string",
+            "default": "-v"
+          }
+        }
+      },
+      "argv_template": ["x", "{p}"],
+      "error": {
+        "code": "input_schema_value_leading_dash",
+        "field": "tools[0].input_schema.properties.p"
+      }
+    },
+    {
+      "label": "an allowed value starting with '-'",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "p": {
+            "type": "string",
+            "enum": ["a", "-b"]
+          }
+        }
+      },
+      "argv_template": ["x", "{p}"],
+      "error": {
+        "code": "input_schema_value_leading_dash",
+        "field": "tools[0].input_schema.properties.p"
+      }
+    },
+    {
+      "label": "a dashed default with an explicit false",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "p": {
+            "type": "string",
+            "default": "-v",
+            "x-collhive-allow-leading-dash": false
+          }
+        }
+      },
+      "argv_template": ["x", "{p}"],
+      "error": {
+        "code": "input_schema_value_leading_dash",
+        "field": "tools[0].input_schema.properties.p"
+      }
+    },
+    {
+      "label": "a dashed default and enum, allowed",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "p": {
+            "type": "string",
+            "default": "-v",
+            "enum": ["-v", "-q"],
+            "x-collhive-allow-leading-dash": true
+          }
+        }
+      },
+      "argv_template": ["x", "{p}"],
+      "error": null
+    },
+    {
+      "label": "a negative integer default (strings only)",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "default": -1
+          }
+        }
+      },
+      "argv_template": ["x", "{n}"],
+      "error": null
+    }
+  ]
+}

@@ -1,0 +1,841 @@
+"""Update a record from a newer version of its definition.
+
+A workspace or service imported from a catalogue source is offered the source's newer version
+("Update available", computed from the cached catalogue). This module reviews and applies it, on
+the files the catalogue lists (downloaded and verified exactly as a first import is):
+
+- **preview** (``preview_update``) writes nothing. It returns the code diff (services), the package
+  differences, and - for a service - the **live-setting** differences, which are never applied with
+  the draft; a workspace's other differences (limits, flags, tools) are in ``workspace_changes``.
+- **a service update** (``apply_service_update``) saves the new code and packages through the
+  existing save path (``update_service``): a new **unpublished** revision (and an image build if the
+  packages changed) the admin tries and publishes as any other. Employees keep calling the published
+  version. The live settings - the network allowlist, the sign-in, the limits - are listed in the
+  response and applied only when the admin asks, one group at a time (``apply_service_settings``).
+- **a workspace update** (``apply_workspace_update``) is the whole definition as one PATCH through
+  ``update_execution_environment``: audited as any update, with the display name and ``enabled``
+  untouched.
+- Either way a ``definition_imports`` row (``action='update'``, the source, the files and their
+  hashes) is written in the same transaction as the change, and ``definition_updated`` is audited -
+  versions, source id and the settings not applied; never the source text.
+
+Updates are never automatic; nothing here is called by a background task.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from backend.constants import DEFAULT_SERVICE_CALL_NPROC, EnvironmentGpu
+from backend.db.constants import (
+    AdminActionStatus,
+    AdminActionType,
+    DefinitionImportAction,
+    ServiceRuntime,
+)
+from backend.definitions.fetch import audit_url
+from backend.environments.build_files import file_host, file_name
+from backend.environments.sandbox_size import cpus_text
+from backend.environments.service_validation import ServiceDefinitionError
+from backend.schemas.definition_provenance import DefinitionProvenance
+from backend.schemas.definition_sources import (
+    CatalogPick,
+    DefinitionChange,
+    DefinitionSettingsResponse,
+    DefinitionUpdatePreview,
+    DefinitionUpdateResponse,
+    SourceCodeDiff,
+)
+from backend.schemas.definitions import ServiceDefinition, WorkspaceDefinition
+from backend.schemas.execution_environments import (
+    EnvironmentToolSpec,
+    ExecutionEnvironmentPatch,
+    ExecutionEnvironmentResponse,
+)
+from backend.schemas.tool_services import ServicePatch, ServiceResponse
+from backend.services import definition_sources as sources
+from backend.services import definitions as definitions_service
+from backend.services import execution_environments as environments
+from backend.services import service_secrets, service_versions
+from backend.services import tool_services as services
+from backend.services.actor import Actor
+from backend.services.definition_imports import ImportRecord
+from backend.services.errors import ValidationError
+from backend.telemetry.writer import write_admin_action
+
+_TEXT_MAX = 2000
+_NONE = "(none)"
+
+#: The live settings of a service, as the groups the admin applies one at a time. Settings that
+#: constrain each other (concurrency and memory share; idle and lifetime) are one group, so a
+#: group applied alone is always valid.
+SETTING_GROUPS: dict[str, str] = {
+    "network_allowlist": "Network access",
+    "auth": "Sign-in",
+    "call_timeout_seconds": "Call timeout",
+    "concurrency": "Concurrent calls, memory and threads",
+    "lease": "Container idle timeout and lifetime",
+    # How the service's process lives between calls. The four settings
+    # constrain each other (idle within lifetime; the kept processes by the memory), so one group.
+    "lifecycle": "Process lifecycle",
+}
+
+_PACKAGE_FIELDS: dict[str, str] = {
+    "base_image": "Base image",
+    "packages": "System packages",
+    "pip_packages": "Python packages",
+    "npm_packages": "Node packages",
+    "allow_install_scripts": "Install scripts",
+}
+_WORKSPACE_PACKAGE_FIELDS: dict[str, str] = {
+    **{k: v for k, v in _PACKAGE_FIELDS.items() if k != "allow_install_scripts"},
+    "python_enabled": "Python",
+    "node_enabled": "Node",
+    "allow_install_scripts": "Install scripts",
+}
+#: The sandbox size a workspace definition may state; shown and applied
+#: only when the definition states it - one that states none leaves the record's size alone.
+_WORKSPACE_SIZE_FIELDS: dict[str, str] = {
+    "cpus": "CPUs",
+    "memory_mib": "Memory (MiB)",
+    "work_mib": "Work space (MiB)",
+}
+_WORKSPACE_OTHER_FIELDS: dict[str, str] = {
+    "internet_access": "Internet access",
+    "exec_tool_enabled": "Command tool",
+    "idle_timeout_seconds": "Idle timeout (seconds)",
+    "max_lifetime_seconds": "Lifetime (seconds)",
+    "max_instances": "Most sandboxes at once",
+    "helper_max_count": "Helper scripts per user",
+    "helper_max_bytes": "Helper script size (bytes)",
+}
+
+
+def _refuse(code: str, field: str | None, message: str) -> ValidationError:
+    return sources.refusal(code, field, message)
+
+
+def _text(value: Any) -> str:
+    if value is None or value == [] or value == "":
+        return _NONE
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value)
+    return str(value)[:_TEXT_MAX]
+
+
+def _file_text(file: Any, *, with_hash: bool = False) -> str:
+    text = f"{file_name(file.url)} · {file_host(file.url)} · {file.path}"
+    if file.unpack:
+        text += " · unpacked"
+        if file.strip_components:
+            text += f" (strip {file.strip_components})"
+    return f"{text} · sha256 {file.sha256[:12]}" if with_hash else text
+
+
+def _file_changes(current: Any, definition: Any) -> list[DefinitionChange]:
+    """The pinned build-time files added, removed or changed, by path. A file
+    whose hash changed reads "new version"."""
+    before = {f.path: f for f in current.files}
+    after = {f.path: f for f in definition.files}
+    changes = []
+    for path, new in after.items():
+        old = before.get(path)
+        if old is None:
+            changes.append(
+                DefinitionChange(
+                    field=f"files.{path}", label=f"File {path}", before=_NONE, after=_file_text(new)
+                )
+            )
+        elif (old.url, old.sha256, old.unpack, old.strip_components) != (
+            new.url,
+            new.sha256,
+            new.unpack,
+            new.strip_components,
+        ):
+            note = "new version" if old.sha256 != new.sha256 else "changed"
+            changes.append(
+                DefinitionChange(
+                    field=f"files.{path}",
+                    label=f"File {path}",
+                    before=_file_text(old, with_hash=True),
+                    after=f"{_file_text(new, with_hash=True)} ({note})",
+                )
+            )
+    for path, old in before.items():
+        if path not in after:
+            changes.append(
+                DefinitionChange(
+                    field=f"files.{path}", label=f"File {path}", before=_file_text(old), after=_NONE
+                )
+            )
+    # The order the files are applied in is part of the image (a later one may nest in an
+    # earlier archive): the same files in another order are a change too.
+    kept_before = [p for p in before if p in after]
+    kept_after = [p for p in after if p in before]
+    if kept_before != kept_after:
+        changes.append(
+            DefinitionChange(
+                field="files.order",
+                label="Files",
+                before=", ".join(kept_before),
+                after="files reordered: " + ", ".join(kept_after),
+            )
+        )
+    return changes
+
+
+def _change(field: str, label: str, before: Any, after: Any) -> DefinitionChange | None:
+    if before == after:
+        return None
+    return DefinitionChange(field=field, label=label, before=_text(before), after=_text(after))
+
+
+def _diff_fields(labels: dict[str, str], current: Any, definition: Any) -> list[DefinitionChange]:
+    out = []
+    for field, label in labels.items():
+        change = _change(field, label, getattr(current, field), getattr(definition, field))
+        if change is not None:
+            out.append(change)
+    return out
+
+
+# --- the plan --------------------------------------------------------------------------------
+
+
+@dataclass
+class _Plan:
+    kind: str
+    record: ServiceResponse | ExecutionEnvironmentResponse
+    provenance: DefinitionProvenance
+    version: str
+    parsed: definitions_service.ParsedDefinition
+    source_url: str
+    source_name: str
+
+
+async def _plan(kind: str, server_id: UUID, version: str | None) -> _Plan:
+    """The record, where it came from, and the verified files of the version to move to.
+    ``NotFoundError`` (404); ``ValidationError`` (422) ``update_source_missing``,
+    ``update_not_available`` or any refusal of the download."""
+    record: ServiceResponse | ExecutionEnvironmentResponse
+    if kind == "service":
+        record = await services.get_service(server_id)
+    else:
+        record = await environments.get_execution_environment(server_id)
+    origin = record.imported_from
+    if origin is None or origin.source_id is None:
+        raise _refuse(
+            "update_source_missing",
+            None,
+            "This record was not imported from a definition source (or that source is gone), "
+            "so there is nothing to update it from.",
+        )
+    chosen = version or (record.update_available.version if record.update_available else None)
+    if chosen is None:
+        raise _refuse(
+            "update_not_available", "version", "No newer version of this definition is on offer."
+        )
+    pick = CatalogPick(
+        source_id=origin.source_id,
+        kind=kind,
+        definition_id=origin.definition_id,
+        version=chosen,  # type: ignore[arg-type]
+    )
+    downloaded = await sources.download_version(
+        pick.source_id, pick.kind, pick.definition_id, pick.version
+    )
+    sources._check_matches(downloaded, pick)
+    parsed = definitions_service.parse_upload(downloaded.zip_bytes)
+    return _Plan(
+        kind=kind,
+        record=record,
+        provenance=origin,
+        version=chosen,
+        parsed=parsed,
+        source_url=downloaded.source_url,
+        source_name=downloaded.source_name,
+    )
+
+
+# --- a service ---------------------------------------------------------------------------------
+
+
+def _auth_text(
+    auth_type: str | None,
+    scope: str | None,
+    scheme: str | None,
+    header: str | None,
+    authorize_url: str | None,
+    token_url: str | None,
+    scopes: list[str] | None,
+) -> str:
+    if auth_type in (None, "none"):
+        return "No sign-in"
+    if auth_type == "static_api_key":
+        how = scheme or "bearer"
+        if how == "header":
+            how = f"header {header}"
+        who = (scope or "per_user").replace("_", " ")
+        return f"Each employee's own credential ({who}), sent as {how}"
+    return (
+        f"OAuth: authorize {authorize_url or _NONE}, token {token_url or _NONE}, "
+        f"scopes {_text(scopes)}"
+    )
+
+
+def _setting_changes(
+    current: ServiceResponse,
+    definition: ServiceDefinition,
+    allowlist: list[str],
+    auth_type: str | None,
+    network_access: str,
+) -> list[DefinitionChange]:
+    """Live-setting differences between *current* and the definition, one per group."""
+    new_type = auth_type or "none"
+    static = new_type == "static_api_key"
+    oauth = new_type == "oauth"
+    before_auth = _auth_text(
+        current.auth_type,
+        current.credential_scope,
+        current.credential_scheme,
+        current.credential_header,
+        current.oauth_authorize_url,
+        current.oauth_token_url,
+        current.oauth_scopes,
+    )
+    after_auth = _auth_text(
+        new_type,
+        definition.credential_scope if static else None,
+        definition.credential_scheme if static else None,
+        definition.credential_header if static else None,
+        definition.oauth_authorize_url if oauth else None,
+        definition.oauth_token_url if oauth else None,
+        definition.oauth_scopes if oauth else None,
+    )
+    candidates = [
+        _change(
+            "network_allowlist",
+            SETTING_GROUPS["network_allowlist"],
+            _network_text(current.network_access, current.network_allowlist),
+            _network_text(network_access, allowlist),
+        ),
+        _change("auth", SETTING_GROUPS["auth"], before_auth, after_auth),
+        _change(
+            "call_timeout_seconds",
+            SETTING_GROUPS["call_timeout_seconds"],
+            current.call_timeout_seconds,
+            definition.call_timeout_seconds,
+        ),
+        _change(
+            "concurrency",
+            SETTING_GROUPS["concurrency"],
+            _concurrency_text(
+                current.max_concurrent_calls, current.memory_mib, current.call_nproc, current.cpus
+            ),
+            _concurrency_text(
+                definition.max_concurrent_calls,
+                definition.memory_mib,
+                definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+                # A definition that states no CPUs leaves the record's as they are.
+                definition.cpus if definition.cpus is not None else current.cpus,
+            ),
+        ),
+        _change(
+            "lease",
+            SETTING_GROUPS["lease"],
+            f"idle {current.idle_timeout_seconds} s, lifetime {current.max_lifetime_seconds} s",
+            f"idle {definition.idle_timeout_seconds} s, "
+            f"lifetime {definition.max_lifetime_seconds} s",
+        ),
+        _change(
+            "lifecycle",
+            SETTING_GROUPS["lifecycle"],
+            _lifecycle_text(_lifecycle_of(current)),
+            _lifecycle_text(_lifecycle_after(current, definition)),
+        ),
+    ]
+    return [c for c in candidates if c is not None]
+
+
+def _concurrency_text(calls: int, memory_mib: int, call_nproc: int, cpus: int | None) -> str:
+    text = f"{calls} calls, {memory_mib} MiB"
+    if call_nproc != DEFAULT_SERVICE_CALL_NPROC:
+        text += f", {call_nproc} threads per call"
+    if cpus is not None:
+        text += f", {cpus_text(cpus)}"
+    return text
+
+
+def _network_text(network_access: str, allowlist: list[str]) -> str:
+    if network_access == "public_web":
+        return "any public website"
+    if network_access == "allowlist":
+        return ", ".join(allowlist)
+    return _NONE
+
+
+def _lifecycle_of(current: ServiceResponse) -> dict[str, Any]:
+    return {
+        "lifecycle": current.lifecycle,
+        "session_idle_seconds": current.session_idle_seconds,
+        "session_max_lifetime_seconds": current.session_max_lifetime_seconds,
+        "max_warm_sessions": current.max_warm_sessions,
+    }
+
+
+def _lifecycle_after(current: ServiceResponse, definition: ServiceDefinition) -> dict[str, Any]:
+    """What the lifecycle group would make of the record: a definition that does not state its
+    lifecycle (or its kept processes) leaves the record's own, so an older definition never
+    reads as asking to change them."""
+    return {
+        "lifecycle": definition.lifecycle or current.lifecycle,
+        "session_idle_seconds": (
+            definition.session_idle_seconds
+            if definition.session_idle_seconds is not None
+            else current.session_idle_seconds
+        ),
+        "session_max_lifetime_seconds": (
+            definition.session_max_lifetime_seconds
+            if definition.session_max_lifetime_seconds is not None
+            else current.session_max_lifetime_seconds
+        ),
+        "max_warm_sessions": (
+            definition.max_warm_sessions
+            if definition.max_warm_sessions is not None
+            else current.max_warm_sessions
+        ),
+    }
+
+
+def _lifecycle_text(values: dict[str, Any]) -> str:
+    if values["lifecycle"] == "per_user":
+        return (
+            f"a process per employee (up to {values['max_warm_sessions']} kept, "
+            f"idle {values['session_idle_seconds']} s, "
+            f"lifetime {values['session_max_lifetime_seconds']} s)"
+        )
+    return (
+        f"a fresh process per call (kept-process settings: up to {values['max_warm_sessions']}, "
+        f"idle {values['session_idle_seconds']} s, "
+        f"lifetime {values['session_max_lifetime_seconds']} s)"
+    )
+
+
+def _setting_patch(
+    group: str,
+    definition: ServiceDefinition,
+    allowlist: list[str],
+    auth_type: str | None,
+    network_access: str,
+    current: ServiceResponse | None = None,
+) -> dict[str, Any]:
+    if group == "lifecycle":
+        assert current is not None
+        return _lifecycle_after(current, definition)
+    if group == "network_allowlist":
+        return {"network_access": network_access, "network_allowlist": allowlist}
+    if group == "call_timeout_seconds":
+        return {"call_timeout_seconds": definition.call_timeout_seconds}
+    if group == "concurrency":
+        return {
+            "max_concurrent_calls": definition.max_concurrent_calls,
+            "memory_mib": definition.memory_mib,
+            "call_nproc": definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+            # Only when the definition states them.
+            **({"cpus": definition.cpus} if definition.cpus is not None else {}),
+        }
+    if group == "lease":
+        return {
+            "idle_timeout_seconds": definition.idle_timeout_seconds,
+            "max_lifetime_seconds": definition.max_lifetime_seconds,
+        }
+    # auth
+    new_type = auth_type or "none"
+    patch: dict[str, Any] = {"auth_type": new_type}
+    if new_type == "static_api_key":
+        patch |= {
+            "credential_scope": definition.credential_scope,
+            "credential_scheme": definition.credential_scheme,
+            "credential_header": definition.credential_header,
+        }
+    elif new_type == "oauth":
+        patch |= {
+            "oauth_authorize_url": definition.oauth_authorize_url,
+            "oauth_token_url": definition.oauth_token_url,
+            "oauth_scopes": definition.oauth_scopes,
+        }
+    return patch
+
+
+@dataclass
+class _ServiceView:
+    plan: _Plan
+    current: ServiceResponse
+    definition: ServiceDefinition
+    source: str
+    allowlist: list[str]
+    auth_type: str | None
+    network_access: str
+
+
+async def _service_view(server_id: UUID, version: str | None) -> _ServiceView:
+    plan = await _plan("service", server_id, version)
+    current = plan.record
+    definition = plan.parsed.definition
+    assert isinstance(current, ServiceResponse) and isinstance(definition, ServiceDefinition)
+    if definition.runtime != current.runtime:
+        raise _refuse(
+            "runtime_changed",
+            "runtime",
+            f"The new version runs on {definition.runtime}, this service on {current.runtime}; a "
+            "service's runtime cannot change. Import it as a new service instead.",
+        )
+    source = plan.parsed.source or ""
+    try:
+        # A stdio MCP service stores its launch spec in canonical form: compare like with like.
+        source = services.stdio_fields(definition.runtime, source, [], [])[0]
+    except ServiceDefinitionError:
+        pass  # validate_create below refuses it with the spec's own code
+    try:
+        _, allowlist, auth_type, network_access = services.validate_create(
+            definitions_service.service_create_body(definition, source, current.display_name),
+            defer_oauth_client=True,
+            declared_secrets=len(definition.secrets),
+        )
+    except ValidationError as exc:
+        raise definitions_service._in_definition_terms(exc) from exc
+    return _ServiceView(plan, current, definition, source, allowlist, auth_type, network_access)
+
+
+async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
+    plan, current, definition = view.plan, view.current, view.definition
+    diff = service_versions.bounded_diff(
+        current.source,
+        view.source,
+        old_label="current draft",
+        new_label=f"version {plan.version}",
+    )
+    stored = {s.name for s in (await service_secrets.list_secrets(current.id)).secrets}
+    return DefinitionUpdatePreview(
+        kind="service",
+        server_id=current.id,
+        source_id=plan.provenance.source_id,  # type: ignore[arg-type]
+        source_name=plan.source_name,
+        definition_id=plan.provenance.definition_id,
+        current_version=plan.provenance.definition_version,
+        new_version=plan.version,
+        code_diff=SourceCodeDiff(text=diff.text, truncated=diff.truncated) if diff else None,
+        code_changed=current.source != view.source,
+        package_changes=_diff_fields(
+            {
+                k: v
+                for k, v in _PACKAGE_FIELDS.items()
+                # A stdio MCP service's package is a line of its launch spec (in the code diff).
+                if not (
+                    definition.runtime == ServiceRuntime.STDIO_MCP
+                    and k in ("pip_packages", "npm_packages")
+                )
+            },
+            current,
+            definition,
+        ),
+        setting_changes=_setting_changes(
+            current, definition, view.allowlist, view.auth_type, view.network_access
+        ),
+        workspace_changes=[],
+        secrets_missing=[n for n in definition.secrets if n not in stored],
+    )
+
+
+def _record(plan: _Plan) -> ImportRecord:
+    return ImportRecord(
+        kind=plan.kind,
+        definition_id=plan.provenance.definition_id,
+        definition_version=plan.version,
+        files=plan.parsed.files,
+        source=plan.source_url,
+        source_id=plan.provenance.source_id,
+        action=DefinitionImportAction.UPDATE,
+    )
+
+
+def _audit_update(actor: Actor, plan: _Plan, **extra: Any) -> None:
+    write_admin_action(
+        admin_user_id=actor.id,
+        action_type=AdminActionType.DEFINITION_UPDATED,
+        status=AdminActionStatus.CONFIRMED,
+        confirmed_payload={
+            "kind": plan.kind,
+            "server_id": str(plan.record.id),
+            "display_name": plan.record.display_name,
+            "definition_id": plan.provenance.definition_id,
+            "from_version": plan.provenance.definition_version,
+            "to_version": plan.version,
+            "source_id": str(plan.provenance.source_id),
+            "source": audit_url(plan.source_url),
+            "files": [f.model_dump() for f in plan.parsed.files],
+            **extra,
+        },
+        tables_written=["mcp_servers", "definition_imports"],
+    )
+
+
+async def apply_service_update(
+    actor: Actor, server_id: UUID, version: str | None = None
+) -> DefinitionUpdateResponse:
+    """Save the new version's code and packages as a new **unpublished** revision of the service.
+    Its live settings are not touched: the ones that differ are returned for the admin to apply."""
+    view = await _service_view(server_id, version)
+    definition = view.definition
+    patch = ServicePatch(
+        source=view.source,
+        base_image=definition.base_image,
+        packages=definition.packages,
+        pip_packages=definition.pip_packages,
+        npm_packages=definition.npm_packages,
+        allow_install_scripts=definition.allow_install_scripts,
+    )
+    updated = await services.update_service(actor, server_id, patch, provenance=_record(view.plan))
+    remaining = _setting_changes(
+        updated, definition, view.allowlist, view.auth_type, view.network_access
+    )
+    revision_id = updated.imported_from.service_revision_id if updated.imported_from else None
+    _audit_update(
+        actor,
+        view.plan,
+        revision_id=str(revision_id) if revision_id else None,
+        settings_not_applied=[c.field for c in remaining],
+    )
+    return DefinitionUpdateResponse(
+        kind="service",
+        server_id=server_id,
+        version=view.plan.version,
+        revision_id=revision_id,
+        setting_changes=remaining,
+    )
+
+
+async def apply_service_settings(
+    actor: Actor, server_id: UUID, version: str, fields: list[str]
+) -> DefinitionSettingsResponse:
+    """Apply the named live-setting groups of *version* to the service - each an explicit change,
+    through the existing save path (so every rule applies). Settings are not versioned: no new
+    revision. ``setting_unknown`` / ``setting_not_changed`` (422) for a group that does not exist or
+    already matches."""
+    view = await _service_view(server_id, version)
+    differing = {
+        c.field
+        for c in _setting_changes(
+            view.current, view.definition, view.allowlist, view.auth_type, view.network_access
+        )
+    }
+    patch: dict[str, Any] = {}
+    for field in dict.fromkeys(fields):
+        if field not in SETTING_GROUPS:
+            raise _refuse("setting_unknown", field, f"{field} is not a setting of a definition.")
+        if field not in differing:
+            raise _refuse(
+                "setting_not_changed",
+                field,
+                f"{SETTING_GROUPS[field]} already matches that version.",
+            )
+        patch |= _setting_patch(
+            field,
+            view.definition,
+            view.allowlist,
+            view.auth_type,
+            view.network_access,
+            view.current,
+        )
+    updated = await services.update_service(actor, server_id, ServicePatch(**patch))
+    applied = list(dict.fromkeys(fields))
+    _audit_update(actor, view.plan, settings_applied=applied)
+    return DefinitionSettingsResponse(
+        server_id=server_id,
+        applied=applied,
+        setting_changes=_setting_changes(
+            updated, view.definition, view.allowlist, view.auth_type, view.network_access
+        ),
+    )
+
+
+# --- a workspace -------------------------------------------------------------------------------
+
+
+def _tool_json(tool: EnvironmentToolSpec) -> dict[str, Any]:
+    return EnvironmentToolSpec.model_validate(tool.model_dump()).model_dump(mode="json")
+
+
+def _tool_text(spec: dict[str, Any] | None) -> str:
+    if spec is None:
+        return _NONE
+    return json.dumps(spec, indent=2, sort_keys=True)[:_TEXT_MAX]
+
+
+def _tool_changes(
+    current: ExecutionEnvironmentResponse, definition: WorkspaceDefinition
+) -> list[DefinitionChange]:
+    before = {t.name: _tool_json(t) for t in current.tools}
+    after = {t.name: _tool_json(t) for t in definition.tools}
+    changes: list[DefinitionChange] = []
+    for name, spec in after.items():
+        if name not in before:
+            changes.append(
+                DefinitionChange(
+                    field=f"tools.{name}",
+                    label=f"Tool {name}",
+                    before=_NONE,
+                    after=_tool_text(spec),
+                )
+            )
+        elif before[name] != spec:
+            changes.append(
+                DefinitionChange(
+                    field=f"tools.{name}",
+                    label=f"Tool {name}",
+                    before=_tool_text(before[name]),
+                    after=_tool_text(spec),
+                )
+            )
+    for name, spec in before.items():
+        if name not in after:
+            changes.append(
+                DefinitionChange(
+                    field=f"tools.{name}",
+                    label=f"Tool {name}",
+                    before=_tool_text(spec),
+                    after=_NONE,
+                )
+            )
+    if not changes and list(before) != list(after):
+        changes.append(
+            DefinitionChange(
+                field="tools",
+                label="Tool order",
+                before=_text(list(before)),
+                after=_text(list(after)),
+            )
+        )
+    return changes
+
+
+@dataclass
+class _WorkspaceView:
+    plan: _Plan
+    current: ExecutionEnvironmentResponse
+    definition: WorkspaceDefinition
+
+
+async def _workspace_view(server_id: UUID, version: str | None) -> _WorkspaceView:
+    plan = await _plan("workspace", server_id, version)
+    current = plan.record
+    definition = plan.parsed.definition
+    assert isinstance(current, ExecutionEnvironmentResponse)
+    assert isinstance(definition, WorkspaceDefinition)
+    try:
+        environments.validate_create(
+            definitions_service.environment_create_body(definition, current.display_name)
+        )
+    except ValidationError as exc:
+        raise definitions_service._in_definition_terms(exc) from exc
+    return _WorkspaceView(plan, current, definition)
+
+
+def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
+    plan, current, definition = view.plan, view.current, view.definition
+    return DefinitionUpdatePreview(
+        kind="workspace",
+        server_id=current.id,
+        source_id=plan.provenance.source_id,  # type: ignore[arg-type]
+        source_name=plan.source_name,
+        definition_id=plan.provenance.definition_id,
+        current_version=plan.provenance.definition_version,
+        new_version=plan.version,
+        code_diff=None,
+        code_changed=False,
+        package_changes=[
+            *_diff_fields(_WORKSPACE_PACKAGE_FIELDS, current, definition),
+            *_file_changes(current, definition),
+        ],
+        setting_changes=[],
+        workspace_changes=[
+            *_diff_fields(_WORKSPACE_OTHER_FIELDS, current, definition),
+            *_diff_fields(
+                {
+                    f: label
+                    for f, label in _WORKSPACE_SIZE_FIELDS.items()
+                    if getattr(definition, f) is not None
+                },
+                current,
+                definition,
+            ),
+            # The GPU, shown only when the definition asks for one.
+            *(
+                _diff_fields({"gpu": "GPU"}, current, definition)
+                if definition.gpu != EnvironmentGpu.NONE
+                else []
+            ),
+            *_tool_changes(current, definition),
+        ],
+        secrets_missing=[],
+    )
+
+
+async def apply_workspace_update(
+    actor: Actor, server_id: UUID, version: str | None = None
+) -> DefinitionUpdateResponse:
+    """Apply the whole definition as one PATCH (audited as any environment update), keeping the
+    record's display name and ``enabled``."""
+    view = await _workspace_view(server_id, version)
+    d = view.definition
+    patch = ExecutionEnvironmentPatch(
+        base_image=d.base_image,
+        packages=d.packages,
+        python_enabled=d.python_enabled,
+        node_enabled=d.node_enabled,
+        pip_packages=d.pip_packages,
+        npm_packages=d.npm_packages,
+        allow_install_scripts=d.allow_install_scripts,
+        files=list(d.files),
+        internet_access=d.internet_access,
+        exec_tool_enabled=d.exec_tool_enabled,
+        idle_timeout_seconds=d.idle_timeout_seconds,
+        max_lifetime_seconds=d.max_lifetime_seconds,
+        max_instances=d.max_instances,
+        helper_max_count=d.helper_max_count,
+        helper_max_bytes=d.helper_max_bytes,
+        tools=[EnvironmentToolSpec.model_validate(t.model_dump()) for t in d.tools],
+        # Only what the definition states: a size the admin set is not wiped by a definition
+        # that says nothing about it.
+        **{f: getattr(d, f) for f in _WORKSPACE_SIZE_FIELDS if getattr(d, f) is not None},
+        # The GPU likewise, only when the definition asks for one.
+        **({"gpu": d.gpu} if d.gpu != EnvironmentGpu.NONE else {}),
+    )
+    try:
+        await environments.update_execution_environment(
+            actor, server_id, patch, provenance=_record(view.plan)
+        )
+    except ValidationError as exc:
+        raise definitions_service._in_definition_terms(exc) from exc
+    _audit_update(actor, view.plan)
+    return DefinitionUpdateResponse(
+        kind="workspace", server_id=server_id, version=view.plan.version
+    )
+
+
+# --- the preview -------------------------------------------------------------------------------
+
+
+async def preview_update(
+    kind: str, server_id: UUID, version: str | None
+) -> DefinitionUpdatePreview:
+    """What updating the record to *version* (default: the version on offer) would change.
+    Writes nothing."""
+    if kind == "service":
+        return await _service_preview(await _service_view(server_id, version))
+    return _workspace_preview(await _workspace_view(server_id, version))

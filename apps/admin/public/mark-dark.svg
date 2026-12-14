@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 108" fill="none">
+  <!-- Top edge -->
+  <rect x="7" y="5" width="86" height="7" fill="#0D0F12"/>
+  <!-- Left edge -->
+  <rect x="7" y="5" width="7" height="90" fill="#0D0F12"/>
+  <!-- Right edge -->
+  <rect x="86" y="5" width="7" height="90" fill="#0D0F12"/>
+  <!-- Bottom-left foot -->
+  <rect x="7" y="88" width="23" height="7" fill="#0D0F12"/>
+  <!-- Bottom-right foot -->
+  <rect x="70" y="88" width="23" height="7" fill="#0D0F12"/>
+  <!-- Gold accent bar -->
+  <rect x="46.5" y="73" width="7" height="30" fill="#C8AB6B"/>
+</svg>

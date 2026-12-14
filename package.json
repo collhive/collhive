@@ -1,0 +1,43 @@
+{
+  "name": "collhive",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "packageManager": "npm@11.12.1",
+  "engines": {
+    "node": ">=22.18 <23 || >=24.3 <25 || >=26"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test --concurrency=${TEST_CONCURRENCY:-2}",
+    "test:mock-llm": "node --test e2e/mock-llm/server.test.ts",
+    "test:e2e": "npm run test:mock-llm && npm run test:e2e --workspace apps/admin",
+    "test:e2e:web": "npm run test:mock-llm && npm run test:e2e --workspace apps/web",
+    "typecheck:e2e": "npm run typecheck:e2e --workspace apps/admin && npm run typecheck:e2e --workspace apps/web && tsc --noEmit -p e2e/tsconfig.json",
+    "codegen": "turbo run codegen",
+    "lint:components": "node scripts/check-single-component.mjs",
+    "lint:brand-copies": "node scripts/check-brand-copies.mjs",
+    "lint:colors": "npm run lint:colors --workspace apps/admin",
+    "lint:no-dialog-inputs": "npm run lint:no-dialog-inputs --workspace apps/admin",
+    "lint:radius": "npm run lint:radius --workspace apps/admin",
+    "lint:duplication": "jscpd",
+    "lint:db-access": "python3 scripts/check-db-access.py",
+    "lint:imports": "lint-imports --config .importlinter"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.15",
+    "@hey-api/openapi-ts": "^0.97.1",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@vitejs/plugin-react": "^6.0.2",
+    "jscpd": "^5.0.10",
+    "jsdom": "^29.1.1",
+    "turbo": "^2.9.12",
+    "vitest": "^4.1.9"
+  }
+}

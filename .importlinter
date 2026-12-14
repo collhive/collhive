@@ -1,0 +1,310 @@
+; Import-linter contracts.
+;
+; Keeps the process-role split a MECHANICAL move if `backend.automations`/
+; `backend.api`/`backend.worker` are ever pulled apart into separate
+; packages (a package split is explicitly NOT planned, but these contracts keep the
+; option cheap): the
+; background-loop layer (`backend.automations`) must depend on the core
+; stack (`backend.services`, `backend.db`, etc.) and never reach UP into
+; either process's own entrypoint/transport layer, and the HTTP transport
+; layer (`backend.api`) must never reach INTO the dedicated worker
+; entrypoint. Run via `npm run lint:imports` (`lint-imports --config
+; .importlinter`) — wired as a pre-commit hook (fast stage, no servers).
+;
+; Root type is "forbidden" (not "layers"): the modules named here don't
+; form a clean top-to-bottom layer stack (backend.api and backend.worker
+; are two independent entrypoints over the same core, not layers of each
+; other) — "forbidden" says exactly and only what the process-role split asks for: two
+; specific import directions must never exist, with no claim about any
+; other direction.
+
+[importlinter]
+root_package = backend
+include_external_packages = True
+
+[importlinter:contract:1]
+name = backend.automations must not import the web tier or either process entrypoint
+type = forbidden
+source_modules =
+    backend.automations
+forbidden_modules =
+    backend.api
+    backend.main
+    backend.worker
+
+[importlinter:contract:2]
+name = backend.api must not import the dedicated worker entrypoint
+type = forbidden
+source_modules =
+    backend.api
+forbidden_modules =
+    backend.worker
+
+[importlinter:contract:3]
+name = backend.storage must not import the web tier or either process entrypoint
+type = forbidden
+source_modules =
+    backend.storage
+forbidden_modules =
+    backend.api
+    backend.main
+    backend.worker
+
+; skill groups were removed — personas are the
+; routing container. Nothing may import a skill-groups module: a stale
+; branch that reintroduces one AND wires it in breaks this contract. The
+; contract sees imports, not files — the modules' absence, the
+; `SkillGroup` model (it lived in `backend.db.models.configuration`) and a
+; `skill_groups` table are pinned by backend/tests/unit/test_no_skill_groups.py.
+[importlinter:contract:4]
+name = nothing under backend imports a skill_groups module (skill groups were removed)
+type = forbidden
+source_modules =
+    backend.api
+    backend.admin_agent
+    backend.agents
+    backend.automations
+    backend.rbac
+    backend.services
+    backend.schemas
+    backend.main
+    backend.worker
+forbidden_modules =
+    backend.db.models.skill_groups
+    backend.services.skill_groups
+    backend.schemas.skill_groups
+    backend.api.admin.skill_groups
+    backend.admin_agent.tools.skill_groups
+    backend.admin_agent.tools.skill_groups_write
+
+; all MCP protocol traffic goes through backend/mcp_client/transport.py —
+; the only module that may import the official `mcp` SDK (and so the only
+; place an MCP session is opened). Policy stays above it
+; (backend.mcp_client.manifest: pagination/validation; backend.mcp_client.client: circuit
+; breaker/retries); nothing else imports the SDK, so no other path can open
+; a session that skips them or reuses a client across users. The SDK is an
+; external package, so this contract needs `include_external_packages`
+; (above). The ignore is the one allowed edge. The one documented
+; non-SDK exception is backend.oauth.discovery's unauthenticated
+; `initialize` probe: plain httpx, because it reads only a 401
+; and its WWW-Authenticate header, which an SDK session would hide — it
+; imports nothing from `mcp`, so this contract does not need to name it;
+; backend/tests/unit/test_mcp_transport_boundary.py pins it as the only
+; JSON-RPC builder outside transport.py.
+[importlinter:contract:5]
+name = only backend.mcp_client.transport imports the mcp SDK
+type = forbidden
+source_modules =
+    backend
+forbidden_modules =
+    mcp
+ignore_imports =
+    backend.mcp_client.transport -> mcp
+
+; Topology decision 2026-10-12: the sandbox runner is
+; its own process role (`python -m backend.sandbox_runner`) with NO database
+; access. It must not import the web tier, the worker entrypoint, the
+; service layer, the database layer or SQLAlchemy — the same direction rule
+; as backend.automations/backend.storage above, plus "no DB" made mechanical.
+[importlinter:contract:6]
+name = backend.sandbox_runner has no database access and no web-tier or worker imports
+type = forbidden
+source_modules =
+    backend.sandbox_runner
+forbidden_modules =
+    backend.api
+    backend.main
+    backend.worker
+    backend.services
+    backend.db
+    sqlalchemy
+
+; Topology decision 2026-10-12:
+; aiodocker, the Docker client, is imported by exactly one module, the sandbox
+; runner's Docker backend, so no other path can reach Docker — in particular
+; nothing in the web tier or the worker. The first ignore is the one allowed
+; runtime edge; tests fake or drive the client at that seam (aiodocker's
+; DockerError, a real daemon for the conformance kit), so they may import it.
+[importlinter:contract:7]
+name = only backend.sandbox_runner.docker_backend imports aiodocker
+type = forbidden
+source_modules =
+    backend
+forbidden_modules =
+    aiodocker
+ignore_imports =
+    backend.sandbox_runner.docker_backend -> aiodocker
+    backend.tests.** -> aiodocker
+
+; Maintainer decision, 2026-10-12: only the sandbox runner talks to
+; Docker. `protected` states it positively — aiodocker may be imported by the
+; backend.sandbox_runner package and nothing else in backend (contract 7
+; narrows that further, to the one Docker-backend module). Tests fake or
+; drive the client at that seam, hence the one ignore.
+[importlinter:contract:8]
+name = only backend.sandbox_runner may import aiodocker (protected)
+type = protected
+protected_modules =
+    aiodocker
+allowed_importers =
+    backend.sandbox_runner
+ignore_imports =
+    backend.tests.** -> aiodocker
+
+; The other Python Docker clients are not dependencies at all; any import of
+; them anywhere in backend is refused (grimp records an imported external
+; package whether or not it is installed — proven by a probe import).
+; backend/tests/unit/test_docker_access_only_in_sandbox_runner.py also scans
+; for them, plus docker CLI subprocesses, the socket path and DOCKER_HOST.
+[importlinter:contract:9]
+name = nothing in backend imports another Docker client (docker, python_on_whales)
+type = forbidden
+source_modules =
+    backend
+forbidden_modules =
+    docker
+    python_on_whales
+
+; Security review: the runner's own wrappers must not become
+; a way around contracts 7-8 — `from backend.sandbox_runner.docker_backend
+; import DockerHandle` drives Docker as surely as `import aiodocker`. Nothing
+; in backend may import the runner's server side (docker_backend, images,
+; sandboxes, lease, app, server, embedded, egress) except the runner package itself and tests;
+; callers use only `client`, `schemas` and `config`. One explicit exception:
+; backend.main starts the dev in-process runner through `embedded`, whose
+; only public surface is start/stop (see its module docstring).
+[importlinter:contract:10]
+name = only the runner itself imports the runner's server side
+type = forbidden
+; Every top-level module of backend except the runner itself and the tests
+; (a forbidden contract skips a source that contains the forbidden modules,
+; so `backend` itself cannot be the source).
+; backend/tests/unit/test_sandbox_runner_import_contract.py fails when a new
+; top-level module is missing here.
+source_modules =
+    backend.activity
+    backend.admin_agent
+    backend.agents
+    backend.api
+    backend.api_wrappers
+    backend.auth
+    backend.automations
+    backend.builtin_tools
+    backend.bus
+    backend.cli
+    backend.constants
+    backend.conversations
+    backend.db
+    backend.definitions
+    backend.egress_proxy
+    backend.env
+    backend.environments
+    backend.export_openapi
+    backend.housekeeping
+    backend.identity
+    backend.llm_discovery
+    backend.main
+    backend.mcp_client
+    backend.middleware
+    backend.oauth
+    backend.orchestrator
+    backend.process_role
+    backend.providers
+    backend.rbac
+    backend.schemas
+    backend.services
+    backend.storage
+    backend.telemetry
+    backend.turns
+    backend.worker
+forbidden_modules =
+    backend.sandbox_runner.docker_backend
+    backend.sandbox_runner.egress
+    backend.sandbox_runner.gpus
+    backend.sandbox_runner.images
+    backend.sandbox_runner.sandboxes
+    backend.sandbox_runner.lease
+    backend.sandbox_runner.service_calls
+    backend.sandbox_runner.process_sessions
+    backend.sandbox_runner.app
+    backend.sandbox_runner.server
+    backend.sandbox_runner.embedded
+ignore_imports =
+    ; the dev in-process runner (all + ENVIRONMENTS_ENABLED, development only)
+    backend.main -> backend.sandbox_runner.embedded
+
+; Decision 2026-10-14: the egress proxy is its
+; own process role (`python -m backend.egress_proxy`) and must stay minimal —
+; plain asyncio over the standard library, reading only backend.constants,
+; backend.env (the dev env file), backend.process_role and
+; backend.telemetry.logging. No database, no Docker, no runner, no web tier,
+; no HTTP framework or client. Every other top-level module of backend is
+; listed (backend/tests/unit/test_egress_proxy_import_contract.py fails when
+; a new one is missing), plus telemetry's other modules (audit writers reach
+; the service layer).
+[importlinter:contract:11]
+name = backend.egress_proxy imports only constants, env, process_role and logging
+type = forbidden
+source_modules =
+    backend.egress_proxy
+forbidden_modules =
+    backend.activity
+    backend.admin_agent
+    backend.agents
+    backend.api
+    backend.api_wrappers
+    backend.auth
+    backend.automations
+    backend.builtin_tools
+    backend.bus
+    backend.cli
+    backend.conversations
+    backend.db
+    backend.definitions
+    backend.environments
+    backend.export_openapi
+    backend.housekeeping
+    backend.identity
+    backend.llm_discovery
+    backend.main
+    backend.mcp_client
+    backend.middleware
+    backend.oauth
+    backend.orchestrator
+    backend.providers
+    backend.rbac
+    backend.sandbox_runner
+    backend.schemas
+    backend.services
+    backend.storage
+    backend.telemetry.writer
+    backend.telemetry.progress
+    backend.turns
+    backend.worker
+    sqlalchemy
+    aiodocker
+    docker
+    fastapi
+    starlette
+    uvicorn
+    httpx
+    httpx2
+    aiohttp
+    pydantic_ai
+
+; The live
+; bus is reached through the `Bus` interface in backend/bus/, and the Postgres
+; backend, backend/bus/postgres.py, is the ONLY module that imports the
+; PostgreSQL driver `asyncpg` directly (SQLAlchemy uses it underneath; nothing
+; else in backend/ imports it). With `test_no_bare_bus_access` - which keeps
+; `pg_notify`, `NOTIFY`, `LISTEN` and `add_listener` inside backend/bus/ - a
+; second backend (Redis) is a new file, not a hunt through the callers.
+[importlinter:contract:12]
+name = only backend.bus.postgres imports asyncpg
+type = forbidden
+source_modules =
+    backend
+forbidden_modules =
+    asyncpg
+ignore_imports =
+    backend.bus.postgres -> asyncpg

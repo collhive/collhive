@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 220" fill="none">
+  <!-- Mark — scaled and centered -->
+  <g transform="translate(87.5, 12) scale(1.05)">
+    <rect x="7" y="5" width="86" height="7" fill="#0D0F12"/>
+    <rect x="7" y="5" width="7" height="90" fill="#0D0F12"/>
+    <rect x="86" y="5" width="7" height="90" fill="#0D0F12"/>
+    <rect x="7" y="88" width="23" height="7" fill="#0D0F12"/>
+    <rect x="70" y="88" width="23" height="7" fill="#0D0F12"/>
+    <rect x="46.5" y="73" width="7" height="30" fill="#C8AB6B"/>
+  </g>
+
+  <!-- Wordmark "COLLHIVE" — wide letter-spacing, bold -->
+  <text
+    x="145" y="178"
+    font-family="Inter, 'Helvetica Neue', Arial, sans-serif"
+    font-size="28"
+    font-weight="700"
+    letter-spacing="10"
+    fill="#0D0F12"
+    text-anchor="middle"
+  >COLLHIVE</text>
+
+  <!-- Tagline -->
+  <text
+    x="141" y="201"
+    font-family="Inter, 'Helvetica Neue', Arial, sans-serif"
+    font-size="8"
+    font-weight="500"
+    letter-spacing="2"
+    fill="#C8AB6B"
+    text-anchor="middle"
+  >ENTERPRISE AI ORCHESTRATION LAYER</text>
+</svg>

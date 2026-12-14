@@ -1,0 +1,153 @@
+name: Release — promote to prod
+
+# Stage 2 of the two-stage promotion model.
+#
+# This workflow does NOT build anything. It resolves the image DIGESTS that a
+# given QA release published and retags those exact manifests as :prod and
+# :latest. That is what makes "promote, don't rebuild" a guarantee rather than
+# a convention -- a rebuild from the same commit can still differ (base image
+# moved, a transitive dep republished), and the whole point of promotion is
+# that production runs the artifact QA actually exercised.
+#
+# `docker buildx imagetools create` copies the manifest server-side: no layers
+# are pulled or pushed, so this runs in seconds regardless of image size.
+#
+# Multi-arch needs nothing special here. The images are built for amd64 and
+# arm64, so the digest a release publishes is the digest of a manifest LIST,
+# and retagging that list repoints both architectures in one operation. This
+# workflow is architecture-agnostic by construction -- there is deliberately no
+# per-platform loop, and adding a platform later requires no change to it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The QA release to promote, without a leading v (e.g. 0.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write   # flip the GitHub release out of pre-release
+  packages: write   # retag in GHCR
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  promote:
+    name: Retag QA build as prod
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and require the tag to exist
+        id: validate
+        env:
+          # See the note in release-qa.yml: inputs reach the script through
+          # env, so validation cannot be bypassed by the expansion itself.
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$VERSION' is not X.Y.Z (no leading v)."
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::No tag v$VERSION. Cut it with 'Release — cut QA' first."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve digests and retag as :prod and :latest
+        id: promote
+        run: |
+          set -euo pipefail
+          V="${{ steps.validate.outputs.version }}"
+          OWNER="${{ github.repository_owner }}"
+          SUMMARY=""
+
+          for IMAGE in collhive-backend collhive-studio collhive-web; do
+            REF="${{ env.REGISTRY }}/$OWNER/$IMAGE"
+
+            # Resolve the version tag to an immutable digest, then promote FROM
+            # the digest. Promoting from the tag would race with anything that
+            # moved it, which would defeat the entire point of this workflow.
+            DIGEST="$(docker buildx imagetools inspect "$REF:$V" \
+              --format '{{.Manifest.Digest}}')"
+            if [ -z "$DIGEST" ]; then
+              echo "::error::Could not resolve a digest for $REF:$V"
+              exit 1
+            fi
+            echo "$IMAGE  $V -> $DIGEST"
+
+            docker buildx imagetools create \
+              --tag "$REF:prod" \
+              --tag "$REF:latest" \
+              "$REF@$DIGEST"
+
+            SUMMARY="${SUMMARY}${IMAGE}  ${DIGEST}"$'\n'
+          done
+
+          {
+            echo "digests<<EOF"
+            printf '%s' "$SUMMARY"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify :prod and :latest resolve to the promoted digests
+        # Cheap, and the failure it catches is expensive: a retag that silently
+        # did not take would leave production pointing at an older build while
+        # the release notes claim otherwise.
+        run: |
+          set -euo pipefail
+          V="${{ steps.validate.outputs.version }}"
+          OWNER="${{ github.repository_owner }}"
+          for IMAGE in collhive-backend collhive-studio collhive-web; do
+            REF="${{ env.REGISTRY }}/$OWNER/$IMAGE"
+            WANT="$(docker buildx imagetools inspect "$REF:$V"     --format '{{.Manifest.Digest}}')"
+            GOT_P="$(docker buildx imagetools inspect "$REF:prod"   --format '{{.Manifest.Digest}}')"
+            GOT_L="$(docker buildx imagetools inspect "$REF:latest" --format '{{.Manifest.Digest}}')"
+            if [ "$WANT" != "$GOT_P" ] || [ "$WANT" != "$GOT_L" ]; then
+              echo "::error::$IMAGE mismatch — want $WANT, :prod=$GOT_P, :latest=$GOT_L"
+              exit 1
+            fi
+            echo "$IMAGE verified: $WANT"
+          done
+
+      - name: Mark the GitHub release as production
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${{ steps.validate.outputs.version }}"
+          gh release edit "v$V" \
+            --title "v$V" \
+            --prerelease=false \
+            --latest
+
+          gh release view "v$V" --json body --jq .body > body.md
+          {
+            echo
+            echo "---"
+            echo
+            echo "## ✅ Promoted to production"
+            echo
+            echo "Promoted by @${{ github.actor }} on $(date -u +%Y-%m-%d)."
+            echo "\`:prod\` and \`:latest\` now resolve to the digests below —"
+            echo "the same images this release was cut with, retagged, never rebuilt."
+            echo
+            echo '```'
+            printf '%s' "${{ steps.promote.outputs.digests }}"
+            echo '```'
+          } >> body.md
+          gh release edit "v$V" --notes-file body.md

@@ -1,0 +1,88 @@
+# CollHive
+
+```
+  ##############
+  ##          ##     ____   ___   _      _      _   _  ___ __     __ _____
+  ##          ##    / ___| / _ \ | |    | |    | | | ||_ _|\ \   / /| ____|
+  ##          ##   | |    | | | || |    | |    | |_| | | |  \ \ / / |  _|
+  ##    ##    ##   | |___ | |_| || |___ | |___ |  _  | | |   \ V /  | |___
+  ####  ##  ####    \____| \___/ |_____||_____||_| |_||___|   \_/   |_____|
+        ##
+                     One AI layer. Every tool. Real accountability.
+```
+
+**CollHive** is a self-hosted AI orchestration layer. It sits between your people and your systems: employees chat with one assistant that routes each request to the right specialist agent and reaches your tools through MCP (the [Model Context Protocol](https://modelcontextprotocol.io)), while every action runs under that person's own identity and permissions and lands in an immutable audit trail.
+
+**Who it is for**
+
+- **Employees** get one chat in the browser that can act across the company's connected systems — calendars, CRMs, ticketing, internal APIs — as *them*, never as a shared service account.
+- **Admins and platform engineers** get an admin portal (and an admin assistant that drives it) to connect tools, define skills and personas, connect each user to the personas they may use, narrow a user's tools with a security profile, build scheduled or webhook-triggered automations, and read the audit trail.
+- **Security teams** get the guarantees enforced in code, not in prompts: one access check before every tool call (a persona the user is connected to must offer the skill, and the user's security profile must not deny the tool), per-user OAuth identity proxying, encrypted credentials, and an append-only audit log.
+
+**What it is made of**
+
+| Surface | What it is |
+|---|---|
+| Admin Portal | Next.js app for configuration, access, automations, audit, and the admin assistant |
+| Employee chat | A Next.js web app on a shared chat engine; desktop and mobile apps are planned |
+| Backend | FastAPI + PydanticAI + PostgreSQL: supervisor routing, persona subagents, MCP tool execution, access control, audit |
+
+## Run it in production (Docker)
+
+The published stack is five containers behind one reverse proxy: Postgres, the backend, the admin portal, the employee web chat, and Caddy (the only exposed service, on 80/443, with automatic HTTPS). You need a host with Docker Compose (Linux, macOS, or Windows via WSL2) and two DNS names pointing at it (one for the chat, one for the admin portal). The images are public on the GitHub Container Registry, so no registry login or token is needed. Prefer to build the images yourself? See [DEPLOYMENT.md § Building from source](DEPLOYMENT.md#building-from-source-development).
+
+```bash
+# 1. In an empty directory: download docker-compose.yml and .env.example from the
+#    release you want (https://github.com/collhive/collhive/releases), then
+cp .env.example .env
+#    Fill in .env: your two domains, PUBLIC_URL, the three secrets
+#    (PGCRYPTO_KEY, MESSAGE_ENCRYPTION_KEY, WEB_SESSION_SIGNING_KEY — generate
+#    each with `openssl rand -hex 32`; the first two are set once and never
+#    rotated, read the KEY CUSTODY note at the top of the file), and a
+#    bootstrap admin (required unless you also configure an OIDC issuer —
+#    the backend refuses to start with no way to sign in):
+#      BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+
+# 2. Start
+docker compose pull
+docker compose up -d
+```
+
+On first boot the backend applies the database migrations, creates the bootstrap admin, and logs a **one-time setup link**:
+
+```bash
+docker compose logs backend | grep "BOOTSTRAP ADMIN SETUP LINK"
+```
+
+Open it, set a password, and sign in at `https://<admin domain>/admin/login`. From **System → Identity & SSO** you can connect an OpenID Connect provider and choose whether the workspace accepts local accounts, SSO, or both. Missed the link? `docker compose exec backend python -m backend.cli bootstrap-admin --email admin@example.com` mints a new one.
+
+**Upgrading** is `./update.sh` — a release asset that downloads the newer release's compose file and Caddyfile, backs up your current ones, pulls the new images, and waits for the backend to report healthy; migrations run automatically and a failing migration stops the container instead of starting on a half-migrated database. See [DEPLOYMENT.md § Upgrading a running deployment](DEPLOYMENT.md#upgrading-a-running-deployment) for the full walkthrough. Never regenerate `PGCRYPTO_KEY` or `MESSAGE_ENCRYPTION_KEY`.
+
+The full deployment reference is [DEPLOYMENT.md](DEPLOYMENT.md): what each container does and why there are two hostnames, release tags and how to verify the image you are running, using an external Postgres, exposing the backend for the desktop and mobile apps, running behind your own ingress, backups and restore, and troubleshooting.
+
+## Guides
+
+- [Running CollHive in development](docs/guides/development.md) — prerequisites, `make dev`, the dev sign-in bypass, local accounts, env files, tests, repository layout.
+- [Scaling CollHive](docs/guides/scaling.md) — splitting the web tier from chat runners and the background loops: the three modes, the exact compose blocks, every setting, sandbox runners, and how to move between them with no downtime.
+- [Adding a remote sandbox runner](docs/guides/remote-runner.md) — running environments and services on another machine: the runner host's compose file, TLS, the token, the firewall, a cloud-init script (with AWS steps), adding it in CollHive, upgrades and troubleshooting.
+
+## Architecture
+
+- [Domain model](docs/architecture/domain-model.md) — what exists and who can reach what: users with a fixed admin/user role and a security profile, MCP servers and tools, skills with instructions, personas that offer skills and automations.
+- [Conversation and prompt lifecycle](docs/architecture/conversation-lifecycle.md) — what happens, in which order: how a conversation starts and ends, and the path of one prompt through the checks, the Supervisor's persona pick, the persona's tool calls (plus an invoked skill's) and back, with what is stored and what is sent to the client at each step.
+- [Web chat events](docs/architecture/web-chat-events.md) — every message between the employee web chat and the backend for one conversation, both directions, field by field: the HTTP calls that open it, the WebSocket, every frame and error code, one diagram per scenario, and the state of one turn.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) explains how. Report a security problem privately, as [SECURITY.md](SECURITY.md) describes. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Licence
+
+CollHive is free software under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). A company may run it on its own servers, for its own staff, for any purpose. Anyone who changes it and offers it to others over a network must offer those users the changed source under the same licence. For use the AGPL does not fit, contact support@collhive.ai.
+
+## Other docs
+
+- [DEPLOYMENT.md](DEPLOYMENT.md) — the production reference above, in full.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — the as-built design: agents, schema, security invariants, automations, identity.
+- [UX.md](UX.md) — the visual and interaction spec.
+- [CLAUDE.md](CLAUDE.md) — conventions for contributors and the coding agents that work on this repo.

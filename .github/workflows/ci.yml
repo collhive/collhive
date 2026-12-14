@@ -1,0 +1,469 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Phase 4.3 gate: generated types must never drift from Pydantic source
+  # ---------------------------------------------------------------------------
+  type-sync:
+    name: Type sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install Python dependencies from the lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements.lock --python .venv/bin/python
+        # RUNTIME lock, deliberately: `turbo run codegen` below
+        # only needs backend/export_openapi.py, which just imports
+        # backend.main.create_app() and calls app.openapi() — the full app
+        # import graph, but nothing from the dev group (ruff/pytest/
+        # pytest-asyncio/psycopg2-binary/pre-commit). Installs exactly the
+        # hash-pinned tree in backend/requirements.lock — the pip-side
+        # analogue of `npm ci` above. Never installs straight
+        # from pyproject.toml; that would re-resolve fresh on every run,
+        # which is the reproducibility bug this file exists to close.
+
+      - name: Dependency licences
+        run: .venv/bin/python scripts/check-licences.py
+        # Here because this job installs the RUNTIME lock exactly (what the
+        # backend image ships) and node_modules: every shipped dependency must
+        # carry a licence AGPL-3.0 can include. See the script for how to
+        # resolve a failure.
+
+      - name: Regenerate types
+        run: npx turbo run codegen
+
+      - name: Assert no drift
+        run: git diff --exit-code
+        # Fails the build if any generated file (openapi.json, types.gen.ts)
+        # was not committed after the last `turbo run codegen`.
+
+  # ---------------------------------------------------------------------------
+  # Gate: both locks must never drift from pyproject.toml
+  # ---------------------------------------------------------------------------
+  lock-sync:
+    name: Lock sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Regenerate both locks
+        run: ./backend/compile-lock.sh
+        # Regenerates backend/requirements.lock (runtime) AND
+        # backend/requirements-dev.lock (runtime + dev group) from the same
+        # pyproject.toml — see the script for why both come from one command.
+
+      - name: Assert no drift
+        run: git diff --exit-code
+        # Fails the build if either lock was not regenerated + committed
+        # after the last edit to pyproject.toml. Mirrors the "Type sync" gate
+        # above; the npm equivalent of this check is `npm ci` itself failing
+        # on a lock/manifest mismatch.
+
+  # ---------------------------------------------------------------------------
+  # Build
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: type-sync
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install Python dependencies from the dev lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
+        # DEV lock, not the runtime-only one — this job's only
+        # Python-side requirement is the same `turbo run codegen` re-run the
+        # type-sync job already exercised on the runtime lock; installing the
+        # superset here instead keeps a second CI job actually exercising
+        # requirements-dev.lock end-to-end (the "test" job below is the
+        # other), rather than that lock being validated only by "Lock sync"'s
+        # resolver check.
+
+      - name: Build all packages
+        run: npx turbo run build
+
+  # ---------------------------------------------------------------------------
+  # Lint
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install ruff from the dev lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
+        # Was `pip install ruff>=0.9.0` — an unpinned, unhashed install that
+        # re-resolved to whatever was latest on the day CI ran (this had already drifted from both the venv's pinned
+        # ruff AND .pre-commit-config.yaml's `rev`). Syncing the dev lock
+        # gives CI the exact same ruff version as local dev and pre-commit's
+        # `rev` (kept in sync by hand — see the comment in
+        # .pre-commit-config.yaml and in pyproject.toml's dev group).
+
+      - name: Ruff check
+        run: .venv/bin/ruff check backend/
+
+      - name: Ruff format check
+        run: .venv/bin/ruff format --check backend/
+
+      - name: Admin colour tokens
+        run: node apps/admin/scripts/check-colors.cjs
+        # No raw text-white/bg-white/--color-slate/hex/rgba/hsl()/Tailwind-
+        # default-palette colour under the WHOLE apps/admin tree (app,
+        # lib, components, hooks, test-support, root config files — e2e
+        # and this script's own directory are the two exclusions; see
+        # check-colors.cjs's own header comment) — every colour must come
+        # from a packages/brand token. Widened from just apps/admin/app
+        # and apps/admin/lib after that narrower
+        # scope missed a real violation in apps/admin/components. Pure
+        # node:fs/node:path, no npm install needed. `npm run lint:colors`
+        # (root or apps/admin) is the same command by hand.
+
+      - name: No hand copies of the brand tokens
+        run: node scripts/check-brand-copies.mjs
+        # packages/brand is the one token source: no app redeclares a
+        # --color-* custom property or hard-codes a brand hex (or, in
+        # apps/mobile, a brand rgb() triple). Pure node:fs, no npm install
+        # needed; `npm run lint:brand-copies` is the same command by hand.
+
+      - name: DB-access layering
+        run: python3 scripts/check-db-access.py --strict
+        # `sqlalchemy`/`backend.db.*` may only be imported under backend/services,
+        # backend/db, and backend/tests — see the script's own docstring. This
+        # was deliberately report-only (always exit 0) while the pre-existing
+        # violators (89 at the start) were migrated domain by domain, so
+        # that failing the build early wouldn't make `--no-verify` routine.
+        # The count has reached zero, so the gate goes live here in the
+        # same slice that reached zero — no venv, no database, just
+        # like the other checks in this job.
+
+  # ---------------------------------------------------------------------------
+  # Backend tests (integration tests require a real PostgreSQL — provided here
+  # as a `services` container; see ARCHITECTURE.md §Testing Strategy)
+  # ---------------------------------------------------------------------------
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    needs: type-sync
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: collhive_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL_ASYNC: postgresql+asyncpg://postgres:postgres@localhost:5432/collhive_test
+      TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/collhive_test
+      # DATABASE_URL deliberately NOT set here: the global `get_db`
+      # override in backend/tests/integration/conftest.py routes every
+      # app-routed DB call to the test database regardless of DATABASE_URL —
+      # the app's default engine (bound to DATABASE_URL, defaulting to `collhive`)
+      # is never touched during a test run. See test_health.py.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install Python dependencies from the dev lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
+        # DEV lock — pytest/pytest-asyncio (the test runner) and
+        # psycopg2-binary (this job's own TEST_DATABASE_URL sync fixtures)
+        # live only in the dev group; the runtime-only lock has neither.
+
+      - name: Run backend tests
+        run: .venv/bin/pytest -n auto --dist loadfile backend/tests/ -v
+
+  # ---------------------------------------------------------------------------
+  # update.sh — fast, stub-only checks that
+  # need no Docker daemon and no live GitHub access (scripts/test-update-sh.sh fakes
+  # docker/curl as recording shell scripts on PATH), so unlike the docker-build
+  # job's real --assets-dir smoke below, this runs as an ordinary, ACTIVE CI job on
+  # every push/PR — not gated behind docker-build's paths-filter, so a change
+  # to update.sh itself is always exercised here.
+  # ---------------------------------------------------------------------------
+  update-sh:
+    name: update.sh checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash -n
+        run: bash -n update.sh scripts/test-update-sh.sh
+
+      - name: shellcheck
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck update.sh scripts/test-update-sh.sh
+          else
+            echo "::warning::shellcheck not found on this runner -- bash -n above still ran."
+          fi
+
+      - name: Run the stubbed test harness
+        run: ./scripts/test-update-sh.sh
+
+  # ---------------------------------------------------------------------------
+  # Docker image builds — build (never push) all three
+  # production images so a dead COPY path or a missing lock file fails CI
+  # instead of the next real release-qa run. This exact class of drift is
+  # what an earlier fix addressed: apps/admin/Dockerfile and apps/web/Dockerfile both
+  # COPY'd a package.json from the `cli` directory for two weeks after that
+  # directory was deleted, unnoticed because no build ran Docker and this
+  # job didn't exist yet.
+  # ---------------------------------------------------------------------------
+  docker-build:
+    name: Docker build
+    runs-on: ubuntu-latest
+    # dorny/paths-filter needs `pull-requests: read` to list the PR's
+    # changed files via the GitHub API (its v3 source commits to that API
+    # path on every `pull_request` event, with no git-diff fallback) — this
+    # repo's default workflow permission is `read`, which on GitHub means
+    # `contents: read` + `packages: read` only, `pull-requests: none`. That
+    # 403s, the step throws, and the job fails on every
+    # PR regardless of what it touches. `contents: read` is restated
+    # explicitly (checkout needs it; the default would already grant it,
+    # but this job is the one place in this workflow that touches PR-file
+    # listing, so it states its full requirement rather than relying on the
+    # ambient default). Nothing else is granted.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Path-filters a single job within this workflow (the `on:` block at
+      # the top of this file applies to every job — there's no per-job
+      # equivalent — so this is how docker-build alone stays a no-op on a
+      # PR that doesn't touch anything build-relevant, without gating
+      # type-sync/build/lint/test behind the same filter).
+      - name: Check for build-relevant changes
+        id: changes
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            docker:
+              - '**/Dockerfile'
+              - '.dockerignore'
+              - 'package*.json'
+              - 'backend/requirements*.lock'
+              - 'docker-compose*.yml'
+              - 'update.sh'
+              - 'scripts/test-update-sh.sh'
+
+      - name: Set up Docker Buildx
+        if: steps.changes.outputs.docker == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        if: steps.changes.outputs.docker == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          # Loaded (not just built) and tagged, unlike admin/web below: the update.sh smoke
+          # further down needs a real, runnable local image to bring up -- see that step's
+          # own header comment for why admin/web don't need the same treatment.
+          load: true
+          tags: collhive-backend:9.9.9
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build admin portal image
+        if: steps.changes.outputs.docker == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/admin/Dockerfile
+          push: false
+          cache-from: type=gha,scope=admin
+          cache-to: type=gha,mode=max,scope=admin
+
+      - name: Build employee web app image
+        if: steps.changes.outputs.docker == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: false
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+      # -----------------------------------------------------------------------
+      # update.sh smoke: exercise the REAL script -- `--dry-run`
+      # first, then a real, non-dry-run upgrade -- against a REAL, just-built
+      # backend image and a REAL Postgres, using `--assets-dir` (skips GitHub
+      # and the registry entirely; see update.sh's own header comment). Scoped
+      # to postgres+backend, not the full five-service production topology:
+      # admin/web need a build-time BACKEND_URL this job doesn't set (they're
+      # built above purely to catch a dead COPY path, per this job's original
+      # purpose) and caddy needs real DNS/ACME -- neither is anything
+      # update.sh's own logic (resolve → backup → install → pull-skip → up →
+      # health-poll → self-update) actually exercises against a real image;
+      # the backend is the one service its health polling and pg_dump backup
+      # step really touch.
+      #
+      # scripts/test-update-sh.sh's stubbed-docker suite covers update.sh's
+      # logic; this step is the one thing that suite cannot cover, since it
+      # stubs docker rather than running it.
+      # -----------------------------------------------------------------------
+      - name: update.sh smoke -- set up a scoped-down deployment dir
+        if: steps.changes.outputs.docker == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/update-smoke/assets /tmp/update-smoke/deploy
+
+          # The release assets update.sh --assets-dir reads. docker-compose.yml here is
+          # deliberately NOT the real production compose (that's postgres+backend+admin+web+
+          # caddy) -- see the job step header above for why this smoke only stands up
+          # postgres+backend. Caddyfile and env.example (the asset name update.sh's own
+          # ASSET_NAMES expects -- GitHub renames a leading-dot filename on upload)
+          # are copied from the repo root unmodified: update.sh's fetch_assets requires all
+          # four asset names to be present (it doesn't know this smoke is scoped down), but
+          # nothing in this trimmed compose actually uses env.example's own content.
+          cat > /tmp/update-smoke/assets/docker-compose.yml <<'EOF'
+          services:
+            postgres:
+              image: postgres:17-alpine
+              environment:
+                POSTGRES_USER: collhive
+                POSTGRES_PASSWORD: smoke-only-password
+                POSTGRES_DB: collhive
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U collhive -d collhive"]
+                interval: 5s
+                timeout: 5s
+                retries: 10
+            backend:
+              image: collhive-backend:9.9.9
+              depends_on:
+                postgres:
+                  condition: service_healthy
+              environment:
+                DATABASE_URL: postgresql+asyncpg://collhive:smoke-only-password@postgres:5432/collhive
+                ENVIRONMENT: development
+                PUBLIC_URL: http://localhost
+                PGCRYPTO_KEY: ci-smoke-pgcrypto-key
+                MESSAGE_ENCRYPTION_KEY: ci-smoke-message-key
+                WEB_SESSION_SIGNING_KEY: ci-smoke-signing-key-not-for-production-use-only
+          EOF
+          cp Caddyfile /tmp/update-smoke/assets/Caddyfile
+          cp .env.example /tmp/update-smoke/assets/env.example
+          cp update.sh /tmp/update-smoke/assets/update.sh
+
+          # The fake deployment dir update.sh runs from. Its OWN docker-compose.yml starts
+          # out with a distinct (older) backend tag so the install step has something real
+          # to replace. No sidecar is seeded here on purpose: --assets-dir can never resolve
+          # a Caddyfile baseline over GitHub (it's offline by design), so a first run against
+          # a deployment update.sh has never managed before always needs --accept-caddyfile
+          # -- exercised for real below, on both the dry-run preview and
+          # the real run, the same way a genuine first --assets-dir upgrade would use it.
+          cat > /tmp/update-smoke/deploy/docker-compose.yml <<'EOF'
+          services:
+            backend:
+              image: ghcr.io/collhive/collhive-backend:9.9.8
+          EOF
+          cp Caddyfile /tmp/update-smoke/deploy/Caddyfile
+          printf 'POSTGRES_USER=collhive\nPOSTGRES_DB=collhive\n' > /tmp/update-smoke/deploy/.env
+          cp update.sh /tmp/update-smoke/deploy/update.sh
+          chmod +x /tmp/update-smoke/deploy/update.sh
+
+      - name: update.sh smoke -- --dry-run (no docker/network side effects)
+        if: steps.changes.outputs.docker == 'true'
+        working-directory: /tmp/update-smoke/deploy
+        run: ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --dry-run
+
+      - name: update.sh smoke -- real run against the just-built backend image
+        if: steps.changes.outputs.docker == 'true'
+        working-directory: /tmp/update-smoke/deploy
+        run: |
+          set -euo pipefail
+          # A shorter poll window than the 600s production default -- see update.sh's own
+          # HEALTH_MAX_SECONDS/HEALTH_POLL_INTERVAL_SECONDS comment. 120s at 2s intervals is
+          # generous for a cold `alembic upgrade head` against a fresh, just-`pg_isready`
+          # Postgres on a GitHub-hosted runner.
+          HEALTH_MAX_SECONDS=120 HEALTH_POLL_INTERVAL_SECONDS=2 \
+            ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --no-backup
+
+      - name: update.sh smoke -- verify the backend actually reports healthy
+        if: steps.changes.outputs.docker == 'true'
+        working-directory: /tmp/update-smoke/deploy
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml exec -T backend python -c \
+            "import json,urllib.request,sys; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health?probe=liveness', timeout=3))['status'] == 'ok' else 1)"
+          docker compose -f docker-compose.yml down -v
+
+      - name: update.sh smoke -- teardown
+        if: always() && steps.changes.outputs.docker == 'true'
+        run: docker compose -f /tmp/update-smoke/deploy/docker-compose.yml down -v --remove-orphans || true

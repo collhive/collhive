@@ -1,0 +1,203 @@
+[
+  {
+    "parts": [
+      {
+        "content": "q",
+        "timestamp": "2026-10-29T13:32:47.934465Z",
+        "part_kind": "user-prompt"
+      }
+    ],
+    "timestamp": "2026-10-29T13:32:47.935233Z",
+    "instructions": null,
+    "kind": "request",
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "tool_name": "answer",
+        "args": {
+          "value": "x"
+        },
+        "tool_call_id": "pyd_ai_336e6034730c450ead1825111b2816ed",
+        "tool_kind": null,
+        "id": null,
+        "provider_name": null,
+        "provider_details": null,
+        "part_kind": "tool-call"
+      }
+    ],
+    "usage": {
+      "input_tokens": 51,
+      "cache_write_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 5,
+      "input_audio_tokens": 0,
+      "cache_audio_read_tokens": 0,
+      "output_audio_tokens": 0,
+      "audio_seconds": 0.0,
+      "details": {},
+      "cost": null
+    },
+    "model_name": "function:fn:",
+    "timestamp": "2026-10-29T13:32:47.938189Z",
+    "kind": "response",
+    "provider_name": null,
+    "provider_url": null,
+    "provider_details": null,
+    "provider_response_id": null,
+    "finish_reason": null,
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "workspace_ref": null,
+    "failed_attempts": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "content": [
+          {
+            "type": "int_parsing",
+            "loc": ["value"],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": "x"
+          }
+        ],
+        "tool_name": "answer",
+        "tool_call_id": "pyd_ai_336e6034730c450ead1825111b2816ed",
+        "timestamp": "2026-10-29T13:32:47.940823Z",
+        "part_kind": "retry-prompt"
+      }
+    ],
+    "timestamp": "2026-10-29T13:32:47.941774Z",
+    "instructions": null,
+    "kind": "request",
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "content": "no tool",
+        "id": null,
+        "provider_name": null,
+        "provider_details": null,
+        "part_kind": "text"
+      }
+    ],
+    "usage": {
+      "input_tokens": 89,
+      "cache_write_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 7,
+      "input_audio_tokens": 0,
+      "cache_audio_read_tokens": 0,
+      "output_audio_tokens": 0,
+      "audio_seconds": 0.0,
+      "details": {},
+      "cost": null
+    },
+    "model_name": "function:fn:",
+    "timestamp": "2026-10-29T13:32:47.943644Z",
+    "kind": "response",
+    "provider_name": null,
+    "provider_url": null,
+    "provider_details": null,
+    "provider_response_id": null,
+    "finish_reason": null,
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "workspace_ref": null,
+    "failed_attempts": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "content": "Please include your response in a tool call.",
+        "tool_name": null,
+        "tool_call_id": "pyd_ai_587c64c7ff374595bac5d457f32d9898",
+        "timestamp": "2026-10-29T13:32:47.947028Z",
+        "part_kind": "retry-prompt"
+      }
+    ],
+    "timestamp": "2026-10-29T13:32:47.947615Z",
+    "instructions": null,
+    "kind": "request",
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "tool_name": "answer",
+        "args": {
+          "value": 3
+        },
+        "tool_call_id": "pyd_ai_7d0b58a48efd47e4b756e27258d0712d",
+        "tool_kind": null,
+        "id": null,
+        "provider_name": null,
+        "provider_details": null,
+        "part_kind": "tool-call"
+      }
+    ],
+    "usage": {
+      "input_tokens": 106,
+      "cache_write_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 11,
+      "input_audio_tokens": 0,
+      "cache_audio_read_tokens": 0,
+      "output_audio_tokens": 0,
+      "audio_seconds": 0.0,
+      "details": {},
+      "cost": null
+    },
+    "model_name": "function:fn:",
+    "timestamp": "2026-10-29T13:32:47.949388Z",
+    "kind": "response",
+    "provider_name": null,
+    "provider_url": null,
+    "provider_details": null,
+    "provider_response_id": null,
+    "finish_reason": null,
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "workspace_ref": null,
+    "failed_attempts": null,
+    "state": "complete"
+  },
+  {
+    "parts": [
+      {
+        "tool_name": "answer",
+        "content": "Final result processed.",
+        "tool_call_id": "pyd_ai_7d0b58a48efd47e4b756e27258d0712d",
+        "tool_kind": null,
+        "metadata": null,
+        "timestamp": "2026-10-29T13:32:47.951421Z",
+        "outcome": "success",
+        "part_kind": "tool-return"
+      }
+    ],
+    "timestamp": "2026-10-29T13:32:47.951544Z",
+    "instructions": null,
+    "kind": "request",
+    "run_id": "01a187dc-f7b2-7123-ae61-bb2ca3547ff4",
+    "conversation_id": "01a187dc-f7b2-7123-ae61-bb2ddb7aa584",
+    "metadata": null,
+    "state": "complete"
+  }
+]

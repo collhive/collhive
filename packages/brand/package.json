@@ -1,0 +1,38 @@
+{
+  "name": "@collhive/brand",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "description": "CollHive design tokens and Tailwind preset.",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./colors": {
+      "types": "./src/colors.ts",
+      "require": "./colors.cjs",
+      "default": "./src/colors.ts"
+    },
+    "./theme": {
+      "types": "./src/theme.ts",
+      "default": "./src/theme.ts"
+    },
+    "./tokens.css": "./src/tokens.css",
+    "./tailwind": "./tailwind.preset.cjs"
+  },
+  "files": [
+    "src/tokens.css",
+    "src/colors.ts",
+    "src/theme.ts",
+    "src/index.ts",
+    "colors.cjs",
+    "tailwind.preset.cjs"
+  ],
+  "sideEffects": [
+    "./src/tokens.css"
+  ]
+}

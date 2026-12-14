@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 108" fill="none">
+  <!--
+    COLLHIVE MARK — master geometry
+    ─────────────────────────────────────────────────────────────────
+    Closed rectangular frame with two short feet at the bottom and a
+    wide notch between them. A gold accent bar sits in the notch,
+    mostly inside the frame interior, extending slightly below.
+
+    Geometry (calibrated from the brand guide):
+      Frame outer:    x=7..93, y=5..95  (86w × 90h, slightly portrait)
+      Stroke:         7 units (≈8% of frame width)
+      Bottom feet:    23 units wide each, leaving a 40-unit centred notch
+      Gold bar:       7w × 30h, horizontally centred (x=46.5..53.5)
+      Gold position:  starts at y=73 (inside frame), ends at y=103 (below frame outer)
+                      → ~17 units inside frame, ~8 units below frame
+    ─────────────────────────────────────────────────────────────────
+  -->
+
+  <!-- Top edge -->
+  <rect x="7" y="5" width="86" height="7" fill="currentColor"/>
+
+  <!-- Left edge -->
+  <rect x="7" y="5" width="7" height="90" fill="currentColor"/>
+
+  <!-- Right edge -->
+  <rect x="86" y="5" width="7" height="90" fill="currentColor"/>
+
+  <!-- Bottom edge — left foot -->
+  <rect x="7" y="88" width="23" height="7" fill="currentColor"/>
+
+  <!-- Bottom edge — right foot -->
+  <rect x="70" y="88" width="23" height="7" fill="currentColor"/>
+
+  <!-- Gold accent bar -->
+  <rect x="46.5" y="73" width="7" height="30" fill="#C8AB6B"/>
+</svg>

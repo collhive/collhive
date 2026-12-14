@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CollHive — Brand Asset Library</title>
+  <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: #0D0F12;
+      color: white;
+      padding: 56px;
+      min-height: 100vh;
+    }
+
+    .header {
+      margin-bottom: 56px;
+      padding-bottom: 32px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+
+    .header-eyebrow {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: #C8AB6B;
+      margin-bottom: 12px;
+    }
+
+    .header h1 {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .header p {
+      color: #A8A8A8;
+      font-size: 14px;
+      max-width: 600px;
+    }
+
+    .section {
+      margin-bottom: 64px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #5C5C5C;
+      margin-bottom: 24px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+
+    .row {
+      display: flex;
+      align-items: flex-start;
+      gap: 32px;
+      flex-wrap: wrap;
+    }
+
+    .asset-block {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .asset-name {
+      font-family: 'JetBrains Mono', 'Fira Code', monospace;
+      font-size: 11px;
+      color: #C8AB6B;
+    }
+
+    .asset-desc {
+      font-size: 11px;
+      color: #5C5C5C;
+      max-width: 200px;
+      line-height: 1.5;
+    }
+
+    .surface {
+      border-radius: 14px;
+      padding: 32px;
+      border: 1px solid rgba(255,255,255,0.06);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .surface-ink   { background: #0D0F12; }
+    .surface-slate { background: #1A1F28; }
+    .surface-stone { background: #E6E6E5; border-color: rgba(0,0,0,0.05); }
+    .surface-white { background: #FFFFFF; border-color: rgba(0,0,0,0.05); }
+
+    img, svg { display: block; }
+
+    .palette-row {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .swatch {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .swatch-color {
+      width: 100px;
+      height: 100px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+
+    .swatch-name {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #A8A8A8;
+    }
+
+    .swatch-hex {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #5C5C5C;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="header-eyebrow">Brand Asset Library</div>
+    <h1>CollHive</h1>
+    <p>Calibrated SVG assets matching the published brand guide. All marks are vector, scalable, and use a consistent geometric system: a closed rectangular frame with two short feet and a gold accent bar piercing the bottom.</p>
+  </div>
+
+  <!-- COLOR PALETTE -->
+  <div class="section">
+    <div class="section-label">Color Palette</div>
+    <div class="palette-row">
+      <div class="swatch">
+        <div class="swatch-color" style="background:#0D0F12"></div>
+        <div class="swatch-name">Ink</div>
+        <div class="swatch-hex">#0D0F12</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color" style="background:#1A1F28"></div>
+        <div class="swatch-name">Slate</div>
+        <div class="swatch-hex">#1A1F28</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color" style="background:#E6E6E5"></div>
+        <div class="swatch-name">Stone</div>
+        <div class="swatch-hex">#E6E6E5</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color" style="background:#C8AB6B"></div>
+        <div class="swatch-name">Warm Authority</div>
+        <div class="swatch-hex">#C8AB6B</div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-color" style="background:#E2DBC8"></div>
+        <div class="swatch-name">Sand Accent</div>
+        <div class="swatch-hex">#E2DBC8</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRIMARY LOGO -->
+  <div class="section">
+    <div class="section-label">Primary Logo</div>
+    <div class="row">
+      <div class="asset-block">
+        <div class="surface surface-ink">
+          <img src="svg/logo-primary-dark.svg" width="280" height="220" alt="Primary logo dark"/>
+        </div>
+        <span class="asset-name">logo-primary-dark.svg</span>
+        <span class="asset-desc">For dark backgrounds. Mark + wordmark + gold tagline.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-stone">
+          <img src="svg/logo-primary-light.svg" width="280" height="220" alt="Primary logo light"/>
+        </div>
+        <span class="asset-name">logo-primary-light.svg</span>
+        <span class="asset-desc">For light backgrounds.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- HORIZONTAL LOCKUP -->
+  <div class="section">
+    <div class="section-label">Horizontal Lockup</div>
+    <div class="row">
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:24px 40px">
+          <img src="svg/logo-horizontal-dark.svg" width="360" height="80" alt="Horizontal lockup dark"/>
+        </div>
+        <span class="asset-name">logo-horizontal-dark.svg</span>
+        <span class="asset-desc">For headers, page titles, sidebar tops.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-stone" style="padding:24px 40px">
+          <img src="svg/logo-horizontal-light.svg" width="360" height="80" alt="Horizontal lockup light"/>
+        </div>
+        <span class="asset-name">logo-horizontal-light.svg</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ICON ONLY (the mark) -->
+  <div class="section">
+    <div class="section-label">Mark Only — All Variants</div>
+    <div class="row">
+      <div class="asset-block">
+        <div class="surface surface-ink">
+          <img src="svg/mark-white.svg" width="100" height="108" alt="Mark white"/>
+        </div>
+        <span class="asset-name">mark-white.svg</span>
+        <span class="asset-desc">Default for dark surfaces. Frame white, accent gold.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-stone">
+          <img src="svg/mark-dark.svg" width="100" height="108" alt="Mark dark"/>
+        </div>
+        <span class="asset-name">mark-dark.svg</span>
+        <span class="asset-desc">For light surfaces. Frame ink, accent gold.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MONOCHROME -->
+  <div class="section">
+    <div class="section-label">Monochrome — Single Color</div>
+    <div class="row">
+      <div class="asset-block">
+        <div class="surface surface-ink">
+          <img src="svg/mark-mono-white.svg" width="80" height="86" alt="Mono white"/>
+        </div>
+        <span class="asset-name">mark-mono-white.svg</span>
+        <span class="asset-desc">All white, no gold. Print, stamps, foil.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-slate">
+          <img src="svg/mark-mono-grey.svg" width="80" height="86" alt="Mono grey"/>
+        </div>
+        <span class="asset-name">mark-mono-grey.svg</span>
+        <span class="asset-desc">Disabled state, secondary surfaces.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-stone">
+          <img src="svg/mark-mono-dark.svg" width="80" height="86" alt="Mono dark"/>
+        </div>
+        <span class="asset-name">mark-mono-dark.svg</span>
+        <span class="asset-desc">All dark on light. Documents, certificates.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-slate">
+          <img src="svg/mark-mono-ghost.svg" width="80" height="86" alt="Mono ghost"/>
+        </div>
+        <span class="asset-name">mark-mono-ghost.svg</span>
+        <span class="asset-desc">Empty states, watermarks.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MONOGRAM / APP ICONS -->
+  <div class="section">
+    <div class="section-label">Monogram &amp; App Icons</div>
+    <div class="row">
+      <div class="asset-block">
+        <img src="svg/monogram-dark.svg" width="120" height="120" alt="Monogram dark"/>
+        <span class="asset-name">monogram-dark.svg</span>
+        <span class="asset-desc">Default app icon — ink rounded square with subtle border.</span>
+      </div>
+      <div class="asset-block">
+        <img src="svg/monogram-slate.svg" width="120" height="120" alt="Monogram slate"/>
+        <span class="asset-name">monogram-slate.svg</span>
+        <span class="asset-desc">Alternative dark — slate rounded square.</span>
+      </div>
+      <div class="asset-block">
+        <img src="svg/monogram-light.svg" width="120" height="120" alt="Monogram light"/>
+        <span class="asset-name">monogram-light.svg</span>
+        <span class="asset-desc">White rounded square. Macos light theme variant.</span>
+      </div>
+      <div class="asset-block">
+        <img src="svg/monogram-gold.svg" width="120" height="120" alt="Monogram gold"/>
+        <span class="asset-name">monogram-gold.svg</span>
+        <span class="asset-desc">Gold rounded square. Brand collateral, sticker variant.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- SMALL SIZES — TRAY & FAVICON -->
+  <div class="section">
+    <div class="section-label">Small Sizes — Tray, Favicon, Apple Touch</div>
+    <div class="row">
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:16px">
+          <img src="icons/favicon.svg" width="32" height="32" alt="Favicon"/>
+        </div>
+        <span class="asset-name">favicon.svg</span>
+        <span class="asset-desc">32×32. Browser tab. Self-contained dark bg.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:16px">
+          <img src="icons/tray-icon-32.svg" width="32" height="32" alt="Tray 32"/>
+        </div>
+        <span class="asset-name">tray-icon-32.svg</span>
+        <span class="asset-desc">32×32 retina menu bar. Transparent bg.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:16px">
+          <img src="icons/tray-icon-16.svg" width="16" height="16" alt="Tray 16"/>
+        </div>
+        <span class="asset-name">tray-icon-16.svg</span>
+        <span class="asset-desc">16×16 macOS menu bar. Pixel-aligned.</span>
+      </div>
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:16px">
+          <img src="icons/apple-touch-icon.svg" width="120" height="120" alt="Apple touch icon"/>
+        </div>
+        <span class="asset-name">apple-touch-icon.svg</span>
+        <span class="asset-desc">180×180. iOS home screen shortcut.</span>
+      </div>
+      <!-- Scaled previews of tray icons to inspect pixel alignment -->
+      <div class="asset-block">
+        <div class="surface surface-ink" style="padding:16px">
+          <img src="icons/tray-icon-16.svg" width="80" height="80" style="image-rendering:pixelated" alt="Tray 16 scaled"/>
+        </div>
+        <span class="asset-name">tray-icon-16 @ 5×</span>
+        <span class="asset-desc">Pixel preview — verify alignment.</span>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

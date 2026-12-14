@@ -1,0 +1,19 @@
+kind: service
+id: intranet-docs-node
+name: Intranet documents (Node)
+description: Reads documents from the company intranet as the employee who asks, presenting their own
+  API token.
+version: 1.0.0
+requires:
+  definition_schema: 1
+  context_api: 1
+runtime: node
+entry: service.mjs
+pip_packages: []
+npm_packages: []
+auth_type: static_api_key
+credential_scope: per_user
+credential_scheme: bearer
+network_allowlist:
+- intranet.example.com:8443
+call_timeout_seconds: 30

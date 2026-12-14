@@ -1,0 +1,107 @@
+import { expect, test } from "@playwright/test";
+import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
+import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
+import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { getMockModelId } from "./fixtures/mockModel";
+import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+
+/**
+ * Answers are parsed in a Web Worker. A normal answer beyond the
+ * UI-thread size limit (4 KB) is formatted by the REAL worker; a 100 KB text that
+ * passes the cheap pre-checks but takes micromark many seconds (nested short list
+ * items) stays plain once the worker's 2 s timeout kills the parse, and the page
+ * stays responsive the whole time (no long task, typing and clicking work).
+ */
+test.describe("Markdown parse in a Web Worker", () => {
+  test("a big normal answer is formatted by the worker; a pathologically slow one stays plain, the page responsive", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const client = adminApiClient();
+    const mockLlm = await pointModelAtMockLlm(client, ["supervisor"]);
+    let seeded: SeededPersona | undefined;
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const normal = [
+      `## Worker report ${suffix}`,
+      "",
+      "| Region | Revenue |",
+      "|:--|--:|",
+      "| EMEA | 120 |",
+      "",
+      ...Array.from(
+        { length: 60 },
+        (_, i) =>
+          `Paragraph ${i} with **bold** words and enough text to push the answer past four kilobytes of Markdown.`
+      ),
+    ].join("\n");
+    expect(normal.length).toBeGreaterThan(4096);
+    const slow = `SLOW ${suffix}\n\n${"- abcdefg\n  - abcdefg\n    - abcdefg\n".repeat(2800)}`;
+    expect(slow.length).toBeGreaterThan(90_000);
+
+    await page.addInitScript(() => {
+      const w = window as unknown as { __longTasks: number[] };
+      w.__longTasks = [];
+      try {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) w.__longTasks.push(e.duration);
+        }).observe({ entryTypes: ["longtask"] });
+      } catch {
+        // long-task entries unavailable: the click latency check still runs
+      }
+    });
+
+    try {
+      const mockModelId = await getMockModelId(client);
+      await loginAsDevAdmin(page);
+      await client.deleteAllConversations().catch(() => {});
+      seeded = await seedPersonaForDevAdmin(client, mockModelId, { label: "md" });
+      await page.goto("/");
+      await waitForChatReady(page);
+
+      // 1. A normal answer past the UI-thread limit: formatted by the real worker.
+      mockLlm.script([{ type: "text", content: normal, chunkSize: 2000 }]);
+      const composer = page.getByPlaceholder("Message…");
+      await composer.fill("Give me the worker report.");
+      await composer.press("Enter");
+      const bubble = page.getByTestId("assistant-bubble").first();
+      await expect(bubble.getByRole("heading", { name: `Worker report ${suffix}` })).toBeVisible({
+        timeout: 30000,
+      });
+      await expect(bubble.getByRole("table")).toBeVisible();
+
+      // 2. A slow one: the text shows plain, the page stays responsive while it is parsed.
+      mockLlm.script([{ type: "text", content: slow, chunkSize: 30000 }]);
+      await composer.fill("Give me the slow one.");
+      await composer.press("Enter");
+      const slowBubble = page.getByTestId("assistant-bubble").nth(1);
+      await expect(slowBubble).toContainText(`SLOW ${suffix}`, { timeout: 30000 });
+      // While the worker is busy: typing and clicking answer promptly.
+      const started = Date.now();
+      await composer.fill("still responsive");
+      // The page's own event loop answers at once (a macrotask round trip, not rAF:
+      // a headless tab may not run animation frames).
+      const latency = await page.evaluate(
+        () =>
+          new Promise<number>((resolve) => {
+            const t0 = performance.now();
+            setTimeout(() => resolve(performance.now() - t0), 0);
+          })
+      );
+      expect(latency).toBeLessThan(500);
+      expect(Date.now() - started).toBeLessThan(5000);
+      // After the 2 s timeout the answer is still plain text: no list was drawn.
+      await page.waitForTimeout(3500);
+      await expect(slowBubble.locator("ul, ol, li")).toHaveCount(0);
+      await expect(slowBubble).toContainText("- abcdefg");
+      await expect(composer).toHaveValue("still responsive");
+      const longest = await page.evaluate(() =>
+        Math.max(0, ...((window as unknown as { __longTasks: number[] }).__longTasks ?? []))
+      );
+      expect(longest).toBeLessThan(1000);
+    } finally {
+      await client.deleteAllConversations().catch(() => {});
+      await seeded?.cleanup();
+      await mockLlm.restore();
+    }
+  });
+});

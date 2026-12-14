@@ -1,0 +1,308 @@
+name: Release — cut QA
+
+# Stage 1 of a two-stage promotion model:
+#
+#   cut QA  (this file)  -> builds images once, tags them :<version> and :qa,
+#                           creates the git tag and a GitHub PRE-release
+#   promote (promote-prod.yml) -> retags THAT EXACT build :prod and :latest
+#
+# Nothing is ever rebuilt for production. Promotion moves tags by digest, so
+# what ships is byte-for-byte what QA exercised. .
+#
+# Versioning is SemVer with a hand-chosen bump (decision 2026-08-22) --
+# there is no auto-increment, because deciding whether a release is a patch or
+# a feature is a judgement the pipeline cannot make.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer for this release, without a leading v (e.g. 0.0.1)"
+        required: true
+        type: string
+      notes:
+        description: "Optional one-line summary for the release notes"
+        required: false
+        type: string
+
+permissions:
+  contents: write   # create the git tag + the GitHub release
+  packages: write   # push to GHCR
+
+env:
+  REGISTRY: ghcr.io
+  # Must match docker-compose.prod.yml's BACKEND_URL for both Next apps. The
+  # admin portal and the employee web app bake this into their build output,
+  # so a mismatch here is a silently broken image -- see the long note in
+  # the compose file.
+  BACKEND_URL: http://backend:8000
+
+jobs:
+  cut:
+    name: Build and tag QA release
+    runs-on: ubuntu-latest
+    # Emulated arm64 builds are slow but bounded. This ceiling exists so a
+    # hung build fails in an hour instead of burning the 6h job default.
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      backend_digest: ${{ steps.backend.outputs.digest }}
+      admin_digest: ${{ steps.admin.outputs.digest }}
+      web_digest: ${{ steps.web.outputs.digest }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # need tags to check for a duplicate version
+
+      - name: Validate version and refuse duplicates
+        id: validate
+        env:
+          # Passed via env, never interpolated into the script body: a
+          # `${{ }}` expansion inside `run:` is substituted before bash sees
+          # it, so a crafted input could execute arbitrary commands *before*
+          # the regex below ever runs. This is the standard mitigation.
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$VERSION' is not X.Y.Z (no leading v)."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::Tag v$VERSION already exists. Releases are immutable -- pick a new version."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Cutting v$VERSION from $(git rev-parse --short HEAD)"
+
+      - name: Stamp the build time
+        id: built_at
+        run: echo "value=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to cut from anywhere but master
+        # A release must correspond to a commit that passed the PR gate in
+        # ci.yml. Cutting from a feature branch would publish code that was
+        # never reviewed or merged.
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/master" ]; then
+            echo "::error::Releases must be cut from master (got ${{ github.ref }})."
+            exit 1
+          fi
+
+      - name: Set up QEMU (for the emulated arm64 build)
+        # Required for linux/arm64: this runner is x86-64, so the arm64
+        # layers are built under emulation, which is why this job is slow.
+        # GitHub's hosted ARM runners are available to public repos and
+        # would remove the emulation cost.
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # -----------------------------------------------------------------
+      # Build all three images from the monorepo root. Each app transpiles
+      # workspace packages, so the build context MUST be the repo root --
+      # see the header of each Dockerfile.
+      #
+      # PLATFORMS: linux/amd64 + linux/arm64 (decision 2026-08-22). arm64
+      # covers Apple Silicon (M-series Macs) and ARM servers such as AWS
+      # Graviton; without it those hosts either refuse the image or fall
+      # back to emulation at RUN time, which hurts the backend most.
+      #
+      # THIS IS THE SLOW PART OF THE RELEASE. The runner is x86-64, so every
+      # arm64 layer is built under QEMU emulation -- expect the cut to take
+      # tens of minutes rather than a few, dominated by `next build` running
+      # emulated for the two Next.js apps. That is an acceptable trade for a
+      # workflow dispatched by hand a few times a month; it would not be for
+      # a per-PR gate, which is why ci.yml does not build images.
+      #
+      # If this ever becomes painful, the fix is native ARM runners (build
+      # each platform on its own runner, then merge the manifests) rather
+      # than dropping arm64. QEMU is used for now; GitHub's hosted ARM
+      # runners are available to public repos.
+      #
+      # Compiled dependencies are fine on aarch64: backend/Dockerfile's
+      # header confirms prebuilt wheels exist for google-re2, asyncpg,
+      # cryptography and psycopg2-binary on both arches, so nothing has to
+      # compile from source under emulation.
+      # -----------------------------------------------------------------
+      - name: Build and push backend
+        id: backend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          # Which build this is, shown on the admin Overview.
+          build-args: |
+            RELEASE_VERSION=${{ steps.validate.outputs.version }}
+            RELEASE_COMMIT=${{ github.sha }}
+            RELEASE_BUILT_AT=${{ steps.built_at.outputs.value }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-backend:${{ steps.validate.outputs.version }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-backend:qa
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push admin portal
+        id: admin
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/admin/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            BACKEND_URL=${{ env.BACKEND_URL }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:${{ steps.validate.outputs.version }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:qa
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push employee web app
+        id: web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            BACKEND_URL=${{ env.BACKEND_URL }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:${{ steps.validate.outputs.version }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:qa
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # -----------------------------------------------------------------
+      # Publish the artifacts a customer needs alongside the images.
+      # -----------------------------------------------------------------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Generate the pinned compose file
+        run: |
+          pip install --quiet PyYAML
+          python scripts/make-release-compose.py \
+            --version "${{ steps.validate.outputs.version }}" \
+            --owner "${{ github.repository_owner }}" \
+            -o docker-compose.yml
+          echo "--- generated ---"
+          grep -E "^\s+image:" docker-compose.yml
+
+      - name: Tag the source
+        # The tag is what makes a release reproducible after the fact: it is
+        # how you get back to the exact tree an image was built from.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${{ steps.validate.outputs.version }}" \
+            -m "Release v${{ steps.validate.outputs.version }} (QA)"
+          git push origin "v${{ steps.validate.outputs.version }}"
+
+      - name: Write release notes
+        env:
+          V: ${{ steps.validate.outputs.version }}
+          NOTES: ${{ inputs.notes }}   # free text — env, never inlined
+          SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "## v$V — QA"
+            echo
+            if [ -n "$NOTES" ]; then
+              printf '%s\n\n' "$NOTES"
+            fi
+            echo "> ⚠️ **Not yet promoted to production.** These images are tagged"
+            echo "> \`:qa\`. Deploy and exercise them, then run the"
+            echo "> **Release — promote to prod** workflow to bless this exact build."
+            echo
+            echo "### Images"
+            echo
+            echo "Pinned by digest — promotion retags these, it never rebuilds:"
+            echo
+            echo '```'
+            echo "collhive-backend   ${{ steps.backend.outputs.digest }}"
+            echo "collhive-studio     ${{ steps.admin.outputs.digest }}"
+            echo "collhive-web       ${{ steps.web.outputs.digest }}"
+            echo '```'
+            echo
+            echo "### Installing"
+            echo
+            echo "Download \`docker-compose.yml\`, \`env.example\` and \`Caddyfile\` below, then:"
+            echo
+            echo '```bash'
+            echo "cp env.example .env   # fill it in first"
+            echo "docker compose pull && docker compose up -d"
+            echo '```'
+            echo
+            echo "### Upgrading an existing deployment"
+            echo
+            echo "Download \`update.sh\` below into your deployment directory (where \`.env\`,"
+            echo "\`docker-compose.yml\` and \`Caddyfile\` already live), then:"
+            echo
+            echo '```bash'
+            echo "chmod +x update.sh"
+            echo "./update.sh --qa      # this release"
+            echo '```'
+            echo
+            echo "See \`DEPLOYMENT.md\`'s \"Upgrading a running deployment\" / \"What update.sh"
+            echo "does\" for the full walkthrough — including the Caddyfile customisation"
+            echo "guard it applies automatically (the rename hazard: replacing only"
+            echo "\`docker-compose.yml\` and not \`Caddyfile\` by hand can take both hostnames"
+            echo "down). Also: regenerating \`PGCRYPTO_KEY\` or \`MESSAGE_ENCRYPTION_KEY\`"
+            echo "destroys all encrypted data, silently — \`update.sh\` never touches either."
+            echo
+            echo "Source: \`${{ github.sha }}\`"
+          } > release-notes.md
+
+      # GitHub rewrites a leading-dot asset filename on upload -- an asset
+      # uploaded as `.env.example` comes back on the release page named
+      # `default.env.example`, which update.sh's ASSET_NAMES never matched. Uploading it
+      # under a dotless name instead avoids the rewrite entirely; update.sh stays
+      # tolerant of the rewritten name too (and of the literal `.env.example`).
+      - name: Prepare the env.example asset (GitHub renames leading-dot filenames)
+        run: cp .env.example env.example
+
+      # update.sh is attached as a fifth asset alongside the three above.
+      # `chmod +x` isn't preserved by a GitHub release asset download either way (it's just
+      # bytes over HTTP), so DEPLOYMENT.md's install/upgrade steps tell the operator to set
+      # the bit themselves after downloading. Checked here, not earlier in this job, because
+      # it needs nothing this job built (no compose file, no images) -- it's independent
+      # script validation and could in principle run first, but living right next to the
+      # step that attaches it keeps "what gets shellchecked" and "what gets shipped" visibly
+      # the same five files.
+      - name: Validate update.sh before attaching it as a release asset
+        run: |
+          bash -n update.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck update.sh scripts/test-update-sh.sh
+          else
+            echo "::warning::shellcheck not found on this runner -- falling back to 'bash -n' only."
+          fi
+          bash -n scripts/test-update-sh.sh
+          ./scripts/test-update-sh.sh
+
+      - name: Create the GitHub pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.validate.outputs.version }}" \
+            --title "v${{ steps.validate.outputs.version }} (QA)" \
+            --notes-file release-notes.md \
+            --prerelease \
+            docker-compose.yml \
+            env.example \
+            Caddyfile \
+            update.sh

@@ -1,0 +1,216 @@
+"""The runner's bookkeeping for service calls.
+
+A service's calls run in ONE hardened sandbox, each as its own numeric uid
+from a fixed pool (`SERVICE_CALL_UID_MIN`..`MAX`). Isolation between
+concurrent calls is the kernel's: different uids cannot read each other's
+`/proc/<pid>/environ`, `fd`, `mem`, or files. What this module
+holds is the state around that, in this runner process's memory:
+
+- `CallUidPool`: which uids are free, in use or quarantined. ONE pool for the
+  whole runner, not one per sandbox - `RLIMIT_NPROC` counts a uid host-wide
+  (there is no user-namespace remap), so two sandboxes sharing a uid would
+  share its process limit. A uid whose cleanup failed is quarantined until
+  its sandbox is gone; it is never handed out again meanwhile.
+- `ServiceCallBook`: per sandbox, the calls in flight (the cap holds across
+  every backend process because the count lives here), consecutive cleanup
+  failures (the sandbox is destroyed at `SERVICE_CALL_CLEANUP_FAILURES_MAX`)
+  and the uids already made clean since this runner started (a runner restart
+  can leave a process of a pool uid in a sandbox that survived it, so a uid's
+  first use in a sandbox is preceded by a cleanup).
+
+The command a call runs is built here and nowhere else: the caller names a
+runtime, never an argv.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from backend.constants import (
+    SERVICE_CALL_FSIZE_BYTES,
+    SERVICE_CALL_NPROC,
+    SERVICE_CALL_UID_MAX,
+    SERVICE_CALL_UID_MIN,
+    SERVICE_PROXYCHAINS_CONF_PATH,
+    SERVICE_RUN_COMMANDS,
+)
+
+PRLIMIT = "/usr/bin/prlimit"
+PROXYCHAINS = "/usr/bin/proxychains4"
+SH = "/bin/sh"
+# Makes the call's private temp directory (`$TMPDIR`, `/tmp/call-<uid>`: the exec's
+# environment, see `DockerWorkspaceBackend.run_call`) and becomes the run command.
+# No `-p`: a directory that already exists (planted by a concurrent call, which may
+# create anything in the sticky /tmp) fails the mkdir, so the call never runs in a
+# directory another uid owns. The removal is the uid cleanup after the call.
+_MAKE_TMPDIR = 'mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
+
+
+def build_call_argv(
+    runtime: str,
+    *,
+    proxychains: bool,
+    run_commands: Mapping[str, tuple[str, ...]] = SERVICE_RUN_COMMANDS,
+    nproc: int = SERVICE_CALL_NPROC,
+    data_bytes: int | None = None,
+    fsize_bytes: int = SERVICE_CALL_FSIZE_BYTES,
+) -> list[str]:
+    """`prlimit --nproc=N:N [--data=D:D] --fsize=F:F -- sh -c '<make $TMPDIR>;
+    exec "$@"' sh [proxychains4 -q -f <conf>] <run command>`.
+    The limits are in the exec wrapper, outside the call's reach: it can lower
+    its own limits but not raise them without a capability. `--data` is
+    RLIMIT_DATA (private writable memory), never `--as`: V8 reserves address
+    space it does not commit, so an address-space limit kills Node.
+    *data_bytes* is the call's share of the container's memory
+    (`service_call_memory_bytes`); None leaves it unlimited (tests only)."""
+    if runtime not in run_commands:
+        raise ValueError(f"unknown service runtime {runtime!r}")
+    argv = [PRLIMIT, f"--nproc={nproc}:{nproc}"]
+    if data_bytes is not None:
+        argv.append(f"--data={data_bytes}:{data_bytes}")
+    argv += [f"--fsize={fsize_bytes}:{fsize_bytes}", "--", SH, "-c", _MAKE_TMPDIR, "sh"]
+    if proxychains:
+        argv += [PROXYCHAINS, "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
+    return [*argv, *run_commands[runtime]]
+
+
+def proxychains_conf(host: str, port: int) -> bytes:
+    """The fixed proxychains-ng config of a service sandbox with network
+    access: the egress proxy as an IP literal (proxychains cannot use the
+    proxy's network alias), names resolved remotely by the proxy
+    (`proxy_dns`, fake `224.x` addresses in the sandbox), one strict hop.
+    Nothing in it comes from the service."""
+    return (
+        "strict_chain\n"
+        "proxy_dns\n"
+        "remote_dns_subnet 224\n"
+        "tcp_read_time_out 15000\n"
+        "tcp_connect_time_out 8000\n"
+        "[ProxyList]\n"
+        f"http {host} {port}\n"
+    ).encode()
+
+
+class CallUidPool:
+    """The uids a call may run as. Hands out the LEAST recently released free
+    one, so a uid sits idle as long as possible between two calls.
+
+    Invariant: every uid of the pool is in exactly one of free, in use or
+    quarantined - no operation can put one in two places, so no two holders
+    ever share a uid (they could read each other's credential)."""
+
+    def __init__(self, low: int = SERVICE_CALL_UID_MIN, high: int = SERVICE_CALL_UID_MAX) -> None:
+        if not 0 < low <= high:
+            raise ValueError("a uid pool needs 0 < low <= high")
+        self._all = frozenset(range(low, high + 1))
+        # An ordered set (dict keys): the front is the least recently released.
+        self._free: dict[int, None] = dict.fromkeys(range(low, high + 1))
+        self._in_use: set[int] = set()
+        # uid -> the sandbox whose cleanup of it failed.
+        self._quarantined: dict[int, str] = {}
+
+    def acquire(self) -> int | None:
+        for uid in self._free:
+            del self._free[uid]
+            self._in_use.add(uid)
+            return uid
+        return None
+
+    def take(self, uid: int) -> bool:
+        """Claim a specific free uid (the adoption cleans one while nobody
+        else may hold it). False when it is not free."""
+        if uid not in self._free:
+            return False
+        del self._free[uid]
+        self._in_use.add(uid)
+        return True
+
+    def release(self, uid: int) -> None:
+        """Hand a uid in use back; anything else (free, quarantined, unknown)
+        is ignored."""
+        if uid in self._in_use:
+            self._in_use.discard(uid)
+            self._free[uid] = None
+
+    def quarantine(self, uid: int, sandbox_id: str) -> None:
+        """Take *uid* out of circulation (whether it was in use or still
+        free: a leftover found before it was ever handed out)."""
+        if uid not in self._all:
+            return
+        self._free.pop(uid, None)
+        self._in_use.discard(uid)
+        self._quarantined[uid] = sandbox_id
+
+    def forget_sandbox(self, sandbox_id: str) -> None:
+        """The sandbox is gone, and with it whatever its failed cleanups left."""
+        for uid in [u for u, sid in self._quarantined.items() if sid == sandbox_id]:
+            del self._quarantined[uid]
+            self._free[uid] = None
+
+    @property
+    def quarantined(self) -> frozenset[int]:
+        return frozenset(self._quarantined)
+
+    @property
+    def in_use(self) -> frozenset[int]:
+        return frozenset(self._in_use)
+
+    @property
+    def free(self) -> frozenset[int]:
+        return frozenset(self._free)
+
+    def invariant_holds(self) -> bool:
+        parts = (set(self._free), self._in_use, set(self._quarantined))
+        total = sum(len(part) for part in parts)
+        return total == len(self._all) and set().union(*parts) == self._all
+
+
+class ServiceCallBook:
+    """Per-sandbox call state; see the module docstring."""
+
+    def __init__(self) -> None:
+        self._in_flight: dict[str, int] = {}
+        self._failures: dict[str, int] = {}
+        self._clean: dict[str, set[int]] = {}
+
+    def reserve(self, sandbox_id: str, limit: int) -> bool:
+        """Count a call in, unless *limit* are already running."""
+        running = self._in_flight.get(sandbox_id, 0)
+        if running >= limit:
+            return False
+        self._in_flight[sandbox_id] = running + 1
+        return True
+
+    def finish(self, sandbox_id: str) -> None:
+        running = self._in_flight.get(sandbox_id, 0) - 1
+        if running > 0:
+            self._in_flight[sandbox_id] = running
+        else:
+            self._in_flight.pop(sandbox_id, None)
+
+    def in_flight(self, sandbox_id: str) -> int:
+        return self._in_flight.get(sandbox_id, 0)
+
+    def cleanup_failed(self, sandbox_id: str) -> int:
+        """Record a failed cleanup; the consecutive count so far."""
+        self._failures[sandbox_id] = self._failures.get(sandbox_id, 0) + 1
+        return self._failures[sandbox_id]
+
+    def cleanup_succeeded(self, sandbox_id: str) -> None:
+        self._failures.pop(sandbox_id, None)
+
+    def is_clean(self, sandbox_id: str, uid: int) -> bool:
+        return uid in self._clean.get(sandbox_id, ())
+
+    def mark_clean(self, sandbox_id: str, uid: int) -> None:
+        self._clean.setdefault(sandbox_id, set()).add(uid)
+
+    def mark_dirty(self, sandbox_id: str, uid: int) -> None:
+        """The uid is about to run something: until a cleanup succeeds, any
+        path that misses the cleanup falls back to a first-use one."""
+        self._clean.get(sandbox_id, set()).discard(uid)
+
+    def forget(self, sandbox_id: str) -> None:
+        self._in_flight.pop(sandbox_id, None)
+        self._failures.pop(sandbox_id, None)
+        self._clean.pop(sandbox_id, None)

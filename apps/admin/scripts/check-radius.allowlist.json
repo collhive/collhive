@@ -1,0 +1,92 @@
+[
+  {
+    "file": "app/admin/tools/mcp-servers/_components/WrapperCreateView.tsx",
+    "contains": "mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border-2",
+    "reason": "A custom radio-button indicator (OpenAPI import vs manual entry picker) — a circle is the standard radio affordance, distinguishing it from a checkbox's square; not part of the shared admin primitives."
+  },
+  {
+    "file": "app/admin/audit/_components/UserAvatar.tsx",
+    "contains": "rounded-full text-xs font-medium",
+    "reason": "Round per-user identicon avatar, per its own header comment: a deliberate round avatar (a DIFFERENT element from the sidebar identity chip, which is already rounded-none in AdminShell.tsx)."
+  },
+  {
+    "file": "app/admin/tools/mcp-servers/local/[id]/edit/LocalServerEditPageInner.tsx",
+    "contains": "rounded-full transition-colors",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/tools/mcp-servers/local/[id]/edit/LocalServerEditPageInner.tsx",
+    "contains": "translate-y-0.5 rounded-full bg-white shadow transition-transform",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/providers/page.tsx",
+    "contains": "relative h-5 w-9 rounded-full transition-colors",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/providers/page.tsx",
+    "contains": "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/tools/local-mcp-servers/_components/LocalServerForm.tsx",
+    "contains": "rounded-full transition-colors",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/tools/local-mcp-servers/_components/LocalServerForm.tsx",
+    "contains": "translate-y-0.5 rounded-full bg-white shadow transition-transform",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/system/_components/Toggle.tsx",
+    "contains": "relative h-6 w-11 rounded-full transition-colors",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception. This IS the shared Toggle component itself."
+  },
+  {
+    "file": "app/admin/system/_components/Toggle.tsx",
+    "contains": "absolute top-1 h-4 w-4 rounded-full bg-white transition-transform",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception. This IS the shared Toggle component itself."
+  },
+  {
+    "file": "app/admin/tools/api-wrappers/_components/OperationEditor.tsx",
+    "contains": "inline-block h-2 w-2 rounded-full",
+    "reason": "A small colour-coded status dot (test result: stale/success/error) — a round bullet indicator, the same convention as StatusBadge.tsx's own inner dot; not the badge/pill shape, which stays rounded-none."
+  },
+  {
+    "file": "app/admin/_components/StatusBadge.tsx",
+    "contains": "h-1.5 w-1.5 rounded-full\" style={{ background: s.color }}",
+    "reason": "The badge's own small colour-coded status dot — same convention as OperationEditor.tsx's dot; the outer badge pill itself is rounded-none, matching Pill.tsx."
+  },
+  {
+    "file": "app/admin/automations/blocks/_components/BlockForm.tsx",
+    "contains": "rounded-full transition-colors",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/automations/blocks/_components/BlockForm.tsx",
+    "contains": "translate-y-0.5 rounded-full bg-white shadow transition-transform",
+    "reason": "A toggle-switch track/knob (Enabled boolean fields) — the design has no toggle element, but a round sliding-pill shape is the physical metaphor that makes a toggle legible as a toggle rather than a checkbox; the shared Toggle.tsx component and every hand-rolled duplicate of its shape keep this exception."
+  },
+  {
+    "file": "app/admin/personas/_components/PersonaAvatar.tsx",
+    "contains": "rounded-full font-mono",
+    "reason": "Round initials avatar for a persona, per its own header comment: a deliberate round avatar — same exception as UserAvatar.tsx's identicon."
+  },
+  {
+    "file": "app/admin/_components/fieldControlStyle.ts",
+    "contains": "borderRadius: 0,",
+    "reason": "Already sharp (a literal 0, not a raw Tailwind class this app's own SCAN_EXTENSIONS widening (A) newly reaches) — the borderRadius rule is value-blind by design (see check-radius.cjs's own comment on that rule), so this already-correct site needs an explicit allowlist entry rather than the regex trying to special-case the literal value 0."
+  },
+  {
+    "file": "app/admin/_components/Combobox.tsx",
+    "contains": "borderRadius: 0,",
+    "reason": "A literal 0 (sharp) radius, same value-blind-rule allowlist reasoning as fieldControlStyle.ts's own entry above."
+  },
+  {
+    "file": "app/admin/_components/TabStrip.tsx",
+    "contains": "ml-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle",
+    "reason": "The error dot on a tab whose fields hold a validation error: a status dot, whose circle is what reads as a marker rather than a block; spoken as \", has errors\"."
+  }
+]

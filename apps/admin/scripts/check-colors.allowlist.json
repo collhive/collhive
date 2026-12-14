@@ -1,0 +1,57 @@
+[
+  {
+    "file": "app/admin/audit/_components/PlotlyChart.tsx",
+    "contains": "*",
+    "reason": "Dark-only Plotly chart layout config \u2014 plotly.js's layout object takes literal color strings, not CSS custom properties, and the whole widget is explicitly a dark-theme-only island (see this file's own 'Dark-theme palette derived from @collhive/brand tokens' comment). Re-theming a chart-rendering library on theme change is a bigger feature than this slice's colour-token sweep; tracked as a known light-theme gap, not shell/page chrome."
+  },
+  {
+    "file": "app/admin/branding/page.tsx",
+    "contains": "#C8AB6B",
+    "reason": "Seed default for the admin-editable tenant `primary_color` field (a free-form colour picker) \u2014 intentionally the accent token's literal value as a sensible starting point, not a themed chrome colour dependency. An admin can set this to anything."
+  },
+  {
+    "file": "app/admin/branding/page.test.tsx",
+    "contains": "#C8AB6B",
+    "reason": "Asserts the branding page's primary_color default (see page.tsx's own allowlist entry) \u2014 same literal, same reason."
+  },
+  {
+    "file": "app/admin/system/page.test.tsx",
+    "contains": "#C8AB6B",
+    "reason": "Asserts the branding-default colour surfaced on the System page's read-only summary \u2014 same literal, same reason as branding/page.tsx's allowlist entry."
+  },
+  {
+    "file": "app/admin/tools/local-mcp-servers/_components/LocalServerForm.tsx",
+    "contains": "bg-white",
+    "reason": "Toggle-switch knob \u2014 a decorative circular thumb that stays white in both themes, matching a native OS toggle convention (the coloured TRACK behind it, not the knob, carries the theme's on/off signal)."
+  },
+  {
+    "file": "app/admin/tools/mcp-servers/local/[id]/edit/LocalServerEditPageInner.tsx",
+    "contains": "bg-white",
+    "reason": "Toggle-switch knob \u2014 see local-mcp-servers/_components/LocalServerForm.tsx's allowlist entry for the same pattern (this route is EditLocalServerModal's port to a page, same toggle markup, same knob)."
+  },
+  {
+    "file": "app/admin/providers/page.tsx",
+    "contains": "bg-white",
+    "reason": "Toggle-switch knob \u2014 see LocalServerForm.tsx's allowlist entry for the same pattern (two toggles on this page)."
+  },
+  {
+    "file": "app/admin/system/_components/Toggle.tsx",
+    "contains": "bg-white",
+    "reason": "Toggle-switch knob \u2014 see LocalServerForm.tsx's allowlist entry for the same pattern (the shared Toggle primitive)."
+  },
+  {
+    "file": "app/admin/automations/blocks/_components/BlockForm.tsx",
+    "contains": "bg-white",
+    "reason": "Toggle-switch knob \u2014 see LocalServerForm.tsx's allowlist entry for the same pattern."
+  },
+  {
+    "file": "app/admin/audit/_components/UserAvatar.tsx",
+    "contains": "hsl(${hue}",
+    "reason": "A deterministic per-user hue driving hsl(hue, 50%, L%) \u2014 the identicon fill itself, not a hardcoded colour. L is a per-theme constant (AVATAR_LIGHTNESS_DARK/_LIGHT) chosen so the WORST hue still clears 4.5:1 against --color-text-primary in both themes, verified for every hue 0-359 by UserAvatar.contrast.test.ts."
+  },
+  {
+    "file": "app/admin/branding/page.tsx",
+    "contains": "borderColor: \"rgba(255,255,255,0.35)\"",
+    "reason": "The Live Preview card is pinned to the JS colour mirror's literal DARK values throughout because it previews the employee app, which never reads data-theme and always renders dark by design -- this one border literal is the dark-theme --color-border-dark value (rgba(255,255,255,0.35)), matching the same rule the rest of the card follows; there is no borderColor export in the JS mirror (colors.ts) to reference instead."
+  }
+]

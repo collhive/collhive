@@ -1,0 +1,22 @@
+[
+  {
+    "file": "apps/admin/app/admin/branding/page.tsx",
+    "contains": "#C8AB6B",
+    "reason": "Seed default and placeholder for the admin-editable tenant primary_color (a free-form colour picker that stores whatever the admin types): the accent's value as a starting point, not a themed chrome colour. Same exception as apps/admin/scripts/check-colors.allowlist.json."
+  },
+  {
+    "file": "packages/chat-ui/src/automationBoardLogic.ts",
+    "contains": "\"#d9b878\": {",
+    "reason": "A stored automation path colour (AutomationPathOut.color, a DB value mirroring backend/constants.py's AUTOMATION_PATH_COLOR_PALETTE) used as a lookup KEY that maps to the composer tokens; it is data, not a colour the app paints with."
+  },
+  {
+    "file": "packages/chat-ui/src/automationBoardLogic.ts",
+    "contains": "\"#5f8fa8\": {",
+    "reason": "Same as the #d9b878 entry: the second stored path colour, used as a lookup key into the composer tokens."
+  },
+  {
+    "file": "packages/chat-ui/src/automationBoardLogic.ts",
+    "contains": "AUTOMATION_PATH_COLOR_PALETTE: readonly string[] = [",
+    "reason": "Client mirror of backend/constants.py's AUTOMATION_PATH_COLOR_PALETTE: the colour VALUES the server stores for new paths, which must round-trip byte-identical through a save; data, not a styling copy."
+  }
+]

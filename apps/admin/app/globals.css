@@ -1,0 +1,219 @@
+@import "@collhive/brand/tokens.css";
+@import "@collhive/chat-ui/src/chat-md.css";
+@import "tailwindcss";
+
+@source "../../packages/ui/src";
+
+/* `--color-slate` retired from Tailwind's theme scale: this `@theme inline` block used to expose it as a bare
+   `bg-slate`/`text-slate`/`border-slate` utility (no numeric suffix, so
+   the token-sweep's `bg-slate-\d+`-style lint rules never matched it) —
+   nothing in apps/admin uses those utilities any more (verified: `grep`
+   for `\bbg-slate\b`/`\btext-slate\b`/`\bborder-slate\b` under
+   apps/admin turns up zero live sites, only a comment in this very file
+   warning not to reintroduce the light-theme-utility footgun below).
+   `--color-slate` itself stays defined in packages/brand/src/tokens.css
+   — it's a real cross-app token other consumers (apps/web, apps/desktop)
+   still read — only this app-local Tailwind exposure is gone. */
+
+@layer base {
+  /* `color-scheme` drives the BROWSER's own native-control rendering
+     (scrollbars, and — the reason this exists — a native <select>'s
+     popup list) independently of any CSS this file writes for it. Fixed
+     to per-theme values: it used to be
+     hardcoded "dark" on both `body` and `select` regardless of
+     `data-theme`, so a light-theme admin still got a dark-chrome native
+     select popup — exactly the "select option must be readable in both
+     themes" gap. Set once on `:root` (color-scheme
+     inherits, so `<select>` doesn't need its own copy) using the SAME
+     three-state selector shape tokens.css's own light/system blocks use
+     — see that file's header comment for why "system" needs the literal
+     attribute value, not "attribute absent". */
+  :root {
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--color-ink);
+    color: var(--color-text-primary);
+    font-family: Inter, system-ui, sans-serif;
+  }
+
+  /* Do NOT set bg-slate-50 / text-slate-900 here — those light-theme
+     utilities override the base body rule (utilities outrank @layer base
+     in Tailwind v4) and the light body shows through as white space
+     wherever the h-screen content doesn't cover. */
+
+  select {
+    color: var(--color-text-primary);
+  }
+
+  /* `.field input::placeholder` — the one part of the design's input/select/textarea rule
+     that a plain inline `style={}` object cannot express (no pseudo-
+     element support). Scoped to the whole app rather than a class, since
+     every text input/textarea under apps/admin is one of this change's
+     `Input`/`Textarea` primitives or a pre-existing raw element the same
+     rule already applied to informally via the browser default; this
+     just makes the colour a real token instead of the UA default. */
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-text-muted);
+  }
+
+  /* --color-surface-elevated, not the old --color-slate: --color-slate is a fixed dark literal in BOTH themes
+     (see the header comment above), so every native <option> row rendered
+     dark-on-dark even under data-theme="light". --color-surface-elevated
+     is the token this app already uses for every OTHER popover surface
+     (kebab menus, sticky table headers, the model-discovery dropdown) —
+     it flips correctly (dark #20262f / light #efece5). */
+  select option {
+    background-color: var(--color-surface-elevated);
+    color: var(--color-text-primary);
+  }
+}
+
+/* The admin shell's outer frame (AdminShell.tsx): exactly the
+   viewport tall (`100dvh`, `100vh` where dynamic units are unsupported) and
+   `position: relative` (set in AdminShell). The relative positioning is the
+   load-bearing part: it makes the frame the containing block of every
+   absolutely positioned descendant, e.g. an `sr-only` live region. Without
+   it such an element is placed against the page, below the viewport in a
+   long form, and `overflow` on an unpositioned ancestor does not clip it,
+   so the document grows a scrollbar that carries the nav and main panel
+   away. Deliberately no `overflow: hidden` on html/body: a future escaping
+   element should show as a visible scrollbar, not trap the user. Login and
+   setup render inside the frame (AdminShell scrolls them in its main
+   column); only /auth/callback has no frame. */
+.admin-frame {
+  height: 100vh;
+  height: 100dvh;
+}
+
+@media (prefers-color-scheme: light) {
+  /* Mirrors tokens.css's own "system" media block — see its header
+     comment for why this requires the LITERAL "system" attribute value,
+     never "attribute absent": apps/admin's inline bootstrap script
+     always writes one of the three literal values before first paint,
+     so the admin never actually renders with the attribute absent. */
+  :root[data-theme="system"] {
+    color-scheme: light;
+  }
+}
+
+/* BrandMark.tsx: the logo swaps
+   mark-white.svg <-> mark-dark.svg via CSS, never JS, using the exact
+   same three-state selector shape as the color-scheme rules above.
+   `.brand-mark-light`/`.brand-mark-dark` default to `display:none`; the
+   theme-specific blocks flip on exactly the one that matches. */
+.brand-mark-dark,
+.brand-mark-light {
+  display: none;
+}
+.brand-mark-dark {
+  display: inline-block;
+}
+:root[data-theme="light"] .brand-mark-dark {
+  display: none;
+}
+:root[data-theme="light"] .brand-mark-light {
+  display: inline-block;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] .brand-mark-dark {
+    display: none;
+  }
+  :root[data-theme="system"] .brand-mark-light {
+    display: inline-block;
+  }
+}
+
+/* Status-pill wash variables (caught
+   by the widened contrast walk's light-theme pass, and confirmed by the
+   design's own precedent fix): the success/error/warn pills and the
+   dev-environment pill hit the
+   exact same problem — a wash that mixes MORE of
+   a colour into the ground pulls the background toward that colour,
+   which is toward BLACK relative to a light ground, so a same-hue fill
+   used as literal foreground TEXT on its own wash loses contrast margin
+   fast; verified failing at 4.16-4.42:1 in light for a plain reduced
+   percentage (below the 4.5 floor) where the SAME literal percentage
+   clears comfortably in dark. The fix, applied here identically:
+   drop the wash to `transparent` in light, keep dark's own literal
+   percentage unscoped and pixel-identical — border/dot/text carry the
+   colour instead of a same-hue fill. Verified: --color-success/-error/
+   -attention on this app's own light surfaces clear 4.95-5.09:1 with no
+   wash at all — comfortably over the 4.5 floor with margin to spare.
+   Consumed by StatusBadge.tsx (success/error family) and AdminShell.tsx
+   (dev-bypass pill); same three-state selector shape as color-scheme
+   and BrandMark above. */
+:root {
+  --pill-wash-success: color-mix(in srgb, var(--color-success) 15%, transparent);
+  --pill-wash-error: color-mix(in srgb, var(--color-error) 15%, transparent);
+  --pill-wash-attention: color-mix(in srgb, var(--color-attention) 8%, transparent);
+  /* --pill-wash-info: the block editor's
+     "trigger" kind badge (BlockForm.tsx) hit the exact same same-hue
+     wash-on-text bug this block already documents, just with
+     --color-info instead of success/error/attention — measured failing
+     at 4.06:1 in light. Same fix, same shape. */
+  --pill-wash-info: color-mix(in srgb, var(--color-info) 14%, transparent);
+}
+:root[data-theme="light"] {
+  --pill-wash-success: transparent;
+  --pill-wash-error: transparent;
+  --pill-wash-attention: transparent;
+  --pill-wash-info: transparent;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --pill-wash-success: transparent;
+    --pill-wash-error: transparent;
+    --pill-wash-attention: transparent;
+    --pill-wash-info: transparent;
+  }
+}
+
+/* ConfirmModal restyle — admin-only overrides of the CSS
+   vars `packages/chat-ui/src/components/ConfirmModal.tsx` reads with a
+   fallback, so the shared component renders the design's sharp-
+   cornered, outlined-danger dialog here without touching apps/web/apps/desktop, which
+   never define these vars and so keep ConfirmModal's own earlier literal
+   fallbacks, pixel-identical. Unconditional (not per-theme, unlike the
+   pill-wash/BrandMark/color-scheme blocks above): the design's sharp
+   corners and outlined danger button apply in BOTH the admin's dark and
+   light themes, not just one — see ConfirmModal.tsx's own comment on
+   each var for the full rationale, including the real light-theme bug
+   `--confirm-modal-primary-color`'s override fixes (the original
+   literal, `--color-ink`, flips with the theme; `--color-on-accent`
+   doesn't).
+
+   `--confirm-modal-primary-border`: the PRIMARY variant's border would otherwise be ungated — `ConfirmModal.tsx` hardcoded
+   `"1px solid transparent"` directly rather than reading a var with a
+   fallback, on the (wrong) assumption that "transparent" and the
+   earlier literal `"none"` render identically. They don't: a `1px solid
+   <transparent-color>` border still occupies a physical pixel of layout
+   box, `"none"` doesn't — measured live in apps/web with `variant=
+   "primary"` (no admin caller of this shape reaches it today, so
+   nothing there had ever exercised it): the button grew from 30.00px to
+   32.00px. Gated the same way as the danger button's own border, with
+   the earlier `"none"` as the fallback.
+
+   `--confirm-modal-danger-color` now reads `--color-error-on-elevated`
+  not the ordinary
+   `--color-error` — see that token's own comment in
+   `packages/brand/src/tokens.css` for why: `--color-error` as literal
+   text on `--color-surface-elevated` (this dialog's own panel
+   background) measured 4.2435:1 in dark, under the design's own 4.5
+   floor. `--color-error-on-elevated` is `--color-error` unchanged in
+   light (already 4.6096:1 there) and a lighter red in dark, tuned for
+   exactly this "error text on an elevated dark surface" job. */
+:root {
+  --confirm-modal-radius: 0px;
+  --confirm-modal-button-radius: 0px;
+  --confirm-modal-danger-bg: transparent;
+  --confirm-modal-danger-border: 1px solid color-mix(in srgb, var(--color-error) 40%, transparent);
+  --confirm-modal-danger-color: var(--color-error-on-elevated);
+  --confirm-modal-primary-color: var(--color-on-accent);
+  --confirm-modal-primary-border: 1px solid transparent;
+}

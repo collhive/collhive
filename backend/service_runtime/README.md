@@ -1,0 +1,134 @@
+# Service runtime shims
+
+CollHive-owned code that is copied into every *service* image
+(`backend/environments/image.py::service_shim_lines`) and runs inside the
+sandbox. It imports nothing from `backend`, and the backend never imports it.
+
+- `python/collhive/` - `from collhive import tool, ToolError`; list mode is
+  `python3 -m collhive._list <service.py>`.
+- `node/collhive/` - `import { tool, ToolError } from "collhive"`; list mode is
+  `node /opt/collhive/runtime/node/list.mjs <service.mjs>`.
+
+List mode loads the author's file and prints one JSON document:
+`{"runtime", "context_api": 1, "tools": [...]}` or `{"runtime", "context_api": 1, "error": "..."}`.
+The author's own output is kept off the document: Python dup2s fd 1 onto stderr; Node (which cannot dup2) re-runs itself in a child whose fd 1 is the parent's stderr and whose fd 3 carries the report. The backend still reads only the LAST non-empty stdout line. The Python path entry is inserted at the front of `sys.path` (a `.pth` file), so an installed `collhive` package cannot shadow the shim.
+Run mode (`python3 -I -m collhive._run <service.py>` / `node run.mjs <service.mjs>`) reads one JSON payload on stdin (`{tool, args, context, limits, files?}`; the credential travels there only), calls the tool in a private 0700 temp dir used as `HOME`/`TMPDIR`, and prints one document last: `{ok: true, result, logs}`, or `{ok: false, kind: "tool_error" | "credential_rejected" | "crash", ..., logs}`. Output is diverted exactly as in list mode. `tools.mjs` is shared by both Node modes. Exit code 0 for ok, 1 for any failure document.
+The payload may carry `limits: {max_document_bytes, max_files, max_file_bytes, max_files_bytes}` (`max_document_bytes` default 900 KiB): a larger document becomes `{ok: false, kind: "result_too_large", bytes, limit, logs}` (logs dropped if even that is too big). The shim replaces the employee's secrets (credential value, basic password, OAuth token; 4+ characters) with `[redacted]` in every string of `result`, `message`, `type`, `traceback` and `logs`. The document is written by code the author's code can reach and can be forged, so the host must trust no field more than the author; a process whose last stdout line is not a parseable document (`os._exit`, a signal, a closed fd 3) is a crash whatever its exit code.
+The shims only extract in list mode; the backend validates the result. Editing any file here
+changes the image hash (`service_shim_digest`), so every service image rebuilds.
+
+**`context.secrets` (a minor addition to `context` API v1).** The service's own secrets, set by an admin on the service's page, arrive in the payload as `context.secrets` (`{NAME: value}`): a read-only mapping in Python (`context.secrets["API_KEY"]`, `.get("API_KEY")`; a missing name is a `KeyError` saying it is not set), a frozen object in Node (`context.secrets.API_KEY`; a missing name is `undefined`). They travel on stdin only, are scrubbed from every string of the document like the credential, and printing the object shows names only. List mode's tool entries carry the `line` the tool is defined on, and its error text names the line it refers to (`(line N)`), so the page can point at it; `line` is not stored with the tool.
+
+**Author contract for `CredentialRejected`.** Raise it when the target system refuses the employee's credential, and where possible BEFORE any side effect: CollHive treats it as "the credential is stale" and never retries it with the same credential (a stale password must not lock an AD account). For an OAuth service CollHive refreshes the token and re-runs a tool classified read-only once - with the same `call_id` - but it never re-runs a mutating tool, because a rejection that comes after a side effect cannot be told from one that comes before. Within one answer (and one automation run) a later call to any tool of the service is refused before it reaches the target.
+
+## `context` API v1 reference
+
+> The Admin Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
+
+Python (`context`) and Node (`context`, camelCase). Everything below is additive to context API v1 (`context_api` stays `1`); a service that uses none of it is unchanged.
+
+| Python | Node | What |
+|---|---|---|
+| `context.call_id` | `context.callId` | This call's id. |
+| `context.user` (`.id`, `.email`, `.display_name`) | `context.user` (`.id`, `.email`, `.displayName`) | The employee. |
+| `context.credential` (`.scheme`, `.value`, `.basic()`) | `context.credential` (`.scheme`, `.value`, `.headerName`, `.basic()`) | The employee's own static credential, or `None`/`null`. |
+| `context.oauth_token` | `context.oauthToken` | The employee's OAuth access token, or `None`/`null`. |
+| `context.secrets` | `context.secrets` | The service's own secrets (read-only; a missing name is a `KeyError` / `undefined`). |
+| `context.log(message)` | `context.log(message)` | A line for the administrators. |
+| `context.read_file(ref) -> bytes` | `context.readFile(ref) -> Buffer` | The bytes of a file passed to this call. |
+| `context.file_info(ref) -> {"name", "content_type", "size"}` | `context.fileInfo(ref) -> {name, contentType, size}` | Name, media type and size of that file. |
+| `context.send_file(name, data, content_type=None)` | `context.sendFile(name, data, contentType?)` | Send the employee a file with the answer. |
+| `collhive.Attachment` (an annotation) | `attachment(description?)` | Marks a string parameter as a file. |
+
+### Files (the file bridge)
+
+A tool reads and sends files of the **conversation** with no callback to CollHive: everything it may read travels in on stdin, everything it sent travels out in its result document.
+
+**Reading.** The files a tool can name are the ones the turn lists with its message: this turn's uploads and, because the persona attaches a service (or an environment), the newest earlier attachments of the conversation (the employee's uploads and files delivered earlier, by any tool); a persona with neither never sees an earlier file. The model fills a string parameter with an `<attachment:N>` token (the one listed with the message). CollHive checks the token against the conversation's own attachments (owner- and conversation-scoped, like an environment's `import_attachment`) before the call is dispatched, and **leaves the argument as the token**: your tool receives the string `"<attachment:0>"`, never the file. Pass it to `context.read_file(ref)`:
+
+```python
+from collhive import tool, Attachment
+
+
+@tool
+def upload(context, file: Attachment, folder: str):
+    """Upload a file to a folder.
+
+    Args:
+        file: The file to upload.
+        folder: Where to put it.
+    """
+    data = context.read_file(file)  # bytes
+    name = context.file_info(file)["name"]
+    ...
+```
+
+```js
+import { tool, attachment } from "collhive";
+export const upload = tool(
+  { description: "Upload a file to a folder.",
+    parameters: { file: attachment("The file to upload."), folder: { type: "string" } } },
+  async (context, { file, folder }) => {
+    const data = context.readFile(file);     // Buffer
+    ...
+  });
+```
+
+`read_file` / `readFile` reads only a file passed to **this call** in a tool argument that is exactly a token. Any other `ref` raises a `ToolError` (the model reads it): `read_file: '<ref>' is not a file passed to this call. Give the tool an argument that is an <attachment:N> token of a file in the conversation, and pass that argument to it.` An unknown token, or one of another employee's or conversation's files, is refused by CollHive before your code runs. An automation run has no conversation and so no files. It needs no running environment.
+
+`Attachment` / `attachment()` is optional help: the parameter is a string whose description tells the model to pass an `<attachment:N>` token, and it is listed with `"x-collhive-attachment": true` (hidden from the model, used by the admin's Try it to show a file input). Tokens are resolved whether or not the marker is set. It only applies to a `str` parameter (`Attachment | None` for an optional one; in Node `{ ...attachment(), optional: true }`).
+
+**Sending.** `send_file(name, data, content_type=None)`: `data` is `bytes` (also `bytearray` / `memoryview`; Node: `Buffer` / `Uint8Array`), not a string. The file reaches the employee as a chat attachment of the answer (stored like any file a tool delivers, shown as a file card; in an automation it goes on the run's log and chat delivery), only if the call **succeeds**: a call that raises `ToolError` / `CredentialRejected` or crashes sends nothing. CollHive names the file (a path or odd characters in `name` are removed) and takes its media type from the file's **bytes**; `content_type` only lets a plain-text file be called CSV, Markdown and a few other passive text types. The tool's result the model reads then also lists the files delivered (name, size, type, never the bytes).
+
+Limits (CollHive's, in `backend/constants.py`; the shim also checks them while `send_file` runs and raises a `ToolError` naming the file): **sending**: at most `SERVICE_CALL_FILES_MAX_COUNT` (10) files per call; **reading** has no file-count limit but is bounded by the byte limits; in each direction each file is at most 16 MiB and 16 MiB in all (`SERVICE_CALL_FILES_MAX_BYTES`) per call; and what is left of the answer's budget (10 files, 64 MiB in all). A file over a limit makes the call fail with a message naming the file, and **nothing is delivered**. A file over the 16 MiB read limit is refused before the call runs.
+
+**Document shape.** On stdin: `{"tool", "args", "context", "limits", "files": {"<attachment:0>": {"name", "content_type", "size", "data": <base64>}}}` (`files` only when an argument names one). On stdout, an ok document: `{"ok": true, "result": ..., "logs": [...], "files": [{"name", "content_type"?, "data": <base64>}]}` (`files` only when the tool sent any). The files are not part of the `max_document_bytes` result limit and are dropped from a `result_too_large` or failure document. The runner's request-body limit for a call is raised by the files' allowance (`SERVICE_CALL_FILES_WIRE_BYTES`), and a call's output cap is its own `SERVICE_CALL_OUTPUT_MAX_BYTES` (the result document, that allowance and stderr room, independent of the environment exec cap), so a file is never cut off.
+
+**What is and is not scrubbed.** The employee's secrets are scrubbed from every text of the document (`result`, `message`, logs, ...) but **not from file bytes**: CollHive does not look inside a file. Do not write a credential into a file you send. File bytes are never in a log, trace, audit row, the DEBUG stream or the Admin Assistant: CollHive records names, sizes and types only (and `context.log` lines are never stored).
+
+**Writing a file somewhere else** (an upload to a share, an email attachment) is a write: a tool not marked `read_only` asks the employee first (Approve / Decline card), and the card shows the token the model passed, never the file.
+
+## `mcp/` - the bridge to an existing stdio MCP server
+
+A service with `runtime: stdio_mcp` has no code of its own: its source is a **launch spec** that names an existing stdio MCP server, and CollHive's bridge (`mcp/bridge.py`, run by CollHive's own Python) starts that server as a child, inside the service sandbox, **once per call**. Nothing is kept between calls. Only `tools/list` and `tools/call` are used.
+
+**The launch spec** (the service's versioned source; stored in a canonical form, so comments do not survive):
+
+```yaml
+package: "@scope/name@1.2.3"            # or "name==1.2.3" (pip): ONE package, an exact version
+command: ["server-bin", "--fixed", "arg"]   # a bin the package installs, then fixed arguments
+env:
+  GITHUB_TOKEN: "{{ credential.value }}"
+config_file:                              # optional
+  template: '{"token": "{{ credential.value }}"}'
+  filename: server.json                   # optional, a plain file name (default "config")
+  path_in: {env: CONFIG_PATH}             # or {arg_placeholder: true} and "{{ config_file }}" in command
+```
+
+- The package is installed into the image when it is built (npm: `npm install --global --prefix /opt/collhive/mcp`, scripts off unless the service allows them; pip: a venv at `/opt/collhive/mcp`, wheels only unless allowed, bytecode compiled). Never `npx`, `uvx` or `@latest` at call time. The build checks that the program is one of the package's own bins and records its path (`installed.mcp_bin`).
+- No shell. The program is a plain bin name; a package runner, an interpreter or a shell is refused (`launch_command_runner`, `launch_command_shell`).
+- **Placeholders** are a closed set: `{{ credential.value }}`, `{{ credential.username }}`, `{{ credential.password }}` (a basic credential), `{{ oauth_token }}`, `{{ secrets.NAME }}`, `{{ user.id }}`, `{{ user.email }}` and `{{ config_file }}`. They may appear in `env` values and the config template. In `command` only `{{ config_file }}` may appear: **a credential is never on the command line** (every process of the sandbox can read it).
+- The server is started with a minimal environment (`PATH`, `HOME`, `TMPDIR` = a private 0700 directory removed afterwards, the rendered `env`, and the proxychains variables the runner sets for a service with a network allowlist). The config file is written 0600 in that directory.
+
+**What the bridge does.**
+
+- `bridge.py run /work/launch.json` reads the same stdin payload the shims read (`{tool, args, context, limits, files?}`; an optional `"mode": "list"` lists the tools with the call's real values, for "Read tools as me"), runs `initialize` (no client capabilities), `notifications/initialized` and one `tools/call`, and writes the shims' result document last. A JSON-RPC error or `isError: true` is a `tool_error` (the text content). `structuredContent` is the result (with the text beside it when the text is not just its JSON); text is the result otherwise; image, audio and embedded-resource content become files through `context.send_file` (the limits and all-or-nothing rule apply). A server crash, a start or call timeout, a line over the size bound and a malformed message are `crash` documents (`ServerExited`, `ServerStartTimeout`, `ServerCallTimeout`, `ServerOutputTooLarge`, `ServerProtocolError`). There is no `credential_rejected`: an MCP server's authentication failure is its own error text, a `tool_error`.
+- A server-to-client request (sampling, elicitation, roots) is answered with a JSON-RPC "method not found" error (`ping` gets its empty result); notifications and lines that are not JSON are ignored; resources and prompts are never requested.
+- Every value it rendered (the credential, a basic password, the OAuth token, the service's secrets) and each of its URL-encoded, JSON-escaped and base64 forms (standard and URL-safe, padded or not) is scrubbed out of every string of the document, so a server that echoes its credential in an error or a log is redacted. The text of an embedded text resource is scrubbed before it becomes a file; blob bytes are not (as for the shims).
+- The bridge itself refuses any placeholder in the arguments other than `{{ config_file }}` (`LaunchError`), whatever the backend validated.
+- The server's whole process group is killed when the call ends.
+- The document carries `timings` (`start_handshake_ms`, `call_ms`, `server_peak_rss_kib`, `bridge_peak_rss_kib`); the backend keeps them in the call's admin trace part only.
+- `bridge.py list /work/launch.json` takes no stdin: it renders the templates with **placeholder** values and prints `{runtime: "stdio_mcp", context_api: 1, tools: [...]}` (or `{..., error}` and exit code 1 when the server will not start without a real credential). The tools are the server's own: `readOnlyHint` / `destructiveHint` set `read_only` / `destructive` (an unannotated tool is a write and not destructive; `readOnlyHint: true` wins over `destructiveHint: true`, as the spec says destructive is meaningful only when read-only is false), a missing description falls back to the tool's title and then its name, and the server's JSON Schema is kept as sent.
+
+**Serve mode.** `bridge.py serve /work/launch.json` is `run` kept open: the runner starts it once for a **process session** and sends it one request per line on stdin (the payload `run` reads, on ONE line), reading one document per line on stdout (the document `run` writes, on one line). The first request's context (the employee's credential, OAuth token, the service's secrets, the user) renders the env and the config file, starts the server and runs `initialize` once; every request after it is one `tools/call` answered with the same document (the same scrubbing, caps, files mapping and `timings`, whose `start_handshake_ms` is on the first request only; `server_peak_rss_kib` is read from `/proc` since the server is not waited for until the end). A `tool_error` (an `isError` result, a JSON-RPC error) leaves the session open; the server exiting, a start or call timeout, a protocol break, a start that fails, a request that is not a document, or a request whose rendered values differ from the first's (`SessionMismatch`: the backend's key must never let that happen, this is the second wall) end it after that request's document, and the bridge exits. End of stdin ends it and kills the server's process group. A server may keep state between ONE employee's calls (the process belongs to the session's key), never between employees. Per-call mode (`run`) is exactly as it was.
+
+The session itself is the runner's generic primitive (`backend/sandbox_runner/process_sessions.py`), and it knows no MCP: a call with `session: {key, idle_seconds, max_lifetime_seconds, meta}` runs in a process kept open under a uid leased for the session (the same pool, first-use cleanup, `prlimit` limits and private `TMPDIR` as a call), one request at a time per key. The runner holds at most one answer line (the call output cap) of a kept process's unread stdout: a process that writes more while no request is in flight, or a line past the cap, is cut off and its session ended; stdout bytes found waiting when a request is about to be sent are a protocol break (the process is never reused and the request goes to a fresh one), and bytes found after the answer line end the session with that request (the answer is still returned). A reused session takes the service's current idle window and lifetime on each request and is judged against them before it is reused. It ends on idle, lifetime, a call timeout, the process exiting, an explicit end, eviction (a full container ends the session idle longest, never one that is running a request) and the container's end; every end kills the uid's processes, removes its files and hands the uid and the call slot back. Each session holds one of its container's call slots for its life, so the memory shares still add up. A later shim serve mode only adds its entry to `SERVICE_SESSION_COMMANDS` and widens the service layer's `lifecycle_not_supported` rule.
+
+Editing any file in `mcp/` changes the image hash of a stdio MCP service (`service_shim_digest`), so its image rebuilds; a code service's image does not.
+
+**Known limits of a stdio MCP service.**
+
+- **Transitive dependencies float.** Only the one package named in the launch spec is pinned. Its own dependencies are resolved by pip or npm when the image is built, so two builds of the same pinned package on different days can differ, and a new release of a dependency can break an old server (`mcp-server-time==2025.7.1` stopped importing against a newer `mcp`). A lock or constraints file is a future decision; today the versions a build installed are recorded with the build (`installed`), and an admin re-pins a newer package when one breaks.
+- **Tool names and descriptions** are the server's own: letters, digits, `_` and `-`, up to 64 characters (even an environment's built-in name such as `read_file`; the model-facing name of an attached tool is made unique per server), and descriptions up to 8000 characters. A tool's description for the model can be overridden per tool by an admin (a live setting, with the enabled switch and the read-only / destructive classification).
+- **Schemas** are kept as the server sent them (`$schema`, arrays, nested objects). CollHive checks only that the input schema is an object schema with well-formed `properties` and `required`, and that it is not larger than 32 KiB; the server validates the values it is called with. A code service still gets the strict check. At dispatch an object schema that does not say `additionalProperties: false` (or has no `properties`) takes arguments it does not list; the server judges them.
+- **"Read tools as me"** changes the tools of a version that is not published, never of the published one (409 `read_tools_published`, also when a publish races the read): a published version's tools change only through a new version and a publish.

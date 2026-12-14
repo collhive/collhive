@@ -1,0 +1,517 @@
+// Run mode: node /opt/collhive/runtime/node/run.mjs <path-to-service.mjs>
+//
+// Reads ONE JSON payload on stdin,
+//   {"tool": "...", "args": {...},
+//    "context": {"call_id", "user": {"id","email","display_name"},
+//                "credential"?: {"scheme","value"}, "oauth_token"?: "...",
+//                "secrets"?: {"NAME":"value"}},
+//    "files"?: {"<attachment:N>": {"name","content_type"?,"size"?,"data": base64}}}
+// calls that tool of the service file and prints ONE JSON document on stdout:
+//   {"ok":true,"result":...,"logs":[...],"files"?:[{"name","content_type"?,"data": base64}]}
+//   {"ok":false,"kind":"tool_error"|"credential_rejected","message":...,"logs":[...]}
+//   {"ok":false,"kind":"crash","type":...,"message":...,"traceback":...,"logs":[...]}
+// A fifth document, {"ok":false,"kind":"result_too_large","bytes","limit","logs"},
+// replaces any document over limits.max_document_bytes (payload key, default
+// DEFAULT_MAX_DOCUMENT_BYTES); the files of an ok document are not counted in
+// that size (limits.max_files / max_file_bytes / max_files_bytes bound them
+// while context.sendFile runs) and are dropped with it. Secrets are never
+// scrubbed out of file bytes. Every string of result, message, type, traceback and
+// logs has the employee's secrets (credential value, basic password, OAuth
+// token; 4+ characters) replaced by "[redacted]". The document is written by
+// author-reachable code: a process with no parseable last line (process.exit,
+// a closed fd 3, a signal) is a crash whatever its exit code.
+// Exit code 0 for ok, 1 for every failure document. The tool is called as
+// fn(context, args); a result of undefined is reported as null.
+//
+// Like list mode, the work runs in a CHILD node whose fd 1 IS this process's
+// stderr and whose fd 3 carries the document, so whatever the author prints
+// (even through fs.writeSync(1) or a child process) cannot reach it. The
+// payload (the employee's credential) goes parent -> child over the child's
+// stdin pipe only: never argv, the environment or a file name. The child runs
+// with a private 0700 temp directory as HOME and TMPDIR. Nothing here imports
+// CollHive's backend.
+import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { loadTools } from "./tools.mjs";
+
+const CHILD_FLAG = "--collhive-run-child";
+const REPORT_FD = 3;
+const REPORT_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_LOG_LINES = 100;
+const MAX_LOG_LINE_CHARS = 2000;
+const MAX_MESSAGE_CHARS = 8000;
+const MAX_TRACEBACK_CHARS = 16000;
+const DEFAULT_MAX_DOCUMENT_BYTES = 900 * 1024;
+// The limits on the files of one call; CollHive sends its own in the payload (`limits`).
+const DEFAULT_MAX_FILES = 10;
+const DEFAULT_MAX_FILE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_FILES_BYTES = 16 * 1024 * 1024;
+const MIN_SECRET_CHARS = 4; // shorter values would mangle ordinary text when scrubbed
+const REDACTED = "[redacted]";
+const UNPRINTABLE = "<unprintable>";
+const TRUNCATED = "...[truncated]";
+const TOOL_ERROR = Symbol.for("collhive.tool_error");
+const CREDENTIAL_REJECTED = Symbol.for("collhive.credential_rejected");
+
+const isChild = process.argv[2] === CHILD_FLAG;
+const outputFd = isChild ? REPORT_FD : 1;
+
+// Keep the head and the tail (a stack's end names the failure).
+function clip(text, limit) {
+  text = scrubText(text); // before the cut: a cut must not split a secret
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit / 4);
+  return text.slice(0, head) + TRUNCATED + text.slice(text.length - (limit - head - TRUNCATED.length));
+}
+
+function safeString(fn) {
+  try {
+    const v = fn();
+    return typeof v === "string" ? v : String(v);
+  } catch {
+    return UNPRINTABLE;
+  }
+}
+
+function writeAll(fd, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    try {
+      offset += fs.writeSync(fd, buffer, offset);
+    } catch (err) {
+      if (err.code !== "EAGAIN") throw err;
+    }
+  }
+}
+
+const logs = [];
+let logsDropped = 0;
+function logDocument() {
+  return logsDropped > 0 ? { logs, logs_dropped: logsDropped } : { logs };
+}
+
+let privateDir = null;
+let secrets = [];
+let limit = DEFAULT_MAX_DOCUMENT_BYTES;
+// The files context.sendFile collected: [{ name, data: Buffer, contentType }].
+const sentFiles = [];
+
+function scrubText(text) {
+  for (const secret of secrets) text = text.split(secret).join(REDACTED);
+  return text;
+}
+
+function uniqueKey(key, used) {
+  if (!used.has(key)) return key;
+  let n = 2;
+  while (used.has(`${key}#${n}`)) n += 1;
+  return `${key}#${n}`;
+}
+
+// defineProperty, so a "__proto__" key stays an ordinary key.
+const put = (parent, slot, value) =>
+  Object.defineProperty(parent, slot, { value, writable: true, enumerable: true, configurable: true });
+
+// A scrubbed copy, built iteratively (no recursion limit on deep nesting). A key
+// that collides after scrubbing becomes key#2, key#3...
+function scrub(value) {
+  const root = [null];
+  const stack = [[value, root, 0]];
+  while (stack.length) {
+    const [item, parent, slot] = stack.pop();
+    if (typeof item === "string") {
+      put(parent, slot, scrubText(item));
+    } else if (Array.isArray(item)) {
+      const list = new Array(item.length).fill(null);
+      put(parent, slot, list);
+      item.forEach((child, i) => stack.push([child, list, i]));
+    } else if (item && typeof item === "object") {
+      const out = {};
+      put(parent, slot, out);
+      const used = new Set();
+      const pending = [];
+      for (const [key, child] of Object.entries(item)) {
+        const newKey = uniqueKey(scrubText(key), used);
+        used.add(newKey);
+        put(out, newKey, null);
+        pending.push([child, out, newKey]);
+      }
+      stack.push(...pending.reverse());
+    } else {
+      put(parent, slot, item);
+    }
+  }
+  return root[0];
+}
+
+// ASCII-only, so the byte count is the character count.
+const encode = (document) =>
+  Buffer.from(
+    JSON.stringify(document).replace(/[\u007f-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) + "\n",
+  );
+
+function filesPart() {
+  return sentFiles.map((f) => ({
+    name: scrubText(f.name),
+    ...(f.contentType ? { content_type: scrubText(f.contentType) } : {}),
+    data: f.data.toString("base64"),
+  }));
+}
+
+function build(document) {
+  try {
+    for (const field of ["result", "message", "type", "traceback"]) {
+      if (field in document) document[field] = scrub(document[field]);
+    }
+    const logPart = scrub(logDocument());
+    let data = encode({ ...document, ...logPart });
+    if (data.length <= limit) {
+      // After the size check: the files are bounded by their own limits.
+      if (document.ok === true && sentFiles.length > 0) {
+        data = encode({ ...document, ...logPart, files: filesPart() });
+      }
+      return [data, document.ok === true];
+    }
+    const tooLarge = { ok: false, kind: "result_too_large", bytes: data.length, limit };
+    data = encode({ ...tooLarge, ...logPart });
+    if (data.length > limit) data = encode({ ...tooLarge, logs: [], logs_dropped: logs.length + logsDropped });
+    return [data, false];
+  } catch (err) {
+    // e.g. a result nested too deep to encode: always leave a document.
+    const type = err && typeof err.name === "string" ? err.name : "Error";
+    return [encode({ ok: false, kind: "crash", type, message: `the document could not be encoded (${type})`, traceback: "", logs: [] }), false];
+  }
+}
+
+let finished = false;
+function finish(document) {
+  if (finished) return;
+  finished = true;
+  const [data, ok] = build(document);
+  if (privateDir) {
+    try {
+      fs.rmSync(privateDir, { recursive: true, force: true });
+    } catch {
+      // best effort: the document matters more than the directory
+    }
+  }
+  writeAll(outputFd, data);
+  process.exit(ok ? 0 : 1);
+}
+
+function attempt(fn) {
+  try {
+    return { value: fn() };
+  } catch {
+    return { bad: true };
+  }
+}
+
+const nonEmpty = (v) => typeof v === "string" && v.length > 0;
+
+function describeError(err) {
+  const isObject = err !== null && typeof err === "object";
+  let type = typeof err;
+  let message;
+  if (isObject) {
+    const name = attempt(() => err.name);
+    const ctor = attempt(() => err.constructor.name);
+    if (nonEmpty(name.value) && name.value !== "Error") type = name.value;
+    else if (nonEmpty(ctor.value)) type = ctor.value;
+    else type = nonEmpty(name.value) ? name.value : "object";
+    const m = attempt(() => err.message);
+    if (m.bad) message = UNPRINTABLE;
+    else if (m.value === undefined) message = "";
+    else message = typeof m.value === "string" ? m.value : safeString(() => String(m.value));
+  } else {
+    message = safeString(() => String(err));
+  }
+  const stack = err instanceof Error ? safeString(() => err.stack) : "";
+  return { type, message, stack };
+}
+
+function crash(err) {
+  const { type, message, stack } = describeError(err);
+  return {
+    ok: false,
+    kind: "crash",
+    type,
+    message: clip(message, MAX_MESSAGE_CHARS),
+    traceback: clip(stack, MAX_TRACEBACK_CHARS),
+  };
+}
+
+function leaves(err) {
+  if (err && typeof err === "object" && Array.isArray(err.errors) && err.name === "AggregateError") {
+    return err.errors.flatMap(leaves);
+  }
+  return [err];
+}
+
+function failure(err) {
+  const all = leaves(err);
+  const flagged = (e, sym) => e !== null && typeof e === "object" && e[sym] === true;
+  const rejected = all.find((e) => flagged(e, CREDENTIAL_REJECTED));
+  if (rejected) {
+    return finish({ ok: false, kind: "credential_rejected", message: clip(describeError(rejected).message, MAX_MESSAGE_CHARS) });
+  }
+  if (all.length > 0 && all.every((e) => flagged(e, TOOL_ERROR))) {
+    return finish({ ok: false, kind: "tool_error", message: clip(describeError(all[0]).message, MAX_MESSAGE_CHARS) });
+  }
+  return finish(crash(err));
+}
+
+const toolError = (message) => finish({ ok: false, kind: "tool_error", message: clip(message, MAX_MESSAGE_CHARS) });
+
+if (isChild) {
+  process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
+  for (const method of ["log", "info", "debug"]) console[method] = console.error;
+  process.on("uncaughtException", failure);
+  process.on("unhandledRejection", failure);
+}
+
+const mb = (size) => `${(size / (1024 * 1024)).toFixed(1)} MB`;
+const limitOf = (limits, key, fallback) =>
+  limits && Number.isInteger(limits[key]) && limits[key] >= 0 ? limits[key] : fallback;
+
+function makeContext(raw, rawFiles, rawLimits) {
+  const files = rawFiles && typeof rawFiles === "object" && !Array.isArray(rawFiles) ? rawFiles : {};
+  const maxFiles = limitOf(rawLimits, "max_files", DEFAULT_MAX_FILES);
+  const maxFile = limitOf(rawLimits, "max_file_bytes", DEFAULT_MAX_FILE_BYTES);
+  const maxTotal = limitOf(rawLimits, "max_files_bytes", DEFAULT_MAX_FILES_BYTES);
+  let sentBytes = 0;
+  const fileEntry = (ref, what) => {
+    const entry = typeof ref === "string" && Object.hasOwn(files, ref) ? files[ref] : undefined;
+    if (!entry || typeof entry !== "object" || typeof entry.data !== "string") {
+      throw Object.assign(
+        new Error(
+          `${what}: ${JSON.stringify(ref)} is not a file passed to this call. Give the tool an argument that is an <attachment:N> token of a file in the conversation, and pass that argument to it.`,
+        ),
+        { name: "ToolError", [TOOL_ERROR]: true },
+      );
+    }
+    return entry;
+  };
+  const limitError = (message) =>
+    Object.assign(new Error(message), { name: "ToolError", [TOOL_ERROR]: true });
+  const user = raw && typeof raw.user === "object" && raw.user ? raw.user : {};
+  const cred = raw && typeof raw.credential === "object" && raw.credential ? raw.credential : null;
+  let credential = null;
+  if (cred) {
+    credential = {
+      scheme: cred.scheme,
+      value: cred.value,
+      headerName: cred.header_name,
+      basic() {
+        if (cred.scheme !== "basic") throw new Error(`credential.basic() needs a 'basic' credential, this one is '${cred.scheme}'`);
+        const text = String(cred.value);
+        const at = text.indexOf(":");
+        if (at < 0) throw new Error("the basic credential is not in the form user:password");
+        return { username: text.slice(0, at), password: text.slice(at + 1) };
+      },
+    };
+    // Never print the secret.
+    Object.defineProperty(credential, Symbol.for("nodejs.util.inspect.custom"), {
+      value: () => `Credential { scheme: '${cred.scheme}' }`,
+    });
+    Object.defineProperty(credential, "toJSON", { value: () => ({ scheme: cred.scheme }) });
+  }
+  const context = {
+    callId: raw ? raw.call_id : undefined,
+    user: { id: user.id, email: user.email, displayName: user.display_name },
+    credential,
+    readFile(ref) {
+      return Buffer.from(fileEntry(ref, "readFile").data, "base64");
+    },
+    fileInfo(ref) {
+      const entry = fileEntry(ref, "fileInfo");
+      const size = Number.isInteger(entry.size) ? entry.size : Buffer.from(entry.data, "base64").length;
+      return { name: entry.name, contentType: entry.content_type, size };
+    },
+    sendFile(name, data, contentType) {
+      if (typeof name !== "string" || !name.trim()) throw new TypeError("sendFile: name must be a non-empty string");
+      if (!(data instanceof Uint8Array)) {
+        throw new TypeError(`sendFile: data must be a Buffer or Uint8Array, got ${typeof data} (encode a string first, e.g. Buffer.from(text))`);
+      }
+      if (contentType !== undefined && contentType !== null && typeof contentType !== "string") {
+        throw new TypeError("sendFile: contentType must be a string");
+      }
+      const shown = JSON.stringify(scrubText(name).slice(0, 80));
+      if (sentFiles.length >= maxFiles) {
+        throw limitError(`sendFile: ${shown} was not sent: a call can send at most ${maxFiles} file${maxFiles === 1 ? "" : "s"}.`);
+      }
+      if (data.length > maxFile) {
+        throw limitError(`sendFile: ${shown} is ${mb(data.length)}, over the ${mb(maxFile)} limit for one file.`);
+      }
+      if (sentBytes + data.length > maxTotal) {
+        throw limitError(`sendFile: ${shown} would take the call's files over the ${mb(maxTotal)} limit for one call.`);
+      }
+      sentFiles.push({ name, data: Buffer.from(data), contentType: contentType || undefined });
+      sentBytes += data.length;
+    },
+    log(message) {
+      if (logs.length >= MAX_LOG_LINES) {
+        logsDropped += 1;
+        return;
+      }
+      const text = scrubText(safeString(() => String(message))); // before the cut
+      logs.push(text.length <= MAX_LOG_LINE_CHARS ? text : text.slice(0, MAX_LOG_LINE_CHARS - TRUNCATED.length) + TRUNCATED);
+    },
+  };
+  // Non-enumerable, so spreading, JSON.stringify and console.log(context) omit it.
+  Object.defineProperty(context, "oauthToken", {
+    value: raw && typeof raw.oauth_token === "string" ? raw.oauth_token : null,
+    enumerable: false,
+  });
+  // The service's own secrets: a frozen NAME -> value map, hidden from spreading,
+  // JSON.stringify and console.log (names only).
+  const secretValues = Object.create(null);
+  const rawSecrets = raw && typeof raw.secrets === "object" && raw.secrets ? raw.secrets : {};
+  for (const [name, value] of Object.entries(rawSecrets)) {
+    if (typeof value === "string") secretValues[name] = value;
+  }
+  Object.defineProperty(secretValues, "toJSON", { value: () => ({ names: Object.keys(secretValues) }) });
+  Object.defineProperty(secretValues, Symbol.for("nodejs.util.inspect.custom"), {
+    value: () => `Secrets { names: ${JSON.stringify(Object.keys(secretValues))} }`,
+  });
+  Object.freeze(secretValues);
+  Object.defineProperty(context, "secrets", { value: secretValues, enumerable: false });
+  Object.defineProperty(context, "toJSON", {
+    value: () => ({ callId: context.callId, user: context.user }),
+  });
+  Object.defineProperty(context, Symbol.for("nodejs.util.inspect.custom"), {
+    value: () => `Context { callId: '${context.callId}' }`,
+  });
+  return context;
+}
+
+function secretsOf(raw) {
+  const plain = [];
+  const cred = raw && raw.credential && typeof raw.credential === "object" ? raw.credential : null;
+  if (cred && typeof cred.value === "string" && cred.value) {
+    plain.push(cred.value);
+    if (cred.scheme === "basic") plain.push(cred.value.slice(cred.value.indexOf(":") + 1));
+  }
+  if (raw && typeof raw.oauth_token === "string" && raw.oauth_token) plain.push(raw.oauth_token);
+  const own = [];
+  if (raw && typeof raw.secrets === "object" && raw.secrets) {
+    for (const value of Object.values(raw.secrets)) if (typeof value === "string" && value) own.push(value);
+  }
+  const found = [...plain, ...own, ...plain.map(encodeURIComponent), ...own.map(encodeURIComponent)];
+  if (cred && cred.scheme === "basic" && plain.length) found.push(Buffer.from(plain[0]).toString("base64"));
+  return [...new Set(found.filter((v) => v.length >= MIN_SECRET_CHARS))].sort((a, b) => b.length - a.length);
+}
+
+const SCALARS = {
+  string: (v) => typeof v === "string",
+  integer: (v) => Number.isInteger(v),
+  number: (v) => typeof v === "number" && Number.isFinite(v),
+  boolean: (v) => typeof v === "boolean",
+};
+
+// -> the args object to call with, or a message (string) when they do not match.
+function buildArguments(parameters, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return "the arguments must be a JSON object";
+  const unknown = Object.keys(args).filter((k) => !Object.hasOwn(parameters, k));
+  if (unknown.length) return `unknown argument(s): ${unknown.sort().join(", ")}`;
+  const call = {};
+  const missing = [];
+  for (const [name, schema] of Object.entries(parameters)) {
+    const optional = schema.optional === true;
+    if (Object.hasOwn(args, name)) {
+      const value = args[name];
+      if (value === null) {
+        if (!optional) return `argument '${name}' must not be null`;
+        call[name] = undefined;
+        continue;
+      }
+      const check = SCALARS[schema.type];
+      if (check && !check(value)) return `argument '${name}' must be ${/^[aeiou]/.test(schema.type) ? "an" : "a"} ${schema.type}`;
+      if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+        return `argument '${name}' must be one of ${JSON.stringify(schema.enum)}`;
+      }
+      call[name] = value;
+    } else if ("default" in schema) {
+      call[name] = schema.default;
+    } else if (optional) {
+      call[name] = undefined; // optional, no default: absent means undefined
+    } else {
+      missing.push(name);
+    }
+  }
+  if (missing.length) return `missing required argument(s): ${missing.join(", ")}`;
+  return call;
+}
+
+async function runTool(file, payload) {
+  if (payload === null || typeof payload !== "object" || typeof payload.tool !== "string") {
+    throw new TypeError("the payload must be an object with a 'tool' name");
+  }
+  const context = makeContext(payload.context, payload.files, payload.limits);
+  secrets = secretsOf(payload.context);
+  const wanted = payload.limits && payload.limits.max_document_bytes;
+  if (Number.isInteger(wanted) && wanted > 0) limit = wanted;
+  const tools = await loadTools(file);
+  const found = tools.find((t) => t.name === payload.tool);
+  if (!found) return toolError(`unknown tool '${payload.tool}'`);
+  const call = buildArguments(found.tool.parameters, payload.args === undefined ? {} : payload.args);
+  if (typeof call === "string") return toolError(call);
+  const result = await found.tool.fn(context, call);
+  let text;
+  try {
+    text = result === undefined ? "null" : JSON.stringify(result);
+  } catch (err) {
+    throw new TypeError(`the tool returned a value that is not JSON-serialisable (${err.message})`);
+  }
+  if (text === undefined) {
+    throw new TypeError(`the tool returned a value that is not JSON-serialisable (type ${typeof result})`);
+  }
+  finish({ ok: true, result: JSON.parse(text) });
+}
+
+function relay(file) {
+  let input;
+  try {
+    input = fs.readFileSync(0);
+  } catch (err) {
+    input = Buffer.alloc(0);
+  }
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), CHILD_FLAG, file], {
+    input,
+    stdio: ["pipe", 2, 2, "pipe"],
+    maxBuffer: REPORT_MAX_BYTES,
+  });
+  const report = child.output && child.output[REPORT_FD];
+  // Partial bytes are never relayed: any child error (ENOBUFS, ...) or a report
+  // that is not one complete line is a crash document of the parent's own.
+  const complete = report && report.length > 0 && report[report.length - 1] === 10;
+  if (child.error || !complete) {
+    const why = child.error ? child.error.message : child.signal ? `signal ${child.signal}` : `exit code ${child.status}`;
+    finish(crash(new Error(`the run process ended without a complete document (${why})`)));
+    return;
+  }
+  writeAll(1, report);
+  process.exit(child.status === 0 ? 0 : 1);
+}
+
+const file = isChild ? process.argv[3] : process.argv[2];
+if (!file || process.argv.length !== (isChild ? 4 : 3)) {
+  finish(crash(new Error("usage: node run.mjs <path-to-service.mjs>")));
+} else if (!isChild) {
+  relay(file);
+} else {
+  try {
+    const raw = fs.readFileSync(0, "utf8");
+    const private_ = fs.mkdtempSync(path.join(os.tmpdir(), "collhive-"));
+    privateDir = private_;
+    fs.chmodSync(private_, 0o700);
+    process.env.HOME = private_;
+    process.env.TMPDIR = private_;
+    await runTool(path.resolve(file), JSON.parse(raw));
+  } catch (err) {
+    failure(err);
+  }
+}

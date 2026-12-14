@@ -1,0 +1,21 @@
+kind: service
+id: intranet-docs-python
+name: Intranet documents (Python)
+description: Reads documents from the company intranet as the employee who asks, signing in with their
+  own username and password.
+version: 1.0.0
+requires:
+  definition_schema: 1
+  context_api: 1
+runtime: python
+entry: service.py
+packages:
+- jq
+pip_packages: []
+npm_packages: []
+auth_type: static_api_key
+credential_scope: per_user
+credential_scheme: basic
+network_allowlist:
+- intranet.example.com:8443
+call_timeout_seconds: 30

@@ -1,0 +1,179 @@
+/* Chat rules that inline styles cannot express: pseudo-elements
+   and :focus / ::placeholder. Everything else in packages/chat-ui is inline
+   style over the brand tokens. Imported once by each shell's globals.css
+   (apps/web, apps/desktop) right after the brand tokens.
+
+   Colours are --color-* tokens (or a color-mix() wash of one) only — the same
+   rule the chat design keeps. Mirrors its `.ububble` /
+   `.abubble` (square bubbles plus an 8px straight tail on
+   the speaker's side) and `.cinput.focus`. */
+@import "./chat-md.css";
+
+/* Bubble shape A — tails. The user's hangs from the bottom edge at the right
+   corner, pointing down; the assistant's rises from the top-left, pointing up at
+   the PersonaIndicator. ::before is the tail's border, ::after its fill, 1px
+   smaller on the two outer edges and reaching over the bubble's own border row so
+   the join is open. That only works with an OPAQUE fill, so the bubble
+   backgrounds below are written over --color-ink (the thread's ground) instead of
+   over transparent. Every thread paints --color-ink. */
+.chat-ububble,
+.chat-abubble {
+  position: relative;
+}
+.chat-ububble::before,
+.chat-ububble::after,
+.chat-abubble.chat-tail::before,
+.chat-abubble.chat-tail::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.chat-ububble {
+  background: color-mix(in srgb, var(--color-warm-authority) 10%, var(--color-ink));
+  border: 1px solid var(--color-border-accent);
+}
+.chat-ububble::before,
+.chat-ububble::after {
+  right: -1px;
+  bottom: -9px;
+}
+.chat-ububble::before {
+  background:
+    linear-gradient(var(--color-border-accent), var(--color-border-accent)), var(--color-ink);
+  clip-path: polygon(0 1px, 10px 1px, 10px 10px);
+}
+.chat-ububble::after {
+  background: color-mix(in srgb, var(--color-warm-authority) 10%, var(--color-ink));
+  clip-path: polygon(0.38px 0, 9px 0, 9px 7.76px);
+}
+.chat-abubble {
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-ink));
+  border: 1px solid var(--color-border-dark);
+}
+.chat-abubble.chat-tail::before,
+.chat-abubble.chat-tail::after {
+  left: -1px;
+  top: -9px;
+}
+.chat-abubble.chat-tail::before {
+  background: linear-gradient(var(--color-border-dark), var(--color-border-dark)), var(--color-ink);
+  clip-path: polygon(0 0, 10px 9px, 0 9px);
+}
+.chat-abubble.chat-tail::after {
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-ink));
+  clip-path: polygon(9.62px 10px, 1px 10px, 1px 2.24px);
+}
+
+/* Composer input: the focus ring is the accent border plus a 2px accent wash
+   (`.cinput.focus`); the placeholder is secondary text, not the browser's grey. */
+.chat-input:focus,
+.chat-field:focus {
+  border-color: var(--color-accent-text) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warm-authority) 15%, transparent);
+}
+.chat-input::placeholder,
+.chat-field::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+
+/* A text field on the full-screen pages (sign-in, setup, automations, Teach a
+   skill, Connected Integrations): the same look as the admin field input — a 4%
+   wash of the text colour, a 1px --color-border-dark border, square corners —
+   with the same focus ring as the composer above. */
+.chat-field {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+  border: 1px solid var(--color-border-dark);
+  border-radius: 0;
+  outline: none;
+}
+textarea.chat-field {
+  padding: 8px 12px;
+  line-height: 1.5;
+}
+
+/* The next-prompt suggestion's key hint: the ghost text is the
+   field's placeholder (secondary text, above); this is the "Tab" keycap beside
+   it. Secondary text on the ground, 1px border, sharp corners — tokens only. */
+.chat-suggest-key {
+  align-self: center;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-dark);
+  background: transparent;
+}
+
+/* ConfirmModal's restyle hooks — the same values apps/admin/app/globals.css sets
+   for the admin dialog (sharp corners, outlined danger button, on-accent ink on the
+   primary fill). Without them the shared dialog falls back to its pre-restyle
+   rounded corners, a solid-red danger button and --color-ink text on the gold fill
+   (cream on gold in the light theme). The yes/no confirms stay modal. */
+:root {
+  --confirm-modal-radius: 0px;
+  --confirm-modal-button-radius: 0px;
+  --confirm-modal-danger-bg: transparent;
+  --confirm-modal-danger-border: 1px solid color-mix(in srgb, var(--color-error) 40%, transparent);
+  --confirm-modal-danger-color: var(--color-error-on-elevated);
+  --confirm-modal-primary-color: var(--color-on-accent);
+  --confirm-modal-primary-border: 1px solid transparent;
+}
+
+/* Sidebar dots (UX.md "Sidebar dots"). One dot per row for
+   the state of the conversation's latest turn: busy = gold (--color-accent-text:
+   the gold itself in dark, its readable brown-gold in light, where the
+   --color-warm-authority fill is 1.8:1 on the sidebar) and pulsing,
+   needs_input = attention (amber-orange; --color-warning is the same gold as
+   busy, so it could not be told apart), ready = success, failed = error,
+   stopped = muted. The pulse stops under prefers-reduced-motion. */
+.chat-activity-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+.chat-activity-dot[data-activity="busy"] {
+  background: var(--color-accent-text);
+  animation: chat-activity-pulse 1.4s ease-in-out infinite;
+}
+.chat-activity-dot[data-activity="needs_input"] {
+  background: var(--color-attention);
+}
+.chat-activity-dot[data-activity="ready"] {
+  background: var(--color-success);
+}
+.chat-activity-dot[data-activity="failed"] {
+  background: var(--color-error);
+}
+.chat-activity-dot[data-activity="stopped"] {
+  background: var(--color-text-muted);
+}
+@keyframes chat-activity-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-activity-dot[data-activity="busy"] {
+    animation: none;
+  }
+}
