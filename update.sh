@@ -496,7 +496,7 @@ current_version() {
 backend_container_state() {
   command -v docker >/dev/null 2>&1 || { printf ''; return; }
   [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
-  compose ps backend --format '{{.State}}' 2>/dev/null | head -n1
+  compose ps backend --format '{{.State}}' 2>/dev/null | head -n1 || true
 }
 
 # Is the postgres service's container actually RUNNING right now? Same "empty means
@@ -511,7 +511,7 @@ backend_container_state() {
 postgres_container_state() {
   command -v docker >/dev/null 2>&1 || { printf ''; return; }
   [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
-  compose ps --format '{{.State}}' postgres 2>/dev/null | head -n1
+  compose ps --format '{{.State}}' postgres 2>/dev/null | head -n1 || true
 }
 
 # Does this deployment even HAVE a postgres service at all? Same idea as caddy_in_compose()
@@ -553,7 +553,7 @@ _require_positive_interval "POSTGRES_START_POLL_INTERVAL_SECONDS" "$POSTGRES_STA
 wait_for_postgres_health() {
   local start=$SECONDS deadline=$((SECONDS + POSTGRES_START_MAX_SECONDS)) health
   while ((SECONDS < deadline)); do
-    health=$(compose ps --format '{{.Health}}' postgres 2>/dev/null | head -n1)
+    health=$(compose ps --format '{{.Health}}' postgres 2>/dev/null | head -n1 || true)
     log "[$((SECONDS - start))s/${POSTGRES_START_MAX_SECONDS}s] postgres health: ${health:-<none>}"
     [[ "$health" == "healthy" ]] && return 0
     sleep "$POSTGRES_START_POLL_INTERVAL_SECONDS"
@@ -966,7 +966,7 @@ apply_caddyfile_reload() {
 caddy_container_state() {
   command -v docker >/dev/null 2>&1 || { printf ''; return; }
   [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
-  compose ps --format '{{.State}}' caddy 2>/dev/null | head -n1
+  compose ps --format '{{.State}}' caddy 2>/dev/null | head -n1 || true
 }
 
 # Caddy's state BEFORE this update touches anything -- read with
@@ -981,7 +981,7 @@ caddy_container_state() {
 caddy_container_state_before_update() {
   command -v docker >/dev/null 2>&1 || { printf ''; return; }
   [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
-  compose ps -a --format '{{.State}}' caddy 2>/dev/null | head -n1
+  compose ps -a --format '{{.State}}' caddy 2>/dev/null | head -n1 || true
 }
 
 # Polls caddy_container_state() for up to CADDY_HEALTH_MAX_SECONDS (default 30 -- much
