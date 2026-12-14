@@ -318,7 +318,7 @@ async def world(tmp_path, monkeypatch):
     )
     script = Script()
 
-    async def run_call(self, argv, *, uid, payload, timeout, max_output):
+    async def run_call(self, argv, *, uid, payload, timeout, max_output, data_dir=False):
         script.calls.append(
             {"argv": argv, "uid": uid, "payload": payload, "timeout": timeout, "cap": max_output}
         )

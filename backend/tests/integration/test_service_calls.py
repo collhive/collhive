@@ -217,6 +217,37 @@ async def test_the_container_is_created_with_the_services_threads_per_call(db, r
 
 
 @pytest.mark.asyncio
+async def test_the_data_folder_is_asked_of_the_runner_only_when_the_service_has_one(db, runner):
+    """The request carries the SERVICE's id (not a version's) and the size - and no `storage` at
+    all otherwise, so a runner that predates the folder still serves the service."""
+    plain = await make_service_world(db, runner)
+    await drive(plain, db, {"q": "x"})
+    assert runner.created[0].service.storage is None
+
+    runner.created.clear()
+    kept = await make_service_world(db, runner, storage_enabled=True, storage_size_mb=64)
+    await drive(kept, db, {"q": "x"})
+    storage = runner.created[0].service.storage
+    assert storage is not None and storage.size_mb == 64
+    assert storage.service_id == str(kept.service.id)
+    assert storage.service_id != str(kept.revision.id)
+
+
+@pytest.mark.asyncio
+async def test_turning_the_folder_on_replaces_the_container_but_resizing_does_not(db, runner):
+    world = await make_service_world(db, runner)
+    await drive(world, db, {"q": "one"})
+    await svc.update_service(
+        world.admin, world.service.id, ServicePatch(storage_enabled=True, storage_size_mb=64)
+    )
+    await drive(world, db, {"q": "two"})
+    assert len(runner.created) == 2 and runner.created[1].service.storage is not None
+    await svc.update_service(world.admin, world.service.id, ServicePatch(storage_size_mb=128))
+    await drive(world, db, {"q": "three"})
+    assert len(runner.created) == 2, "the size is a limit measured later, not a container setting"
+
+
+@pytest.mark.asyncio
 async def test_saving_new_threads_per_call_replaces_the_container_for_new_calls(db, runner):
     world = await make_service_world(db, runner)
     await drive(world, db, {"q": "one"})

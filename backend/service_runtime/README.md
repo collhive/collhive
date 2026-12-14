@@ -88,6 +88,37 @@ Limits (CollHive's, in `backend/constants.py`; the shim also checks them while `
 
 **Writing a file somewhere else** (an upload to a share, an email attachment) is a write: a tool not marked `read_only` asks the employee first (Approve / Decline card), and the card shows the token the model passed, never the file.
 
+## Persistent data folder
+
+A service may ask for a folder that **outlives its containers**. It is off unless the definition (or the admin, on the service's page or through the Assistant) turns it on:
+
+```yaml
+storage:
+  enabled: true
+  size_mb: 512        # 16 to 10240, default 512
+```
+
+When it is on, the code finds the folder at the path in the `COLLHIVE_DATA_DIR` environment variable (always `/data`; read the variable, do not hard-code the path), in every call and kept process:
+
+```python
+import os, pathlib
+
+folder = pathlib.Path(os.environ["COLLHIVE_DATA_DIR"]) / context.user.id
+folder.mkdir(exist_ok=True)
+```
+
+```js
+const folder = `${process.env.COLLHIVE_DATA_DIR}/${context.user.id}`;
+```
+
+What to know:
+
+- **One folder per service, shared by every employee's calls** and by every published version. CollHive does not separate employees in it: keeping each employee's files apart (for example one subfolder per `context.user.id`) is the code's job.
+- **Files are shared between calls through a group.** Each call runs as its own user id, so the folder is owned by a fixed group and calls run with that group and a umask of `007`: what one call writes, the next call can read and rewrite. Do not `chmod` a file to `600` or `700`, or the next call cannot open it. Nothing outside the folder is shared.
+- **It survives** the container being removed, the idle clean-up, a runner restart, the host rebooting and a new published version. **It is removed only with the service** (deleting the service removes it from its runner). Turning the setting off does not delete the data.
+- The folder lives on the host's disk of the runner that runs the service; encryption at rest is that disk's job, and CollHive does not back it up. `size_mb` is the limit CollHive measures; the folder's contents are never read by CollHive.
+- The mount cannot be `noexec`: a file written there can be executed by the service's own code, as in its `/tmp`.
+
 ## `mcp/` - the bridge to an existing stdio MCP server
 
 A service with `runtime: stdio_mcp` has no code of its own: its source is a **launch spec** that names an existing stdio MCP server, and CollHive's bridge (`mcp/bridge.py`, run by CollHive's own Python) starts that server as a child, inside the service sandbox, **once per call**. Nothing is kept between calls. Only `tools/list` and `tools/call` are used.

@@ -40,10 +40,12 @@ from backend.environments.image import definition_image_hash, image_hash, image_
 from backend.mcp_client.mutating import infer_mutating
 from backend.mcp_client.tool_resolver import resolve_server_manifest
 from backend.rbac.enforce import attached_tools_for_persona, check_tool_access
+from backend.sandbox_runner.client import SandboxRunnerRequestError
 from backend.sandbox_runner.schemas import (
     BuildImageRequest,
     BuildImageResponse,
     EnvironmentImagesRemoved,
+    ServiceDataRemoved,
 )
 from backend.schemas.mcp_servers import McpServerPatch
 from backend.schemas.tool_services import ServiceCreate, ServicePatch
@@ -898,6 +900,11 @@ async def test_the_environment_api_does_not_see_a_service(db):
 class _RecordingRunner:
     def __init__(self) -> None:
         self.calls: list[uuid.UUID] = []
+        self.data: list[uuid.UUID] = []
+
+    async def remove_service_data(self, service_id):
+        self.data.append(service_id)
+        return ServiceDataRemoved(removed=True)
 
     async def remove_environment_images(self, environment_id, *, timeout):
         self.calls.append(environment_id)
@@ -935,6 +942,32 @@ async def test_delete_cascades_asks_the_runner_for_its_images_and_is_audited(
 
 
 @pytest.mark.asyncio
+async def test_delete_asks_the_runner_to_remove_the_services_data_volume(db, monkeypatch, audit):
+    runner = _RecordingRunner()
+    use_fake_runner_monkeypatch(monkeypatch, runner)
+    admin = await _admin(db)
+    created = await svc.create_service(admin, _create())
+    await svc.delete_service(admin, created.id)
+    assert runner.data == [created.id]
+    assert await db.get(McpServer, created.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_data_volume_the_runner_cannot_remove_never_fails_the_delete(
+    db, monkeypatch, audit
+):
+    class Refusing(_RecordingRunner):
+        async def remove_service_data(self, service_id):
+            raise SandboxRunnerRequestError(409, "the service's data volume is still in use")
+
+    use_fake_runner_monkeypatch(monkeypatch, Refusing())
+    admin = await _admin(db)
+    created = await svc.create_service(admin, _create())
+    await svc.delete_service(admin, created.id)
+    assert await db.get(McpServer, created.id) is None
+
+
+@pytest.mark.asyncio
 async def test_a_runner_failure_never_fails_the_delete(db, monkeypatch):
     class Broken:
         async def remove_environment_images(self, environment_id, *, timeout):
@@ -948,7 +981,7 @@ async def test_a_runner_failure_never_fails_the_delete(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_is_blocked_by_a_shared_skill_using_one_of_its_tools(db, monkeypatch):
+async def test_delete_is_blocked_by_a_shared_skill_using_one_of_its_tools(db, monkeypatch, audit):
     use_fake_runner_monkeypatch(monkeypatch, _RecordingRunner())
     admin = await _admin(db)
     created = await svc.create_service(admin, _create())

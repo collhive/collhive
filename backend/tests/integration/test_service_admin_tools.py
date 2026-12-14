@@ -598,6 +598,52 @@ async def test_the_assistant_sets_the_threads_per_call(db, runner):
 
 
 @pytest.mark.asyncio
+async def test_the_assistant_reads_and_sets_the_persistent_data_folder(db, runner):
+    world = await make_service_world(db, runner)
+    created = await tool(
+        "create_service",
+        {
+            "display_name": "Notes",
+            "runtime": "python",
+            "storage_enabled": True,
+            "storage_size_mb": 64,
+        },
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert created.status == "success", created.error
+    assert (created.payload["storage_enabled"], created.payload["storage_size_mb"]) == (True, 64)
+    asked = Asked()
+    resized = await tool(
+        "update_service",
+        {"service_id": created.payload["id"], "storage_size_mb": 2048},
+        world.admin,
+        confirm_cb=asked,
+    )
+    assert resized.status == "success", resized.error
+    assert resized.payload["storage_size_mb"] == 2048
+    assert any("Data folder size (MB)" in str(card) for card in asked.cards), asked.cards
+    off = await tool(
+        "update_service",
+        {"service_id": created.payload["id"], "storage_enabled": False},
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert off.status == "success", off.error
+    assert off.payload["storage_enabled"] is False
+    read = await tool("get_service", {"service_id": created.payload["id"]}, world.admin)
+    assert read.status == "success", read.error
+    assert (read.payload.storage_enabled, read.payload.storage_size_mb) == (False, 2048)
+    bad = await tool(
+        "update_service",
+        {"service_id": created.payload["id"], "storage_size_mb": 5},
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert bad.status == "error" and "between 16 and 10240" in bad.error
+
+
+@pytest.mark.asyncio
 async def test_update_service_refuses_a_runtime_change_and_an_unknown_service(db, runner):
     world = await make_service_world(db, runner)
     changed = await tool(

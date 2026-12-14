@@ -34,6 +34,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
@@ -100,6 +101,9 @@ class ServiceCreate(RefusesNameField):
     memory_mib: int = DEFAULT_SERVICE_MEMORY_MIB
     # The process and thread limit of each call: a headless browser needs about 130.
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC
+    # The optional persistent data folder: on/off, and the size (MB) it may grow to.
+    storage_enabled: bool = False
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
     # The warm container's lease: unused this long it is removed; it never
     # lives past the maximum lifetime (idle <= lifetime).
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS
@@ -159,6 +163,8 @@ class ServicePatch(BaseModel):
     max_concurrent_calls: int | None = None
     memory_mib: int | None = None
     call_nproc: int | None = None
+    storage_enabled: bool | None = None
+    storage_size_mb: int | None = None
     idle_timeout_seconds: int | None = None
     max_lifetime_seconds: int | None = None
     lifecycle: ServiceLifecycleName | None = None
@@ -363,6 +369,9 @@ class ServiceResponse(BaseModel):
     max_concurrent_calls_allowed: int = Field(default_factory=service_max_concurrent_calls_allowed)
     call_memory_mib: int = 0
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC
+    # The persistent data folder: on/off and its size limit (MB).
+    storage_enabled: bool = False
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
     idle_timeout_seconds: int
     max_lifetime_seconds: int
     # The process lifecycle: `per_call` (a fresh process for every call) or `per_user`

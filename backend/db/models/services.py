@@ -49,6 +49,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
@@ -76,6 +77,8 @@ from backend.constants import (
     SERVICE_SESSION_MAX_LIFETIME_MAX_SECONDS,
     SERVICE_SESSION_MAX_LIFETIME_MIN_SECONDS,
     SERVICE_SOURCE_MAX_BYTES,
+    SERVICE_STORAGE_MB_MAX,
+    SERVICE_STORAGE_MB_MIN,
 )
 from backend.db.base import Base
 from backend.db.constants import (
@@ -169,6 +172,16 @@ class Service(Base):
         nullable=False,
         default=DEFAULT_SERVICE_CALL_NPROC,
         server_default=sa.text(str(DEFAULT_SERVICE_CALL_NPROC)),
+    )
+    # The optional persistent data folder (migration 0203): on/off and the size it may grow to.
+    storage_enabled = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_size_mb = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=DEFAULT_SERVICE_STORAGE_MB,
+        server_default=sa.text(str(DEFAULT_SERVICE_STORAGE_MB)),
     )
     # The warm container's lease: unused this long it is removed,
     # and it never lives past the maximum lifetime (idle <= lifetime, CHECK).
@@ -326,6 +339,10 @@ class Service(Base):
         sa.CheckConstraint(
             f"memory_mib BETWEEN {SERVICE_MEMORY_MIN_MIB} AND {SERVICE_MEMORY_MAX_MIB}",
             name="ck_services_memory_mib",
+        ),
+        sa.CheckConstraint(
+            f"storage_size_mb BETWEEN {SERVICE_STORAGE_MB_MIN} AND {SERVICE_STORAGE_MB_MAX}",
+            name="ck_services_storage_size_mb",
         ),
         sa.CheckConstraint(
             f"call_nproc BETWEEN {SERVICE_CALL_NPROC_MIN} AND {SERVICE_CALL_NPROC_MAX}",

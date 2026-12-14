@@ -54,7 +54,12 @@ from backend.environments.stdio_mcp_spec import launch_json_bytes
 from backend.identity.tokens import OAuthTransientError
 from backend.oauth.consent import OAuthConsentRequired
 from backend.sandbox_runner.client import SandboxRunnerError
-from backend.sandbox_runner.schemas import CallRequest, EgressRequest, ServiceSandbox
+from backend.sandbox_runner.schemas import (
+    CallRequest,
+    EgressRequest,
+    ServiceSandbox,
+    ServiceStorage,
+)
 from backend.schemas.tool_services import (
     ServiceReadToolsResponse,
     ServiceRefusal,
@@ -173,6 +178,9 @@ async def read_tools_as_me(
         )
         memory_mib = service.memory_mib
         call_nproc = service.call_nproc
+        storage = containers.service_storage(
+            service_id, service.storage_enabled, service.storage_size_mb
+        )
         settings = await service_tool_settings.load(db, service_id)
 
     source = await containers.revision_source(chosen.id)
@@ -183,7 +191,7 @@ async def read_tools_as_me(
     secrets = identity_secrets(identity)
 
     outcome = await _list(
-        definition, source, identity, egress, memory_mib, call_nproc, chosen.id, runner_id
+        definition, source, identity, egress, memory_mib, call_nproc, chosen.id, runner_id, storage
     )
     if isinstance(outcome, str):
         return _answer("failed", scrub_text(outcome, secrets), **meta)
@@ -229,6 +237,7 @@ async def _list(
     call_nproc: int,
     revision_id: UUID,
     runner_id: UUID | None,
+    storage: ServiceStorage | None = None,
 ) -> list[dict[str, Any]] | str:
     """The validated tools the bridge lists with *identity*'s values, or the one-line
     reason it could not (an author-controlled text: the caller scrubs it)."""
@@ -247,7 +256,10 @@ async def _list(
             build_inline=False,
             egress=egress,
             service=ServiceSandbox(
-                max_concurrent_calls=1, memory_mib=memory_mib, call_nproc=call_nproc
+                max_concurrent_calls=1,
+                memory_mib=memory_mib,
+                call_nproc=call_nproc,
+                storage=storage,
             ),
         )
         sandbox_id = sandbox.sandbox_id

@@ -312,7 +312,7 @@ async def world(tmp_path, monkeypatch):
     cleanups: list[int] = []
     state = {"handler": None, "open_error": None}
 
-    async def open_process(self, argv, *, uid, max_line_bytes):
+    async def open_process(self, argv, *, uid, max_line_bytes, data_dir=False):
         if state["open_error"] is not None:
             raise state["open_error"]
         channel = FakeChannel(uid, argv, len(channels))
@@ -733,7 +733,7 @@ async def test_a_session_keeps_its_sandbox_from_idling_out_and_a_call_without_on
     assert world.service.calls.in_flight(sandbox) == 1  # busy: only max lifetime ends it
     asked = []
 
-    async def run_call(self, argv, *, uid, payload, timeout, max_output):
+    async def run_call(self, argv, *, uid, payload, timeout, max_output, data_dir=False):
         asked.append(uid)
         return docker_backend.CallRun(
             outcome="completed", exit_code=0, stdout='{"ok":true}', stderr=""

@@ -21846,6 +21846,22 @@
             "title": "Call Nproc",
             "default": 64
           },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Size Mb"
+          },
           "cpus": {
             "anyOf": [
               {
@@ -22218,6 +22234,7 @@
                   "max_concurrent_calls_too_high",
                   "memory_out_of_range",
                   "call_nproc_out_of_range",
+                  "storage_size_out_of_range",
                   "idle_timeout_out_of_range",
                   "max_lifetime_out_of_range",
                   "idle_exceeds_lifetime",
@@ -34230,6 +34247,16 @@
             "title": "Call Nproc",
             "default": 64
           },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "type": "integer",
+            "title": "Storage Size Mb",
+            "default": 512
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds",
@@ -34658,6 +34685,28 @@
             ],
             "title": "Call Nproc"
           },
+          "storage_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Enabled"
+          },
+          "storage_size_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Size Mb"
+          },
           "idle_timeout_seconds": {
             "anyOf": [
               {
@@ -34946,6 +34995,7 @@
               "max_concurrent_calls_too_high",
               "memory_out_of_range",
               "call_nproc_out_of_range",
+              "storage_size_out_of_range",
               "idle_timeout_out_of_range",
               "max_lifetime_out_of_range",
               "idle_exceeds_lifetime",
@@ -35184,6 +35234,16 @@
             "type": "integer",
             "title": "Call Nproc",
             "default": 64
+          },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "type": "integer",
+            "title": "Storage Size Mb",
+            "default": 512
           },
           "idle_timeout_seconds": {
             "type": "integer",

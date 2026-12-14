@@ -23,6 +23,7 @@ from backend.constants import (
     DEFAULT_SANDBOX_WORK_MIB,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFAULT_SERVICE_MEMORY_MIB,
+    DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_ARGV_MAX_TOKENS,
     ENVIRONMENT_IDLE_TIMEOUT_MAX_SECONDS,
@@ -55,6 +56,8 @@ from backend.constants import (
     SERVICE_SESSION_META_KEY_MAX_CHARS,
     SERVICE_SESSION_META_MAX_ENTRIES,
     SERVICE_SESSION_META_VALUE_MAX_CHARS,
+    SERVICE_STORAGE_MB_MAX,
+    SERVICE_STORAGE_MB_MIN,
 )
 from backend.egress_proxy.sandbox_rules import (
     EgressRule,
@@ -74,6 +77,7 @@ from backend.environments.image import (
 
 # Docker image repository names are lowercase; ids are UUIDs in practice.
 _ID_PATTERN = r"^[a-z0-9][a-z0-9_.-]{0,127}$"
+ID_PATTERN = _ID_PATTERN
 _HASH_PATTERN = r"^[a-f0-9]{8,128}$"
 _IMAGE_HASH_PATTERN = r"^[a-f0-9]{64}$"
 _BASE_IMAGE_MAX_CHARS = 512
@@ -155,6 +159,18 @@ class AllowlistEgress(_Request):
 EgressRequest = Annotated[PublicWebEgress | AllowlistEgress, Field(discriminator="kind")]
 
 
+class ServiceStorage(_Request):
+    """A service's persistent data folder: the runner keeps one named volume for
+    *service_id* (the SERVICE's id, never a version's, so every published version reuses the
+    same data) and mounts it at `/data` of the service's sandbox. `size_mb` is the limit the
+    runner will measure and lock over later; creating the volume does not enforce it."""
+
+    service_id: str = Field(pattern=_ID_PATTERN)
+    size_mb: int = Field(
+        default=DEFAULT_SERVICE_STORAGE_MB, ge=SERVICE_STORAGE_MB_MIN, le=SERVICE_STORAGE_MB_MAX
+    )
+
+
 class ServiceSandbox(_Request):
     """The sandbox is a SERVICE's (calls run as per-call
     uids through `POST /sandboxes/{id}/calls`). *max_concurrent_calls* is the
@@ -177,6 +193,10 @@ class ServiceSandbox(_Request):
     # The container's CPUs; the runner applies it as `NanoCpus`. The
     # runner trusts CollHive's number and checks only the absolute bounds.
     cpus: int = Field(default=DEFAULT_SANDBOX_CPUS, ge=SANDBOX_CPUS_MIN, le=SANDBOX_CPUS_MAX)
+    # The persistent data folder. Absent = no volume (what every service had before); CollHive
+    # sends it only for a service that turned it on, so a runner that predates it still serves
+    # the rest.
+    storage: ServiceStorage | None = None
 
 
 class CreateSandboxRequest(_Request):
@@ -511,6 +531,13 @@ class ImageList(BaseModel):
     """`GET /images`: every `collhive-env/...` tag on the Docker host."""
 
     images: list[str]
+
+
+class ServiceDataRemoved(BaseModel):
+    """`DELETE /service-data/{service_id}`: whether the service's data volume existed and is
+    now gone. A service with no volume on this runner is `removed: false`, never an error."""
+
+    removed: bool
 
 
 class EnvironmentImagesRemoved(BaseModel):

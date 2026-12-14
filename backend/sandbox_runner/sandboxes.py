@@ -147,6 +147,7 @@ from backend.sandbox_runner.schemas import (
     ProcessList,
     SandboxInfo,
     SandboxStats,
+    ServiceDataRemoved,
     SessionList,
 )
 from backend.sandbox_runner.service_calls import (
@@ -154,6 +155,12 @@ from backend.sandbox_runner.service_calls import (
     ServiceCallBook,
     build_call_argv,
     proxychains_conf,
+)
+from backend.sandbox_runner.service_data import (
+    ServiceDataError,
+    ensure_service_data_volume,
+    has_service_data,
+    remove_service_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -653,6 +660,11 @@ class SandboxService:
             service_call_nproc=(
                 request.service.call_nproc if request.service is not None else None
             ),
+            service_data_id=(
+                request.service.storage.service_id
+                if request.service is not None and request.service.storage is not None
+                else None
+            ),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -662,6 +674,23 @@ class SandboxService:
         backend = DockerWorkspaceBackend(
             self._docker(), max_output_bytes=self._max_output_bytes, spec=spec
         )
+        if spec.service_data_id is not None:
+            # The service's volume, created if missing and its root made shareable between
+            # the calls' uids, BEFORE the sandbox that mounts it. Nothing is left to clean.
+            try:
+                await ensure_service_data_volume(
+                    self._docker(),
+                    image=spec.image,
+                    service_id=spec.service_data_id,
+                    runner_id=self.runner_id,
+                    runtime=self._runtime,
+                )
+            except ServiceDataError as exc:
+                if exc.status == 404:
+                    raise SandboxRequestError(
+                        404, ImageMissingDetail(message=str(exc)).model_dump()
+                    ) from exc
+                raise SandboxRequestError(exc.status, str(exc)) from exc
         try:
             await backend.working_dir()
         except SandboxImageMissingError as exc:
@@ -993,12 +1022,14 @@ class SandboxService:
                 raise SandboxRequestError(
                     409, {"code": BUSY_CODE, "message": "no clean call identity is free"}
                 )
+            data_dir = has_service_data(summary)
             argv = build_call_argv(
                 request.runtime,
                 proxychains=proxychains,
                 run_commands=self._run_commands,
                 nproc=nproc,
                 data_bytes=data_bytes,
+                data_dir=data_dir,
             )
             payload = json.dumps(request.payload, separators=(",", ":")).encode()
             try:
@@ -1010,6 +1041,7 @@ class SandboxService:
                     # A call's own cap (its document and the files in it), not the
                     # exec cap an operator sets for environments.
                     max_output=SERVICE_CALL_OUTPUT_MAX_BYTES,
+                    data_dir=data_dir,
                 )
             except WorkspaceUnavailableError:
                 # Lost during the call: it may have partly run.
@@ -1291,6 +1323,19 @@ class SandboxService:
         if image.get("Id") in in_use:
             raise SandboxRequestError(409, "the image is in use by a container")
         await docker.images.delete(tag)
+
+    async def remove_service_data(self, service_id: str) -> ServiceDataRemoved:
+        """Remove a deleted service's data volume (`DELETE /service-data/{service_id}`):
+        `removed` is whether this runner had one. Only that one volume, only when it is this
+        runner's and labelled for that service. A volume a container still has mounted is
+        refused by Docker (409): the service's sandboxes go first. No sweep calls this."""
+        try:
+            removed = await remove_service_data(
+                self._docker(), service_id=service_id, runner_id=self.runner_id
+            )
+        except ServiceDataError as exc:
+            raise SandboxRequestError(exc.status, str(exc)) from exc
+        return ServiceDataRemoved(removed=removed)
 
     async def remove_environment_images(self, environment_id: str) -> EnvironmentImagesRemoved:
         """Remove every image of a deleted environment: the

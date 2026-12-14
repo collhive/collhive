@@ -90,6 +90,7 @@ from backend.sandbox_runner.schemas import (
     SandboxInfo,
     SandboxList,
     SandboxStats,
+    ServiceDataRemoved,
     SessionEnded,
     SessionInfo,
     SessionList,
@@ -211,6 +212,39 @@ def _names_call_nproc(body: Any) -> bool:
             isinstance(loc, list)
             and loc
             and loc[-1] == "call_nproc"
+            and item.get("type") == "extra_forbidden"
+        ):
+            return True
+    return False
+
+
+class SandboxRunnerPredatesStorageClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes` refused a service with a data folder: the runner predates it and
+    rejects the field as unknown. The sandbox is never started without the folder (the service
+    would run with no data). `str()` says what to do."""
+
+    def __init__(self, runner_name: str | None, body: Any = None) -> None:
+        who = f"The sandbox runner «{runner_name}»" if runner_name else "The sandbox runner"
+        message = f"{who} predates the persistent data folder; update it to run this service."
+        super().__init__(422, message, body)
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.detail
+
+
+def _names_storage(body: Any) -> bool:
+    """Whether a 422 body says a service's ``storage`` is an unknown field (``extra_forbidden``):
+    what a runner that predates the data folder answers."""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, list):
+        return False
+    for item in detail:
+        loc = item.get("loc") if isinstance(item, dict) else None
+        if (
+            isinstance(loc, list)
+            and loc
+            and loc[-1] == "storage"
             and item.get("type") == "extra_forbidden"
         ):
             return True
@@ -351,6 +385,10 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
         exclude={name for name in ("egress", "service") if getattr(request, name) is None} or None
     )
     service = body.get("service")
+    # The data folder is sent only when the service has one (the field is absent, not null,
+    # otherwise), so a runner that predates it still serves every service without.
+    if service is not None and service.get("storage") is None:
+        service.pop("storage", None)
     if service is not None and service.get("call_nproc") == DEFAULT_SERVICE_CALL_NPROC:
         del service["call_nproc"]
     # The sandbox size is sent only where it differs from today's, so a
@@ -523,6 +561,19 @@ class SandboxRunnerClient:
             timeout=timeout,
         )
 
+    async def remove_service_data(
+        self, service_id: UUID, *, timeout: float = SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS
+    ) -> ServiceDataRemoved:
+        """Remove a deleted service's data volume: `removed` is whether one existed. The
+        runner refuses (409) while a container still has it mounted; a service with no volume
+        is `removed: false`, never an error."""
+        return await self._model(
+            ServiceDataRemoved,
+            "DELETE",
+            f"/service-data/{service_id}",
+            timeout=timeout,
+        )
+
     # -- sandboxes (used by the test job and sessions) --
 
     async def create_sandbox(self, request: CreateSandboxRequest) -> SandboxInfo:
@@ -546,6 +597,8 @@ class SandboxRunnerClient:
                 raise SandboxRunnerPredatesGpuClientError(
                     self._runner_name, exc.body, intel_only=True
                 ) from exc
+            if exc.status_code == 422 and _names_storage(exc.body):
+                raise SandboxRunnerPredatesStorageClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_size_field(exc.body):
                 raise SandboxRunnerPredatesSizesClientError(self._runner_name, exc.body) from exc
             # Only the runner's own image-missing answer — never a bare 404

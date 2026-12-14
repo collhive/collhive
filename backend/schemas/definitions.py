@@ -47,11 +47,14 @@ from backend.constants import (
     DEFAULT_SERVICE_MAX_CONCURRENT_CALLS,
     DEFAULT_SERVICE_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_MEMORY_MIB,
+    DEFAULT_SERVICE_STORAGE_MB,
     DEFINITION_README_FILE,
     DEFINITION_YAML_FILE,
     ENVIRONMENT_MAX_FILES,
     SERVICE_SECRET_NAME_PATTERN,
     SERVICE_SECRETS_MAX,
+    SERVICE_STORAGE_MB_MAX,
+    SERVICE_STORAGE_MB_MIN,
     EnvironmentGpu,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER
@@ -189,6 +192,25 @@ class WorkspaceDefinition(_DefinitionBase):
         return self
 
 
+class ServiceStorageDefinition(BaseModel):
+    """A service's optional persistent data folder. Absent from a definition means no folder
+    (what every earlier definition meant). The folder is one per service, shared by every
+    employee's calls and every published version; it is kept when the container is removed,
+    idle, restarted or replaced, and removed only with the service. The service's code finds
+    it at the path in the ``COLLHIVE_DATA_DIR`` environment variable."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    size_mb: int = Field(
+        default=DEFAULT_SERVICE_STORAGE_MB,
+        ge=SERVICE_STORAGE_MB_MIN,
+        le=SERVICE_STORAGE_MB_MAX,
+        description="The most the folder may hold (MB). CollHive measures it and locks writes "
+        "above it.",
+    )
+
+
 class ServiceDefinition(_DefinitionBase):
     """A service: what its create takes, minus the display name, ``enabled``, the
     OAuth client id and secret. The code is the ``entry`` file beside the
@@ -254,6 +276,14 @@ class ServiceDefinition(_DefinitionBase):
     session_idle_seconds: int | None = None
     session_max_lifetime_seconds: int | None = None
     max_warm_sessions: int | None = None
+    storage: ServiceStorageDefinition | None = Field(
+        default=None,
+        description=(
+            "An optional persistent data folder (enabled, size_mb) at the path in "
+            "COLLHIVE_DATA_DIR. Absent: no folder; when a record is updated from a newer "
+            "version, absent leaves the record's own setting."
+        ),
+    )
     secrets: list[SecretName] = Field(
         default=[],
         max_length=SERVICE_SECRETS_MAX,
@@ -335,6 +365,9 @@ class DefinitionNeeds(BaseModel):
     network_access: ServiceNetworkAccessName | None = None
     # A service's threads per call.
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC
+    # A service's persistent data folder: whether it asks for one and its size (MB).
+    storage_enabled: bool = False
+    storage_size_mb: int | None = None
     # The size the definition asks for, None where it states none (the
     # runner's default applies). A workspace: CPUs, memory and /work space (MiB). A service: its
     # CPUs, and its memory (always stated).
@@ -403,6 +436,11 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
             # Absent means the runner's default: the key stays out unless
             # it is set, so an older CollHive still reads a definition that states no size.
             body.pop(size, None)
+    storage = body.get("storage")
+    if storage is None or not storage.get("enabled"):
+        # Absent means no data folder: the key stays out unless a folder is asked for, so an
+        # older CollHive, which does not know the field, still reads an ordinary definition.
+        body.pop("storage", None)
     if not body.get("files"):
         # Absent means no files: the key stays out unless there are some, so an
         # older CollHive still reads an ordinary workspace.

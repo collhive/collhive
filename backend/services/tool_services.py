@@ -420,6 +420,8 @@ def _response(
         memory_mib=service.memory_mib,
         cpus=service.cpus,
         call_nproc=service.call_nproc,
+        storage_enabled=service.storage_enabled,
+        storage_size_mb=service.storage_size_mb,
         max_concurrent_calls_allowed=service_max_concurrent_calls_allowed(service.memory_mib),
         call_memory_mib=service_call_memory_bytes(
             min(
@@ -700,6 +702,7 @@ def validate_create(
             max_concurrent_calls=body.max_concurrent_calls,
             memory_mib=body.memory_mib,
             call_nproc=body.call_nproc,
+            storage_size_mb=body.storage_size_mb,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -834,6 +837,8 @@ async def create_service(
             memory_mib=body.memory_mib,
             cpus=body.cpus,
             call_nproc=body.call_nproc,
+            storage_enabled=body.storage_enabled,
+            storage_size_mb=body.storage_size_mb,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -1005,6 +1010,7 @@ async def update_service(
                 # clamped at run time and its page warns).
                 memory_mib=effective("memory_mib", service.memory_mib),
                 call_nproc=effective("call_nproc", service.call_nproc),
+                storage_size_mb=effective("storage_size_mb", service.storage_size_mb),
                 check_memory_share=(
                     changes.get("max_concurrent_calls", service.max_concurrent_calls)
                     != service.max_concurrent_calls
@@ -1175,6 +1181,8 @@ async def update_service(
             "max_concurrent_calls",
             "memory_mib",
             "call_nproc",
+            "storage_enabled",
+            "storage_size_mb",
             "idle_timeout_seconds",
             "max_lifetime_seconds",
             "lifecycle",
@@ -1381,6 +1389,11 @@ async def delete_service(actor: Actor, service_id: UUID) -> None:
     # After the commit and outside the session: no transaction is held while the
     # runner works, and its answer can never undo the delete.
     await service_containers.remove_sandboxes(live_containers)
+    # Its data folder (every runner that holds an image of it, or that a container was on):
+    # only after the sandboxes are gone, since Docker refuses a volume still mounted.
+    await service_containers.remove_service_data(
+        service_id, [*image_runners, *(c.runner_id for c in live_containers)]
+    )
     await remove_server_images(service_id, label="service", runner_ids=image_runners)
 
 

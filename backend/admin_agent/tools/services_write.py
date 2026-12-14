@@ -110,6 +110,11 @@ _CODE_RULES = (
     "each way per call). A tool that writes anywhere (an upload, an email) must not be marked "
     "read_only: employees are asked before it runs. Raise CredentialRejected BEFORE any side "
     "effect: it is never retried with the same credential. "
+    "A service with its persistent data folder on (storage_enabled) finds it at the path in the "
+    "COLLHIVE_DATA_DIR environment variable (os.environ / process.env), shared by EVERY "
+    "employee's calls and kept across versions: keep each employee's files apart by "
+    "context.user.id, and create files group-writable only through the default umask (never "
+    "chmod 600). "
     "Never put a password, key or token in the source. "
 )
 
@@ -152,6 +157,15 @@ _SAVE_RULES = (
     "idle time); max_warm_sessions (1 to 64, default 5) is how many one container keeps, each "
     "holding one of the memory shares above (so it obeys the same memory limit). A kept "
     "server may remember state between ONE employee's calls, never between employees. "
+)
+
+_STORAGE_RULES = (
+    "storage_enabled (default false) gives the service a persistent data folder at "
+    "COLLHIVE_DATA_DIR, kept when its container is removed or replaced and when a new version "
+    "is published, removed only with the service (turning it off keeps the data); "
+    "storage_size_mb (16 to 10240, default 512) is the most it may hold. It is one folder for "
+    "the whole service, never per employee, and CollHive never reads it. Changing either takes "
+    "effect immediately. "
 )
 
 
@@ -230,6 +244,8 @@ _LABELS = {
     "memory_mib": "Memory (MiB)",
     "cpus": "CPUs",
     "call_nproc": "Threads per call",
+    "storage_enabled": "Persistent data folder",
+    "storage_size_mb": "Data folder size (MB)",
     "idle_timeout_seconds": "Idle timeout (seconds)",
     "max_lifetime_seconds": "Maximum lifetime (seconds)",
     "lifecycle": "Process lifecycle",
@@ -441,7 +457,7 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
         "client secret is oauth_client_secret, a secret value the admin gave you: it is kept out "
         "of the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn) or none. "
-        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}"
+        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}"
         "The first version is created as an unpublished draft: nobody can call the service "
         "until it succeeds extraction and publish_service_version publishes it. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
@@ -474,7 +490,8 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "refused while the service has an auth mode or any secret, and a secret or auth mode "
         "is refused on a 'public_web' service), auth settings, limits "
         "(call_timeout_seconds, max_concurrent_calls, memory_mib, cpus, call_nproc, "
-        "idle_timeout_seconds, max_lifetime_seconds), process lifecycle (lifecycle, "
+        "idle_timeout_seconds, max_lifetime_seconds), data folder (storage_enabled, "
+        "storage_size_mb), process lifecycle (lifecycle, "
         "session_idle_seconds, "
         "session_max_lifetime_seconds, max_warm_sessions), name or enabled switch "
         "(enabled=false stops employees' calls; "
@@ -483,6 +500,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn; never repeat it). Changing the auth type or OAuth settings removes the "
         f"credentials employees stored. {_RUNNER_RULES}{_SAVE_RULES}{_CODE_RULES}{_STDIO_RULES}"
+        f"{_STORAGE_RULES}"
         "The admin's confirm card shows what changes, including the code diff. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
         "declined, nothing changes."

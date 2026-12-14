@@ -3149,6 +3149,22 @@ SERVICE_CALL_NPROC_MAX = 512
 # The label carrying a service sandbox's per-call limit; a sandbox without it (made before the
 # setting existed) has the default.
 ENVIRONMENT_LABEL_SERVICE_CALL_NPROC = "collhive.service_call_nproc"
+# A service's optional persistent data folder (migration 0203): one named Docker volume per
+# service on its runner, mounted at `SERVICE_DATA_DIR` in the service's container and kept
+# across container removal, idle cleanup, runner restarts and new versions. CollHive never
+# reads its contents. `size_mb` is the limit the runner will measure and lock over later.
+DEFAULT_SERVICE_STORAGE_MB = 512
+SERVICE_STORAGE_MB_MIN = 16
+SERVICE_STORAGE_MB_MAX = 10240
+# Where the folder is mounted, and the env var that tells the service's code.
+SERVICE_DATA_DIR = "/data"
+SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"
+# The group that owns the folder (mode 2770, setgid): every call runs as its own pool uid, so
+# the folder is shared through this gid, which each call process holds as a supplementary group.
+SERVICE_DATA_GID = 199000
+# The runner's volume name is this prefix plus the service id; labels on the volume.
+SERVICE_DATA_VOLUME_PREFIX = "collhive-svc-data-"
+SERVICE_DATA_LABEL_SERVICE_ID = "collhive.service_id"
 # Cleanup after a call: `kill -9 -1` rounds until no process of the uid is
 # left, each exec bounded; after this many failed cleanups in a row the
 # sandbox is destroyed (fail closed).

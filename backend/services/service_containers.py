@@ -53,6 +53,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS,
     ENVIRONMENT_SESSION_STARTING_STALE_SECONDS,
     ENVIRONMENT_SESSIONS_LOCK_KEY,
@@ -73,7 +74,12 @@ from backend.db.models.services import Service, ServiceContainer, ServiceRevisio
 from backend.environments.image import definition_image_hash
 from backend.environments.service_validation import resolve_network_access
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerNotConfiguredError
-from backend.sandbox_runner.schemas import AllowlistEgress, EgressRequest, PublicWebEgress
+from backend.sandbox_runner.schemas import (
+    AllowlistEgress,
+    EgressRequest,
+    PublicWebEgress,
+    ServiceStorage,
+)
 from backend.services import sandbox_runners, sandbox_sizes, service_revisions
 from backend.services._session import session
 from backend.services.environment_sessions import max_sandboxes_total
@@ -143,6 +149,9 @@ class ServiceCallInfo:
     # The service's own runner choice (None = follow the default). The runner a NEW
     # container starts on; a live container runs on the one recorded in its own row.
     runner_id: UUID | None = None
+    # The persistent data folder (off by default) and its size limit (MB).
+    storage_enabled: bool = False
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
 
     def __post_init__(self) -> None:
         if self.network_access is None:
@@ -179,7 +188,12 @@ class ServiceCallInfo:
             network_access=self.network_access,
             call_nproc=self.call_nproc,
             cpus=self.cpus,
+            storage=self.storage_enabled,
         )
+
+    @property
+    def storage(self) -> ServiceStorage | None:
+        return service_storage(self.service_id, self.storage_enabled, self.storage_size_mb)
 
     @property
     def egress(self) -> EgressRequest | None:
@@ -290,6 +304,13 @@ def service_egress(network_access: str, network_allowlist: Iterable[str]) -> Egr
     return None
 
 
+def service_storage(service_id: UUID, enabled: bool, size_mb: int) -> ServiceStorage | None:
+    """The data folder a service's sandbox is created with: None (the field is not sent at all,
+    so a runner that predates it still serves the service) unless the service turned it on.
+    Always the SERVICE's id, never a version's, so every published version reuses the data."""
+    return ServiceStorage(service_id=str(service_id), size_mb=size_mb) if enabled else None
+
+
 def config_hash(
     network_allowlist: Iterable[str],
     max_concurrent_calls: int,
@@ -302,6 +323,7 @@ def config_hash(
     network_access: str = ServiceNetworkAccess.NONE,
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC,
     cpus: int = DEFAULT_SANDBOX_CPUS,
+    storage: bool = False,
 ) -> str:
     """The hash of the settings a sandbox is created with and cannot change:
     the network allowlist (as a set: order does not matter), the cap, the
@@ -326,7 +348,12 @@ def config_hash(
     The CPUs join it ONLY when they are not 1, the same way: the
     container's CPU limit is fixed at creation, so a change of the effective value (the service's
     own, or its runner's default) gives new calls a fresh container, and an upgraded service's
-    hash is unchanged."""
+    hash is unchanged.
+
+    The persistent data folder joins it ONLY when it is on, the same way: the mount is fixed at
+    creation, so turning it on or off gives new calls a fresh container, and an upgraded
+    service's hash is unchanged. Its size does not: it is the limit measured over the volume
+    later, never a setting of the container."""
     settings: dict[str, object] = {
         "allowlist": sorted(set(network_allowlist)),
         "max_concurrent_calls": max_concurrent_calls,
@@ -340,6 +367,8 @@ def config_hash(
         settings["call_nproc"] = call_nproc
     if cpus != DEFAULT_SANDBOX_CPUS:
         settings["cpus"] = cpus
+    if storage:
+        settings["storage"] = True
     if lifecycle == ServiceLifecycle.PER_USER:
         settings["lifecycle"] = lifecycle
         settings["max_warm_sessions"] = max_warm_sessions
@@ -448,6 +477,8 @@ async def load_call_info(
             max_lifetime_seconds=service.max_lifetime_seconds,
             memory_mib=service.memory_mib,
             call_nproc=service.call_nproc,
+            storage_enabled=service.storage_enabled,
+            storage_size_mb=service.storage_size_mb,
             cpus=cpus if cpus is not None else DEFAULT_SANDBOX_CPUS,
             size_refusal=size_refusal,
             lifecycle=service.lifecycle,
@@ -1088,3 +1119,48 @@ async def remove_sandboxes(sandboxes: Sequence[LiveContainer]) -> None:
         )
     except Exception:  # noqa: BLE001 - the owner's removal has committed; nothing here may fail it
         logger.warning("deleting %d service sandbox(es) failed unexpectedly", total, exc_info=True)
+
+
+async def remove_service_data(service_id: UUID, runner_ids: Iterable[UUID | None]) -> None:
+    """After a service's deletion committed and its sandboxes were asked to go: ask each runner
+    that may hold its persistent data volume to remove it (a disabled runner included). Best
+    effort, bounded by ``ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS`` all together: no runner, a
+    runner error (Docker refuses a volume a sandbox still has mounted: a 409), or a timeout is a
+    WARNING and the delete stands. Never raises.
+
+    TODO(storage): nothing else removes a volume whose delete failed here (the runner
+    has no database, so it cannot tell an orphan from a service it does not know about). The
+    reconcile for that is a backend-side job listing each runner's service-data volumes."""
+    try:
+        async with asyncio.timeout(ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS):
+            for runner_id in dict.fromkeys(runner_ids):
+                try:
+                    client = await sandbox_runners.client_for_recorded(
+                        runner_id, allow_disabled=True
+                    )
+                    result = await client.remove_service_data(service_id)
+                except SandboxRunnerNotConfiguredError:
+                    continue  # no runner, no volume
+                except SandboxRunnerError as exc:
+                    logger.warning(
+                        "deleted service %s: its data volume could not be removed from a runner "
+                        "(%s); it stays there until removed by hand",
+                        service_id,
+                        exc,
+                    )
+                else:
+                    if result.removed:
+                        logger.info("deleted service %s: its data volume was removed", service_id)
+    except TimeoutError:
+        logger.warning(
+            "deleted service %s: removing its data volume took longer than %.0fs; it may stay "
+            "on a runner",
+            service_id,
+            ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - the delete has committed; nothing here may fail it
+        logger.warning(
+            "deleted service %s: removing its data volume failed unexpectedly",
+            service_id,
+            exc_info=True,
+        )

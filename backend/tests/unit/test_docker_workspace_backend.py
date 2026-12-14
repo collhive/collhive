@@ -73,7 +73,6 @@ _FORBIDDEN_TOP_LEVEL = {"Volumes", "ExposedPorts", "NetworkingConfig", "Healthch
 _FORBIDDEN_HOST_CONFIG = {
     "Privileged",
     "Binds",
-    "Mounts",
     "VolumesFrom",
     "VolumeDriver",
     "Devices",
@@ -94,8 +93,18 @@ _FORBIDDEN_HOST_CONFIG = {
     "OomKillDisable",
     "MaskedPaths",
     "ReadonlyPaths",
-    "GroupAdd",
 }
+# `Mounts` and `GroupAdd` are forbidden too, except on a service sandbox with a persistent data
+# folder (test_service_storage_*): `assert_no_mounts` is how every other case is held to it.
+
+
+def assert_no_mounts(body):
+    host = body["HostConfig"]
+    assert "Binds" not in host
+    assert "Mounts" not in host
+    assert "GroupAdd" not in host
+    assert "Volumes" not in body
+    assert "VolumesFrom" not in host
 
 
 def test_create_body_is_exactly_the_hardened_shape():
@@ -155,6 +164,7 @@ def test_create_body_never_carries_a_forbidden_key(runtime):
     host = body["HostConfig"]
     assert not _FORBIDDEN_TOP_LEVEL & body.keys()
     assert not _FORBIDDEN_HOST_CONFIG & host.keys()
+    assert_no_mounts(body)
     assert host["Runtime"] == runtime
     # Non-root, always: never root by name or uid, never an empty user.
     assert body["User"] == USER and not body["User"].startswith("0")
@@ -214,6 +224,8 @@ def test_the_spec_cannot_express_a_container_setting():
         "work_mib",
         # One verified GPU the runner picked, never a request field.
         "gpu",
+        # A service's id, whose named volume is the one mount a sandbox may have.
+        "service_data_id",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.
@@ -260,6 +272,7 @@ def test_create_body_with_egress_differs_only_in_network_env_and_label():
     }
     assert not _FORBIDDEN_TOP_LEVEL & body.keys()
     assert not _FORBIDDEN_HOST_CONFIG & body["HostConfig"].keys()
+    assert_no_mounts(body)
     # The builder never mutates shared state: the plain body is unchanged.
     assert build_container_create_body(SPEC) == plain
 
