@@ -1169,13 +1169,18 @@ async def test_a_program_whose_exe_is_under_tmp_is_the_workspace_label(
     copy = tmp_path / "quarterly-report-tool"
     copy.write_bytes(Path(os.path.realpath("/bin/sleep")).read_bytes())
     copy.chmod(0o755)
-    child = await asyncio.create_subprocess_exec(str(copy), "30")
+    # argv[0] stays "sleep" while the executable is the copy: a multi-call
+    # coreutils (uutils on newer Ubuntu images) picks its applet from argv[0]
+    # and exits 1 on an unknown name, which left nothing to list.
+    child = await asyncio.create_subprocess_exec("sleep", "30", executable=str(copy))
     try:
         await asyncio.sleep(0.3)
+        assert child.returncode is None, "the copied program must still be running"
         row = await _listed(runner, child.pid, sandbox_id)
         assert row["name"] == SANDBOX_WORKSPACE_PROGRAM_LABEL
     finally:
-        child.kill()
+        if child.returncode is None:
+            child.kill()
         await child.wait()
 
 

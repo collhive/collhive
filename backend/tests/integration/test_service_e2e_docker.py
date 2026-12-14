@@ -234,6 +234,15 @@ async def _make_world(
     return world, users["bob"], source
 
 
+async def _publish_latest(world: ServiceWorld, service_id: Any) -> None:
+    """Publish the version the last save built. Employees call the PUBLISHED
+    version only (its tools are what a persona attaches), so a saved change
+    reaches them, and their tool gate, only once it is published."""
+    latest = (await svc.get_service(service_id)).latest_revision
+    assert latest.status == "succeeded", latest.error
+    await svc.publish_revision(world.admin, service_id, latest.id)
+
+
 async def _build(stack: Stack) -> None:
     while await orchestrator.run_once(lambda *_: stack.runner):
         pass  # the image build, then the tool extraction
@@ -493,6 +502,7 @@ async def test_an_http_service_acts_as_each_employee_through_the_egress_proxy(
         source += ECHO_TOOL[runtime]
         await svc.update_service(world.admin, service_id, ServicePatch(source=source))
         await _build(stack)
+        await _publish_latest(world, service_id)
         echoed = fresh()
         echo_text = await _fenced_error(world, db, {}, "echo_credential", audit_event_id=echoed)
         assert "[redacted]" in echo_text
@@ -511,6 +521,7 @@ async def test_an_http_service_acts_as_each_employee_through_the_egress_proxy(
             ),
         )
         await _build(stack)
+        await _publish_latest(world, service_id)
         blocked = fresh()
         text = await _fenced_error(world, db, {}, "whoami", audit_event_id=blocked)
         assert "could not be reached" in text
