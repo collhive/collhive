@@ -496,6 +496,9 @@ current_version() {
 backend_container_state() {
   command -v docker >/dev/null 2>&1 || { printf ''; return; }
   [[ -f "$COMPOSE_FILE" ]] || { printf ''; return; }
+  # `|| true` (here and in the other state reads below): current Docker Compose exits
+  # non-zero for a service that is not in the compose file, and under `set -e` that would end
+  # the script silently. A failed lookup reads as empty, i.e. "not running".
   compose ps backend --format '{{.State}}' 2>/dev/null | head -n1 || true
 }
 

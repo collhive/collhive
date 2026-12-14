@@ -103,8 +103,8 @@ cat > "$FAKE_BIN/docker" <<'STUB'
 #   running-services      newline list of services `ps -q <svc>` should report as present
 #   backend-state          `ps backend --format '{{.State}}'` / `ps --format '{{.State}}'
 #                            backend` output (default: running)
-#   missing-services       newline list of services `ps ... <svc>` (not `-q`) must fail
-#                            for with exit 1 + "no such service", as current Compose does
+#   missing-services       newline list of services `ps ... <svc>` (including
+#                            `-q`) must fail with exit 1 + "no such service", as current Compose does
 #   postgres-state          `ps --format '{{.State}}' postgres` output (default: running --
 #                            empty content means "not running", exactly like real
 #                            `docker compose ps --format ...` on a stopped service, which
@@ -176,6 +176,10 @@ if [[ "${1:-}" == "compose" ]]; then
       shift
       if [[ "${1:-}" == "-q" ]]; then
         svc="${2:-}"
+        if [[ -f "$dir/missing-services" ]] && grep -qx "$svc" "$dir/missing-services"; then
+          echo "no such service: $svc" >&2
+          exit 1
+        fi
         if [[ -f "$dir/running-services" ]] && grep -qx "$svc" "$dir/running-services"; then
           printf 'fakecid-%s\n' "$svc"
         fi
@@ -2051,7 +2055,7 @@ _missing_services_case() {  # $1 = services (space separated); rest = update.sh 
   seed_deploy_dir "$dir" "1.0.0"
   cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
-  printf '%s\n' $svcs > "$DOCKER_STUB_DIR/missing-services"
+  tr ' ' '\n' <<<"$svcs" > "$DOCKER_STUB_DIR/missing-services"
   # ...and `config --services` agrees: those services are not in the compose file at all.
   printf 'backend\n' > "$DOCKER_STUB_DIR/compose-services"
   [[ " $svcs " == *" postgres "* ]] || printf 'postgres\n' >> "$DOCKER_STUB_DIR/compose-services"
@@ -2062,6 +2066,11 @@ _missing_services_case() {  # $1 = services (space separated); rest = update.sh 
   assert_contains "$OUT" "Target:" "should get past the preflight state reads"
 }
 
+test_missing_backend_service_does_not_abort_or_short_circuit() {
+  # backend_container_state() must read a failed `compose ps backend` as "not running".
+  _missing_services_case backend --dry-run --no-backup
+  assert_not_contains "$OUT" "Already on" "an unreadable backend state must not short-circuit as already current"
+}
 test_missing_postgres_service_dry_run() { _missing_services_case postgres --dry-run --no-backup; }
 test_missing_caddy_service_dry_run() { _missing_services_case caddy --dry-run --no-backup; }
 test_missing_postgres_and_caddy_services_dry_run() { _missing_services_case "postgres caddy" --dry-run --no-backup; }
@@ -2147,6 +2156,7 @@ run_test test_health_gate_asks_for_the_liveness_probe_not_the_chat_runner_check
 run_test test_enabled_compose_profiles_are_passed_and_their_services_verified
 run_test test_a_missing_profile_service_fails_the_update
 
+run_test test_missing_backend_service_does_not_abort_or_short_circuit
 run_test test_missing_postgres_service_dry_run
 run_test test_missing_caddy_service_dry_run
 run_test test_missing_postgres_and_caddy_services_dry_run
