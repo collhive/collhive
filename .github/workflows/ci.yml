@@ -416,6 +416,11 @@ jobs:
                 PGCRYPTO_KEY: ci-smoke-pgcrypto-key
                 MESSAGE_ENCRYPTION_KEY: ci-smoke-message-key
                 WEB_SESSION_SIGNING_KEY: ci-smoke-signing-key-not-for-production-use-only
+              volumes:
+                # As docker-compose.prod.yml: the entrypoint refuses to start without a
+                # writable /data/blobs. update.sh creates ./data/blobs and chowns it to the
+                # container user (10001) before `up`.
+                - ${BLOB_DATA_PATH:-./data/blobs}:/data/blobs
           EOF
           cp Caddyfile /tmp/update-smoke/assets/Caddyfile
           cp .env.example /tmp/update-smoke/assets/env.example
