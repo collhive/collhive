@@ -75,7 +75,12 @@ from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.credentials import OauthToken
 from backend.db.models.identity import User
 from backend.db.models.personas import Persona, PersonaServer
-from backend.db.models.services import Service, ServiceRevision, ServiceSecret
+from backend.db.models.services import (
+    DeletedService,
+    Service,
+    ServiceRevision,
+    ServiceSecret,
+)
 from backend.environments.service_manifest import service_manifest
 from backend.environments.service_tool_settings import ToolSetting, apply_settings
 from backend.environments.service_validation import (
@@ -1423,6 +1428,9 @@ async def delete_service(actor: Actor, service_id: UUID) -> None:
         # The runners holding its images, read before the builds cascade away.
         image_runners = await environment_builds.image_runner_ids(db, service_id)
         await db.delete(server)
+        # The proof, in the same transaction, that THIS database deleted it (the data volume's
+        # orphan reconcile asks for it).
+        db.add(DeletedService(service_id=service_id))
         await db.commit()
 
         write_admin_action(

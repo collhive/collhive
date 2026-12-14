@@ -577,6 +577,19 @@ class ServiceSecret(Base):
     )
 
 
+class DeletedService(Base):
+    """A tombstone (migration 0205): this database deleted the service with this id. Written in
+    the same transaction as the deletion, and the ONLY proof the reconcile of the runners' data
+    volumes accepts before removing a volume whose service no longer exists
+    (``backend/services/service_storage.py``): a volume of an id this database never knew is
+    never touched, whatever database the backend happens to be pointed at."""
+
+    __tablename__ = "deleted_services"
+
+    service_id = sa.Column(UUID(as_uuid=True), primary_key=True)
+    deleted_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+
 class ServiceContainer(Base):
     """The warm container of one (service, revision).
 

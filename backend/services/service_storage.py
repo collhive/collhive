@@ -13,7 +13,9 @@ The runner measures each of its service-data volumes and locks a full one read-o
   create), so a service whose running sandbox reports another ``limit_mb`` than ``size_mb`` has
   its containers ended and removed; the next call creates one with the new limit (and, when the
   size was raised past the usage, mounts the folder read-write again).
-- removes **orphans**: a volume whose service id is not in the database. Never on first sight:
+- removes **orphans**: a volume of a service this database DELETED (its ``deleted_services``
+  tombstone, written in the deletion's transaction). A volume of an id with no tombstone is
+  "unknown": warned about and never touched. Never on first sight:
   only after the same volume has been an orphan for ``SERVICE_DATA_ORPHAN_GRACE_SECONDS``
   (kept in this process's memory, so a restart starts the clock again, the safe direction), and
   the database is asked again right before ``DELETE /service-data/{id}``. A volume whose id is
@@ -36,7 +38,7 @@ from sqlalchemy import or_, select, update
 
 from backend.constants import SERVICE_DATA_ORPHAN_GRACE_SECONDS
 from backend.db.constants import ServiceContainerEndReason
-from backend.db.models.services import Service
+from backend.db.models.services import DeletedService, Service
 from backend.sandbox_runner.client import SandboxRunnerError
 from backend.sandbox_runner.schemas import ServiceDataList
 from backend.services import sandbox_runners, service_containers
@@ -184,7 +186,41 @@ def _uuid(value: str) -> UUID | None:
 
 
 async def _remove_orphans(runner_id: UUID | None, volumes, known: set[UUID], clock) -> None:
-    orphans = {sid for sid in volumes if (u := _uuid(sid)) is not None and u not in known}
+    """A volume of a service the database no longer has is removed only with POSITIVE proof that
+    this database deleted it (its ``deleted_services`` tombstone), after the grace period and
+    after the proof and the absence are checked again. A volume of an id with no tombstone is
+    "unknown": logged at WARNING once per reconcile and never touched (a backend pointed at
+    another or an empty database must not destroy data it never saw)."""
+    gone = {sid for sid in volumes if (u := _uuid(sid)) is not None and u not in known}
+    async with session() as db:
+        proven = {
+            str(i)
+            for i in (
+                await db.execute(
+                    select(DeletedService.service_id).where(
+                        DeletedService.service_id.in_([UUID(sid) for sid in gone] or [UUID(int=0)])
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+    unknown = sorted(gone - proven)
+    for service_id in unknown:
+        logger.warning(
+            "service data: runner %s has a data volume of service %s, which this database has "
+            "never heard of; it is left alone",
+            runner_id,
+            service_id,
+        )
+    orphans = gone & proven
+    logger.info(
+        "service data: runner %s: %d volume(s), %d of deleted services, %d unknown",
+        runner_id,
+        len(volumes),
+        len(orphans),
+        len(unknown),
+    )
     for key in [k for k in _orphans_first_seen if k[0] == runner_id and k[1] not in orphans]:
         del _orphans_first_seen[key]
     now = clock()
@@ -196,7 +232,14 @@ async def _remove_orphans(runner_id: UUID | None, volumes, known: set[UUID], clo
             exists = (
                 await db.execute(select(Service.id).where(Service.id == UUID(service_id)))
             ).first()
-        if exists is not None:
+            tombstone = (
+                await db.execute(
+                    select(DeletedService.service_id).where(
+                        DeletedService.service_id == UUID(service_id)
+                    )
+                )
+            ).first()
+        if exists is not None or tombstone is None:
             _orphans_first_seen.pop((runner_id, service_id), None)
             continue
         try:
@@ -209,7 +252,7 @@ async def _remove_orphans(runner_id: UUID | None, volumes, known: set[UUID], clo
             continue
         _orphans_first_seen.pop((runner_id, service_id), None)
         if result.removed:
-            logger.info("service data: removed the orphan volume of unknown service %s", service_id)
+            logger.info("service data: removed the volume of deleted service %s", service_id)
 
 
 async def reconcile_all(*, clock: Callable[[], float] = time.monotonic) -> int:

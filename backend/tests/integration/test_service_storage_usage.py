@@ -30,7 +30,7 @@ from backend.db.constants import (
     ENV_TEST_DATABASE_URL_ASYNC,
     AdminActionType,
 )
-from backend.db.models.services import Service, ServiceContainer
+from backend.db.models.services import DeletedService, Service, ServiceContainer
 from backend.main import create_app
 from backend.sandbox_runner.client import SandboxRunnerRequestError
 from backend.sandbox_runner.schemas import ServiceDataList, ServiceDataRemoved, ServiceDataVolume
@@ -278,9 +278,46 @@ async def test_a_sandbox_under_the_current_limit_is_left_running(db, two):
 # --- orphans -----------------------------------------------------------------------------------
 
 
+async def _tombstone(db, service_id) -> None:
+    db.add(DeletedService(service_id=service_id))
+    await db.flush()
+
+
+@pytest.mark.asyncio
+async def test_a_volume_of_an_id_this_database_never_knew_is_never_removed(db, two, caplog):
+    stranger = uuid.uuid4()
+    two.b.volumes = [_volume(stranger)]
+    now = [0.0]
+    with caplog.at_level("INFO", logger="backend.services.service_storage"):
+        for _ in range(3):
+            await service_storage.reconcile_runner(two.beta, clock=lambda: now[0])
+            now[0] += SERVICE_DATA_ORPHAN_GRACE_SECONDS * 2
+    assert two.b.deleted == []
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and str(stranger) in r.message]
+    assert len(warned) == 3  # once per reconcile
+    assert any("1 unknown" in r.message for r in caplog.records)
+    assert service_storage._orphans_first_seen == {}
+
+
+@pytest.mark.asyncio
+async def test_a_real_delete_leaves_the_proof_that_lets_its_volume_go_after_the_grace(db, two):
+    world = await _world(db, two, two.beta)
+    await services_svc.delete_service(await _admin(db), world.service.id)
+    assert await db.get(DeletedService, world.service.id) is not None
+    two.b.volumes = [_volume(world.service.id)]
+    two.b.deleted.clear()  # the delete itself asked once; the volume stayed (a refusal, say)
+    now = [0.0]
+    await service_storage.reconcile_runner(two.beta, clock=lambda: now[0])
+    assert two.b.deleted == []
+    now[0] += SERVICE_DATA_ORPHAN_GRACE_SECONDS + 1
+    await service_storage.reconcile_runner(two.beta, clock=lambda: now[0])
+    assert two.b.deleted == [world.service.id]
+
+
 @pytest.mark.asyncio
 async def test_a_volume_of_no_service_is_removed_only_after_the_grace_period(db, two):
     orphan = uuid.uuid4()
+    await _tombstone(db, orphan)
     two.b.volumes = [_volume(orphan)]
     now = [1000.0]
 
@@ -300,6 +337,7 @@ async def test_a_volume_of_no_service_is_removed_only_after_the_grace_period(db,
 async def test_a_volume_whose_service_appears_before_the_grace_ends_is_never_removed(db, two):
     world = await _world(db, two, two.beta)
     other = await _world(db, two, two.beta)
+    await _tombstone(db, other.service.id)  # even a tombstoned id whose service is back
     two.b.volumes = [_volume(other.service.id)]
     now = [0.0]
     # Pretend the first sight was long ago, for a service that has since appeared.
@@ -321,6 +359,7 @@ async def test_a_volume_that_is_not_a_uuid_is_never_touched(db, two):
 @pytest.mark.asyncio
 async def test_a_volume_the_runner_refuses_to_remove_is_tried_again_next_run(db, two):
     orphan = uuid.uuid4()
+    await _tombstone(db, orphan)
     two.b.volumes = [_volume(orphan)]
     service_storage._orphans_first_seen[(two.beta, str(orphan))] = -10_000.0
     two.b.delete_error = SandboxRunnerRequestError(409, "still in use by a running sandbox")
@@ -334,6 +373,7 @@ async def test_a_volume_the_runner_refuses_to_remove_is_tried_again_next_run(db,
 @pytest.mark.asyncio
 async def test_a_volume_that_went_away_forgets_its_first_sight(db, two):
     orphan = uuid.uuid4()
+    await _tombstone(db, orphan)
     two.b.volumes = [_volume(orphan)]
     await service_storage.reconcile_runner(two.beta, clock=lambda: 0.0)
     assert (two.beta, str(orphan)) in service_storage._orphans_first_seen
