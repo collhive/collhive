@@ -164,6 +164,7 @@ import type {
   ServiceSecretsResponse,
   ServiceSessionEndResponse,
   ServiceSessionSummary,
+  ServiceStorageDeleteResponse,
   ServiceToolSettingBody,
   ServiceToolSettingResponse,
   ServiceTryRequest,
@@ -859,6 +860,11 @@ export function createClient(config: ClientConfig) {
 
       deleteService: (serviceId: string): Promise<void> =>
         http("DELETE", `/api/admin/tools/services/${serviceId}`),
+
+      // Delete the service's stored data (its data folder): its warm containers stop first
+      // and the next call starts with an empty folder. 409 when the runner cannot do it now.
+      deleteServiceStorage: (serviceId: string): Promise<ServiceStorageDeleteResponse> =>
+        http("POST", `/api/admin/tools/services/${serviceId}/storage/delete`),
 
       buildService: (serviceId: string): Promise<ServiceBuildResponse> =>
         http("POST", `/api/admin/tools/services/${serviceId}/build`),

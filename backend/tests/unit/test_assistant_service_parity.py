@@ -41,6 +41,7 @@ MAPPED: dict[tuple[str, str], tuple[str, bool]] = {
     ("PATCH", f"{S}/{{service_id}}"): ("update_service", True),
     ("DELETE", f"{S}/{{service_id}}"): ("delete_service", True),
     ("POST", f"{S}/{{service_id}}/build"): ("build_service", True),
+    ("POST", f"{S}/{{service_id}}/storage/delete"): ("delete_service_storage", True),
     ("GET", f"{S}/{{service_id}}/revisions"): ("list_service_versions", False),
     ("GET", f"{S}/{{service_id}}/revisions/{{revision_id}}"): ("get_service_version", False),
     ("POST", f"{S}/{{service_id}}/revisions"): ("retry_service_extraction", True),

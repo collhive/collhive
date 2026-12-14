@@ -90,6 +90,7 @@ from backend.sandbox_runner.schemas import (
     SandboxInfo,
     SandboxList,
     SandboxStats,
+    ServiceDataList,
     ServiceDataRemoved,
     SessionEnded,
     SessionInfo,
@@ -560,6 +561,14 @@ class SandboxRunnerClient:
             f"/environments/{environment_id}/images",
             timeout=timeout,
         )
+
+    async def list_service_data(
+        self, *, timeout: float = SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS
+    ) -> ServiceDataList:
+        """This runner's service-data volumes: the bytes each holds (None until measured), the
+        limit its sandbox runs under, and whether its folder is locked (read-only for calls). A
+        runner that predates the route answers 404 (a request error)."""
+        return await self._model(ServiceDataList, "GET", "/service-data", timeout=timeout)
 
     async def remove_service_data(
         self, service_id: UUID, *, timeout: float = SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS

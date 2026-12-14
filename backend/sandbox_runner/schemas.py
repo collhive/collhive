@@ -540,6 +540,26 @@ class ServiceDataRemoved(BaseModel):
     removed: bool
 
 
+class ServiceDataVolume(BaseModel):
+    """One of this runner's service-data volumes, as `GET /service-data` reports it.
+    *used_bytes* is None until the runner has measured it (a fresh runner start, a failed
+    measurement); *limit_mb* is the limit its sandbox was created with (None when the runner has
+    not seen one since it started); *locked* whether its folder is read-only for calls (or, with
+    no sandbox, whether the last measurement was over the last known limit)."""
+
+    service_id: str
+    used_bytes: int | None = None
+    limit_mb: int | None = None
+    locked: bool = False
+    measured_at: float | None = None
+
+
+class ServiceDataList(BaseModel):
+    """`GET /service-data`: every service-data volume of this runner."""
+
+    volumes: list[ServiceDataVolume]
+
+
 class EnvironmentImagesRemoved(BaseModel):
     """`DELETE /environments/{environment_id}/images`: how many
     of the environment's images are gone from the host (an image another

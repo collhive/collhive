@@ -372,6 +372,12 @@ class ServiceResponse(BaseModel):
     # The persistent data folder: on/off and its size limit (MB).
     storage_enabled: bool = False
     storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
+    # What the runner last reported of it (read-only; None until it has measured): the bytes it
+    # holds, whether it is full (read-only for calls), and when the runner was last heard.
+    # `storage_used_bytes` is null when there is no folder yet or it has not been measured.
+    storage_used_bytes: int | None = None
+    storage_locked: bool = False
+    storage_measured_at: datetime | None = None
     idle_timeout_seconds: int
     max_lifetime_seconds: int
     # The process lifecycle: `per_call` (a fresh process for every call) or `per_user`
@@ -633,6 +639,16 @@ class ServiceContainerStopResponse(BaseModel):
     service_id: UUID
     # False when the container had already ended.
     stopped: bool
+
+
+class ServiceStorageDeleteResponse(BaseModel):
+    """`POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes
+    were stopped first; the next call starts with an empty folder). `deleted` is False when the
+    runner had no folder; `deleted_bytes` what it held when last measured (None: unknown)."""
+
+    service_id: UUID
+    deleted: bool
+    deleted_bytes: int | None = None
 
 
 class ServiceStatusResponse(BaseModel):

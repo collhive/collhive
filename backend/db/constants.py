@@ -602,6 +602,10 @@ class AdminActionType(StrEnum):
     SANDBOX_RUNNER_DEFAULT_CHANGED = "sandbox_runner_default_changed"
     ENVIRONMENT_RUNNER_CHANGED = "environment_runner_changed"
     SERVICE_RUNNER_CHANGED = "service_runner_changed"
+    # A service's data folder switched on or off, or its size changed (one row per change), and
+    # its stored data deleted by an admin.
+    SERVICE_STORAGE_CHANGED = "service_storage_changed"
+    SERVICE_STORAGE_DELETED = "service_storage_deleted"
     # Admin groups.
     GROUP_CREATED = "group_created"
     GROUP_RENAMED = "group_renamed"

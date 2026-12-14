@@ -60,6 +60,7 @@ from backend.schemas.tool_services import (
     ServiceSecretStatus,
     ServiceSessionEndResponse,
     ServiceSessionSummary,
+    ServiceStorageDeleteResponse,
     ServiceToolSettingBody,
     ServiceToolSettingResponse,
     ServiceTryRequest,
@@ -73,6 +74,9 @@ from backend.services.tool_services import (
 )
 from backend.services.tool_services import (
     delete_service as _delete_service,
+)
+from backend.services.tool_services import (
+    delete_stored_data as _delete_stored_data,
 )
 from backend.services.tool_services import (
     end_service_session as _end_session_service,
@@ -214,6 +218,20 @@ async def patch_service(service_id: UUID, body: ServicePatch, admin: AdminActor)
 async def delete_service(service_id: UUID, admin: AdminActor) -> None:
     try:
         await _delete_service(admin, service_id)
+    except NotFoundError as exc:
+        raise _not_found(exc) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post("/{service_id}/storage/delete", response_model=ServiceStorageDeleteResponse)
+async def delete_service_storage(
+    service_id: UUID, admin: AdminActor
+) -> ServiceStorageDeleteResponse:
+    """Delete the service's stored data (its data folder on the runner): its warm containers are
+    stopped first, the next call starts with an empty folder."""
+    try:
+        return await _delete_stored_data(admin, service_id)
     except NotFoundError as exc:
         raise _not_found(exc) from exc
     except ConflictError as exc:

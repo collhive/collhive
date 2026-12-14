@@ -3165,6 +3165,21 @@ SERVICE_DATA_GID = 199000
 # The runner's volume name is this prefix plus the service id; labels on the volume.
 SERVICE_DATA_VOLUME_PREFIX = "collhive-svc-data-"
 SERVICE_DATA_LABEL_SERVICE_ID = "collhive.service_id"
+# Labels of a service's SANDBOX with a data folder: the size limit (MB) it was created with, and
+# `1` when the folder is mounted read-only because it was full at creation (see `service_data`).
+SERVICE_DATA_LABEL_SIZE_MB = "collhive.service_data_size_mb"
+SERVICE_DATA_LABEL_READONLY = "collhive.service_data_readonly"
+# The env var that tells the service's code its folder is full and mounted read-only.
+SERVICE_DATA_READONLY_ENV = "COLLHIVE_DATA_READONLY"
+# The runner measures its data volumes on its sweep (Docker's `GET /system/df?type=volume`),
+# bounded by this timeout; a measurement older than the max age is not trusted for a create.
+SERVICE_DATA_MEASURE_TIMEOUT_SECONDS = 45.0
+SERVICE_DATA_MEASURE_MAX_AGE_SECONDS = 180.0
+# The backend's reconcile of the runners' data volumes: how often, and how long a volume with no
+# service must be seen as an orphan before it is removed (a service created on one backend
+# instance and listed by another is never "unknown" for minutes).
+SERVICE_DATA_RECONCILE_INTERVAL_SECONDS = 300
+SERVICE_DATA_ORPHAN_GRACE_SECONDS = 900
 # Cleanup after a call: `kill -9 -1` rounds until no process of the uid is
 # left, each exec bounded; after this many failed cleanups in a row the
 # sandbox is destroyed (fail closed).

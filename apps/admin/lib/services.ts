@@ -54,6 +54,10 @@ export const SERVICE_MEMORY_MAX_MIB = 16384;
 export const DEFAULT_SERVICE_CALL_NPROC = 64;
 export const SERVICE_CALL_NPROC_MIN = 64;
 export const SERVICE_CALL_NPROC_MAX = 512;
+/** The persistent data folder's size limit (MB). */
+export const DEFAULT_SERVICE_STORAGE_MB = 512;
+export const SERVICE_STORAGE_MB_MIN = 16;
+export const SERVICE_STORAGE_MB_MAX = 10240;
 
 /** What each of `calls` concurrent calls may use in a container of `memoryMib` (the server's
  * `service_call_memory_bytes`). */
@@ -225,6 +229,7 @@ const REFUSAL_CODES: readonly ServiceRefusal["code"][] = [
   "max_concurrent_calls_too_high",
   "memory_out_of_range",
   "call_nproc_out_of_range",
+  "storage_size_out_of_range",
   "idle_timeout_out_of_range",
   "max_lifetime_out_of_range",
   "idle_exceeds_lifetime",
@@ -351,6 +356,28 @@ function rangeError(text: string, label: string, min: number, max: number): stri
   return undefined;
 }
 
+/** "12.4 MB" / "512 KB" / "0 B": the bytes of a data folder as an admin reads them. */
+export function storageBytesText(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** "measured 3 min ago" - the age of the runner's last measurement. */
+export function measuredAgoText(measuredAt: string, now: number = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - new Date(measuredAt).getTime()) / 60000));
+  if (minutes < 1) return "measured just now";
+  if (minutes < 60) return `measured ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `measured ${hours} h ago` : `measured ${Math.floor(hours / 24)} d ago`;
+}
+
+/** The share of the limit in use, 0..100 (a folder over its limit shows full). */
+export function storageUsedPercent(usedBytes: number, sizeMb: number): number {
+  if (sizeMb <= 0) return 100;
+  return Math.min(100, Math.round((usedBytes / (sizeMb * 1024 * 1024)) * 100));
+}
+
 // -- New service ------------------------------------------------------------------
 
 export interface NewServiceDraft {
@@ -391,6 +418,8 @@ export interface ServiceSettingsDraft {
   /** Empty means the runner's default. */
   cpus: string;
   callNproc: string;
+  storageEnabled: boolean;
+  storageSize: string;
   idleTimeout: string;
   maxLifetime: string;
   lifecycle: ServiceLifecycle;
@@ -408,6 +437,8 @@ export function serviceSettingsDraftOf(s: ServiceResponse): ServiceSettingsDraft
     memory: String(s.memory_mib ?? DEFAULT_SERVICE_MEMORY_MIB),
     cpus: s.cpus == null ? "" : String(s.cpus),
     callNproc: String(s.call_nproc ?? DEFAULT_SERVICE_CALL_NPROC),
+    storageEnabled: s.storage_enabled ?? false,
+    storageSize: String(s.storage_size_mb ?? DEFAULT_SERVICE_STORAGE_MB),
     idleTimeout: String(s.idle_timeout_seconds),
     maxLifetime: String(s.max_lifetime_seconds),
     lifecycle: s.lifecycle ?? "per_call",
@@ -453,6 +484,13 @@ export function validateServiceSettings(draft: ServiceSettingsDraft): ServiceErr
     SERVICE_CALL_NPROC_MAX
   );
   if (callNproc) errors.call_nproc = callNproc;
+  const storageSize = rangeError(
+    draft.storageSize,
+    "The size (MB)",
+    SERVICE_STORAGE_MB_MIN,
+    SERVICE_STORAGE_MB_MAX
+  );
+  if (storageSize) errors.storage_size_mb = storageSize;
   const idle = rangeError(
     draft.idleTimeout,
     "The idle timeout (seconds)",
@@ -538,6 +576,16 @@ export function serviceSettingsPatchOf(
   const callNproc = intOf(draft.callNproc);
   if (callNproc !== null && callNproc !== (stored.call_nproc ?? DEFAULT_SERVICE_CALL_NPROC)) {
     patch.call_nproc = callNproc;
+  }
+  if (draft.storageEnabled !== (stored.storage_enabled ?? false)) {
+    patch.storage_enabled = draft.storageEnabled;
+  }
+  const storageSize = intOf(draft.storageSize);
+  if (
+    storageSize !== null &&
+    storageSize !== (stored.storage_size_mb ?? DEFAULT_SERVICE_STORAGE_MB)
+  ) {
+    patch.storage_size_mb = storageSize;
   }
   const idle = intOf(draft.idleTimeout);
   if (idle !== null && idle !== stored.idle_timeout_seconds) patch.idle_timeout_seconds = idle;

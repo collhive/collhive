@@ -11634,6 +11634,18 @@ export type ServiceResponse = {
      */
     storage_size_mb?: number;
     /**
+     * Storage Used Bytes
+     */
+    storage_used_bytes?: number | null;
+    /**
+     * Storage Locked
+     */
+    storage_locked?: boolean;
+    /**
+     * Storage Measured At
+     */
+    storage_measured_at?: string | null;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds: number;
@@ -12075,6 +12087,28 @@ export type ServiceSourceWarning = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ServiceStorageDeleteResponse
+ *
+ * `POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes
+ * were stopped first; the next call starts with an empty folder). `deleted` is False when the
+ * runner had no folder; `deleted_bytes` what it held when last measured (None: unknown).
+ */
+export type ServiceStorageDeleteResponse = {
+    /**
+     * Service Id
+     */
+    service_id: string;
+    /**
+     * Deleted
+     */
+    deleted: boolean;
+    /**
+     * Deleted Bytes
+     */
+    deleted_bytes?: number | null;
 };
 
 /**
@@ -21945,6 +21979,36 @@ export type PatchServiceApiAdminToolsServicesServiceIdPatchResponses = {
 };
 
 export type PatchServiceApiAdminToolsServicesServiceIdPatchResponse = PatchServiceApiAdminToolsServicesServiceIdPatchResponses[keyof PatchServiceApiAdminToolsServicesServiceIdPatchResponses];
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/storage/delete';
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostError = DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors[keyof DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors];
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceStorageDeleteResponse;
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponse = DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses[keyof DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses];
 
 export type BuildServiceApiAdminToolsServicesServiceIdBuildPostData = {
     body?: never;

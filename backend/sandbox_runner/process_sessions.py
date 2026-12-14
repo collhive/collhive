@@ -53,7 +53,7 @@ from backend.sandbox_runner.schemas import (
     SessionInfo,
 )
 from backend.sandbox_runner.service_calls import build_call_argv
-from backend.sandbox_runner.service_data import has_service_data
+from backend.sandbox_runner.service_data import data_readonly_mounted, has_service_data
 
 if TYPE_CHECKING:
     from backend.sandbox_runner.sandboxes import SandboxService
@@ -376,6 +376,7 @@ class SessionManager:
                 raise _busy("no clean call identity is free")
             session.uid = uid
             data_dir = has_service_data(session.summary)
+            data_readonly = data_dir and data_readonly_mounted(session.summary)
             argv = build_call_argv(
                 request.runtime,
                 proxychains=proxychains,
@@ -385,7 +386,11 @@ class SessionManager:
                 data_dir=data_dir,
             )
             session.channel = await backend.open_process(
-                argv, uid=uid, max_line_bytes=SERVICE_CALL_OUTPUT_MAX_BYTES, data_dir=data_dir
+                argv,
+                uid=uid,
+                max_line_bytes=SERVICE_CALL_OUTPUT_MAX_BYTES,
+                data_dir=data_dir,
+                data_readonly=data_readonly,
             )
             session.started_at = self._clock()
             return None

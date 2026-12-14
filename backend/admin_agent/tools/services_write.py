@@ -997,6 +997,55 @@ async def set_service_tool_setting(
 # --- kept-open processes ---------------------------------------------------------------------
 
 
+def _mb(size_bytes: int | None) -> str:
+    if size_bytes is None:
+        return "unknown"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+async def _delete_storage_confirm_details(args: ServiceIdInput, *, actor: Actor) -> ConfirmDetails:
+    service = await services.get_service(args.service_id)
+    return ConfirmDetails(
+        columns=["", "Value"],
+        rows=[
+            ["Service", service.display_name],
+            ["Stored data", f"{_mb(service.storage_used_bytes)} of {service.storage_size_mb} MB"],
+            ["Folder", "full (read-only)" if service.storage_locked else "writable"],
+        ],
+        notes=[
+            "Deletes everything the service stored in its data folder, and stops its warm "
+            "containers (a call in flight is lost). Its next call starts with an empty folder. "
+            "This cannot be undone."
+        ],
+    )
+
+
+@admin_tool(
+    name="delete_service_storage",
+    mutating=True,
+    confirm_details=_delete_storage_confirm_details,
+    input_model=ServiceIdInput,
+    on_success_ui=UiEffect(navigate=Ref("result.route")),
+    description=(
+        "(Tools page, Services tab, Storage.) "
+        "Delete everything a service stored in its persistent data folder (get_service shows "
+        "storage_used_bytes, storage_size_mb and storage_locked: a full folder is read-only for "
+        "its calls). Its warm containers are stopped first; the next call starts with an empty "
+        "folder. Audited. Needed before moving a service that holds data to another runner. "
+        "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
+        "declined, nothing is deleted."
+    ),
+)
+async def delete_service_storage(args: ServiceIdInput, *, actor: Actor) -> dict[str, Any]:
+    result = await services.delete_stored_data(actor, args.service_id)
+    return {
+        "deleted": result.deleted,
+        "deleted_bytes": result.deleted_bytes,
+        "service_id": str(args.service_id),
+        "route": service_route(args.service_id, "settings"),
+    }
+
+
 class EndServiceSessionInput(BaseModel):
     service_id: UUID
     session_id: str

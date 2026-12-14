@@ -1128,9 +1128,9 @@ async def remove_service_data(service_id: UUID, runner_ids: Iterable[UUID | None
     runner error (Docker refuses a volume a sandbox still has mounted: a 409), or a timeout is a
     WARNING and the delete stands. Never raises.
 
-    TODO(storage): nothing else removes a volume whose delete failed here (the runner
-    has no database, so it cannot tell an orphan from a service it does not know about). The
-    reconcile for that is a backend-side job listing each runner's service-data volumes."""
+    A volume whose delete failed here is removed later as an orphan (``service_storage``: the
+    backend's reconcile lists each runner's volumes and removes those of no service, after a
+    grace period)."""
     try:
         async with asyncio.timeout(ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS):
             for runner_id in dict.fromkeys(runner_ids):
@@ -1144,7 +1144,7 @@ async def remove_service_data(service_id: UUID, runner_ids: Iterable[UUID | None
                 except SandboxRunnerError as exc:
                     logger.warning(
                         "deleted service %s: its data volume could not be removed from a runner "
-                        "(%s); it stays there until removed by hand",
+                        "(%s); the reconcile of orphaned volumes removes it later",
                         service_id,
                         exc,
                     )

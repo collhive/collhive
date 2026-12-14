@@ -8463,6 +8463,55 @@
         }
       }
     },
+    "/api/admin/tools/services/{service_id}/storage/delete": {
+      "post": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Delete Service Storage",
+        "description": "Delete the service's stored data (its data folder on the runner): its warm containers are\nstopped first, the next call starts with an empty folder.",
+        "operationId": "delete_service_storage_api_admin_tools_services__service_id__storage_delete_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStorageDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/services/{service_id}/build": {
       "post": {
         "tags": [
@@ -35245,6 +35294,34 @@
             "title": "Storage Size Mb",
             "default": 512
           },
+          "storage_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Used Bytes"
+          },
+          "storage_locked": {
+            "type": "boolean",
+            "title": "Storage Locked",
+            "default": false
+          },
+          "storage_measured_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Measured At"
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds"
@@ -36129,6 +36206,37 @@
         ],
         "title": "ServiceSourceWarning",
         "description": "A line of the code that looks like it holds a credential: the save went\nthrough, the admin is told (the message never contains the value)."
+      },
+      "ServiceStorageDeleteResponse": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Service Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          },
+          "deleted_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id",
+          "deleted"
+        ],
+        "title": "ServiceStorageDeleteResponse",
+        "description": "`POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes\nwere stopped first; the next call starts with an empty folder). `deleted` is False when the\nrunner had no folder; `deleted_bytes` what it held when last measured (None: unknown)."
       },
       "ServiceToolResponse": {
         "properties": {

@@ -21,9 +21,14 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from backend.constants import LOOP_SHUTDOWN_TIMEOUT_SECONDS, SANDBOX_RUNNER_CHECK_SECONDS
+from backend.constants import (
+    LOOP_SHUTDOWN_TIMEOUT_SECONDS,
+    SANDBOX_RUNNER_CHECK_SECONDS,
+    SERVICE_DATA_RECONCILE_INTERVAL_SECONDS,
+)
 from backend.conversations.reaper import run_conversation_reaper_loop
 from backend.mcp_client.manifest import fetch_manifest
+from backend.services import service_storage
 from backend.services.admin_chat_files import expire_files as expire_admin_chat_files
 from backend.services.attachment_blob_sweep import sweep_orphan_attachment_blobs
 from backend.services.auth_native import reap_expired_native_auth_codes
@@ -247,6 +252,24 @@ async def _sandbox_runner_health_loop() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Service data volumes - what each runner measured, limits, orphaned volumes
+# ---------------------------------------------------------------------------
+
+
+async def _service_data_reconcile_loop() -> None:
+    """Every ``SERVICE_DATA_RECONCILE_INTERVAL_SECONDS``: ask each runner for its service-data
+    volumes and store the usage and lock state on the services, recycle a sandbox that runs under
+    an old size limit, and remove volumes of services that no longer exist
+    (``services.service_storage``). The loop never dies of a failed pass."""
+    while True:
+        try:
+            await service_storage.reconcile_all()
+        except Exception:
+            logger.exception("Service data reconcile error")
+        await asyncio.sleep(SERVICE_DATA_RECONCILE_INTERVAL_SECONDS)
+
+
+# ---------------------------------------------------------------------------
 # The leader-locked group wrapper
 # ---------------------------------------------------------------------------
 
@@ -281,6 +304,7 @@ async def _lead_until_lock_lost(conn) -> None:
     automation_run_reaper = asyncio.create_task(_automation_run_reaper())
     orphan_blob_sweep = asyncio.create_task(_orphan_blob_sweep())
     runner_health = asyncio.create_task(_sandbox_runner_health_loop())
+    service_data = asyncio.create_task(_service_data_reconcile_loop())
     inner_loops = {
         "manifest_refresher": refresher,
         "oauth_consent_reaper": consent_reaper,
@@ -289,6 +313,7 @@ async def _lead_until_lock_lost(conn) -> None:
         "automation_run_reaper": automation_run_reaper,
         "orphan_blob_sweep": orphan_blob_sweep,
         "sandbox_runner_health": runner_health,
+        "service_data_reconcile": service_data,
     }
     watchdog = asyncio.create_task(watch_leader_lock(conn))
     try:

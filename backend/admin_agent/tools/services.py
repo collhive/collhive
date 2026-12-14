@@ -109,7 +109,10 @@ async def list_services(args: ListServicesInput, *, actor: Actor) -> list[dict[s
         "Get one service by id, with its full source code (the draft: what the editor "
         "shows), the draft's tools with their input schemas, the published version, "
         "packages, network allowlist, auth settings (a client secret is never returned: "
-        "has_oauth_client_secret), limits, image status and the latest build. Read-only."
+        "has_oauth_client_secret), limits, the data folder (storage_enabled, storage_size_mb, "
+        "and what the runner last reported: storage_used_bytes, storage_locked when it is full "
+        "and read-only for calls, storage_measured_at), image status and the latest build. "
+        "Read-only."
     ),
 )
 async def get_service(args: GetServiceInput, *, actor: Actor) -> ServiceResponse:

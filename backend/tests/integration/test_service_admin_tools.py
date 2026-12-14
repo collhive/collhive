@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 import backend.admin_agent.tools as admin_tools  # noqa: F401  (registers every tool)
@@ -69,6 +70,7 @@ WRITE_TOOLS = {
     "set_service_secret",
     "end_service_session",
     "read_service_tools_as_me",
+    "delete_service_storage",
 }
 
 
@@ -243,6 +245,7 @@ async def test_every_mutating_tool_is_blocked_without_confirmation_and_by_a_decl
         "set_service_secret": {"service_id": sid, "name": "API_KEY", "value": "gate-value-1234"},
         "end_service_session": {"service_id": sid, "session_id": "nope"},
         "read_service_tools_as_me": {"service_id": sid},
+        "delete_service_storage": {"service_id": sid},
     }
     assert set(calls) == WRITE_TOOLS, "a new service tool needs a gate case here"
     before = await svc.get_service(world.service.id)
@@ -847,6 +850,61 @@ async def test_clear_service_secret_clears_by_name_and_nothing_can_set_one(db, r
         confirm_cb=Asked(),
     )
     assert again.status == "error"
+
+
+class _DataRunner(ServiceRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.deleted: list[uuid.UUID] = []
+
+    async def remove_service_data(self, service_id, *, timeout=None):
+        from backend.sandbox_runner.schemas import ServiceDataRemoved
+
+        self.deleted.append(service_id)
+        return ServiceDataRemoved(removed=True)
+
+
+@pytest.mark.asyncio
+async def test_get_service_reports_the_folders_usage_and_lock(db, runner):
+    world = await make_service_world(db, runner, storage_enabled=True)
+    await db.execute(
+        text(
+            "UPDATE services SET storage_used_bytes = 5242880, storage_locked = true, "
+            "storage_measured_at = now() WHERE id = :i"
+        ),
+        {"i": world.service.id},
+    )
+    result = await tool("get_service", {"service_id": _sid(world)}, world.admin)
+    assert result.status == "success"
+    assert result.payload.storage_used_bytes == 5242880
+    assert result.payload.storage_locked is True
+    assert result.payload.storage_measured_at is not None
+    assert "storage_locked" in get_admin_tool("get_service").description
+
+
+@pytest.mark.asyncio
+async def test_delete_service_storage_shows_the_size_deletes_and_lands_on_the_settings_tab(db):
+    runner = _DataRunner()
+    with use_service_runner(runner):
+        world = await make_service_world(db, runner, storage_enabled=True, storage_size_mb=64)
+        await db.execute(
+            text(
+                "UPDATE services SET storage_used_bytes = 5242880, storage_volume_exists = true, "
+                "storage_measured_at = now() WHERE id = :i"
+            ),
+            {"i": world.service.id},
+        )
+        asked = Asked()
+        result = await tool(
+            "delete_service_storage", {"service_id": _sid(world)}, world.admin, confirm_cb=asked
+        )
+    assert result.status == "success", result.error
+    assert result.payload["deleted"] is True and result.payload["deleted_bytes"] == 5242880
+    assert result.payload["route"] == f"/admin/tools/services/{world.service.id}?tab=settings"
+    card = asked.cards[0]
+    assert ["Stored data", "5.0 MB of 64 MB"] in card.rows
+    assert "cannot be undone" in " ".join(card.notes)
+    assert runner.deleted == [world.service.id]
 
 
 @pytest.mark.asyncio

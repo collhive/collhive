@@ -157,6 +157,17 @@ describe("service wrappers", () => {
     });
   });
 
+  it("deletes a service's stored data on its own route", async () => {
+    const del = setup(200, { service_id: "s1", deleted: true, deleted_bytes: 10 });
+    const result = await del.client.admin.deleteServiceStorage("s1");
+    expect(del.call()).toEqual({
+      url: `${BASE}/s1/storage/delete`,
+      method: "POST",
+      body: undefined,
+    });
+    expect(result.deleted).toBe(true);
+  });
+
   it("lists and ends the kept-open sessions of a service", async () => {
     const list = setup(200, []);
     await list.client.admin.listServiceSessions("s1");

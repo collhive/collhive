@@ -133,7 +133,10 @@ from backend.constants import (
     SERVICE_DATA_DIR,
     SERVICE_DATA_ENV,
     SERVICE_DATA_GID,
+    SERVICE_DATA_LABEL_READONLY,
     SERVICE_DATA_LABEL_SERVICE_ID,
+    SERVICE_DATA_LABEL_SIZE_MB,
+    SERVICE_DATA_READONLY_ENV,
     SERVICE_DATA_VOLUME_PREFIX,
     SERVICE_SANDBOX_PIDS_BASE,
     SERVICE_SHM_BYTES,
@@ -639,6 +642,11 @@ class ContainerSpec:
     # A service's persistent data folder: the SERVICE's id, whose named volume is mounted at
     # `/data` (`service_data`). None, the default, builds the body it always did (no mount).
     service_data_id: str | None = None
+    # The folder's size limit (MB) the sandbox was created under, kept on its label so the sweep
+    # can judge its usage; and whether it is mounted READ-ONLY because it was full (see
+    # `service_data`). A mount cannot change once the container exists: a sandbox is recycled.
+    service_data_size_mb: int | None = None
+    service_data_readonly: bool = False
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------
@@ -657,15 +665,17 @@ def service_data_labels(service_id: str, runner_id: str) -> dict[str, str]:
     }
 
 
-def service_data_mount(service_id: str, runner_id: str) -> dict[str, Any]:
-    """The ONE mount of a service sandbox with a data folder: the service's named volume,
-    read-write, at `SERVICE_DATA_DIR`. `NoCopy` keeps the image's own `/data` (if it has one)
-    out of the volume."""
+def service_data_mount(
+    service_id: str, runner_id: str, *, read_only: bool = False
+) -> dict[str, Any]:
+    """The ONE mount of a service sandbox with a data folder: the service's named volume, at
+    `SERVICE_DATA_DIR`, read-write unless the folder is full (*read_only*). `NoCopy` keeps the
+    image's own `/data` (if it has one) out of the volume."""
     return {
         "Type": "volume",
         "Source": service_data_volume_name(service_id),
         "Target": SERVICE_DATA_DIR,
-        "ReadOnly": False,
+        "ReadOnly": read_only,
         "VolumeOptions": {
             "NoCopy": True,
             "Labels": service_data_labels(service_id, runner_id),
@@ -806,7 +816,15 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
         # named volume, and the group its files are shared through. Docker applies `GroupAdd`
         # to every exec that names a user, so each call's uid holds the group too.
         body["Labels"][SERVICE_DATA_LABEL_SERVICE_ID] = spec.service_data_id
-        body["HostConfig"]["Mounts"] = [service_data_mount(spec.service_data_id, spec.runner_id)]
+        body["HostConfig"]["Mounts"] = [
+            service_data_mount(
+                spec.service_data_id, spec.runner_id, read_only=spec.service_data_readonly
+            )
+        ]
+        if spec.service_data_size_mb is not None:
+            body["Labels"][SERVICE_DATA_LABEL_SIZE_MB] = str(spec.service_data_size_mb)
+        if spec.service_data_readonly:
+            body["Labels"][SERVICE_DATA_LABEL_READONLY] = "1"
         body["HostConfig"]["GroupAdd"] = [str(SERVICE_DATA_GID)]
     if spec.gpu is not None:
         # The vendor's mechanism for ONE GPU, a label naming it, and nothing else
@@ -1634,6 +1652,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         timeout: float,
         max_output: int,
         data_dir: bool = False,
+        data_readonly: bool = False,
     ) -> CallRun:
         """Run *argv* as numeric uid:gid *uid* (a pool uid with no passwd
         entry), *payload* on stdin, in `/work`, output capped while it
@@ -1641,9 +1660,12 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         defaults. A timeout or the cap ends the wait only: the caller's
         cleanup (`cleanup_uid`) is what stops the processes. A sandbox that
         is gone raises `WorkspaceUnavailableError`. *data_dir*: the sandbox has a persistent
-        data folder, so the call's environment names it (`COLLHIVE_DATA_DIR`)."""
+        data folder, so the call's environment names it (`COLLHIVE_DATA_DIR`); *data_readonly*:
+        it is mounted read-only (full), so the environment says so (`COLLHIVE_DATA_READONLY=1`)."""
         container = await self._ensure_container()
-        execution = await self._call_exec(container, argv, uid, data_dir=data_dir)
+        execution = await self._call_exec(
+            container, argv, uid, data_dir=data_dir, data_readonly=data_readonly
+        )
         output = _Output(max_output)
         deadline = asyncio.timeout(timeout)
         outcome = "completed"
@@ -1663,7 +1685,13 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         return CallRun(outcome=outcome, exit_code=exit_code, stdout=stdout, stderr=stderr)
 
     async def _call_exec(
-        self, container: Any, argv: list[str], uid: int, *, data_dir: bool = False
+        self,
+        container: Any,
+        argv: list[str],
+        uid: int,
+        *,
+        data_dir: bool = False,
+        data_readonly: bool = False,
     ) -> Any:
         """The exec of a call (or a session's process): numeric uid:gid *uid*, stdin open, the
         call's private temp directory (made by the argv's wrapper, removed by the uid
@@ -1674,6 +1702,8 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         environment = {"HOME": service_call_tmpdir(uid), "TMPDIR": service_call_tmpdir(uid)}
         if data_dir:
             environment[SERVICE_DATA_ENV] = SERVICE_DATA_DIR
+            if data_readonly:
+                environment[SERVICE_DATA_READONLY_ENV] = "1"
         try:
             return await container.exec(
                 cmd=argv,
@@ -1691,7 +1721,13 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             raise
 
     async def open_process(
-        self, argv: list[str], *, uid: int, max_line_bytes: int, data_dir: bool = False
+        self,
+        argv: list[str],
+        *,
+        uid: int,
+        max_line_bytes: int,
+        data_dir: bool = False,
+        data_readonly: bool = False,
     ) -> ProcessChannel:
         """Start *argv* as pool uid *uid* like a call, but keep it open: the returned channel
         sends it one line at a time and reads one line back. Stopping it
@@ -1699,7 +1735,9 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         (`cleanup_uid`) kills the processes. A sandbox that is gone raises
         `WorkspaceUnavailableError`. *data_dir* as in `run_call`."""
         container = await self._ensure_container()
-        execution = await self._call_exec(container, argv, uid, data_dir=data_dir)
+        execution = await self._call_exec(
+            container, argv, uid, data_dir=data_dir, data_readonly=data_readonly
+        )
         channel = ProcessChannel(execution, max_line_bytes=max_line_bytes)
         try:
             await channel.open()

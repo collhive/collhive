@@ -97,6 +97,7 @@ from backend.sandbox_runner.schemas import (
     SandboxInfo,
     SandboxList,
     SandboxStats,
+    ServiceDataList,
     ServiceDataRemoved,
     SessionEnded,
     SessionList,
@@ -437,6 +438,10 @@ def create_runner_app(
         # A UUID or 422: the id lands in a label filter and a tag prefix, so
         # nothing else may reach them. Canonical form, as the backend tags it.
         return await service.remove_environment_images(str(environment_id))
+
+    @app.get("/service-data", response_model=ServiceDataList)
+    async def service_data() -> ServiceDataList:
+        return await service.service_data()
 
     @app.delete("/service-data/{service_id}", response_model=ServiceDataRemoved)
     async def remove_service_data(

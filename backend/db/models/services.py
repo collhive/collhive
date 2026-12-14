@@ -183,6 +183,17 @@ class Service(Base):
         default=DEFAULT_SERVICE_STORAGE_MB,
         server_default=sa.text(str(DEFAULT_SERVICE_STORAGE_MB)),
     )
+    # What the runner last reported of that folder (migration 0204; written only by the backend's
+    # reconcile of the runners' data volumes): a volume exists, the bytes it held when measured
+    # (NULL: none or not yet measured), read-only for calls (full), and when the runner was heard.
+    storage_volume_exists = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_used_bytes = sa.Column(sa.BigInteger, nullable=True)
+    storage_locked = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_measured_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
     # The warm container's lease: unused this long it is removed,
     # and it never lives past the maximum lifetime (idle <= lifetime, CHECK).
     idle_timeout_seconds = sa.Column(

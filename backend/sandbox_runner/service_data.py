@@ -27,6 +27,29 @@ tiny memory and pids limit, and the volume as the only mount; it changes the ROO
 only (never recursive) and is removed when it ends. It runs each time a service sandbox is
 created, so a volume left half set up by a crash heals itself.
 
+**Size limit: measure and lock.** The backend sends `size_mb` with every sandbox create; the
+runner measures its volumes on its sweep (`ServiceDataUsage.measure`) and, when a volume is over
+its limit, the folder becomes READ-ONLY for calls. Docker cannot remount a running container's
+volume, so "locked" is a property of the sandbox: it is created with `ReadOnly: true` when the
+volume is over the limit at that moment, and a running sandbox whose state no longer matches
+(over the limit but read-write, or under it but read-only) is removed by the sweep, so its next
+call creates one that does. Calls of a locked service still run: writes to `/data` fail with
+EROFS (the service's own error) and `COLLHIVE_DATA_READONLY=1` tells its code.
+
+Why no stored lock flag: a lock is a pure function of (measured bytes, limit), both
+recomputable after a runner restart (the first sweep measures again; the limit is on the
+sandbox's `collhive.service_data_size_mb` label, and every create carries it), so nothing
+survives that needs to; a Docker volume's labels are immutable, and the runner has no database.
+The mount mode itself is what survives, in the sandbox's `collhive.service_data_readonly` label.
+
+**Why `GET /system/df?type=volume`** measures: it needs no host path, no root and no container
+(a measuring container per volume per sweep would cost a create/start/remove each, plus an image
+that is not always on the host). The daemon walks each local volume itself and reports
+`UsageData.Size` in bytes of allocated disk. Its cost is a walk of every volume on the host
+(not only CollHive's), so the call is bounded by `SERVICE_DATA_MEASURE_TIMEOUT_SECONDS`; a timeout
+or an error keeps the previous numbers (listed with their `measured_at`) and tries again at the
+next sweep. A size of -1 or none is "not measured", never zero.
+
 **What Docker cannot give a named volume**: `nosuid`, `nodev` and `noexec` mount flags. A
 `Type: volume` mount takes none (they exist for tmpfs and, through the local driver's `o=bind`,
 only for a host path CollHive must not name). The container's own hardening makes the first two
@@ -37,8 +60,11 @@ available, and the service's own code is run from `/work` and `/tmp` (both exec)
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from backend.constants import (
@@ -46,15 +72,21 @@ from backend.constants import (
     ENVIRONMENT_LABEL_MANAGED,
     SERVICE_DATA_DIR,
     SERVICE_DATA_GID,
+    SERVICE_DATA_LABEL_READONLY,
     SERVICE_DATA_LABEL_SERVICE_ID,
+    SERVICE_DATA_LABEL_SIZE_MB,
+    SERVICE_DATA_MEASURE_MAX_AGE_SECONDS,
+    SERVICE_DATA_MEASURE_TIMEOUT_SECONDS,
 )
 from backend.sandbox_runner.config import runner_owns
 from backend.sandbox_runner.docker_backend import (
     DockerError,
+    DockerUnavailableError,
     service_data_labels,
     service_data_mount,
     service_data_volume_name,
 )
+from backend.sandbox_runner.schemas import ServiceDataList, ServiceDataVolume
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +115,170 @@ def has_service_data(summary: Mapping[str, Any]) -> bool:
     persistent data folder: it carries the service's id label."""
     labels = summary.get("Labels") or (summary.get("Config") or {}).get("Labels") or {}
     return bool(labels.get(SERVICE_DATA_LABEL_SERVICE_ID))
+
+
+def _labels_of(summary: Mapping[str, Any]) -> Mapping[str, str]:
+    return summary.get("Labels") or (summary.get("Config") or {}).get("Labels") or {}
+
+
+def data_readonly_mounted(summary: Mapping[str, Any]) -> bool:
+    """Whether the sandbox was created with its data folder mounted READ-ONLY (it was full)."""
+    return _labels_of(summary).get(SERVICE_DATA_LABEL_READONLY) == "1"
+
+
+def data_limit_mb(summary: Mapping[str, Any]) -> int | None:
+    """The size limit (MB) the sandbox was created under, None when it has no valid label."""
+    raw = _labels_of(summary).get(SERVICE_DATA_LABEL_SIZE_MB)
+    try:
+        value = int(raw) if raw is not None else None
+    except ValueError:
+        return None
+    return value if value is not None and value > 0 else None
+
+
+def over_limit(used_bytes: int, limit_mb: int) -> bool:
+    """The lock decision: the volume holds more than the limit allows."""
+    return used_bytes > limit_mb * 1024 * 1024
+
+
+def parse_volume_usage(df: Mapping[str, Any], runner_id: str) -> dict[str, int]:
+    """The bytes each of THIS runner's service-data volumes holds, from `GET /system/df`:
+    `{service_id: bytes}`. A volume not managed by CollHive, not labelled for a service, of
+    another runner, or whose `UsageData.Size` is missing or -1 (not computed) is left out."""
+    found: dict[str, int] = {}
+    for volume in df.get("Volumes") or []:
+        if not isinstance(volume, Mapping):
+            continue
+        labels = volume.get("Labels") or {}
+        service_id = labels.get(SERVICE_DATA_LABEL_SERVICE_ID)
+        if (
+            labels.get(ENVIRONMENT_LABEL_MANAGED) != "true"
+            or not service_id
+            or not runner_owns(labels, runner_id)
+        ):
+            continue
+        size = (volume.get("UsageData") or {}).get("Size")
+        if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
+            found[service_id] = size
+    return found
+
+
+@dataclass(frozen=True)
+class Measurement:
+    used_bytes: int
+    measured_at: float
+
+
+class ServiceDataUsage:
+    """What the runner last measured of its service-data volumes, in memory (a restart measures
+    again on its first sweep), and the limits it last saw for them. Never a decision on its own:
+    the sweep and the create read it."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self.measured: dict[str, Measurement] = {}
+        self.limits: dict[str, int] = {}
+        self._lock = asyncio.Lock()
+
+    async def measure(self, docker: Any, runner_id: str) -> dict[str, int]:
+        """Measure now (Docker's `system/df?type=volume`, bounded) and remember it. Returns
+        `{service_id: bytes}`. A timeout or a Docker error is logged and keeps the earlier
+        numbers; the result is then empty."""
+        async with self._lock:
+            try:
+                async with asyncio.timeout(SERVICE_DATA_MEASURE_TIMEOUT_SECONDS):
+                    df = await docker._query_json("system/df", params={"type": "volume"})
+            except TimeoutError:
+                logger.warning(
+                    "measuring the service data volumes took longer than %.0fs; "
+                    "keeping the earlier numbers",
+                    SERVICE_DATA_MEASURE_TIMEOUT_SECONDS,
+                )
+                return {}
+            except (DockerError, DockerUnavailableError, OSError) as exc:
+                logger.warning("could not measure the service data volumes: %r", exc)
+                return {}
+            usage = parse_volume_usage(df if isinstance(df, Mapping) else {}, runner_id)
+            now = self._clock()
+            for service_id, used in usage.items():
+                self.measured[service_id] = Measurement(used, now)
+            return usage
+
+    def fresh(self, service_id: str) -> Measurement | None:
+        """The service's measurement when it is recent enough to decide a create on."""
+        found = self.measured.get(service_id)
+        if found is not None and self._clock() - found.measured_at <= (
+            SERVICE_DATA_MEASURE_MAX_AGE_SECONDS
+        ):
+            return found
+        return None
+
+    def forget(self, service_id: str) -> None:
+        self.measured.pop(service_id, None)
+        self.limits.pop(service_id, None)
+
+    async def locked_at_create(
+        self, docker: Any, runner_id: str, service_id: str, limit_mb: int
+    ) -> bool:
+        """Whether a sandbox created now must mount the folder read-only: the volume is over
+        *limit_mb*. The sweep's measurement when it is recent, else one now; unknown (a failed
+        measurement) mounts read-write, since a service must not lose its data folder to a
+        measurement problem. Remembers the limit."""
+        self.limits[service_id] = limit_mb
+        found = self.fresh(service_id)
+        if found is None:
+            await self.measure(docker, runner_id)
+            found = self.measured.get(service_id)
+        return found is not None and over_limit(found.used_bytes, limit_mb)
+
+
+async def list_service_data(
+    docker: Any, runner_id: str, usage: ServiceDataUsage, sandboxes: list[Mapping[str, Any]]
+) -> ServiceDataList:
+    """`GET /service-data`: this runner's volumes (label-filtered; another runner's never
+    listed) with the last measurement, the limit and the lock state. *sandboxes* are this runner's
+    sandbox summaries: a running one with a data folder states the limit it runs under and
+    whether its mount is read-only; with none, the last remembered limit decides."""
+    wanted = json.dumps(
+        {"label": [f"{ENVIRONMENT_LABEL_MANAGED}=true", SERVICE_DATA_LABEL_SERVICE_ID]}
+    )
+    try:
+        listing = await docker.volumes.list(filters=json.loads(wanted))
+    except DockerError as exc:
+        raise ServiceDataError(503, f"could not list the data volumes: {exc.message}") from exc
+    by_sandbox: dict[str, Mapping[str, Any]] = {}
+    for summary in sandboxes:
+        sid = _labels_of(summary).get(SERVICE_DATA_LABEL_SERVICE_ID)
+        if sid:
+            by_sandbox[sid] = summary
+    volumes: list[ServiceDataVolume] = []
+    for volume in (listing or {}).get("Volumes") or []:
+        labels = volume.get("Labels") or {}
+        service_id = labels.get(SERVICE_DATA_LABEL_SERVICE_ID)
+        if not service_id or not runner_owns(labels, runner_id):
+            continue
+        measured = usage.measured.get(service_id)
+        sandbox = by_sandbox.get(service_id)
+        limit = data_limit_mb(sandbox) if sandbox is not None else usage.limits.get(service_id)
+        if sandbox is not None:
+            locked = data_readonly_mounted(sandbox)
+        else:
+            locked = (
+                measured is not None
+                and limit is not None
+                and over_limit(measured.used_bytes, limit)
+            )
+        volumes.append(
+            ServiceDataVolume(
+                service_id=service_id,
+                used_bytes=measured.used_bytes if measured is not None else None,
+                limit_mb=limit,
+                locked=locked,
+                measured_at=measured.measured_at if measured is not None else None,
+            )
+        )
+    volumes.sort(key=lambda v: v.service_id)
+    return ServiceDataList(volumes=volumes)
 
 
 def build_init_body(*, image: str, service_id: str, runner_id: str, runtime: str) -> dict[str, Any]:

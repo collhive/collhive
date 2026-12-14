@@ -226,6 +226,9 @@ def test_the_spec_cannot_express_a_container_setting():
         "gpu",
         # A service's id, whose named volume is the one mount a sandbox may have.
         "service_data_id",
+        # Its limit (a label) and whether the mount is read-only because the folder is full.
+        "service_data_size_mb",
+        "service_data_readonly",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.

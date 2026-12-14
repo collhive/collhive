@@ -116,7 +116,15 @@ What to know:
 - **One folder per service, shared by every employee's calls** and by every published version. CollHive does not separate employees in it: keeping each employee's files apart (for example one subfolder per `context.user.id`) is the code's job.
 - **Files are shared between calls through a group.** Each call runs as its own user id, so the folder is owned by a fixed group and calls run with that group and a umask of `007`: what one call writes, the next call can read and rewrite. Do not `chmod` a file to `600` or `700`, or the next call cannot open it. Nothing outside the folder is shared.
 - **It survives** the container being removed, the idle clean-up, a runner restart, the host rebooting and a new published version. **It is removed only with the service** (deleting the service removes it from its runner). Turning the setting off does not delete the data.
-- The folder lives on the host's disk of the runner that runs the service; encryption at rest is that disk's job, and CollHive does not back it up. `size_mb` is the limit CollHive measures; the folder's contents are never read by CollHive.
+- The folder lives on the host's disk of the runner that runs the service; encryption at rest is that disk's job, and CollHive does not back it up. The folder's contents are never read by CollHive. A service that holds data cannot be moved to another runner: an admin deletes its stored data first (the data is not copied).
+- **`size_mb` is a limit CollHive measures and enforces.** The runner measures the folder about once a minute. When it holds more than `size_mb`, the folder becomes **read-only**: the service's next calls still run and can read everything, but a write to the folder fails with the operating system's "read-only file system" error (`EROFS`, `OSError: [Errno 30]` in Python, `EROFS` in Node), which is the service's own error to handle. While the folder is read-only the environment variable `COLLHIVE_DATA_READONLY` is `1` in every call and kept process (it is not set otherwise), so the code can say so instead of failing:
+
+  ```python
+  if os.environ.get("COLLHIVE_DATA_READONLY") == "1":
+      return {"error": "the storage is full: ask an admin to raise its size or delete data"}
+  ```
+
+  The change takes effect on the next call after the measurement: a running container cannot change how its folder is mounted, so CollHive stops it and the next call starts one with the folder read-only (a call in flight at that moment is lost). The folder is writable again, the same way, once it is under the limit: the admin raises `size_mb`, or deletes the stored data. Data the service itself deleted before the lock stays deleted; a read-only folder cannot be cleaned by the service.
 - The mount cannot be `noexec`: a file written there can be executed by the service's own code, as in its `/tmp`.
 
 ## `mcp/` - the bridge to an existing stdio MCP server
