@@ -97,8 +97,12 @@ def _tool(name: str = "search", **overrides: Any) -> dict[str, Any]:
     return tool
 
 
-def _listing(tools: list[dict[str, Any]], runtime: str = "python") -> ExecResponse:
-    document = {"runtime": runtime, "context_api": 1, "tools": tools}
+def _listing(
+    tools: list[dict[str, Any]], runtime: str = "python", hooks: list[str] | None = None
+) -> ExecResponse:
+    document: dict[str, Any] = {"runtime": runtime, "context_api": 1, "tools": tools}
+    if hooks is not None:
+        document["hooks"] = hooks
     return ExecResponse(
         outcome="completed", exit_code=0, stdout=json.dumps(document) + "\n", stderr=""
     )
@@ -115,6 +119,8 @@ class ExtractionRunner(FakeRunner):
             else [_tool("find", read_only=True), _tool("drop", destructive=True)]
         )
         self.listing: ExecResponse | None = None
+        # The hooks list mode reports (None: a shim from before hooks, no `hooks` key).
+        self.hooks: list[str] | None = None
         self.created: list[CreateSandboxRequest] = []
         self.execs: list[tuple[list[str], float]] = []
         self.files: dict[str, bytes] = {}
@@ -155,7 +161,7 @@ class ExtractionRunner(FakeRunner):
         if self.listing is not None:
             return self.listing
         runtime = "python" if argv[0].endswith("python3") else "node"
-        return _listing(self.tools, runtime)
+        return _listing(self.tools, runtime, self.hooks)
 
     async def remove_sandbox(self, sandbox_id: str) -> bool:
         self.deleted.append(sandbox_id)
@@ -298,6 +304,29 @@ async def test_a_queued_revision_builds_lists_and_becomes_the_draft_not_the_publ
     assert [t["name"] for t in manifest["tools"]] == ["find", "drop"]
     assert manifest["tools"][0]["annotations"]["readOnlyHint"] is True
     assert manifest["tools"][1]["annotations"]["destructiveHint"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_hooks_list_mode_reports_are_stored_on_the_version_and_shown(db):
+    admin = await _admin(db)
+    created = await svc.create_service(admin, _create())
+    runner = ExtractionRunner()
+    runner.hooks = ["forget_user"]
+    await _drain(runner)
+    [revision] = await _revisions(db, created.id)
+    assert revision.hooks == ["forget_user"]
+    # A draft's hook does not count until it is published: employees' version decides.
+    assert (await svc.get_service(created.id)).forget_user_hook is False
+    await svc.publish_revision(admin, created.id, revision.id)
+    assert (await svc.get_service(created.id)).forget_user_hook is True
+
+    # A new version without it: the published one still counts until that is published.
+    await svc.update_service(
+        admin, created.id, ServicePatch(source=_PY_SOURCE + "# no hook any more\n")
+    )
+    runner.hooks = []
+    await _drain(runner)
+    assert (await svc.get_service(created.id)).forget_user_hook is True
 
 
 @pytest.mark.asyncio

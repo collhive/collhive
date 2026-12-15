@@ -113,7 +113,7 @@ from backend.schemas.users import (
     UserListSortLiteral,
     UserUsageVisibilityRequest,
 )
-from backend.services import _auth_shared, auth_local, service_sessions
+from backend.services import _auth_shared, auth_local, service_forget, service_sessions
 from backend.services._conversations_persistence import (
     collect_attachment_blob_refs,
     delete_attachment_blobs,
@@ -985,6 +985,9 @@ async def delete_user(actor: Actor, user_id: UUID) -> None:
 
         email = user.email
         await db.delete(user)
+        # The services that keep data of their own are told to forget this employee (the
+        # durable jobs commit with the deletion, or not at all).
+        await service_forget.enqueue_for_deleted_user(db, user_id)
         await db.commit()
         await asyncio.to_thread(delete_attachment_blobs, refs)
 

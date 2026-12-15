@@ -1,7 +1,7 @@
 // Run mode: node /opt/collhive/runtime/node/run.mjs <path-to-service.mjs>
 //
 // Reads ONE JSON payload on stdin,
-//   {"tool": "...", "args": {...},
+//   {"tool": "...", "args": {...},     (or {"hook": "forget_user", "args": {"user_id": "..."}, ...})
 //    "context": {"call_id", "user": {"id","email","display_name"},
 //                "credential"?: {"scheme","value"}, "oauth_token"?: "...",
 //                "secrets"?: {"NAME":"value"}},
@@ -35,7 +35,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { loadTools } from "./tools.mjs";
+import { loadHooks, loadTools } from "./tools.mjs";
 
 const CHILD_FLAG = "--collhive-run-child";
 const REPORT_FD = 3;
@@ -447,13 +447,24 @@ function buildArguments(parameters, args) {
 }
 
 async function runTool(file, payload) {
-  if (payload === null || typeof payload !== "object" || typeof payload.tool !== "string") {
-    throw new TypeError("the payload must be an object with a 'tool' name");
+  const isObject = payload !== null && typeof payload === "object";
+  if (!isObject || (typeof payload.tool === "string") === (typeof payload.hook === "string")) {
+    throw new TypeError("the payload must be an object with a 'tool' name or a 'hook' name");
   }
   const context = makeContext(payload.context, payload.files, payload.limits);
   secrets = secretsOf(payload.context);
   const wanted = payload.limits && payload.limits.max_document_bytes;
   if (Number.isInteger(wanted) && wanted > 0) limit = wanted;
+  if (typeof payload.hook === "string") {
+    // A hook CollHive calls (never a tool): its one argument is the user's id; the result is
+    // ignored (success is "it returned").
+    const found = (await loadHooks(file)).find((h) => h.name === payload.hook);
+    if (!found) return toolError(`the service declares no '${payload.hook}' hook`);
+    const userId = payload.args && typeof payload.args === "object" ? payload.args.user_id : undefined;
+    if (typeof userId !== "string" || !userId) return toolError("the hook's arguments must be {'user_id': <string>}");
+    await found.hook.fn(context, userId);
+    return finish({ ok: true, result: null });
+  }
   const tools = await loadTools(file);
   const found = tools.find((t) => t.name === payload.tool);
   if (!found) return toolError(`unknown tool '${payload.tool}'`);

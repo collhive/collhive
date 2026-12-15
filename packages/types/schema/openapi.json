@@ -35322,6 +35322,27 @@
             ],
             "title": "Storage Measured At"
           },
+          "forget_user_hook": {
+            "type": "boolean",
+            "title": "Forget User Hook",
+            "default": false
+          },
+          "pending_forget_jobs": {
+            "type": "integer",
+            "title": "Pending Forget Jobs",
+            "default": 0
+          },
+          "forget_user_last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forget User Last Error"
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds"

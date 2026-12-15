@@ -378,6 +378,14 @@ class ServiceResponse(BaseModel):
     storage_used_bytes: int | None = None
     storage_locked: bool = False
     storage_measured_at: datetime | None = None
+    # Whether the PUBLISHED version declares the `forget_user` hook (CollHive calls it when an
+    # employee is deleted, so the service removes their data from its folder). False for a
+    # service with no published version and for every stdio MCP service (no SDK there).
+    forget_user_hook: bool = False
+    # Deletions of removed employees' data that keep failing (3 or more attempts, retried for
+    # ever) and the last error of the oldest of them; 0 and null when none is failing.
+    pending_forget_jobs: int = 0
+    forget_user_last_error: str | None = None
     idle_timeout_seconds: int
     max_lifetime_seconds: int
     # The process lifecycle: `per_call` (a fresh process for every call) or `per_user`

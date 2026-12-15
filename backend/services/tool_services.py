@@ -124,6 +124,7 @@ from backend.services import (
     sandbox_runners,
     sandbox_sizes,
     service_containers,
+    service_forget,
     service_revisions,
     service_secrets,
     service_sessions,
@@ -433,6 +434,11 @@ def _response(
         storage_used_bytes=service.storage_used_bytes,
         storage_locked=service.storage_locked,
         storage_measured_at=service.storage_measured_at,
+        forget_user_hook=(
+            service.runtime != ServiceRuntime.STDIO_MCP
+            and revisions.published is not None
+            and service_forget.HOOK_FORGET_USER in (revisions.published.hooks or [])
+        ),
         max_concurrent_calls_allowed=service_max_concurrent_calls_allowed(service.memory_mib),
         call_memory_mib=service_call_memory_bytes(
             min(
@@ -578,7 +584,17 @@ async def _full_response(db: AsyncSession, server: McpServer, service: Service) 
     refs = await sandbox_runners.runner_refs(db, [service.runner_id])
     response.runner_id = service.runner_id
     response.runner = refs[service.runner_id]
+    _set_pending_forgets(response, (await service_forget.pending_for_services(db, [service.id])))
     return response
+
+
+def _set_pending_forgets(
+    response: ServiceResponse, pending: dict[UUID, service_forget.PendingForgets]
+) -> None:
+    found = pending.get(response.id)
+    if found is not None:
+        response.pending_forget_jobs = found.count
+        response.forget_user_last_error = found.last_error
 
 
 async def list_services() -> list[ServiceResponse]:
@@ -617,6 +633,9 @@ async def list_services() -> list[ServiceResponse]:
             response.update_available = updates.get(response.id)
             response.runner_id = service.runner_id
             response.runner = refs[service.runner_id]
+        pending = await service_forget.pending_for_services(db, [s.id for s in services])
+        for response in responses:
+            _set_pending_forgets(response, pending)
         return responses
 
 
@@ -1480,6 +1499,10 @@ async def delete_stored_data(actor: Actor, service_id: UUID) -> ServiceStorageDe
     except SandboxRunnerError as exc:
         raise ConflictError(f"The stored data could not be deleted: {exc}") from exc
     await service_storage.store_deleted(service_id)
+    # The data is gone: there is nothing left for a pending `forget_user` to remove.
+    async with session() as db:
+        await service_forget.drop_for_service(db, service_id)
+        await db.commit()
     write_admin_action(
         admin_user_id=actor.id,
         action_type=AdminActionType.SERVICE_STORAGE_DELETED,

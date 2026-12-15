@@ -10,7 +10,10 @@
  *      size is range-checked before a request.
  *   2. The usage bar reads "X of Y MB used · measured N min ago"; an unmeasured folder says so.
  *   3. A full folder shows the warning (read data, not write).
- *   4. "Delete stored data" names the stored size, deletes on its own route, and shows the
+ *   4. A service with storage on whose published version has no `forget_user` hook warns that a
+ *      deleted employee's data stays; with the hook it does not; failing removals show their
+ *      count and the last error.
+ *   5. "Delete stored data" names the stored size, deletes on its own route, and shows the
  *      refreshed usage; a refusal of the runner stays inline in the open modal.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -122,6 +125,50 @@ describe("Storage card", () => {
     renderPage();
     expect(await screen.findByTestId("service-storage-usage-text")).toHaveTextContent(
       "Not measured yet. Limit 512 MB."
+    );
+  });
+
+  it("warns that a deleted employee's data stays when the service has no forget_user hook", async () => {
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () => service({ storage_enabled: true, forget_user_hook: false }),
+    });
+    renderPage();
+    expect(await screen.findByTestId("service-storage-no-forget-hook")).toHaveTextContent(
+      "This service does not delete a removed employee's data. Data of deleted employees stays in its storage until you delete it."
+    );
+  });
+
+  it("does not warn when the service has the hook, or when storage is off", async () => {
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () => service({ storage_enabled: true, forget_user_hook: true }),
+    });
+    const { unmount } = renderPage();
+    await screen.findByTestId("service-storage");
+    expect(screen.queryByTestId("service-storage-no-forget-hook")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("service-storage-forget-pending")).not.toBeInTheDocument();
+    unmount();
+    fetchStub.mockReset();
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () => service({ storage_enabled: false, forget_user_hook: false }),
+    });
+    renderPage();
+    await screen.findByTestId("service-storage");
+    expect(screen.queryByTestId("service-storage-no-forget-hook")).not.toBeInTheDocument();
+  });
+
+  it("shows how many deletions of removed employees' data are failing, and why", async () => {
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () =>
+        service({
+          storage_enabled: true,
+          forget_user_hook: true,
+          pending_forget_jobs: 3,
+          forget_user_last_error: "The service's tool reported an error: disk not ready",
+        }),
+    });
+    renderPage();
+    expect(await screen.findByTestId("service-storage-forget-pending")).toHaveTextContent(
+      "3 deletions of removed employees' data are pending (last error: The service's tool reported an error: disk not ready)."
     );
   });
 

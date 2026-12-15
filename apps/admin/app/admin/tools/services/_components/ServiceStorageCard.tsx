@@ -51,6 +51,9 @@ export function ServiceStorageCard({
   const hasData = used !== null && used > 0;
   const percent = used === null ? 0 : storageUsedPercent(used, limitMb);
   const full = service.storage_locked === true;
+  // Storage is on but the published version cannot remove a deleted employee's data itself.
+  const keepsDeletedData = service.storage_enabled === true && service.forget_user_hook !== true;
+  const pendingForgets = service.pending_forget_jobs ?? 0;
 
   return (
     <Card header={{ title: "Storage" }}>
@@ -123,6 +126,44 @@ export function ServiceStorageCard({
             <span>
               Storage is full: the service can read its data but not write. Raise the size or delete
               stored data.
+            </span>
+          </p>
+        )}
+        {keepsDeletedData && (
+          <p
+            role="note"
+            data-testid="service-storage-no-forget-hook"
+            className="flex items-start gap-1.5 border px-3 py-2 text-xs"
+            style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+          >
+            <TriangleAlert
+              size={13}
+              className="mt-px shrink-0"
+              style={{ color: "var(--color-warning)" }}
+            />
+            <span>
+              This service does not delete a removed employee&apos;s data. Data of deleted employees
+              stays in its storage until you delete it.
+            </span>
+          </p>
+        )}
+        {pendingForgets > 0 && (
+          <p
+            role="alert"
+            data-testid="service-storage-forget-pending"
+            className="flex items-start gap-1.5 border px-3 py-2 text-xs"
+            style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+          >
+            <TriangleAlert
+              size={13}
+              className="mt-px shrink-0"
+              style={{ color: "var(--color-warning)" }}
+            />
+            <span>
+              {pendingForgets} {pendingForgets === 1 ? "deletion" : "deletions"} of removed
+              employees&apos; data {pendingForgets === 1 ? "is" : "are"} pending (last error:{" "}
+              {service.forget_user_last_error ?? "none recorded"}). They are retried until they
+              succeed.
             </span>
           </p>
         )}

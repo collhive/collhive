@@ -127,6 +127,38 @@ What to know:
   The change takes effect on the next call after the measurement: a running container cannot change how its folder is mounted, so CollHive stops it and the next call starts one with the folder read-only (a call in flight at that moment is lost). The folder is writable again, the same way, once it is under the limit: the admin raises `size_mb`, or deletes the stored data. Data the service itself deleted before the lock stays deleted; a read-only folder cannot be cleaned by the service.
 - The mount cannot be `noexec`: a file written there can be executed by the service's own code, as in its `/tmp`.
 
+### Forgetting a deleted employee: the `forget_user` hook
+
+CollHive cannot look inside the folder, so it cannot remove a deleted employee's data itself. A service with a data folder may declare **one function** that CollHive calls when an employee is deleted, so the service can erase that employee's data:
+
+```python
+from collhive import forget_user
+
+
+@forget_user
+def forget(context, user_id: str) -> None:
+    shutil.rmtree(pathlib.Path(os.environ["COLLHIVE_DATA_DIR"]) / user_id, ignore_errors=True)
+```
+
+```js
+import { forgetUser } from "collhive";
+
+export const forget = forgetUser(async (context, userId) => {
+  await fs.rm(`${process.env.COLLHIVE_DATA_DIR}/${userId}`, { recursive: true, force: true });
+});
+```
+
+- **Signature.** Python: `def forget(context, user_id: str) -> None` (sync or `async`; the parameters must be named `context` and `user_id`). Node: `forgetUser(async (context, userId) => { ... })`, exported like a tool. The return value is ignored.
+- **At most one per service.** A second one is a definition error of the version (the listing fails, as for any other mistake in the source). A function cannot be both a tool and the hook.
+- **It is not a tool.** The model never sees it, no persona can call it, and an employee cannot trigger it. Only CollHive calls it, and only for an employee who was deleted.
+- **When it runs.** In the same moment the employee is deleted, CollHive records one job for every service that has storage turned on and whose **published** version declares the hook. A background worker then runs the job in the service's own sandbox, on its runner, as for any call (same limits, same group for the data folder). A version that is only a draft is not asked; a service without a published version with the hook, and every service that runs an existing stdio MCP server (it has no CollHive SDK), is never called. The admin's Storage card says so: "This service does not delete a removed employee's data".
+- **What it gets.** `user_id` is the deleted employee's id, the same string `context.user.id` carried in their calls. `context.user` has **only** `id` (no email, no name), and there is no `context.credential` and no `context.oauth_token`: the employee is gone. `context.secrets` (the service's own) and `COLLHIVE_DATA_DIR` are there as in any call. `context.read_file` and `context.send_file` have nothing to work with.
+- **Retries.** A call that raises (a `ToolError` or any exception), crashes, times out (5 minutes, not the service's own call timeout), or cannot be run now (the runner is down) is tried again later: after 1 minute, then 2, 4, 8 ... up to once an hour, **for ever**: the data must go eventually. The admin sees how many are failing, with the last error, on the Storage card. The job ends the first time the function returns.
+- **Make it idempotent.** It may run more than once for one employee (a retry after a call that did the work but was cut off, or an employee whose data is already gone): a missing folder or record is not an error. It must delete **every** record of that user (files, rows, caches, the user's name inside shared files), not only the obvious folder.
+- **A full folder.** The folder of a service that is full is read-only for its calls (above), but a hook call gets it **writable**: deleting data is how a full folder gets room again. CollHive replaces the service's sandbox for it, so a call in flight at that moment is lost; the folder is locked again, as above, as soon as it is measured over its limit.
+- **Turning storage off** keeps the pending jobs (and the data); they run once storage is on again. **Deleting the service**, or an admin deleting its stored data, removes them.
+- Each success writes one audit row (`service_user_data_forgotten`: the service and the employee's id), so the erasure can be shown.
+
 ## `mcp/` - the bridge to an existing stdio MCP server
 
 A service with `runtime: stdio_mcp` has no code of its own: its source is a **launch spec** that names an existing stdio MCP server, and CollHive's bridge (`mcp/bridge.py`, run by CollHive's own Python) starts that server as a child, inside the service sandbox, **once per call**. Nothing is kept between calls. Only `tools/list` and `tools/call` are used.

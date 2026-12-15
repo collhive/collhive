@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import path from "node:path";
 
 const MARK = Symbol.for("collhive.tool");
+const HOOK = Symbol.for("collhive.hook");
 
 function snakeCase(name) {
   return name
@@ -36,4 +37,25 @@ export async function loadTools(file) {
       if (!name) throw new Error("the default export needs a name: tool({ name: ..., ... })");
       return { name, tool: t };
     });
+}
+
+// -> [{ name, hook }]: the hooks the module exports (forgetUser(...)), one entry per hook
+// object whatever the names it is exported under. Two of one name are an error: a service
+// has at most one.
+export async function loadHooks(file) {
+  const mod = await import(pathToFileURL(path.resolve(file)).href);
+  const found = new Set();
+  for (const value of Object.values(mod)) {
+    if (value && typeof value === "object" && typeof value[HOOK] === "string") found.add(value);
+  }
+  const hooks = [...found].map((hook) => ({ name: hook[HOOK], hook }));
+  const seen = new Set();
+  for (const { name, hook } of hooks) {
+    if (seen.has(name)) {
+      const where = Number.isInteger(hook.line) && hook.line > 0 ? ` (line ${hook.line})` : "";
+      throw new Error(`a service has at most one ${name} hook${where}`);
+    }
+    seen.add(name);
+  }
+  return hooks;
 }

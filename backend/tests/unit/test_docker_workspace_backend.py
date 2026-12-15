@@ -229,6 +229,8 @@ def test_the_spec_cannot_express_a_container_setting():
         # Its limit (a label) and whether the mount is read-only because the folder is full.
         "service_data_size_mb",
         "service_data_readonly",
+        # A hook call's writable folder: decides the read-only flag at create, never read after.
+        "service_data_unlock",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.

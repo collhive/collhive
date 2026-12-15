@@ -237,6 +237,7 @@ async def finish_revision(
     runtime: str = "python",
     minutes: int = 0,
     publish: bool = False,
+    hooks: list[str] | None = None,
 ) -> ServiceRevision:
     """A succeeded revision inserted directly (nothing here runs extraction).
     *publish*: also make it the one employees call (the service's published
@@ -250,6 +251,7 @@ async def finish_revision(
         runtime=runtime,
         status="succeeded",
         tools=tools,
+        hooks=list(hooks or []),
         created_at=created,
         started_at=created,
         finished_at=created + timedelta(seconds=20),
@@ -275,6 +277,7 @@ async def make_service_world(
     runner: ServiceRunner | None = None,
     *,
     tools: list[dict[str, Any]] | None = None,
+    hooks: list[str] | None = None,
     **overrides: Any,
 ) -> ServiceWorld:
     """A service whose image the (fake) runner has built, with a succeeded
@@ -298,6 +301,7 @@ async def make_service_world(
         runtime=values["runtime"],
         minutes=1,
         publish=True,
+        hooks=hooks,
     )
     user = await make_user(db)
     persona = await make_persona(db, model_id=(await _llm_model(db)).id)

@@ -3179,7 +3179,23 @@ SERVICE_DATA_MEASURE_MAX_AGE_SECONDS = 180.0
 # service must be seen as an orphan before it is removed (a service created on one backend
 # instance and listed by another is never "unknown" for minutes).
 SERVICE_DATA_RECONCILE_INTERVAL_SECONDS = 300
+SERVICE_DATA_RECONCILE_START_DELAY_SECONDS = 20
 SERVICE_DATA_ORPHAN_GRACE_SECONDS = 900
+# The `forget_user` hook (a service removes a deleted employee's data from its folder): the
+# worker looks for due jobs this often and takes at most this many per pass (it goes on at once
+# while a pass was full); one call may run this long (a wipe takes longer than a tool call, so
+# the service's own call timeout does not apply); a job that fails waits
+# BASE * 2**(attempts-1) seconds, at most CAP, and is retried for ever (the data must go); one
+# that has failed this many times shows on the service's page. A job another pass took is not
+# taken again for the claim lease.
+SERVICE_FORGET_WORKER_INTERVAL_SECONDS = 30
+SERVICE_FORGET_BATCH_SIZE = 50
+SERVICE_FORGET_HOOK_TIMEOUT_SECONDS = 300
+SERVICE_FORGET_BACKOFF_BASE_SECONDS = 60
+SERVICE_FORGET_BACKOFF_CAP_SECONDS = 3600
+SERVICE_FORGET_SURFACE_AFTER_ATTEMPTS = 3
+SERVICE_FORGET_CLAIM_LEASE_SECONDS = 900
+SERVICE_FORGET_ERROR_MAX_CHARS = 300
 # Cleanup after a call: `kill -9 -1` rounds until no process of the uid is
 # left, each exec bounded; after this many failed cleanups in a row the
 # sandbox is destroyed (fail closed).

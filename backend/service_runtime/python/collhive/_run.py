@@ -2,7 +2,7 @@
 
 Reads ONE JSON payload on stdin,
 
-    {"tool": "...", "args": {...},
+    {"tool": "...", "args": {...},     (or {"hook": "forget_user", "args": {"user_id": "..."}, ...})
      "context": {"call_id", "user": {"id", "email", "display_name"},
                  "credential"?: {"scheme", "value"}, "oauth_token"?: "...",
                  "secrets"?: {"NAME": "value"}}}
@@ -50,7 +50,14 @@ import typing
 from typing import Any
 
 from collhive._context import Context, LogBuffer, scrub_text, set_secrets
-from collhive._tool import CredentialRejected, ToolError, describe, is_tool
+from collhive._tool import (
+    CredentialRejected,
+    ToolError,
+    check_hook,
+    describe,
+    hook_of,
+    is_tool,
+)
 
 _GROUP = getattr(builtins, "BaseExceptionGroup", ())  # Python 3.11+
 MODULE_NAME = "collhive_service"
@@ -154,6 +161,14 @@ def _find(module: Any, name: str):
     raise _tool_error(f"unknown tool {name!r}")
 
 
+def _find_hook(module: Any, name: str):
+    for value in list(vars(module).values()):
+        if hook_of(value) == name and value.__module__ == MODULE_NAME:
+            check_hook(value)
+            return value
+    raise _tool_error(f"the service declares no {name!r} hook")
+
+
 def _is_optional(annotation: Any) -> bool:
     origin = typing.get_origin(annotation)
     return (origin is typing.Union or origin is types.UnionType) and type(None) in typing.get_args(
@@ -216,6 +231,16 @@ def _invoke(fn, context: Context, call: dict[str, Any]) -> Any:
 
 def _execute(path: str, payload: dict, context: Context) -> dict:
     module = _load(path)
+    if isinstance(payload.get("hook"), str):
+        # A hook CollHive calls (never a tool): its one argument is the user's id; the result
+        # is ignored (success is "it returned").
+        fn = _find_hook(module, payload["hook"])
+        args = payload.get("args")
+        user_id = args.get("user_id") if isinstance(args, dict) else None
+        if not isinstance(user_id, str) or not user_id:
+            raise _tool_error("the hook's arguments must be {'user_id': <string>}")
+        _invoke(fn, context, {"user_id": user_id})
+        return {"ok": True, "result": None}
     fn = _find(module, payload["tool"])
     call = _arguments(fn, payload.get("args", {}))
     result = _invoke(fn, context, call)
@@ -329,8 +354,11 @@ def main(argv: list[str]) -> int:
         raw = sys.stdin.buffer.read()
         sys.stdin = open(os.devnull)  # noqa: SIM115 - the payload is consumed; the author gets nothing
         payload = json.loads(raw, parse_constant=_reject_constant)
-        if not isinstance(payload, dict) or not isinstance(payload.get("tool"), str):
-            raise ValueError("the payload must be an object with a 'tool' name")
+        named = isinstance(payload, dict) and (
+            isinstance(payload.get("tool"), str) != isinstance(payload.get("hook"), str)
+        )
+        if not named:
+            raise ValueError("the payload must be an object with a 'tool' name or a 'hook' name")
         raw_context = payload.get("context")
         limits = payload.get("limits")
         context = Context.from_payload(

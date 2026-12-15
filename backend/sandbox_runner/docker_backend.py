@@ -647,6 +647,9 @@ class ContainerSpec:
     # `service_data`). A mount cannot change once the container exists: a sandbox is recycled.
     service_data_size_mb: int | None = None
     service_data_readonly: bool = False
+    # A caller that needs the folder writable even when it is over its limit (a `forget_user`
+    # hook call): it decides `service_data_readonly` at create, never read after.
+    service_data_unlock: bool = False
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------

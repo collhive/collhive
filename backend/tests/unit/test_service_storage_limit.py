@@ -377,7 +377,7 @@ async def test_a_create_decides_the_mount_mode_from_the_volume(monkeypatch):
     world = _World([], {SERVICE_ID: 65 * MB})
     service, _ = _service(world)
 
-    def request(size_mb: int) -> CreateSandboxRequest:
+    def request(size_mb: int, unlock: bool = False) -> CreateSandboxRequest:
         return CreateSandboxRequest(
             environment_id=SERVICE_ID,
             definition_hash="deadbeefcafe0123",
@@ -386,16 +386,18 @@ async def test_a_create_decides_the_mount_mode_from_the_volume(monkeypatch):
             max_lifetime=3600,
             service=ServiceSandbox(
                 max_concurrent_calls=2,
-                storage=ServiceStorage(service_id=SERVICE_ID, size_mb=size_mb),
+                storage=ServiceStorage(service_id=SERVICE_ID, size_mb=size_mb, unlock=unlock),
             ),
         )
 
-    for size in (64, 128):
+    for size, unlock in ((64, False), (128, False), (64, True)):
         with pytest.raises(sandboxes.SandboxRequestError):
-            await service._create(request(size), egress=None)
+            await service._create(request(size, unlock), egress=None)
+    # `unlock` (a forget_user hook call) mounts a full folder writable all the same.
     assert [(s.service_data_size_mb, s.service_data_readonly) for s in seen] == [
         (64, True),
         (128, False),
+        (64, False),
     ]
 
 

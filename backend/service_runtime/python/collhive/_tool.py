@@ -15,6 +15,9 @@ from typing import Annotated, Any, Literal, Union
 
 CONTEXT_API = 1
 _MARK = "__collhive_tool__"
+_HOOK_MARK = "__collhive_hook__"
+#: The hooks a service may declare (CollHive calls them; the model never sees them).
+HOOK_FORGET_USER = "forget_user"
 _BASE_TYPES: dict[type, str] = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
 
@@ -81,6 +84,8 @@ def tool(fn: Callable | None = None, *, read_only: bool = False, destructive: bo
     def mark(target: Callable) -> Callable:
         if not inspect.isfunction(target):
             raise TypeError(f"@tool applies to a function, got {target!r}")
+        if hook_of(target) is not None:
+            raise TypeError(f"{target.__name__!r} is a hook (@forget_user); a hook is never a tool")
         setattr(target, _MARK, ToolMarker(read_only, destructive))
         return target
 
@@ -89,6 +94,52 @@ def tool(fn: Callable | None = None, *, read_only: bool = False, destructive: bo
 
 def is_tool(obj: Any) -> bool:
     return inspect.isfunction(obj) and isinstance(getattr(obj, _MARK, None), ToolMarker)
+
+
+def forget_user(fn: Callable) -> Callable:
+    """Declare the function CollHive calls when an employee is deleted, so the service can
+    remove that employee's data from its own storage (``/data``):
+
+        @forget_user
+        def forget(context, user_id: str) -> None:
+            ...
+
+    At most one per service. It is NOT a tool: the model never sees it and no persona can
+    call it. It may run more than once for one employee (a failed run is retried), so it must be
+    idempotent, and it must delete every record of that user. Raise any exception to have the
+    call retried later."""
+    if not inspect.isfunction(fn):
+        raise TypeError(f"@forget_user applies to a function, got {fn!r}")
+    if is_tool(fn):
+        raise TypeError(f"{fn.__name__!r} is a tool (@tool); a hook is never a tool")
+    setattr(fn, _HOOK_MARK, HOOK_FORGET_USER)
+    return fn
+
+
+def hook_of(obj: Any) -> str | None:
+    """The hook a function was declared as (``"forget_user"``), else None."""
+    if not inspect.isfunction(obj):
+        return None
+    value = getattr(obj, _HOOK_MARK, None)
+    return value if isinstance(value, str) else None
+
+
+def check_hook(fn: Callable) -> None:
+    """The signature rule of a hook: ``(context, user_id: str)`` and nothing else.
+    ``ToolDefinitionError`` naming the function when it does not hold."""
+    params = list(inspect.signature(fn).parameters.values())
+    ok = (
+        len(params) == 2
+        and [p.name for p in params] == ["context", "user_id"]
+        and all(
+            p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.POSITIONAL_ONLY)
+            for p in params
+        )
+    )
+    if not ok:
+        raise ToolDefinitionError(
+            f"hook {fn.__name__!r}: the signature must be (context, user_id: str)"
+        )
 
 
 # --- the schema ---------------------------------------------------------------------------

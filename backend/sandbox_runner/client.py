@@ -390,6 +390,9 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # otherwise), so a runner that predates it still serves every service without.
     if service is not None and service.get("storage") is None:
         service.pop("storage", None)
+    elif service is not None and service["storage"].get("unlock") is False:
+        # `unlock` (a hook call's writable folder) likewise only when set.
+        del service["storage"]["unlock"]
     if service is not None and service.get("call_nproc") == DEFAULT_SERVICE_CALL_NPROC:
         del service["call_nproc"]
     # The sandbox size is sent only where it differs from today's, so a

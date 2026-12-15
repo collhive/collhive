@@ -169,6 +169,10 @@ class ServiceStorage(_Request):
     size_mb: int = Field(
         default=DEFAULT_SERVICE_STORAGE_MB, ge=SERVICE_STORAGE_MB_MIN, le=SERVICE_STORAGE_MB_MAX
     )
+    # Mount the folder read-write even when it is over its limit (the sandbox of a
+    # `forget_user` hook call: deleting data is how a full folder gets room again). The runner's
+    # sweep locks it again as soon as it measures the folder over the limit.
+    unlock: bool = False
 
 
 class ServiceSandbox(_Request):

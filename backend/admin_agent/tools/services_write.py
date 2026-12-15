@@ -115,6 +115,12 @@ _CODE_RULES = (
     "employee's calls and kept across versions: keep each employee's files apart by "
     "context.user.id, and create files group-writable only through the default umask (never "
     "chmod 600). "
+    "A service that keeps per-employee data in that folder should declare ONE hook CollHive "
+    "calls when an employee is deleted: Python '@forget_user' (from collhive import forget_user) "
+    "on 'def forget(context, user_id: str) -> None', Node 'export const forget = "
+    "forgetUser(async (context, userId) => {...})'. It is not a tool, may run more than once "
+    "(be idempotent) and must delete every record of that user; context.user has only the id "
+    "there. "
     "Never put a password, key or token in the source. "
 )
 

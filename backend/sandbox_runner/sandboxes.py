@@ -684,6 +684,11 @@ class SandboxService:
                 if request.service is not None and request.service.storage is not None
                 else None
             ),
+            service_data_unlock=bool(
+                request.service is not None
+                and request.service.storage is not None
+                and request.service.storage.unlock
+            ),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -709,11 +714,12 @@ class SandboxService:
                 raise SandboxRequestError(exc.status, str(exc)) from exc
             # Full: this sandbox mounts the folder read-only (and so does every one after it,
             # until the volume is under the limit again).
+            locked = await self.data_usage.locked_at_create(
+                self._docker(), self.runner_id, spec.service_data_id, spec.service_data_size_mb
+            )
+            # ... unless the caller needs it writable anyway (a `forget_user` hook call).
             spec = dataclasses.replace(
-                spec,
-                service_data_readonly=await self.data_usage.locked_at_create(
-                    self._docker(), self.runner_id, spec.service_data_id, spec.service_data_size_mb
-                ),
+                spec, service_data_readonly=locked and not spec.service_data_unlock
             )
         backend = DockerWorkspaceBackend(
             self._docker(), max_output_bytes=self._max_output_bytes, spec=spec

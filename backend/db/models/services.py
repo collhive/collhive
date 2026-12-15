@@ -482,6 +482,11 @@ class ServiceRevision(Base):
     error = sa.Column(sa.Text, nullable=True)
     # none_as_null: an unset list is SQL NULL, never the JSON value null.
     tools = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The hooks the source declares (migration 0206), e.g. ``{forget_user}``: found by the same
+    # list-mode run as the tools, and the published version's value is what counts. Never tools.
+    hooks = sa.Column(
+        ARRAY(sa.Text), nullable=False, default=list, server_default=sa.text("'{}'::text[]")
+    )
     requested_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -588,6 +593,32 @@ class DeletedService(Base):
 
     service_id = sa.Column(UUID(as_uuid=True), primary_key=True)
     deleted_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+
+class ServiceForgetJob(Base):
+    """A pending ``forget_user`` hook call (migration 0206): the employee ``user_id`` was deleted
+    and this service, which keeps data of its own, must be told to remove theirs. Written in the
+    SAME transaction as the user's deletion, one row per storage-enabled service whose published
+    version declares the hook; removed when the call succeeds, with the service (``ON DELETE
+    CASCADE``), or when an admin deletes the service's stored data. ``user_id`` is NOT a foreign
+    key: the user's row is gone. The service gets the id only."""
+
+    __tablename__ = "service_forget_jobs"
+
+    id = sa.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    service_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = sa.Column(UUID(as_uuid=True), nullable=False)
+    created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    attempts = sa.Column(sa.Integer, nullable=False, default=0, server_default=sa.text("0"))
+    next_attempt_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    last_error = sa.Column(sa.Text, nullable=True)
+
+    __table_args__ = (
+        sa.UniqueConstraint("service_id", "user_id", name="uq_service_forget_jobs_service_user"),
+        sa.Index("ix_service_forget_jobs_next_attempt_at", "next_attempt_at"),
+    )
 
 
 class ServiceContainer(Base):

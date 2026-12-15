@@ -25,10 +25,13 @@ from backend.constants import (
     LOOP_SHUTDOWN_TIMEOUT_SECONDS,
     SANDBOX_RUNNER_CHECK_SECONDS,
     SERVICE_DATA_RECONCILE_INTERVAL_SECONDS,
+    SERVICE_DATA_RECONCILE_START_DELAY_SECONDS,
+    SERVICE_FORGET_BATCH_SIZE,
+    SERVICE_FORGET_WORKER_INTERVAL_SECONDS,
 )
 from backend.conversations.reaper import run_conversation_reaper_loop
 from backend.mcp_client.manifest import fetch_manifest
-from backend.services import service_storage
+from backend.services import service_forget, service_storage
 from backend.services.admin_chat_files import expire_files as expire_admin_chat_files
 from backend.services.attachment_blob_sweep import sweep_orphan_attachment_blobs
 from backend.services.auth_native import reap_expired_native_auth_codes
@@ -260,13 +263,33 @@ async def _service_data_reconcile_loop() -> None:
     """Every ``SERVICE_DATA_RECONCILE_INTERVAL_SECONDS``: ask each runner for its service-data
     volumes and store the usage and lock state on the services, recycle a sandbox that runs under
     an old size limit, and remove volumes of services that no longer exist
-    (``services.service_storage``). The loop never dies of a failed pass."""
+    (``services.service_storage``). The loop never dies of a failed pass. The first pass waits
+    ``SERVICE_DATA_RECONCILE_START_DELAY_SECONDS``: a process that starts and stops at once (the
+    lifespan tests cancel it while it connects) must not die in the middle of its transaction."""
+    await asyncio.sleep(SERVICE_DATA_RECONCILE_START_DELAY_SECONDS)
     while True:
         try:
             await service_storage.reconcile_all()
         except Exception:
             logger.exception("Service data reconcile error")
         await asyncio.sleep(SERVICE_DATA_RECONCILE_INTERVAL_SECONDS)
+
+
+async def _service_forget_loop() -> None:
+    """Every ``SERVICE_FORGET_WORKER_INTERVAL_SECONDS``: call the ``forget_user`` hook of the
+    services that were told an employee is deleted (``services.service_forget``), retrying a
+    failed one with backoff for ever. A full batch is followed at once by the next. The loop
+    never dies of a failed pass. The first pass waits one interval, so a process that starts
+    (and stops) does not open a transaction in its first moments."""
+    await asyncio.sleep(SERVICE_FORGET_WORKER_INTERVAL_SECONDS)
+    while True:
+        taken = 0
+        try:
+            taken = await service_forget.run_due()
+        except Exception:
+            logger.exception("Service forget_user worker error")
+        if taken < SERVICE_FORGET_BATCH_SIZE:
+            await asyncio.sleep(SERVICE_FORGET_WORKER_INTERVAL_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +328,7 @@ async def _lead_until_lock_lost(conn) -> None:
     orphan_blob_sweep = asyncio.create_task(_orphan_blob_sweep())
     runner_health = asyncio.create_task(_sandbox_runner_health_loop())
     service_data = asyncio.create_task(_service_data_reconcile_loop())
+    service_forget_worker = asyncio.create_task(_service_forget_loop())
     inner_loops = {
         "manifest_refresher": refresher,
         "oauth_consent_reaper": consent_reaper,
@@ -314,6 +338,7 @@ async def _lead_until_lock_lost(conn) -> None:
         "orphan_blob_sweep": orphan_blob_sweep,
         "sandbox_runner_health": runner_health,
         "service_data_reconcile": service_data,
+        "service_forget_worker": service_forget_worker,
     }
     watchdog = asyncio.create_task(watch_leader_lock(conn))
     try:

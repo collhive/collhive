@@ -246,10 +246,12 @@ class AdminAction(Base):
         sa.CheckConstraint(
             sql_in("action_type", AdminActionType), name="ck_audit_admin_actions_action_type"
         ),
-        # The system's own rows (an automatic publish) have no admin, and only they.
+        # The system's own rows (an automatic publish; a service forgetting a deleted employee,
+        # migration 0206) have no admin, and only they.
         sa.CheckConstraint(
-            "(admin_user_id IS NULL) = (action_type = 'service_published' "
-            "AND COALESCE(confirmed_payload->>'automatic', '') = 'true')",
+            "(admin_user_id IS NULL) = ((action_type = 'service_published' "
+            "AND COALESCE(confirmed_payload->>'automatic', '') = 'true') "
+            "OR action_type = 'service_user_data_forgotten')",
             name="ck_audit_admin_actions_system_row",
         ),
     )

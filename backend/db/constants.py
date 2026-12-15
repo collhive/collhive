@@ -606,6 +606,9 @@ class AdminActionType(StrEnum):
     # its stored data deleted by an admin.
     SERVICE_STORAGE_CHANGED = "service_storage_changed"
     SERVICE_STORAGE_DELETED = "service_storage_deleted"
+    # A service's ``forget_user`` hook finally ran for a deleted employee (one row per job):
+    # service id and user id, so the erasure is traceable.
+    SERVICE_USER_DATA_FORGOTTEN = "service_user_data_forgotten"
     # Admin groups.
     GROUP_CREATED = "group_created"
     GROUP_RENAMED = "group_renamed"

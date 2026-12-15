@@ -259,6 +259,9 @@ class PreparedServiceCall:
     arguments: dict[str, Any]
     # The conversation's attachments the arguments' tokens name (never in repr).
     files: tuple[service_files.InputFile, ...] = ()
+    # A hook CollHive calls (``forget_user``) instead of a tool: ``tool`` is then the hook's
+    # name too, and the payload names it as ``hook``.
+    hook: str | None = None
 
 
 async def prepare_service_call(
@@ -316,6 +319,43 @@ async def prepare_service_call(
         if info.runtime != ServiceRuntime.STDIO_MCP:
             raise
     return PreparedServiceCall(info=info, tool=tool, arguments=args)
+
+
+async def prepare_hook_call(
+    service_id: uuid.UUID, hook: str, user_id: uuid.UUID
+) -> PreparedServiceCall:
+    """A call of the service's ``forget_user`` hook for the deleted employee *user_id*: the
+    same service, the same published version, sandbox, runner and limits as a tool call, with
+    the payload ``{"hook": ..., "args": {"user_id": ...}}``. ``ModelRetry`` (with the reason) when
+    the call cannot run now: the service is gone or has no published version that declares the
+    hook, or its runner is unavailable. A switched-off service still runs it (the employee's
+    data must go whatever the switch says).
+
+    The folder is mounted WRITABLE for the call even when it is full (read-only for tool calls):
+    deleting data is how a full folder gets room again. A service whose folder was last reported
+    full has its sandbox replaced first, since a mount cannot change under a running one."""
+    info = await containers.load_call_info(service_id)
+    if info is None:
+        raise ModelRetry("This service is no longer available.")
+    unavailable = await runners.unavailable_reason(info.runner_id, kind="service")
+    if unavailable is not None:
+        raise ModelRetry(unavailable)
+    if info.size_refusal is not None:
+        raise ModelRetry(info.size_refusal)
+    if info.revision_id is None or hook not in info.hooks:
+        raise ModelRetry(
+            f"The «{info.display_name}» service's published version declares no {hook} hook."
+        )
+    if info.runtime == ServiceRuntime.STDIO_MCP:
+        raise ModelRetry("A stdio MCP service has no hooks.")
+    if info.storage_enabled and info.storage_locked:
+        info = replace(info, unlock_data=True)
+        ended = await containers.end_service_containers(
+            info.service_id, ServiceContainerEndReason.REPLACED
+        )
+        if ended:
+            await containers.remove_sandboxes(ended)
+    return PreparedServiceCall(info=info, tool=hook, arguments={"user_id": str(user_id)}, hook=hook)
 
 
 # --- scrubbing and clipping -------------------------------------------------------------
@@ -948,7 +988,7 @@ def _payload(
     prepared: PreparedServiceCall, identity: ServiceIdentity, call_id: str
 ) -> dict[str, Any]:
     return {
-        "tool": prepared.tool,
+        **({"hook": prepared.hook} if prepared.hook else {"tool": prepared.tool}),
         "args": prepared.arguments,
         "context": identity.payload_context(call_id),
         "limits": {
@@ -962,7 +1002,7 @@ def _payload(
 
 
 def _session_spec(
-    info: ServiceCallInfo, identity: ServiceIdentity, record: _Record
+    info: ServiceCallInfo, identity: ServiceIdentity, record: _Record, prepared_hook: bool = False
 ) -> SessionSpec | None:
     """The kept-open process this call runs in, or None for a service that
     starts a fresh one per call. The key is the isolation (``service_sessions.session_key``): it
@@ -970,7 +1010,7 @@ def _session_spec(
     them, so a different employee, credential, secret or setting is another process. The
     settings of the process's life are the service's current ones, applied to a live session
     on its next call."""
-    if not info.per_user or info.revision_id is None:
+    if not info.per_user or info.revision_id is None or prepared_hook:
         return None
     key = service_sessions.session_key(
         service_id=info.service_id,
@@ -1002,7 +1042,7 @@ async def _call_runner(
         payload=_payload(prepared, identity, call_id),
         timeout_seconds=info.call_timeout_seconds,
         runtime=info.runtime,  # type: ignore[arg-type]  # 'python' | 'node', CHECK-constrained
-        session=_session_spec(info, identity, record),
+        session=_session_spec(info, identity, record, prepared.hook is not None),
     )
     for attempt in range(2):
         row = await ensure_container(info)

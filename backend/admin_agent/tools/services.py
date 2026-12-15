@@ -111,7 +111,10 @@ async def list_services(args: ListServicesInput, *, actor: Actor) -> list[dict[s
         "packages, network allowlist, auth settings (a client secret is never returned: "
         "has_oauth_client_secret), limits, the data folder (storage_enabled, storage_size_mb, "
         "and what the runner last reported: storage_used_bytes, storage_locked when it is full "
-        "and read-only for calls, storage_measured_at), image status and the latest build. "
+        "and read-only for calls, storage_measured_at; forget_user_hook: whether the published "
+        "version removes a deleted employee's data from the folder itself, and "
+        "pending_forget_jobs / forget_user_last_error: removals that keep failing), "
+        "image status and the latest build. "
         "Read-only."
     ),
 )

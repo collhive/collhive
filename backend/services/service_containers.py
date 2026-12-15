@@ -152,6 +152,12 @@ class ServiceCallInfo:
     # The persistent data folder (off by default) and its size limit (MB).
     storage_enabled: bool = False
     storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
+    # The hooks the revision declares (``forget_user``): never tools.
+    hooks: frozenset[str] = frozenset()
+    # The folder was last reported read-only (full), and this call must still get it writable
+    # (a ``forget_user`` hook call: deleting data is how a full folder gets room again).
+    storage_locked: bool = False
+    unlock_data: bool = False
 
     def __post_init__(self) -> None:
         if self.network_access is None:
@@ -193,7 +199,9 @@ class ServiceCallInfo:
 
     @property
     def storage(self) -> ServiceStorage | None:
-        return service_storage(self.service_id, self.storage_enabled, self.storage_size_mb)
+        return service_storage(
+            self.service_id, self.storage_enabled, self.storage_size_mb, unlock=self.unlock_data
+        )
 
     @property
     def egress(self) -> EgressRequest | None:
@@ -304,11 +312,21 @@ def service_egress(network_access: str, network_allowlist: Iterable[str]) -> Egr
     return None
 
 
-def service_storage(service_id: UUID, enabled: bool, size_mb: int) -> ServiceStorage | None:
+def service_storage(
+    service_id: UUID, enabled: bool, size_mb: int, *, unlock: bool = False
+) -> ServiceStorage | None:
     """The data folder a service's sandbox is created with: None (the field is not sent at all,
     so a runner that predates it still serves the service) unless the service turned it on.
     Always the SERVICE's id, never a version's, so every published version reuses the data."""
-    return ServiceStorage(service_id=str(service_id), size_mb=size_mb) if enabled else None
+    if not enabled:
+        return None
+    # `unlock` is sent only when set, so a runner that predates it is not sent a field it
+    # does not know (the request model forbids extras).
+    return (
+        ServiceStorage(service_id=str(service_id), size_mb=size_mb, unlock=True)
+        if unlock
+        else ServiceStorage(service_id=str(service_id), size_mb=size_mb)
+    )
 
 
 def config_hash(
@@ -479,6 +497,10 @@ async def load_call_info(
             call_nproc=service.call_nproc,
             storage_enabled=service.storage_enabled,
             storage_size_mb=service.storage_size_mb,
+            storage_locked=service.storage_locked,
+            hooks=frozenset(
+                h for h in (getattr(active, "hooks", None) or []) if isinstance(h, str)
+            ),
             cpus=cpus if cpus is not None else DEFAULT_SANDBOX_CPUS,
             size_refusal=size_refusal,
             lifecycle=service.lifecycle,

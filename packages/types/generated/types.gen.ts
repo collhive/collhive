@@ -11646,6 +11646,18 @@ export type ServiceResponse = {
      */
     storage_measured_at?: string | null;
     /**
+     * Forget User Hook
+     */
+    forget_user_hook?: boolean;
+    /**
+     * Pending Forget Jobs
+     */
+    pending_forget_jobs?: number;
+    /**
+     * Forget User Last Error
+     */
+    forget_user_last_error?: string | null;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds: number;
