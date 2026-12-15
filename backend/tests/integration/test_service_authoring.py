@@ -804,6 +804,23 @@ async def _process_queue(limit: int = 10) -> list:
 
 
 @pytest.mark.asyncio
+async def test_an_image_rebuild_of_the_published_version_keeps_its_daemons(
+    db, runner, audit, shim_bump
+):
+    """The rebuild copies the published revision, daemons included (the draft may differ)."""
+    web = {"name": "web", "command": ["run.sh"]}
+    world = await make_service_world(db, runner, daemons=[web])
+    await svc.update_service(world.admin, world.service.id, ServicePatch(daemons=None))
+    shim_bump()
+    await service_revisions.reconcile_revisions()
+    await _process_queue()
+    current = await svc.get_service(world.service.id)
+    assert current.published_revision.id != world.revision.id
+    info = await containers.load_call_info(world.service.id)
+    assert [d.name for d in info.daemons] == ["web"]
+
+
+@pytest.mark.asyncio
 async def test_a_shim_bump_rebuilds_the_published_version_and_publishes_it_by_itself(
     db, runner, audit, shim_bump
 ):

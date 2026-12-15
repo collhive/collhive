@@ -267,3 +267,29 @@ async def test_runner_checks_count_the_larger_of_the_drafts_and_the_published_da
     assert [
         m.kind for m in await sandbox_sizes.runner_misfits(db, big, tight, with_followers=False)
     ] == ["service"]
+
+
+@pytest.mark.asyncio
+async def test_export_of_an_unpublished_service_with_a_built_revision_writes_the_draft(db, runner):
+    from backend.schemas.tool_services import ServiceCreate
+
+    admin_world = await make_service_world(db, runner)
+    created = await svc.create_service(
+        admin_world.admin,
+        ServiceCreate(
+            display_name=f"Built {uuid.uuid4().hex[:6]}",
+            runtime="python",
+            source="def tools(): return []\n",
+            daemons=[WEB],  # type: ignore[arg-type]
+        ),
+    )
+    await finish_revision(
+        db,
+        created.id,
+        source="def tools(): return []\n",
+        image_hash=created.image_hash,
+        tools=[SEARCH_TOOL],
+        daemons=[IDX],
+    )
+    doc = _exported(await definitions.export_service(created.id))
+    assert [d["name"] for d in doc["daemons"]] == ["web"]
