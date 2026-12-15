@@ -220,7 +220,7 @@ def _argv_ok(argv: list[str]) -> bool:
 class ServiceDaemon(_Request):
     """One daemon of a service: a long-running process kept up in the service's container. The
     runner's own copy of the backend's `ServiceDaemonDefinition` (the runner imports no backend
-    schema). Accepted and stored; nothing acts on it yet."""
+    schema). The runner starts and supervises it (`service_daemons`)."""
 
     name: str = Field(pattern=SERVICE_DAEMON_NAME_PATTERN)
     command: list[str] = Field(min_length=1, max_length=SERVICE_DAEMON_ARGV_MAX_TOKENS)
@@ -721,6 +721,8 @@ BUSY_CODE = "busy"
 #: is `exhausted`): `{"detail": {"code": "daemon_not_ready", "message": ..., "daemon": name,
 #: "state": ..., "log_tail": ..., "daemons": [{"name", "state"}]}}`. Nothing ran.
 DAEMON_NOT_READY_CODE = "daemon_not_ready"
+# A sandbox create the runner refuses: it has no free uid left for the daemons.
+DAEMON_UIDS_EXHAUSTED_CODE = "daemon_uids_exhausted"
 # A session call that waited its timeout for the same key's previous request.
 SESSION_BUSY_CODE = "session_busy"
 

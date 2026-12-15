@@ -69,6 +69,7 @@ class Script:
         self.starts: list[dict] = []
         self.checks: list[dict] = []
         self.stops: list[int] = []
+        self.kills: list[int] = []
         self.calls: list[dict] = []
         self.cleanups: list[int] = []
         self.alive: dict[int, asyncio.Event] = {}  # uid -> set to make the daemon exit
@@ -108,6 +109,9 @@ async def world(tmp_path, monkeypatch):
         script.stops.append(uid)
         script.events.append(f"stop {uid}")
 
+    async def kill_daemon_uid(self, uid):
+        script.kills.append(uid)
+
     async def run_call(
         self, argv, *, uid, payload, timeout, max_output, data_dir=False, data_readonly=False
     ):
@@ -121,6 +125,7 @@ async def world(tmp_path, monkeypatch):
     monkeypatch.setattr(DockerWorkspaceBackend, "run_daemon", run_daemon)
     monkeypatch.setattr(DockerWorkspaceBackend, "check_as", check_as)
     monkeypatch.setattr(DockerWorkspaceBackend, "stop_daemon_uid", stop_daemon_uid)
+    monkeypatch.setattr(DockerWorkspaceBackend, "kill_daemon_uid", kill_daemon_uid)
     monkeypatch.setattr(DockerWorkspaceBackend, "run_call", run_call)
     monkeypatch.setattr(DockerWorkspaceBackend, "cleanup_uid", cleanup_uid)
 
@@ -213,7 +218,8 @@ async def test_each_daemon_starts_in_the_new_sandbox_as_its_own_uid_through_the_
     by_uid = {s["uid"]: s for s in world.script.starts}
     assert sorted(by_uid) == [SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1]
     first = by_uid[SERVICE_DAEMON_UID_MIN]
-    assert first["argv"][:3] == ["/usr/bin/prlimit", "--nproc=10:10", "--"]
+    mem = 256 * 1024 * 1024  # the default daemon memory
+    assert first["argv"][:4] == ["/usr/bin/prlimit", "--nproc=10:10", f"--data={mem}:{mem}", "--"]
     assert first["argv"][-2:] == ["/srv/run", "a"]
     assert first["environment"]["K"] == "v"
     # Nothing per user, and no proxychains in a sandbox with no network access.
@@ -282,7 +288,7 @@ async def test_a_call_waits_until_the_daemon_is_ready_and_then_runs_with_the_tim
     (call,) = world.script.calls
     assert 0 < call["timeout"] < 20
     assert response.json()["daemons"] == [{"name": "web", "state": "ready"}]
-    assert world.script.checks[0]["argv"][-2:] == ["sh", "8888"]
+    assert world.script.checks[0]["argv"][-3:] == ["sh", "8888", str(SERVICE_DAEMON_UID_MIN)]
 
 
 @pytest.mark.asyncio
@@ -501,3 +507,79 @@ async def test_calls_never_get_a_daemon_uid_from_the_pool(world):
     assert world.script.calls
     assert all(SERVICE_CALL_UID_MIN <= c["uid"] <= SERVICE_CALL_UID_MAX for c in world.script.calls)
     assert all(uid < SERVICE_DAEMON_UID_MIN for uid in world.script.cleanups)
+
+
+# --- a call that waits for a daemon is busy, for the idle sweep --------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_idle_sweep_never_removes_a_sandbox_a_call_is_waiting_in(world):
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = False
+    body = {
+        "max_concurrent_calls": 2,
+        "memory_mib": 1024,
+        "daemons": [_daemon("web", ready={"port": 8888, "timeout_seconds": 300})],
+    }
+    created = await world.http.post("/sandboxes", json={**CREATE, "idle_ttl": 60, "service": body})
+    assert created.status_code == 201, created.text
+    sandbox_id = created.json()["sandbox_id"]
+    answer = asyncio.ensure_future(world.call(sandbox_id, timeout_seconds=200))
+    await asyncio.sleep(0.1)
+    assert not answer.done()
+    world.clock.now += 61  # the daemon is slower than the idle window; the call is still waiting
+    assert sandbox_id not in await world.service.sweep()
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = True
+    assert (await answer).status_code == 200
+    # Once nobody waits, the sandbox is idle like any other.
+    world.clock.now += 61
+    assert sandbox_id in await world.service.sweep()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_gives_up_waiting_stops_counting_as_busy(world):
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = False
+    body = {
+        "max_concurrent_calls": 2,
+        "memory_mib": 1024,
+        "daemons": [_daemon("web", ready={"port": 8888, "timeout_seconds": 1})],
+    }
+    created = await world.http.post("/sandboxes", json={**CREATE, "idle_ttl": 60, "service": body})
+    sandbox_id = created.json()["sandbox_id"]
+    refused = await world.call(sandbox_id, timeout_seconds=20)
+    assert refused.status_code == 409
+    assert not world.service.calls.busy(sandbox_id)
+    world.clock.now += 61
+    assert sandbox_id in await world.service.sweep()
+
+
+# --- the runner-wide daemon uid pool ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_sandboxes_get_distinct_daemon_uids_and_removal_frees_them(world):
+    first = await world.create([_daemon("web")])
+    second = await world.create([_daemon("web")])
+    await _until(lambda: len(world.script.starts) == 2)
+    assert len({s["uid"] for s in world.script.starts}) == 2
+    assert (await world.http.delete(f"/sandboxes/{first}")).status_code in (200, 204)
+    assert len(world.service.daemons.uids.in_use) == 1
+    assert second in world.service.daemons._by_sandbox  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_a_runner_out_of_daemon_uids_refuses_the_create_and_leaves_no_sandbox(world):
+    from backend.sandbox_runner.service_calls import CallUidPool
+    from backend.sandbox_runner.service_daemons import DaemonManager
+
+    world.service.daemons = DaemonManager(
+        timing=FAST, uid_pool=CallUidPool(SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN)
+    )
+    await world.create([_daemon("a")])
+    response = await world.http.post(
+        "/sandboxes",
+        json={**CREATE, "service": {"max_concurrent_calls": 2, "daemons": [_daemon("b")]}},
+    )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "daemon_uids_exhausted" and "no free uid" in detail["message"]
+    assert len(await world.service.list()) == 1  # the refused one was removed

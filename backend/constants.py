@@ -3197,10 +3197,13 @@ SERVICE_DAEMON_ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 SERVICE_DAEMON_ENV_VALUE_MAX_CHARS = 4096
 # A daemon runs as its own uid (and gid), right after the call pool's range, so neither a call's
 # cleanup nor the post-stop reaper can mistake it for a leftover (`sandbox_runner.docker_backend`).
-# The reaper's skip range runs from the pool's first uid to the last daemon uid, so the two
-# ranges must stay adjacent.
+# ONE pool for the whole runner, one uid per live daemon (not per index in each sandbox):
+# `RLIMIT_NPROC` counts a uid host-wide, so two sandboxes sharing a daemon uid would share its
+# process limit. The reaper's skip range runs from the call pool's first uid to the last daemon
+# uid, so the two ranges must stay adjacent.
+SERVICE_DAEMON_UID_POOL_SIZE = 1000
 SERVICE_DAEMON_UID_MIN = SERVICE_CALL_UID_MAX + 1
-SERVICE_DAEMON_UID_MAX = SERVICE_DAEMON_UID_MIN + SERVICE_DAEMONS_MAX - 1
+SERVICE_DAEMON_UID_MAX = SERVICE_DAEMON_UID_MIN + SERVICE_DAEMON_UID_POOL_SIZE - 1
 # Set on a sandbox that has daemons (its value: how many); a sandbox without it is built and
 # behaves exactly as before.
 ENVIRONMENT_LABEL_SERVICE_DAEMONS = "collhive.service_daemons"

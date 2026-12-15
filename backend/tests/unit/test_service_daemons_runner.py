@@ -6,6 +6,7 @@ limits, the log buffer, the ready check, the restart policy and the manager. Doc
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from backend.constants import (
     SERVICE_CALL_UID_MIN,
     SERVICE_DAEMON_UID_MAX,
     SERVICE_DAEMON_UID_MIN,
-    SERVICE_DAEMONS_MAX,
+    SERVICE_DAEMON_UID_POOL_SIZE,
     SERVICE_DATA_DIR,
     SERVICE_DATA_ENV,
     SERVICE_PROXYCHAINS_CONF_PATH,
@@ -54,9 +55,9 @@ from backend.sandbox_runner.service_daemons import (
     DaemonNotReadyError,
     DaemonRunner,
     DaemonTiming,
+    DaemonUidsExhaustedError,
     LogBuffer,
     daemon_environment,
-    daemon_uid,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -67,10 +68,14 @@ pytestmark = pytest.mark.skipif(
 # --- uids and the reaper -------------------------------------------------------------------
 
 
-def test_daemon_uids_follow_the_call_pool_and_leave_room_for_every_daemon():
+def daemon_uid(index: int) -> int:
+    return SERVICE_DAEMON_UID_MIN + index
+
+
+def test_daemon_uids_follow_the_call_pool_with_a_pool_of_their_own():
     assert SERVICE_DAEMON_UID_MIN == SERVICE_CALL_UID_MAX + 1 == 201000
-    assert SERVICE_DAEMON_UID_MAX == SERVICE_DAEMON_UID_MIN + SERVICE_DAEMONS_MAX - 1
-    assert [daemon_uid(i) for i in range(SERVICE_DAEMONS_MAX)] == [201000, 201001, 201002, 201003]
+    assert SERVICE_DAEMON_UID_MAX == SERVICE_DAEMON_UID_MIN + SERVICE_DAEMON_UID_POOL_SIZE - 1
+    assert SERVICE_DAEMON_UID_MAX == 201999
 
 
 def test_the_reaper_skips_the_call_pool_and_every_daemon_uid_and_nothing_else():
@@ -91,7 +96,12 @@ def test_the_reaper_skips_the_call_pool_and_every_daemon_uid_and_nothing_else():
         return out == "skip"
 
     assert "${COLLHIVE_REAP_SKIP_UIDS%-*}" in docker_backend._REAP_SCRIPT
-    for uid in (SERVICE_CALL_UID_MIN, SERVICE_CALL_UID_MAX, *map(daemon_uid, range(4))):
+    for uid in (
+        SERVICE_CALL_UID_MIN,
+        SERVICE_CALL_UID_MAX,
+        SERVICE_DAEMON_UID_MIN,
+        SERVICE_DAEMON_UID_MAX,
+    ):
         assert skipped(uid)
     for uid in (0, 1000, SERVICE_CALL_UID_MIN - 1, SERVICE_DAEMON_UID_MAX + 1):
         assert not skipped(uid)
@@ -142,11 +152,16 @@ async def test_a_call_cleanup_can_never_target_a_daemon_uid_and_a_daemon_never_a
 TMPDIR = 'rm -rf -- "$TMPDIR" 2>/dev/null; mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
 
 
-def test_a_daemon_runs_in_the_call_wrapper_with_its_own_process_limit():
-    argv = build_daemon_argv(["/srv/run.sh", "--x"], max_processes=70, proxychains=False)
+def test_a_daemon_runs_in_the_call_wrapper_with_its_own_process_and_data_limits():
+    argv = build_daemon_argv(
+        ["/srv/run.sh", "--x"], max_processes=70, memory_mib=300, proxychains=False
+    )
+    mib300 = 300 * 1024 * 1024
     assert argv == [
         "/usr/bin/prlimit",
         "--nproc=70:70",
+        # RLIMIT_DATA (private writable memory), never address space: like a call's.
+        f"--data={mib300}:{mib300}",
         "--",
         "/bin/sh",
         "-c",
@@ -155,11 +170,13 @@ def test_a_daemon_runs_in_the_call_wrapper_with_its_own_process_limit():
         "/srv/run.sh",
         "--x",
     ]
-    assert not any(a.startswith("--data") for a in argv)
+    assert not any(a.startswith("--as") for a in argv)
 
 
 def test_a_daemon_with_network_access_goes_through_proxychains_and_with_storage_gets_umask_007():
-    argv = build_daemon_argv(["run"], max_processes=5, proxychains=True, data_dir=True)
+    argv = build_daemon_argv(
+        ["run"], max_processes=5, memory_mib=64, proxychains=True, data_dir=True
+    )
     assert argv[argv.index("-c") + 1] == "umask 007 && " + TMPDIR
     assert argv[-5:] == [
         "/usr/bin/proxychains4",
@@ -171,8 +188,15 @@ def test_a_daemon_with_network_access_goes_through_proxychains_and_with_storage_
 
 
 def test_the_ready_argv_is_a_port_script_or_a_command_under_the_daemons_limit():
-    assert build_ready_argv(None, 8888, 64) == ["/bin/sh", "-c", PORT_READY_SCRIPT, "sh", "8888"]
-    assert build_ready_argv(["curl", "-fs", "http://127.0.0.1:1"], None, 9) == [
+    assert build_ready_argv(None, 8888, 64, uid=201007) == [
+        "/bin/sh",
+        "-c",
+        PORT_READY_SCRIPT,
+        "sh",
+        "8888",
+        "201007",
+    ]
+    assert build_ready_argv(["curl", "-fs", "http://127.0.0.1:1"], None, 9, uid=201007) == [
         "/usr/bin/prlimit",
         "--nproc=9:9",
         "--",
@@ -181,21 +205,27 @@ def test_the_ready_argv_is_a_port_script_or_a_command_under_the_daemons_limit():
         "http://127.0.0.1:1",
     ]
     with pytest.raises(ValueError):
-        build_ready_argv(None, None, 1)
+        build_ready_argv(None, None, 1, uid=1)
     with pytest.raises(ValueError):
-        build_ready_argv(["x"], 80, 1)
+        build_ready_argv(["x"], 80, 1, uid=1)
 
 
-def test_the_port_script_sees_a_listener_on_loopback_and_not_a_port_nobody_listens_on():
+def test_the_port_script_sees_the_daemons_own_listener_and_no_one_elses():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
 
-        def ready(p: int) -> int:
-            return subprocess.run(["/bin/sh", "-c", PORT_READY_SCRIPT, "sh", str(p)]).returncode
+        me = os.getuid()  # the listener is this process's
+
+        def ready(p: int, uid: int = me) -> int:
+            return subprocess.run(
+                ["/bin/sh", "-c", PORT_READY_SCRIPT, "sh", str(p), str(uid)]
+            ).returncode
 
         assert ready(port) == 0
+        # A socket of ANY OTHER uid does not count: a call that squats the port is not the daemon.
+        assert ready(port, me + 1) == 1
         other = port + 1 if port < 65535 else port - 1
         with socket.socket() as probe:
             try:
@@ -343,11 +373,14 @@ class FakeHost:
     starts: list[dict] = field(default_factory=list)
     checks: list[dict] = field(default_factory=list)
     stops: list[tuple[int, float]] = field(default_factory=list)
+    kills: list[int] = field(default_factory=list)
+    events: list[str] = field(default_factory=list)
     ready_after: dict[int, int] = field(default_factory=dict)  # uid -> checks that fail first
     check_exit: int | None = None
 
     async def run_daemon(self, argv, *, uid, environment, on_output, on_started):
         self.starts.append({"argv": argv, "uid": uid, "environment": dict(environment)})
+        self.events.append(f"start {uid}")
         script = self.scripts[uid]
         run = script.pop(0) if script else Run(exit_code=0, hold=asyncio.Event())
         if run.raises is not None:
@@ -372,6 +405,10 @@ class FakeHost:
 
     async def stop_daemon_uid(self, uid, grace):
         self.stops.append((uid, grace))
+
+    async def kill_daemon_uid(self, uid):
+        self.kills.append(uid)
+        self.events.append(f"kill {uid}")
 
 
 def _daemon(name="d", **fields) -> ServiceDaemon:
@@ -400,7 +437,7 @@ def _runner(
         argv=["wrapped", *daemon.command],
         ready_argv=None
         if ready is None
-        else build_ready_argv(ready.command, ready.port, daemon.max_processes),
+        else build_ready_argv(ready.command, ready.port, daemon.max_processes, uid=uid),
         environment={"HOME": "/tmp/h"},
         timing=timing or DaemonTiming(),
         clock=time.monotonic if real_time else host.clock,
@@ -566,7 +603,7 @@ async def test_a_call_waits_for_the_port_check_to_pass_then_goes():
     assert runner.state == STARTING
     await runner.wait_ready(2.0)
     assert runner.state == READY and len(host.checks) == 4
-    assert host.checks[0]["argv"][-2:] == ["sh", "8888"]
+    assert host.checks[0]["argv"][-3:] == ["sh", "8888", str(runner.uid)]
     runner.cancel()
     await runner.join()
 
@@ -754,3 +791,97 @@ async def test_stopping_survives_a_host_that_cannot_signal():
     await _settle()
     await manager.stop("sb")
     assert not manager.has("sb")
+
+
+# --- the runner-wide pool of daemon uids ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_sandboxes_never_share_a_daemon_uid_and_a_stop_hands_the_uids_back():
+    host = FakeHost()
+    manager = _manager(host)
+    manager.start("one", [_daemon("a"), _daemon("b")], host, proxychains=False, data_dir=False)
+    manager.start("two", [_daemon("a")], host, proxychains=False, data_dir=False)
+    await _settle()
+    uids = [s["uid"] for s in host.starts]
+    assert len(uids) == 3 and len(set(uids)) == 3
+    assert all(SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX for uid in uids)
+    assert len(manager.uids.in_use) == 3
+    await manager.stop("one")
+    assert len(manager.uids.in_use) == 1
+    manager.drop("two")
+    assert manager.uids.in_use == frozenset() and manager.uids.invariant_holds()
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_sandboxes_uid_is_not_handed_out_before_its_processes_are_signalled():
+    host = FakeHost()
+    manager = _manager(host)
+    manager.start("one", [_daemon("a")], host, proxychains=False, data_dir=False)
+    await _settle()
+    (uid,) = manager.uids.in_use
+    in_use_while_stopping: list[bool] = []
+
+    async def stop_daemon_uid(uid, grace):
+        in_use_while_stopping.append(uid in manager.uids.in_use)
+
+    host.stop_daemon_uid = stop_daemon_uid  # type: ignore[method-assign]
+    await manager.stop("one")
+    assert in_use_while_stopping == [True] and uid not in manager.uids.in_use
+
+
+@pytest.mark.asyncio
+async def test_with_no_free_daemon_uid_nothing_is_started_and_nothing_is_kept():
+    from backend.sandbox_runner.service_calls import CallUidPool
+
+    host = FakeHost()
+    manager = DaemonManager(
+        timing=DaemonTiming(ready_poll=0.01),
+        uid_pool=CallUidPool(SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1),
+    )
+    manager.start("one", [_daemon("a")], host, proxychains=False, data_dir=False)
+    with pytest.raises(DaemonUidsExhaustedError):
+        manager.start("two", [_daemon("a"), _daemon("b")], host, proxychains=False, data_dir=False)
+    # The one uid the failed start took is back: a smaller sandbox still fits.
+    assert len(manager.uids.in_use) == 1 and not manager.has("two")
+    manager.start("three", [_daemon("a")], host, proxychains=False, data_dir=False)
+    await _settle()
+    assert len({s["uid"] for s in host.starts}) == 2
+
+
+# --- what a run leaves behind ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_what_a_run_left_behind_is_killed_before_the_daemon_starts_again():
+    host = FakeHost()
+    host.scripts[201000] = [Run(exit_code=1), Run(exit_code=1)]
+    runner = _runner(host, _daemon())
+    runner.start()
+    await _settle()
+    # start, kill the leftovers, (restart wait), start again, kill, then the hold of the third.
+    assert host.events[:5] == [
+        "start 201000",
+        "kill 201000",
+        "start 201000",
+        "kill 201000",
+        "start 201000",
+    ]
+    runner.cancel()
+    await runner.join()
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_cannot_kill_the_leftovers_does_not_stop_the_restart():
+    class Broken(FakeHost):
+        async def kill_daemon_uid(self, uid):
+            raise RuntimeError("exec failed")
+
+    host = Broken()
+    host.scripts[201000] = [Run(exit_code=1)]
+    runner = _runner(host, _daemon())
+    runner.start()
+    await _settle()
+    assert len(host.starts) == 2
+    runner.cancel()
+    await runner.join()

@@ -1838,6 +1838,18 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                 raise _gone(exc) from exc
             raise
 
+    async def kill_daemon_uid(self, uid: int) -> None:
+        """SIGKILL everything daemon uid *uid* runs (what a daemon's previous run left behind,
+        before it is started again). Safe: the uid is the daemon's own, shared with no call."""
+        if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is not a daemon uid")
+        try:
+            await self._exec_quiet(["/bin/sh", "-c", "kill -9 -1"], user=f"{uid}:{uid}")
+        except DockerError as exc:
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+
     async def stop_daemon_uid(self, uid: int, grace: float) -> None:
         """Stop what daemon uid *uid* runs: SIGTERM to all of it, up to *grace* seconds for it
         to go (counted from `/proc` as the sandbox user), then SIGKILL. Best effort and

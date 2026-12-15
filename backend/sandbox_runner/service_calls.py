@@ -93,14 +93,16 @@ def build_call_argv(
 # sticky /tmp), so the `mkdir` fails and the daemon does not run in a directory it does not own.
 _MAKE_DAEMON_TMPDIR = 'rm -rf -- "$TMPDIR" 2>/dev/null; mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
 _MAKE_DAEMON_TMPDIR_DATA = "umask 007 && " + _MAKE_DAEMON_TMPDIR
-# Exit 0 when something LISTENs on port $1 at an address that loopback reaches (read as any
-# uid from the container's own /proc/net, so it needs no tool the image may lack).
+# Exit 0 when a socket of uid $2 LISTENs on port $1 at an address that loopback reaches (read as
+# any uid from the container's own /proc/net, so it needs no tool the image may lack). The uid
+# is field 8 of a line: a call that squats the daemon's port is not the daemon.
 PORT_READY_SCRIPT = r"""
 hex=$(printf '%04X' "$1")
 for f in /proc/net/tcp /proc/net/tcp6; do
   {
-    while read -r sl local remote st rest; do
+    while read -r sl local remote st queues timer retrans sockuid rest; do
       [ "$st" = 0A ] || continue
+      [ "$sockuid" = "$2" ] || continue
       case $local in
         00000000:$hex|0100007F:$hex|00000000000000000000000000000000:$hex) exit 0;;
         00000000000000000000000001000000:$hex|0000000000000000FFFF00000100007F:$hex) exit 0;;
@@ -116,16 +118,21 @@ def build_daemon_argv(
     command: list[str],
     *,
     max_processes: int,
+    memory_mib: int,
     proxychains: bool,
     data_dir: bool = False,
 ) -> list[str]:
     """What a daemon runs: the same wrapper a call gets (prlimit with the daemon's own process
-    limit, its private `$TMPDIR`, proxychains4 when the sandbox has network access so its
-    egress goes through the egress proxy and allowlist), then its command. No `--data`: its
-    memory is added to the container's, not carved out of the calls' share."""
+    limit and its own `--data` memory limit, its private `$TMPDIR`, proxychains4 when the
+    sandbox has network access so its egress goes through the egress proxy and allowlist), then
+    its command. The memory is added to the container's, not carved out of the calls' share, so
+    the limit is the daemon's own `memory_mib` (RLIMIT_DATA, never address space: see
+    `build_call_argv`)."""
+    data_bytes = memory_mib * 1024 * 1024
     argv = [
         PRLIMIT,
         f"--nproc={max_processes}:{max_processes}",
+        f"--data={data_bytes}:{data_bytes}",
         "--",
         SH,
         "-c",
@@ -137,13 +144,16 @@ def build_daemon_argv(
     return [*argv, *command]
 
 
-def build_ready_argv(command: list[str] | None, port: int | None, max_processes: int) -> list[str]:
+def build_ready_argv(
+    command: list[str] | None, port: int | None, max_processes: int, *, uid: int
+) -> list[str]:
     """The ready check, run as the daemon's uid: a `command` that must exit 0 (under the
-    daemon's process limit), or the port script for a local `port`."""
+    daemon's process limit), or the port script for a local `port` that a socket of *uid*
+    listens on."""
     if (command is None) == (port is None):
         raise ValueError("a ready check is exactly one of a command or a port")
     if port is not None:
-        return [SH, "-c", PORT_READY_SCRIPT, "sh", str(port)]
+        return [SH, "-c", PORT_READY_SCRIPT, "sh", str(port), str(uid)]
     assert command is not None
     return [PRLIMIT, f"--nproc={max_processes}:{max_processes}", "--", *command]
 
@@ -247,6 +257,9 @@ class ServiceCallBook:
 
     def __init__(self) -> None:
         self._in_flight: dict[str, int] = {}
+        # Calls that were admitted but wait for the sandbox's daemons: not running yet, so not
+        # counted against the limit, but the sandbox is busy for its idle expiry.
+        self._waiting: dict[str, int] = {}
         self._failures: dict[str, int] = {}
         self._clean: dict[str, set[int]] = {}
 
@@ -267,6 +280,21 @@ class ServiceCallBook:
 
     def in_flight(self, sandbox_id: str) -> int:
         return self._in_flight.get(sandbox_id, 0)
+
+    def wait_begin(self, sandbox_id: str) -> None:
+        self._waiting[sandbox_id] = self._waiting.get(sandbox_id, 0) + 1
+
+    def wait_end(self, sandbox_id: str) -> None:
+        waiting = self._waiting.get(sandbox_id, 0) - 1
+        if waiting > 0:
+            self._waiting[sandbox_id] = waiting
+        else:
+            self._waiting.pop(sandbox_id, None)
+
+    def busy(self, sandbox_id: str) -> bool:
+        """Work is running in the sandbox, or a call waits there for its daemons: only its max
+        lifetime may end it, never the idle window."""
+        return self._in_flight.get(sandbox_id, 0) > 0 or self._waiting.get(sandbox_id, 0) > 0
 
     def cleanup_failed(self, sandbox_id: str) -> int:
         """Record a failed cleanup; the consecutive count so far."""
@@ -289,5 +317,6 @@ class ServiceCallBook:
 
     def forget(self, sandbox_id: str) -> None:
         self._in_flight.pop(sandbox_id, None)
+        self._waiting.pop(sandbox_id, None)
         self._failures.pop(sandbox_id, None)
         self._clean.pop(sandbox_id, None)

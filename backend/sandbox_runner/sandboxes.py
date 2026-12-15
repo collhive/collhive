@@ -131,6 +131,7 @@ from backend.sandbox_runner.process_sessions import SessionManager
 from backend.sandbox_runner.schemas import (
     BUSY_CODE,
     DAEMON_NOT_READY_CODE,
+    DAEMON_UIDS_EXHAUSTED_CODE,
     EGRESS_UNAVAILABLE_CODE,
     GPU_BUSY_CODE,
     GPU_UNAVAILABLE_CODE,
@@ -165,7 +166,12 @@ from backend.sandbox_runner.service_calls import (
     build_call_argv,
     proxychains_conf,
 )
-from backend.sandbox_runner.service_daemons import DaemonManager, DaemonNotReadyError, DaemonTiming
+from backend.sandbox_runner.service_daemons import (
+    DaemonManager,
+    DaemonNotReadyError,
+    DaemonTiming,
+    DaemonUidsExhaustedError,
+)
 from backend.sandbox_runner.service_data import (
     ServiceDataError,
     ServiceDataUsage,
@@ -453,7 +459,7 @@ class SandboxService:
         if (
             lease is None
             or not _running(summary)
-            or self.book.expired(sandbox_id, lease, busy=self.calls.in_flight(sandbox_id) > 0)
+            or self.book.expired(sandbox_id, lease, busy=self.calls.busy(sandbox_id))
         ):
             await self._remove(sandbox_id, reason="lease expired", summary=summary)
             raise SandboxGoneError(sandbox_id)
@@ -790,14 +796,20 @@ class SandboxService:
         if daemons:
             # After the sandbox (and its proxychains config) exist: a detached exec per daemon,
             # as its own uid. They never renew the lease.
-            self.daemons.start(
-                sandbox_id,
-                daemons,
-                self._backend(sandbox_id),
-                proxychains=_network_key(summary) is not None,
-                data_dir=has_service_data(summary),
-                data_readonly=data_readonly_mounted(summary),
-            )
+            try:
+                self.daemons.start(
+                    sandbox_id,
+                    daemons,
+                    self._backend(sandbox_id),
+                    proxychains=_network_key(summary) is not None,
+                    data_dir=has_service_data(summary),
+                    data_readonly=data_readonly_mounted(summary),
+                )
+            except DaemonUidsExhaustedError as exc:
+                await self._remove(sandbox_id, reason="no free daemon uid", summary=summary)
+                raise SandboxRequestError(
+                    409, {"code": DAEMON_UIDS_EXHAUSTED_CODE, "message": str(exc)}
+                ) from exc
         return self._info(sandbox_id, summary, lease)
 
     async def list(self) -> list[SandboxInfo]:
@@ -980,8 +992,10 @@ class SandboxService:
         if not self.daemons.has(sandbox_id):
             await self._remove(sandbox_id, reason="its daemons were lost", summary=summary)
             raise SandboxGoneError(sandbox_id)
-        # The wait is the call's own activity (unlike the daemons').
+        # The wait is the call's own activity (unlike the daemons'): the sandbox is busy while it
+        # lasts, so the idle sweep never removes it from under the waiting call.
         self.book.renew(sandbox_id)
+        self.calls.wait_begin(sandbox_id)
         try:
             waited = await self.daemons.wait_ready(
                 sandbox_id, request.timeout_seconds, skip=request.skip_daemons or ()
@@ -1000,6 +1014,8 @@ class SandboxService:
                     ],
                 },
             ) from exc
+        finally:
+            self.calls.wait_end(sandbox_id)
         self.book.renew(sandbox_id)
         if waited <= 0:
             return request
@@ -1310,7 +1326,7 @@ class SandboxService:
                 not self._owns(summary)
                 or ENVIRONMENT_LABEL_SERVICE_MAX_CALLS not in _labels(summary)
                 or not _running(summary)
-                or self.calls.in_flight(sandbox_id) > 0
+                or self.calls.busy(sandbox_id)
             ):
                 continue
             if ENVIRONMENT_LABEL_SERVICE_DAEMONS in _labels(summary) and not self.daemons.has(
@@ -1694,9 +1710,7 @@ class SandboxService:
                     and now - lease.created_at < SANDBOX_CREATE_GRACE_SECONDS
                 ):
                     continue
-            elif not self.book.expired(
-                container.id, lease, busy=self.calls.in_flight(container.id) > 0
-            ):
+            elif not self.book.expired(container.id, lease, busy=self.calls.busy(container.id)):
                 survivors.append(summary)
                 continue
             try:

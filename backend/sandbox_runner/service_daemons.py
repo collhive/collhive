@@ -2,9 +2,10 @@
 
 A daemon is a long-running process of a service, started with the service's sandbox and kept up
 between calls (context API 3). The runner runs it from OUTSIDE, as it runs calls: a detached
-`docker exec` as the daemon's own uid (`SERVICE_DAEMON_UID_MIN` + its index, outside the call
-pool), wrapped like a call (`service_calls.build_daemon_argv`). Nothing runs as root in the
-container and there is no supervisor inside it.
+`docker exec` as the daemon's own uid (one per live daemon, from the runner-wide pool
+`SERVICE_DAEMON_UID_MIN`..`MAX`, outside the call pool), wrapped like a call
+(`service_calls.build_daemon_argv`). Nothing runs as root in the container and there is no
+supervisor inside it.
 
 `DaemonRunner` is one daemon's life in this process's memory: start, the ready check, the watch
 (the exec ends: restart in place with a growing wait, up to a count of failures in a row, then
@@ -40,6 +41,7 @@ from backend.constants import (
     SERVICE_DAEMON_RESTART_BACKOFF_CAP_SECONDS,
     SERVICE_DAEMON_STABLE_SECONDS,
     SERVICE_DAEMON_STOP_GRACE_SECONDS,
+    SERVICE_DAEMON_UID_MAX,
     SERVICE_DAEMON_UID_MIN,
     SERVICE_DATA_DIR,
     SERVICE_DATA_ENV,
@@ -47,7 +49,11 @@ from backend.constants import (
     service_call_tmpdir,
 )
 from backend.sandbox_runner.schemas import ServiceDaemon
-from backend.sandbox_runner.service_calls import build_daemon_argv, build_ready_argv
+from backend.sandbox_runner.service_calls import (
+    CallUidPool,
+    build_daemon_argv,
+    build_ready_argv,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +85,8 @@ class DaemonHost(Protocol):
     ) -> int | None: ...
 
     async def stop_daemon_uid(self, uid: int, grace: float) -> None: ...
+
+    async def kill_daemon_uid(self, uid: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -139,8 +147,13 @@ class LogBuffer:
         return text if max_chars is None else text[-max_chars:]
 
 
-def daemon_uid(index: int) -> int:
-    return SERVICE_DAEMON_UID_MIN + index
+class DaemonUidsExhaustedError(Exception):
+    """The runner has fewer free daemon uids than a new sandbox has daemons."""
+
+
+def new_daemon_uid_pool() -> CallUidPool:
+    """The runner's ONE pool of daemon uids (see `SERVICE_DAEMON_UID_MIN`)."""
+    return CallUidPool(SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MAX)
 
 
 def daemon_environment(
@@ -280,6 +293,7 @@ class DaemonRunner:
                 logger.warning("daemon %s could not be started: %r", self.name, exc)
             finally:
                 await self._end_probe()
+            await self._kill_leftovers()
             self.last_exit_code = exit_code
             if self._clock() - started >= timing.stable_seconds:
                 failures = 0
@@ -301,6 +315,17 @@ class DaemonRunner:
             self._set(RESTARTING)
             await self._sleep(delay)
             self.restart_count += 1
+
+    async def _kill_leftovers(self) -> None:
+        """The run ended: whatever else it left running as this uid (a child that outlived the
+        daemon) goes now, before anything starts again - the uid is the daemon's own. Best
+        effort: a sandbox that cannot be reached is the next start's problem."""
+        try:
+            await self._host.kill_daemon_uid(self.uid)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.info("could not clear daemon %s's leftovers: %r", self.name, exc)
 
     def _on_started(self) -> None:
         if self._ready_argv is None:
@@ -378,7 +403,11 @@ class DaemonManager:
         timing: DaemonTiming | None = None,
         clock: Clock = time.monotonic,
         sleep: Callable[[float], object] = asyncio.sleep,
+        uid_pool: CallUidPool | None = None,
     ) -> None:
+        # One uid per live daemon, from a pool of the whole runner: `RLIMIT_NPROC` counts a uid
+        # host-wide, so two daemons of different sandboxes must never share one.
+        self.uids = uid_pool or new_daemon_uid_pool()
         self._timing = timing or DaemonTiming()
         self._clock = clock
         self._sleep = sleep
@@ -398,10 +427,21 @@ class DaemonManager:
         data_dir: bool,
         data_readonly: bool = False,
     ) -> None:
-        """Start every daemon of a new sandbox (daemon *i* as uid `SERVICE_DAEMON_UID_MIN + i`)."""
+        """Start every daemon of a new sandbox, each as a uid of its own from the runner's pool
+        (released when the sandbox's daemons stop or are dropped). `DaemonUidsExhaustedError`,
+        with nothing started, when the pool has too few free."""
+        uids: list[int] = []
+        for _ in daemons:
+            uid = self.uids.acquire()
+            if uid is None:
+                for taken in uids:
+                    self.uids.release(taken)
+                raise DaemonUidsExhaustedError(
+                    f"the runner has no free uid for {len(daemons)} daemon(s)"
+                )
+            uids.append(uid)
         runners = []
-        for index, daemon in enumerate(daemons):
-            uid = daemon_uid(index)
+        for daemon, uid in zip(daemons, uids, strict=True):
             ready = daemon.ready
             runners.append(
                 DaemonRunner(
@@ -413,11 +453,14 @@ class DaemonManager:
                         max_processes=daemon.max_processes,
                         proxychains=proxychains,
                         data_dir=data_dir,
+                        memory_mib=daemon.memory_mib,
                     ),
                     ready_argv=(
                         None
                         if ready is None
-                        else build_ready_argv(ready.command, ready.port, daemon.max_processes)
+                        else build_ready_argv(
+                            ready.command, ready.port, daemon.max_processes, uid=uid
+                        )
                     ),
                     environment=daemon_environment(
                         uid, daemon.env, data_dir=data_dir, data_readonly=data_readonly
@@ -453,6 +496,7 @@ class DaemonManager:
         self._hosts.pop(sandbox_id, None)
         for runner in self._by_sandbox.pop(sandbox_id, []):
             runner.cancel()
+            self.uids.release(runner.uid)
 
     async def stop(self, sandbox_id: str) -> None:
         """Stop the sandbox's daemons: no more restarts, SIGTERM, a short grace, then SIGKILL.
@@ -470,6 +514,10 @@ class DaemonManager:
                 if isinstance(result, Exception):
                     logger.info("could not signal daemon %s: %r", runner.name, result)
         await asyncio.gather(*(r.join() for r in runners), return_exceptions=True)
+        # Only now: no process of the uid is left for the next holder to inherit (a uid whose
+        # signalling failed is still handed back - the container's removal follows).
+        for runner in runners:
+            self.uids.release(runner.uid)
 
     async def stop_all(self) -> None:
         await asyncio.gather(
