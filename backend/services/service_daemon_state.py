@@ -71,7 +71,12 @@ def decide(
     if failed is not None:
         return "already_failed", dict(entry)
     stamp = {"revision_id": str(revision_id)}
-    if replaced is not None and container_started_at >= replaced:
+    if replaced is not None and container_started_at < replaced:
+        # A report from the container that was already replaced (a call that still held it): it
+        # says nothing about the fresh one, so the stored entry stays and the call, which is
+        # refused, retries in the fresh container.
+        return "replace", dict(entry)
+    if replaced is not None:
         return "failed", {
             **stamp,
             "replaced_at": replaced.isoformat(),

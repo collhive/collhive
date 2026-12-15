@@ -41,6 +41,7 @@ from backend.environments.sandbox_size import (
     mib_text,
 )
 from backend.schemas.sandbox_runners import SandboxRunnerUseRecord
+from backend.schemas.service_daemons import daemons_memory_mib
 from backend.services import sandbox_runners
 from backend.services.errors import ConflictError, ValidationError
 
@@ -213,15 +214,24 @@ async def runner_misfits(
             found.append(Misfit("environment", env_id, name, problem.message))
     services = (
         await db.execute(
-            select(Service.id, McpServer.display_name, Service.cpus, Service.memory_mib)
+            select(
+                Service.id,
+                McpServer.display_name,
+                Service.cpus,
+                Service.memory_mib,
+                Service.daemons,
+            )
             .join(McpServer, McpServer.id == Service.id)
             .where(on_runner(Service.runner_id))
             .order_by(func.lower(McpServer.display_name), McpServer.id)
         )
     ).all()
-    for service_id, name, cpus, memory_mib in services:
+    for service_id, name, cpus, memory_mib, daemons in services:
+        # The container the runner is asked for holds the daemons' memory too.
         size = SandboxSize(
-            new.default.cpus if cpus is None else cpus, memory_mib, new.default.work_mib
+            new.default.cpus if cpus is None else cpus,
+            memory_mib + daemons_memory_mib(daemons),
+            new.default.work_mib,
         )
         problem = fit_refusal(new, name, size, check=("cpus", "memory_mib"))
         if problem is not None:

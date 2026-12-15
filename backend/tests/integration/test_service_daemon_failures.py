@@ -192,6 +192,36 @@ def test_a_replacement_of_another_revision_or_long_ago_does_not_count():
     )
 
 
+def test_a_stale_report_from_the_replaced_container_does_not_move_the_replacement():
+    """A at t+100 replaces; the fresh container starts at t+101; a call that still held the OLD
+    container reports it exhausted at t+105 (it must not move `replaced_at`, or the fresh
+    container would be replaced again instead of failed); the fresh one exhausts at t+200."""
+    t = NOW
+    old = t - timedelta(hours=3)
+    action, entry = service_daemon_state.decide(
+        None, revision_id=REV, container_started_at=old, now=t + timedelta(seconds=100)
+    )
+    assert action == "replace"
+    fresh = t + timedelta(seconds=101)
+    stale, kept = service_daemon_state.decide(
+        entry, revision_id=REV, container_started_at=old, now=t + timedelta(seconds=105)
+    )
+    assert stale == "replace" and kept == entry, "the stored entry stays as it was"
+    final, failed = service_daemon_state.decide(
+        kept, revision_id=REV, container_started_at=fresh, now=t + timedelta(seconds=200)
+    )
+    assert final == "failed" and failed["failed_at"] == (t + timedelta(seconds=200)).isoformat()
+    assert failed["replaced_at"] == entry["replaced_at"]
+
+
+def test_a_container_started_exactly_at_the_replacement_is_the_fresh_one():
+    entry = {"revision_id": str(REV), "replaced_at": NOW.isoformat(), "failed_at": None}
+    action, _ = service_daemon_state.decide(
+        entry, revision_id=REV, container_started_at=NOW, now=NOW + timedelta(seconds=30)
+    )
+    assert action == "failed"
+
+
 # --- through the dispatch --------------------------------------------------------------------
 
 
@@ -334,3 +364,140 @@ async def test_exhaustion_is_decided_once_for_every_daemon_reported_together(db,
     # The write is one row update: the state is the same JSON a restart of the process reads.
     row = (await db.execute(text("SELECT daemon_state FROM services"))).first()
     assert row is not None
+
+
+@pytest.mark.asyncio
+async def test_a_container_replaced_again_on_the_retry_ends_in_a_clear_error_not_a_loop(db, runner):
+    """The first refusal replaces the container and the call runs again in the fresh one; if that
+    one is replaced too, the call fails with the daemon's own message (never retried a third
+    time, never an assertion)."""
+    from backend.environments import service_dispatch
+
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    calls = {"n": 0}
+
+    def handler(request: CallRequest) -> CallResponse:
+        calls["n"] += 1
+        raise _not_ready()
+
+    runner.call_handler = handler
+
+    async def always_replaced(info, row, names, skip):
+        return True
+
+    with patch.object(service_dispatch, "_daemons_ran_out", always_replaced):
+        with pytest.raises(ModelRetry, match="daemon web not ready"):
+            await drive(world, db, {"q": "x"})
+    assert calls["n"] == 2
+
+
+# --- a change of the daemons clears what was given up on ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_changing_the_daemons_clears_what_was_given_up_on_and_unrelated_edits_do_not(
+    db, runner
+):
+    from backend.schemas.tool_services import ServicePatch
+    from backend.services import tool_services as svc
+
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    revision = world.revision.id
+    for when in (NOW, NOW + timedelta(seconds=30)):
+        await service_daemon_state.record_exhausted(
+            world.service.id,
+            revision,
+            ["web"],
+            container_started_at=when - timedelta(seconds=5) if when == NOW else when,
+            now=when,
+        )
+    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
+    # A change that is not the daemons leaves it...
+    await svc.update_service(world.admin, world.service.id, ServicePatch(call_timeout_seconds=45))
+    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
+    # ...the same daemons sent again leave it...
+    await svc.update_service(
+        world.admin,
+        world.service.id,
+        ServicePatch(daemons=DAEMONS),  # type: ignore[arg-type]
+    )
+    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
+    # ...a daemons-only fix clears it.
+    fixed = [{**DAEMONS[0], "env": {"FIXED": "1"}}, DAEMONS[1]]
+    await svc.update_service(
+        world.admin,
+        world.service.id,
+        ServicePatch(daemons=fixed),  # type: ignore[arg-type]
+    )
+    assert await _state(db, world.service.id) is None
+
+
+# --- the daemons' memory is part of the size a runner must give ---------------------------------
+
+
+async def _runner_with_max_memory(db: AsyncSession, memory_mib: int):
+    from backend.db.models.environments import SandboxRunner
+
+    runner = SandboxRunner(
+        display_name=f"R {uuid.uuid4().hex[:6]}",
+        base_url="http://runner.invalid:8100",
+        max_memory_mib=memory_mib,
+        default_memory_mib=min(memory_mib, 2048),
+    )
+    db.add(runner)
+    await db.flush()
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_a_runner_too_small_for_the_daemons_memory_is_refused_at_start(db, runner):
+    """Service memory 1024 fits a 2048 MiB runner; with the daemons' 2 x 768 it does not."""
+    from backend.services import service_containers as containers_svc
+    from backend.services import tool_services as svc
+
+    big = await _runner_with_max_memory(db, 8192)
+    heavy = [{**DAEMONS[0], "memory_mib": 768}, {**DAEMONS[1], "memory_mib": 768}]
+    world = await make_service_world(
+        db, runner, daemons=heavy, runner_id=big.id, memory_mib=1024, max_concurrent_calls=1
+    )
+    assert (await containers_svc.load_call_info(world.service.id)).size_refusal is None
+    big.max_memory_mib = 2048  # lowered behind the service's back (the SQL, not the service)
+    await db.flush()
+    info = await containers_svc.load_call_info(world.service.id)
+    assert info.size_refusal is not None and "asks for 2.5 GiB" in info.size_refusal
+    # Without its daemons the same service fits the same runner.
+    await svc.update_service(
+        world.admin,
+        world.service.id,
+        svc.ServicePatch(daemons=None),  # type: ignore[attr-defined]
+    )
+    assert (await containers_svc.load_call_info(world.service.id)).size_refusal is None
+
+
+@pytest.mark.asyncio
+async def test_lowering_a_runner_below_what_a_service_and_its_daemons_need_is_refused(db, runner):
+    from backend.environments.sandbox_size import RunnerSizes, SandboxSize
+    from backend.services import sandbox_sizes
+
+    big = await _runner_with_max_memory(db, 8192)
+    heavy = [{**DAEMONS[0], "memory_mib": 768}, {**DAEMONS[1], "memory_mib": 768}]
+    await make_service_world(
+        db, runner, daemons=heavy, runner_id=big.id, memory_mib=1024, max_concurrent_calls=1
+    )
+    default = SandboxSize(1, 1024, 1024)
+    # 2048 fits the service's own 1024 MiB, not the 2560 the container with its daemons needs.
+    smaller = RunnerSizes("R", default, SandboxSize(4, 2048, 1024))
+    found = await sandbox_sizes.runner_misfits(db, big, smaller, with_followers=False)
+    assert [m.kind for m in found] == ["service"]
+    roomy = RunnerSizes("R", default, SandboxSize(4, 2560, 1024))
+    assert await sandbox_sizes.runner_misfits(db, big, roomy, with_followers=False) == []
+
+
+@pytest.mark.asyncio
+async def test_the_memory_a_new_runner_must_hold_counts_the_largest_services_daemons(db, runner):
+    from backend.services import sandbox_runners
+
+    plain = await sandbox_runners.largest_service_memory(db)
+    heavy = [{**DAEMONS[0], "memory_mib": 4000}, {**DAEMONS[1], "memory_mib": 4000}]
+    await make_service_world(db, runner, daemons=heavy, memory_mib=2048, max_concurrent_calls=1)
+    assert await sandbox_runners.largest_service_memory(db) == max(plain, 2048 + 8000)

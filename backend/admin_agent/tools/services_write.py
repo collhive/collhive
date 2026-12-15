@@ -57,6 +57,7 @@ from backend.constants import (
 )
 from backend.environments.files import human_size
 from backend.schemas.execution_environments import EnvironmentBuildResponse  # noqa: F401
+from backend.schemas.service_daemons import daemons_json
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceContainerStopResponse,
@@ -290,6 +291,14 @@ def _show(value: Any) -> str:
     return str(value)
 
 
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _daemon_names(daemons: list[dict[str, Any]] | None) -> str:
+    return ", ".join(str(d["name"]) for d in daemons) if daemons else "(none)"
+
+
 def _short(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -359,6 +368,23 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
                 ]
             )
             notes.extend(diff)
+            continue
+        if field == "daemons":
+            # Compared as canonical JSON (a list of dicts cannot be sorted), shown by name.
+            before_daemons = daemons_json(current.daemons)
+            after_daemons = daemons_json(new)
+            if _canonical(before_daemons) != _canonical(after_daemons):
+                rows.append(
+                    [
+                        "Daemons",
+                        _daemon_names(before_daemons),
+                        _daemon_names(after_daemons),
+                    ]
+                )
+                notes.append(
+                    "Changing the daemons replaces the service's warm containers: the next call "
+                    "starts a fresh one with the new daemons."
+                )
             continue
         before = current_data.get(field)
         if field == "network_allowlist" or isinstance(before, list):
@@ -497,7 +523,10 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "is refused on a 'public_web' service), auth settings, limits "
         "(call_timeout_seconds, max_concurrent_calls, memory_mib, cpus, call_nproc, "
         "idle_timeout_seconds, max_lifetime_seconds), data folder (storage_enabled, "
-        "storage_size_mb), process lifecycle (lifecycle, "
+        "storage_size_mb), daemons (a list of long-running processes kept up in the service's "
+        "container, each {name, command, ready, restart, memory_mib, max_processes, env}; "
+        "it REPLACES the whole list - send every daemon to keep; null or absent leaves them "
+        "as they are, and this tool cannot remove them all), process lifecycle (lifecycle, "
         "session_idle_seconds, "
         "session_max_lifetime_seconds, max_warm_sessions), name or enabled switch "
         "(enabled=false stops employees' calls; "
@@ -518,6 +547,9 @@ async def update_service(args: UpdateServiceInput, *, actor: Actor) -> dict[str,
             f: getattr(args, f)
             for f in args.model_fields_set
             if f not in ("service_id", "runner_id", "cpus")
+            # null is "unchanged" here: the Assistant never removes every daemon (the admin UI
+            # and a definition do), and the card says nothing about a removal.
+            and not (f == "daemons" and args.daemons is None)
         },
         **sizes_for_patch(args, ("cpus",)),
         **for_patch(args.runner_id),

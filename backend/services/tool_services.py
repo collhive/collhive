@@ -1210,7 +1210,12 @@ async def update_service(
         if cpus_sent:
             service.cpus = sent["cpus"]
         if daemons_sent:
-            service.daemons = daemons_json(body.daemons)
+            new_daemons = daemons_json(body.daemons)
+            if new_daemons != service.daemons:
+                # What CollHive gave up on was decided for the daemons as they were: a fix that
+                # changes them must not stay `failed` for the rest of the cool-down.
+                service.daemon_state = None
+            service.daemons = new_daemons
 
         # Employee tokens: gone when OAuth is switched off, or its settings changed.
         # Stored tokens (an OAuth token, or an employee's own API key, which lives

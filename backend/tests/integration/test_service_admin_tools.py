@@ -601,6 +601,42 @@ async def test_the_assistant_sets_the_threads_per_call(db, runner):
 
 
 @pytest.mark.asyncio
+async def test_the_assistant_sets_daemons_shows_them_and_never_removes_them_all(db, runner):
+    web = {"name": "web", "command": ["run.sh"], "ready": {"port": 8888}}
+    idx = {"name": "idx", "command": ["idx.sh"]}
+    world = await make_service_world(db, runner, daemons=[web])
+    sid = _sid(world)
+    # Changing them: a card row naming the daemons before -> after (comparing the lists of dicts
+    # used to raise), a written change, and the description tells the Assistant the semantics.
+    asked = Asked()
+    changed = await tool(
+        "update_service", {"service_id": sid, "daemons": [web, idx]}, world.admin, confirm_cb=asked
+    )
+    assert changed.status == "success", changed.error
+    rows = [row for card in asked.cards for row in card.rows]
+    assert ["Daemons", "web", "web, idx"] in rows
+    assert [d["name"] for d in changed.payload["daemons"]] == ["web", "idx"]
+    assert "daemons" in get_admin_tool("update_service").description
+    # The same daemons again: nothing differs, no row.
+    same = Asked()
+    await tool(
+        "update_service", {"service_id": sid, "daemons": [web, idx]}, world.admin, confirm_cb=same
+    )
+    assert not any(row[0] == "Daemons" for card in same.cards for row in card.rows)
+    # An explicit null is "unchanged" for the Assistant: it never removes every daemon.
+    nulled = Asked()
+    kept = await tool(
+        "update_service",
+        {"service_id": sid, "daemons": None, "call_timeout_seconds": 45},
+        world.admin,
+        confirm_cb=nulled,
+    )
+    assert kept.status == "success", kept.error
+    assert [d["name"] for d in kept.payload["daemons"]] == ["web", "idx"]
+    assert not any(row[0] == "Daemons" for card in nulled.cards for row in card.rows)
+
+
+@pytest.mark.asyncio
 async def test_the_assistant_reads_and_sets_the_persistent_data_folder(db, runner):
     world = await make_service_world(db, runner)
     created = await tool(

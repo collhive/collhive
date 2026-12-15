@@ -1138,7 +1138,12 @@ async def _call_runner(
                 if exhausted:
                     await _daemons_ran_out(info, row, exhausted, skip)
             return response, row
-    raise AssertionError("unreachable")
+    # Both attempts ended in a replaced container: a clear failure, never an assertion.
+    record.outcome = OUTCOME_FAILED
+    raise ModelRetry(
+        f"The «{info.display_name}» service's container was replaced twice while running this "
+        "call; tell the user the tool could not be used."
+    )
 
 
 def _exhausted_names(exc: SandboxDaemonNotReadyClientError, skip: set[str]) -> list[str]:
