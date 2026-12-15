@@ -24,6 +24,7 @@ at the end.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -32,10 +33,12 @@ from unittest.mock import MagicMock
 import httpx2
 import pytest
 import pytest_asyncio
+from aiodocker.exceptions import DockerError
 from pydantic_ai import ModelRetry
 from sqlalchemy import select
 
 from backend import orchestrator
+from backend.constants import ENVIRONMENT_LABEL_ENVIRONMENT_ID
 from backend.db.models.identity import User
 from backend.db.models.services import ServiceForgetJob, ServiceRevision
 from backend.sandbox_runner.app import create_runner_app
@@ -83,7 +86,7 @@ TOOLS = {
 
 
 @pytest_asyncio.fixture
-async def stack() -> AsyncIterator[tuple[SandboxRunnerClient, SandboxService]]:
+async def stack(docker, cleanup) -> AsyncIterator[tuple[SandboxRunnerClient, SandboxService]]:
     """The real runner app on a real daemon, reached by the real client (its own runner id, so it
     acts only on the sandboxes it made). The service is returned too: the test removes the
     container and looks into the volume through it."""
@@ -101,6 +104,21 @@ async def stack() -> AsyncIterator[tuple[SandboxRunnerClient, SandboxService]]:
         with use_service_runner(client):
             yield client, service
     finally:
+        # The named data volume of every service this test made (`cleanup` holds their ids): its
+        # sandboxes first (a volume that is mounted is not removed), then the volume, even when an
+        # assertion failed mid-test. Runs before `cleanup` removes the images.
+        for service_id in cleanup:
+            containers = await docker.containers.list(
+                all=True,
+                filters={"label": [f"{ENVIRONMENT_LABEL_ENVIRONMENT_ID}={service_id}"]},
+            )
+            for container in containers:
+                with contextlib.suppress(Exception):
+                    await service.remove(container.id)
+                with contextlib.suppress(DockerError):
+                    await container.delete(force=True)
+            with contextlib.suppress(Exception):
+                await service.remove_service_data(service_id)
         await service.aclose()
 
 
