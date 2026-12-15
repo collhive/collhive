@@ -877,6 +877,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
+                    daemons=info.daemons_request,
                 ),
             )
             sandbox_id = sandbox.sandbox_id

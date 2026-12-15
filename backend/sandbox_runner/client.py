@@ -252,6 +252,39 @@ def _names_storage(body: Any) -> bool:
     return False
 
 
+class SandboxRunnerPredatesDaemonsClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes` refused a service with daemons: the runner predates them and rejects
+    the field as unknown. The sandbox is never started without its daemons. `str()` says what to
+    do."""
+
+    def __init__(self, runner_name: str | None, body: Any = None) -> None:
+        who = f"The sandbox runner «{runner_name}»" if runner_name else "The sandbox runner"
+        message = f"{who} predates service daemons; update it to run this service."
+        super().__init__(422, message, body)
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.detail
+
+
+def _names_daemons(body: Any) -> bool:
+    """Whether a 422 body says a service's ``daemons`` is an unknown field (``extra_forbidden``):
+    what a runner that predates daemons answers."""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, list):
+        return False
+    for item in detail:
+        loc = item.get("loc") if isinstance(item, dict) else None
+        if (
+            isinstance(loc, list)
+            and loc
+            and loc[-1] == "daemons"
+            and item.get("type") == "extra_forbidden"
+        ):
+            return True
+    return False
+
+
 class SandboxRunnerPredatesSizesClientError(SandboxRunnerRequestError):
     """`POST /sandboxes` refused a sandbox with a size: the runner predates
     sandbox sizes and rejects the field as unknown. `str()` says what to do."""
@@ -393,6 +426,9 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     elif service is not None and service["storage"].get("unlock") is False:
         # `unlock` (a hook call's writable folder) likewise only when set.
         del service["storage"]["unlock"]
+    # The daemons likewise: absent, never null, when the service declares none.
+    if service is not None and service.get("daemons") is None:
+        service.pop("daemons", None)
     if service is not None and service.get("call_nproc") == DEFAULT_SERVICE_CALL_NPROC:
         del service["call_nproc"]
     # The sandbox size is sent only where it differs from today's, so a
@@ -611,6 +647,8 @@ class SandboxRunnerClient:
                 ) from exc
             if exc.status_code == 422 and _names_storage(exc.body):
                 raise SandboxRunnerPredatesStorageClientError(self._runner_name, exc.body) from exc
+            if exc.status_code == 422 and _names_daemons(exc.body):
+                raise SandboxRunnerPredatesDaemonsClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_size_field(exc.body):
                 raise SandboxRunnerPredatesSizesClientError(self._runner_name, exc.body) from exc
             # Only the runner's own image-missing answer — never a bare 404
