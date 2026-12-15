@@ -224,6 +224,14 @@ async def test_a_daemons_edit_is_audited_with_both_lists_and_the_same_revision_h
     source = world.revision.source
     old_hash = service_revisions.source_hash(source)
 
+    # A create with daemons names the same folded hash.
+    born = await make_service_world(db, runner, daemons=[web])
+    (created,) = [
+        r for r in audit.of(AdminActionType.SERVICE_CREATED) if r.service_id == str(born.service.id)
+    ]
+    assert created.source_hash == (await svc.get_service(born.service.id)).source_hash
+
+    audit.calls.clear()
     await svc.update_service(world.admin, world.service.id, ServicePatch(daemons=[web]))
     (row,) = audit.of(AdminActionType.SERVICE_UPDATED)
     assert row.previous_daemons is None

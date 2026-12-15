@@ -552,7 +552,8 @@ async def test_a_try_it_revision_running_out_does_not_move_the_published_revisio
         sid,
         d,
         ["web"],
-        container_started_at=NOW - timedelta(hours=1),
+        # D's container started after P's replacement: were P's entry D's, this would be `failed`.
+        container_started_at=NOW + timedelta(seconds=5),
         now=NOW + timedelta(seconds=10),
     )
     assert other.replace and other.failed == frozenset()
