@@ -1,0 +1,336 @@
+"""What CollHive does when a service's daemon runs out of restarts in the runner: the container
+is replaced ONCE, and a daemon that runs out again in the fresh one is `failed` for the service
+(calls run without it, no more containers are replaced for it); `failed` clears after the
+cool-down, on a new revision or on `reset_daemon_failures`. The database, the services and the
+dispatch are real; the runner is the in-memory `ServiceRunner`, scripted to say what the real one
+says (`daemon_not_ready` with state `exhausted`, or a response listing the daemons' states)."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+from pydantic_ai import ModelRetry
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from backend.constants import SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS
+from backend.db.constants import (
+    DEFAULT_TEST_DB_URL_ASYNC,
+    ENV_TEST_DATABASE_URL_ASYNC,
+    ServiceContainerEndReason,
+)
+from backend.db.models.services import Service, ServiceContainer
+from backend.sandbox_runner.client import SandboxDaemonNotReadyClientError
+from backend.sandbox_runner.schemas import CallRequest, CallResponse, DaemonBrief
+from backend.services import service_daemon_state
+from backend.tests.fixtures.service_calls import (
+    ServiceRunner,
+    drive,
+    make_service_world,
+    ok_response,
+    use_service_runner,
+)
+
+ASYNC_URL = os.environ.get(ENV_TEST_DATABASE_URL_ASYNC, DEFAULT_TEST_DB_URL_ASYNC)
+DAEMONS = [
+    {"name": "web", "command": ["run.sh"], "ready": {"port": 8888}},
+    {"name": "idx", "command": ["idx.sh"]},
+]
+
+
+@pytest_asyncio.fixture
+async def db():
+    from backend.tests.integration.conftest import _current_test_session
+
+    engine = create_async_engine(ASYNC_URL)
+    async with engine.connect() as conn:
+        await conn.begin()
+        session = AsyncSession(bind=conn, expire_on_commit=False)
+        token = _current_test_session.set(session)
+        try:
+            yield session
+        finally:
+            _current_test_session.reset(token)
+        await session.close()
+        await conn.rollback()
+    await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _no_admin_audit_writes():
+    with patch("backend.services.tool_services.write_admin_action"):
+        yield
+
+
+@pytest.fixture
+def runner():
+    fake = ServiceRunner()
+    with use_service_runner(fake):
+        yield fake
+
+
+def _not_ready(name: str = "web", state: str = "exhausted"):
+    return SandboxDaemonNotReadyClientError(
+        f"daemon {name} not ready: it keeps exiting",
+        daemon=name,
+        state=state,
+        log_tail="boom: cannot bind\n",
+        states={name: state},
+    )
+
+
+def _says(states: dict[str, str]) -> CallResponse:
+    return ok_response({"done": True}).model_copy(
+        update={"daemons": [DaemonBrief(name=n, state=s) for n, s in states.items()]}
+    )
+
+
+async def _containers(db: AsyncSession, service_id: uuid.UUID) -> list[ServiceContainer]:
+    return list(
+        (
+            await db.execute(
+                select(ServiceContainer)
+                .where(ServiceContainer.service_id == service_id)
+                .order_by(ServiceContainer.started_at, ServiceContainer.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def _state(db: AsyncSession, service_id: uuid.UUID):
+    await db.commit()
+    return (
+        await db.execute(select(Service.daemon_state).where(Service.id == service_id))
+    ).scalar_one()
+
+
+# --- the rule itself -------------------------------------------------------------------------
+
+NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+REV = uuid.uuid4()
+
+
+def test_the_first_exhaustion_replaces_the_container_and_remembers_it():
+    action, entry = service_daemon_state.decide(
+        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+    )
+    assert action == "replace"
+    assert entry == {
+        "revision_id": str(REV),
+        "replaced_at": NOW.isoformat(),
+        "failed_at": None,
+    }
+
+
+def test_exhausting_again_in_the_fresh_container_marks_it_failed_and_a_third_time_stays_failed():
+    _action, entry = service_daemon_state.decide(
+        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+    )
+    later = NOW + timedelta(minutes=2)
+    fresh_started = NOW + timedelta(seconds=5)  # the container the replacement made
+    action, failed = service_daemon_state.decide(
+        entry, revision_id=REV, container_started_at=fresh_started, now=later
+    )
+    assert action == "failed" and failed["failed_at"] == later.isoformat()
+    again, kept = service_daemon_state.decide(
+        failed, revision_id=REV, container_started_at=fresh_started, now=later
+    )
+    assert again == "already_failed" and kept == failed
+
+
+def test_the_old_container_reporting_again_does_not_count_as_the_fresh_one():
+    _action, entry = service_daemon_state.decide(
+        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+    )
+    action, _kept = service_daemon_state.decide(
+        entry,
+        revision_id=REV,
+        container_started_at=NOW - timedelta(hours=3),  # the one already replaced
+        now=NOW + timedelta(seconds=1),
+    )
+    assert action == "replace"
+
+
+def test_failed_clears_after_the_cooldown_and_for_a_new_revision():
+    failed = {
+        "revision_id": str(REV),
+        "replaced_at": NOW.isoformat(),
+        "failed_at": NOW.isoformat(),
+    }
+    state = {"web": failed}
+    inside = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS - 1)
+    after = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS)
+    assert service_daemon_state.failed_in(state, REV, inside) == {"web"}
+    assert service_daemon_state.failed_in(state, REV, after) == frozenset()
+    assert service_daemon_state.failed_in(state, uuid.uuid4(), inside) == frozenset()
+    assert service_daemon_state.failed_in(None, REV, inside) == frozenset()
+    # After the cool-down it starts over: a new exhaustion is a first one again.
+    action, _ = service_daemon_state.decide(
+        failed, revision_id=REV, container_started_at=after, now=after
+    )
+    assert action == "replace"
+
+
+def test_a_replacement_of_another_revision_or_long_ago_does_not_count():
+    entry = {"revision_id": str(REV), "replaced_at": NOW.isoformat(), "failed_at": None}
+    fresh = NOW + timedelta(seconds=5)
+    other = service_daemon_state.decide(
+        entry, revision_id=uuid.uuid4(), container_started_at=fresh, now=NOW + timedelta(minutes=1)
+    )
+    assert other[0] == "replace"
+    old = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS + 60)
+    assert (
+        service_daemon_state.decide(entry, revision_id=REV, container_started_at=old, now=old)[0]
+        == "replace"
+    )
+
+
+# --- through the dispatch --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_finds_a_daemon_exhausted_replaces_the_container_and_runs_in_a_fresh_one(
+    db, runner
+):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    calls = {"n": 0}
+
+    def handler(request: CallRequest) -> CallResponse:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _not_ready()
+        return _says({"web": "ready", "idx": "ready"})
+
+    runner.call_handler = handler
+    result = await drive(world, db, {"q": "x"})
+    assert result is not None
+    rows = await _containers(db, world.service.id)
+    assert [r.ended_reason for r in rows] == [ServiceContainerEndReason.REPLACED.value, None]
+    assert len(runner.created) == 2 and len(runner.removed) == 1
+    state = await _state(db, world.service.id)
+    assert state["web"]["failed_at"] is None and state["web"]["replaced_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_second_exhaustion_in_the_fresh_container_gives_up_and_the_call_goes_on_without_it(
+    db, runner
+):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    seen: list[list[str] | None] = []
+
+    def handler(request: CallRequest) -> CallResponse:
+        seen.append(request.skip_daemons)
+        if not request.skip_daemons:
+            raise _not_ready()
+        return _says({"web": "exhausted", "idx": "ready"})
+
+    runner.call_handler = handler
+    await drive(world, db, {"q": "x"})
+    # First container replaced; the fresh one exhausted again -> failed, and the SAME call is
+    # retried there with the daemon skipped (no third container).
+    assert seen == [None, None, ["web"]]
+    assert len(runner.created) == 2
+    rows = await _containers(db, world.service.id)
+    assert [r.ended_reason for r in rows] == [ServiceContainerEndReason.REPLACED.value, None]
+    state = await _state(db, world.service.id)
+    assert state["web"]["failed_at"] is not None
+
+    # The next calls skip it from the start, in the same container, and it is never replaced again
+    # even though the runner still reports it exhausted.
+    seen.clear()
+    await drive(world, db, {"q": "y"})
+    await drive(world, db, {"q": "z"})
+    assert seen == [["web"], ["web"]]
+    assert len(runner.created) == 2 and len(await _containers(db, world.service.id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_reported_exhausted_after_a_call_that_ran_replaces_the_container(db, runner):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    runner.call_handler = lambda request: _says({"web": "exhausted", "idx": "ready"})
+    await drive(world, db, {"q": "x"})  # the call itself succeeded
+    rows = await _containers(db, world.service.id)
+    assert rows[0].ended_reason == ServiceContainerEndReason.REPLACED.value
+    assert len(runner.removed) == 1
+    runner.call_handler = lambda request: _says({"web": "ready", "idx": "ready"})
+    await drive(world, db, {"q": "y"})
+    assert len(runner.created) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_is_merely_slow_fails_the_call_and_replaces_nothing(db, runner):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+
+    def handler(request: CallRequest) -> CallResponse:
+        raise _not_ready(state="starting")
+
+    runner.call_handler = handler
+    with pytest.raises(ModelRetry, match="daemon web not ready"):
+        await drive(world, db, {"q": "x"})
+    assert len(runner.created) == 1 and runner.removed == []
+    assert await _state(db, world.service.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_service_without_daemons_reads_no_state_and_sends_no_skip_list(db, runner):
+    world = await make_service_world(db, runner)
+    await drive(world, db, {"q": "x"})
+    assert [r.skip_daemons for _sandbox, r in runner.requests] == [None]
+    assert await _state(db, world.service.id) is None
+
+
+@pytest.mark.asyncio
+async def test_an_admin_restart_forgets_what_was_given_up_on(db, runner):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    runner.call_handler = lambda request: (_ for _ in ()).throw(_not_ready())
+    runner.call_handler = None
+    revision = world.revision.id
+    await service_daemon_state.record_exhausted(
+        world.service.id, revision, ["web"], container_started_at=NOW - timedelta(days=1), now=NOW
+    )
+    await service_daemon_state.record_exhausted(
+        world.service.id,
+        revision,
+        ["web"],
+        container_started_at=NOW + timedelta(seconds=1),
+        now=NOW + timedelta(seconds=30),
+    )
+    assert await service_daemon_state.failed_daemons(
+        world.service.id, revision, NOW + timedelta(minutes=1)
+    ) == {"web"}
+    await service_daemon_state.reset_daemon_failures(world.service.id)
+    assert (
+        await service_daemon_state.failed_daemons(
+            world.service.id, revision, NOW + timedelta(minutes=1)
+        )
+        == frozenset()
+    )
+    assert await _state(db, world.service.id) is None
+
+
+@pytest.mark.asyncio
+async def test_exhaustion_is_decided_once_for_every_daemon_reported_together(db, runner):
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    revision = world.revision.id
+    outcome = await service_daemon_state.record_exhausted(
+        world.service.id, revision, ["web", "idx"], container_started_at=NOW, now=NOW
+    )
+    assert outcome.replace and outcome.failed == frozenset()
+    outcome = await service_daemon_state.record_exhausted(
+        world.service.id,
+        revision,
+        ["web", "idx"],
+        container_started_at=NOW + timedelta(seconds=1),
+        now=NOW + timedelta(seconds=5),
+    )
+    assert not outcome.replace and outcome.failed == {"web", "idx"}
+    # The write is one row update: the state is the same JSON a restart of the process reads.
+    row = (await db.execute(text("SELECT daemon_state FROM services"))).first()
+    assert row is not None

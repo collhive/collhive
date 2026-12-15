@@ -186,6 +186,9 @@ class Service(Base):
     # The daemons the service keeps up (migration 0208): the JSON of ServiceDaemonDefinition per
     # daemon, at most 4; NULL: none.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # Which daemons were replaced once or given up on (migration 0209), per daemon name:
+    # {"revision_id", "replaced_at", "failed_at"}; NULL: nothing remembered.
+    daemon_state = sa.Column(JSONB(none_as_null=True), nullable=True)
     # What the runner last reported of that folder (migration 0204; written only by the backend's
     # reconcile of the runners' data volumes): a volume exists, the bytes it held when measured
     # (NULL: none or not yet measured), read-only for calls (full), and when the runner was heard.

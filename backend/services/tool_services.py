@@ -98,7 +98,7 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
-from backend.schemas.service_daemons import daemons_json
+from backend.schemas.service_daemons import daemons_json, daemons_memory_mib
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceBuildSummary,
@@ -816,7 +816,7 @@ async def create_service(
             name=display_name,
             runner_choice=body.runner_id,
             cpus=body.cpus,
-            memory_mib=body.memory_mib,
+            memory_mib=body.memory_mib + daemons_memory_mib(body.daemons),
         )
 
         now = datetime.now(UTC)
@@ -1151,7 +1151,7 @@ async def update_service(
         runner_moving = runner_sent and sent["runner_id"] != service.runner_id
         if runner_moving:
             await sandbox_runners.check_choice(db, sent["runner_id"])
-        if cpus_sent or "memory_mib" in changes or runner_moving:
+        if cpus_sent or "memory_mib" in changes or daemons_sent or runner_moving:
             # CPUs or memory above the runner it will run on (a new value, or a move to a runner
             # that cannot give the ones it has) is refused, never clamped.
             await sandbox_sizes.check_service_size(
@@ -1159,7 +1159,8 @@ async def update_service(
                 name=changes.get("display_name", server.display_name).strip(),
                 runner_choice=sent["runner_id"] if runner_sent else service.runner_id,
                 cpus=sent["cpus"] if cpus_sent else service.cpus,
-                memory_mib=changes.get("memory_mib", service.memory_mib),
+                memory_mib=changes.get("memory_mib", service.memory_mib)
+                + daemons_memory_mib(body.daemons if daemons_sent else service.daemons),
             )
         storage_before = (service.storage_enabled, service.storage_size_mb)
         old_volume_runner: UUID | None = None

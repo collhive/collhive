@@ -81,7 +81,11 @@ from backend.sandbox_runner.schemas import (
     ServiceStorage,
 )
 from backend.sandbox_runner.schemas import ServiceDaemon as RunnerServiceDaemon
-from backend.schemas.service_daemons import ServiceDaemonDefinition, daemons_json
+from backend.schemas.service_daemons import (
+    ServiceDaemonDefinition,
+    daemons_json,
+    daemons_memory_mib,
+)
 from backend.services import sandbox_runners, sandbox_sizes, service_revisions
 from backend.services._session import session
 from backend.services.environment_sessions import max_sandboxes_total
@@ -506,7 +510,8 @@ async def load_call_info(
             name=server.display_name,
             runner_choice=service.runner_id,
             cpus=service.cpus,
-            memory_mib=service.memory_mib,
+            # The daemons' memory is part of the container the runner is asked for.
+            memory_mib=service.memory_mib + daemons_memory_mib(service.daemons),
         )
         return ServiceCallInfo(
             service_id=service.id,

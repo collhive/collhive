@@ -8,7 +8,8 @@ Context API 3 (``SERVICE_DAEMONS_MIN_CONTEXT_API``).
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from collections.abc import Iterable, Mapping
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -143,3 +144,16 @@ def daemons_json(daemons: list[ServiceDaemonDefinition] | None) -> list[dict[str
     if not daemons:
         return None
     return [d.model_dump(mode="json", exclude_none=True) for d in daemons]
+
+
+def daemons_memory_mib(
+    daemons: Iterable[ServiceDaemonDefinition | Mapping[str, Any]] | None,
+) -> int:
+    """The memory the daemons add on top of the container's own (what the runner checks a
+    container's size against, with the service's `memory_mib`). Takes the models or their stored
+    JSON."""
+    total = 0
+    for daemon in daemons or ():
+        value = daemon.get("memory_mib") if isinstance(daemon, Mapping) else daemon.memory_mib
+        total += value if isinstance(value, int) else DEFAULT_SERVICE_DAEMON_MEMORY_MIB
+    return total

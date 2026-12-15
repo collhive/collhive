@@ -1,0 +1,151 @@
+"""Which daemons of a service CollHive has given up on.
+
+A daemon's restarts run out inside the runner (`exhausted`, see ``sandbox_runner.service_daemons``).
+What CollHive does about it is decided here, per service, because it must outlive the container
+it ends (``services.daemon_state``, migration 0209):
+
+1. First time: the container is removed, so the next call gets a fresh one (``replace``).
+2. It runs out again in that fresh container: the daemon is ``failed`` for the service. No more
+   containers are replaced for it; calls run without it (the runner is told to skip it).
+3. ``failed`` ends after ``SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS``, when a new revision is
+   published (the state names the revision it was recorded for) or when an admin restarts it
+   (``reset_daemon_failures``). The one replacement counts for the same window and revision.
+
+``decide`` is the whole rule and touches nothing; the functions below only keep its answer.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import select, update
+
+from backend.constants import SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS
+from backend.db.models.services import Service
+from backend.services._session import session
+
+Action = Literal["replace", "failed", "already_failed"]
+
+_COOLDOWN = timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS)
+
+
+def _time(entry: dict[str, Any], key: str) -> datetime | None:
+    raw = entry.get(key)
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _current(
+    entry: Any, revision_id: UUID | str | None, now: datetime
+) -> tuple[datetime | None, datetime | None]:
+    """``(replaced_at, failed_at)`` of *entry* that still count: recorded for this revision and
+    inside the window."""
+    if not isinstance(entry, dict) or entry.get("revision_id") != str(revision_id):
+        return None, None
+    replaced, failed = _time(entry, "replaced_at"), _time(entry, "failed_at")
+    return (
+        replaced if replaced is not None and now - replaced < _COOLDOWN else None,
+        failed if failed is not None and now - failed < _COOLDOWN else None,
+    )
+
+
+def decide(
+    entry: Any,
+    *,
+    revision_id: UUID | str | None,
+    container_started_at: datetime,
+    now: datetime,
+) -> tuple[Action, dict[str, Any]]:
+    """What to do about a daemon `exhausted` in a container started at *container_started_at*,
+    and the entry to keep. ``replace``: remove this container. ``failed``: it ran out in the
+    container the replacement made; give up on it. ``already_failed``: it is given up on."""
+    replaced, failed = _current(entry, revision_id, now)
+    if failed is not None:
+        return "already_failed", dict(entry)
+    stamp = {"revision_id": str(revision_id)}
+    if replaced is not None and container_started_at >= replaced:
+        return "failed", {
+            **stamp,
+            "replaced_at": replaced.isoformat(),
+            "failed_at": now.isoformat(),
+        }
+    return "replace", {**stamp, "replaced_at": now.isoformat(), "failed_at": None}
+
+
+def failed_in(state: Any, revision_id: UUID | str | None, now: datetime) -> frozenset[str]:
+    """The daemon names *state* gives up on for *revision_id* at *now*."""
+    if not isinstance(state, dict):
+        return frozenset()
+    return frozenset(
+        name for name, entry in state.items() if _current(entry, revision_id, now)[1] is not None
+    )
+
+
+@dataclass(frozen=True)
+class ExhaustedOutcome:
+    """What recording exhausted daemons decided: the container is to be removed (*replace*),
+    and every daemon that is now given up on (*failed*, to be skipped by calls)."""
+
+    replace: bool
+    failed: frozenset[str]
+
+
+async def failed_daemons(
+    service_id: UUID, revision_id: UUID | None, now: datetime | None = None
+) -> frozenset[str]:
+    """The daemons calls of *revision_id* skip right now (*now*: the database's time)."""
+    async with session() as db:
+        state = (
+            await db.execute(select(Service.daemon_state).where(Service.id == service_id))
+        ).scalar_one_or_none()
+    return failed_in(state, revision_id, now or datetime.now(UTC))
+
+
+async def record_exhausted(
+    service_id: UUID,
+    revision_id: UUID | None,
+    names: list[str],
+    *,
+    container_started_at: datetime,
+    now: datetime | None = None,
+) -> ExhaustedOutcome:
+    """Decide (``decide``) and keep the answer for each of *names*, under a lock of the service's
+    row so two calls that saw the same daemon run out count it once."""
+    when = now or datetime.now(UTC)  # callers pass the DATABASE's time: it dated the container
+    replace = False
+    async with session() as db:
+        state = (
+            await db.execute(
+                select(Service.daemon_state).where(Service.id == service_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        kept: dict[str, Any] = dict(state) if isinstance(state, dict) else {}
+        for name in names:
+            action, entry = decide(
+                kept.get(name),
+                revision_id=revision_id,
+                container_started_at=container_started_at,
+                now=when,
+            )
+            kept[name] = entry
+            replace = replace or action == "replace"
+        await db.execute(update(Service).where(Service.id == service_id).values(daemon_state=kept))
+        await db.commit()
+    return ExhaustedOutcome(replace=replace, failed=failed_in(kept, revision_id, when))
+
+
+async def reset_daemon_failures(service_id: UUID) -> None:
+    """Forget every replacement and every give-up of *service_id*: its next container starts
+    all its daemons and calls wait for them again (the admin's "Restart"). The running
+    container is the caller's to end if it should start over at once."""
+    async with session() as db:
+        await db.execute(update(Service).where(Service.id == service_id).values(daemon_state=None))
+        await db.commit()
