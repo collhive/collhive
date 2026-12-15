@@ -150,11 +150,14 @@ def audit(monkeypatch) -> MagicMock:
 
 
 async def _jobs(db, service_id) -> list[ServiceForgetJob]:
-    db.expire_all()
+    # populate_existing re-reads the rows without ``db.expire_all()``, which would expire the
+    # test's ``persona`` and ``bob`` and make the next ``drive()`` lazy-load them (MissingGreenlet).
     return list(
         (
             await db.execute(
-                select(ServiceForgetJob).where(ServiceForgetJob.service_id == service_id)
+                select(ServiceForgetJob)
+                .where(ServiceForgetJob.service_id == service_id)
+                .execution_options(populate_existing=True)
             )
         )
         .scalars()
