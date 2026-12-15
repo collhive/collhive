@@ -107,6 +107,7 @@ from backend.constants import (
     SERVICE_CRASH_MESSAGE,
     SERVICE_CRASH_NO_DOCUMENT_TYPE,
     SERVICE_CRASH_TYPE_MAX_CHARS,
+    SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
     SERVICE_LAUNCH_JSON_FILE,
     SERVICE_NAME_IN_ERROR_MAX_CHARS,
     SERVICE_OUT_OF_MEMORY_MESSAGE,
@@ -132,6 +133,7 @@ from backend.environments.stdio_mcp_spec import launch_json_bytes
 from backend.mcp_client.client import McpCallError
 from backend.sandbox_runner.client import (
     SandboxBusyClientError,
+    SandboxDaemonNotReadyClientError,
     SandboxGoneClientError,
     SandboxRunnerError,
     SandboxRunnerRequestError,
@@ -145,7 +147,7 @@ from backend.sandbox_runner.schemas import (
 )
 from backend.services import sandbox_runners as runners
 from backend.services import service_containers as containers
-from backend.services import service_secrets, service_sessions
+from backend.services import service_daemon_state, service_secrets, service_sessions
 from backend.services.environment_sessions import install_id, sandbox_label
 from backend.services.mcp_credentials import ServiceIdentity
 from backend.services.service_containers import ContainerRow, ServiceCallInfo
@@ -877,6 +879,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
+                    daemons=info.daemons_request,
                 ),
             )
             sandbox_id = sandbox.sandbox_id
@@ -1040,6 +1043,16 @@ async def _call_runner(
         runtime=info.runtime,  # type: ignore[arg-type]  # 'python' | 'node', CHECK-constrained
         session=_session_spec(info, identity, record, prepared.hook is not None),
     )
+    # The daemons CollHive gave up on for this service: the runner does not wait for them.
+    skip: set[str] = (
+        set(
+            await service_daemon_state.failed_daemons(
+                info.service_id, info.revision_id, await containers.database_now()
+            )
+        )
+        if info.daemons
+        else set()
+    )
     for attempt in range(2):
         row = await ensure_container(info)
         assert row.sandbox_id is not None
@@ -1056,7 +1069,25 @@ async def _call_runner(
         busy_deadline: float | None = None
         while True:
             try:
-                response = await client.call(row.sandbox_id, request)
+                response = await client.call(
+                    row.sandbox_id,
+                    request.model_copy(update={"skip_daemons": sorted(skip)}) if skip else request,
+                )
+            except SandboxDaemonNotReadyClientError as not_ready:
+                _record_daemon_trouble(record, not_ready, _secrets(identity))
+                given_up = len(skip)
+                replaced = await _daemons_ran_out(
+                    info, row, _exhausted_names(not_ready, skip), skip
+                )
+                if replaced and attempt == 0:
+                    break  # a fresh container; nothing ran in this one
+                if not replaced and len(skip) > given_up:
+                    continue  # the daemon is given up on: run the call without it
+                record.outcome = OUTCOME_FAILED
+                raise ModelRetry(
+                    f"The «{info.display_name}» service could not run this call: {not_ready} "
+                    "Tell the user if it keeps failing."
+                ) from None
             except SandboxBusyClientError as busy:
                 now = loop.time()
                 if busy_deadline is None:
@@ -1098,8 +1129,80 @@ async def _call_runner(
                     f"The «{info.display_name}» service's call did not complete ({exc}); it may "
                     "have partly run. Tell the user if it keeps failing."
                 ) from exc
+            if response.daemons:
+                exhausted = [
+                    d.name
+                    for d in response.daemons
+                    if d.state == "exhausted" and d.name not in skip
+                ]
+                if exhausted:
+                    await _daemons_ran_out(info, row, exhausted, skip)
             return response, row
-    raise AssertionError("unreachable")
+    # Both attempts ended in a replaced container: a clear failure, never an assertion.
+    record.outcome = OUTCOME_FAILED
+    raise ModelRetry(
+        f"The «{info.display_name}» service's container was replaced twice while running this "
+        "call; tell the user the tool could not be used."
+    )
+
+
+def _exhausted_names(exc: SandboxDaemonNotReadyClientError, skip: set[str]) -> list[str]:
+    """The daemons of a refused call that ran out of restarts (and CollHive has not given up on)."""
+    names = {name for name, state in exc.states.items() if state == "exhausted"}
+    if exc.state == "exhausted":
+        names.add(exc.daemon)
+    return sorted(names - skip)
+
+
+def _record_daemon_trouble(
+    record: _Record, exc: SandboxDaemonNotReadyClientError, secrets: list[str]
+) -> None:
+    """Why the call failed, for the admin part of its trace: the daemon, its state and the end of
+    its output (scrubbed like a stderr tail), and the service log."""
+    tail = _stderr_tail(exc.log_tail, secrets)
+    record.admin["daemon"] = {"name": exc.daemon, "state": exc.state, "log_tail": tail}
+    logger.warning(
+        "daemon %s of a service is not ready (%s); its last output:\n%s",
+        exc.daemon,
+        exc.state,
+        tail[-SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS:],
+    )
+
+
+async def _daemons_ran_out(
+    info: ServiceCallInfo, row: ContainerRow, names: list[str], skip: set[str]
+) -> bool:
+    """Daemons of *row*'s container ran out of restarts: remember it (``service_daemon_state``)
+    and, the first time, end and remove the container so the next call gets a fresh one. A
+    daemon that runs out again in that fresh container is given up on: added to *skip*, no
+    container is replaced for it again. True when the container was replaced. Never raises: the
+    call at hand is not the place to fail on bookkeeping."""
+    if not names or info.revision_id is None:
+        return False
+    try:
+        outcome = await service_daemon_state.record_exhausted(
+            info.service_id,
+            info.revision_id,
+            names,
+            container_started_at=row.started_at,
+            now=await containers.database_now(),
+        )
+        skip |= outcome.failed
+        if not outcome.replace:
+            return False
+        ended = await containers.end_container(
+            row.id, ServiceContainerEndReason.REPLACED, sandbox_id=row.sandbox_id
+        )
+        if ended is not None:
+            await containers.remove_sandboxes(
+                [containers.LiveContainer(row.id, row.service_id, row.sandbox_id, row.runner_id)]
+            )
+        return True
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning(
+            "service %s: could not act on exhausted daemons", info.service_id, exc_info=True
+        )
+        return False
 
 
 async def dispatch_service_tool(

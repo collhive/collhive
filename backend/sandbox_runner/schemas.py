@@ -15,13 +15,15 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.constants import (
     DEFAULT_SANDBOX_CPUS,
     DEFAULT_SANDBOX_MEMORY_MIB,
     DEFAULT_SANDBOX_WORK_MIB,
     DEFAULT_SERVICE_CALL_NPROC,
+    DEFAULT_SERVICE_DAEMON_MAX_PROCESSES,
+    DEFAULT_SERVICE_DAEMON_MEMORY_MIB,
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
@@ -44,6 +46,18 @@ from backend.constants import (
     SERVICE_CALL_NPROC_MAX,
     SERVICE_CALL_NPROC_MIN,
     SERVICE_CALL_TIMEOUT_MAX_SECONDS,
+    SERVICE_DAEMON_ARGV_MAX_TOKENS,
+    SERVICE_DAEMON_ARGV_TOKEN_MAX_CHARS,
+    SERVICE_DAEMON_ENV_MAX,
+    SERVICE_DAEMON_MAX_PROCESSES_MAX,
+    SERVICE_DAEMON_MAX_PROCESSES_MIN,
+    SERVICE_DAEMON_MEMORY_MIB_MAX,
+    SERVICE_DAEMON_MEMORY_MIB_MIN,
+    SERVICE_DAEMON_NAME_PATTERN,
+    SERVICE_DAEMON_READY_TIMEOUT_DEFAULT_SECONDS,
+    SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
+    SERVICE_DAEMON_READY_TIMEOUT_MIN_SECONDS,
+    SERVICE_DAEMONS_MAX,
     SERVICE_MAX_CONCURRENT_CALLS_MAX,
     SERVICE_MAX_CONCURRENT_CALLS_MIN,
     SERVICE_MEMORY_MAX_MIB,
@@ -175,6 +189,63 @@ class ServiceStorage(_Request):
     unlock: bool = False
 
 
+class ServiceDaemonReady(_Request):
+    """How the runner knows a daemon is up: exactly one of a local `port` or a `command`."""
+
+    port: int | None = Field(default=None, ge=1, le=65535)
+    command: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=SERVICE_DAEMON_ARGV_MAX_TOKENS,
+    )
+    timeout_seconds: int = Field(
+        default=SERVICE_DAEMON_READY_TIMEOUT_DEFAULT_SECONDS,
+        ge=SERVICE_DAEMON_READY_TIMEOUT_MIN_SECONDS,
+        le=SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one_check(self) -> ServiceDaemonReady:
+        if (self.port is None) == (self.command is None):
+            raise ValueError("ready needs exactly one of port or command")
+        if self.command is not None and not _argv_ok(self.command):
+            raise ValueError("ready.command tokens must be non-empty and bounded")
+        return self
+
+
+def _argv_ok(argv: list[str]) -> bool:
+    return all(0 < len(token) <= SERVICE_DAEMON_ARGV_TOKEN_MAX_CHARS for token in argv)
+
+
+class ServiceDaemon(_Request):
+    """One daemon of a service: a long-running process kept up in the service's container. The
+    runner's own copy of the backend's `ServiceDaemonDefinition` (the runner imports no backend
+    schema). The runner starts and supervises it (`service_daemons`)."""
+
+    name: str = Field(pattern=SERVICE_DAEMON_NAME_PATTERN)
+    command: list[str] = Field(min_length=1, max_length=SERVICE_DAEMON_ARGV_MAX_TOKENS)
+    ready: ServiceDaemonReady | None = None
+    restart: Literal["on_failure", "never"] = "on_failure"
+    memory_mib: int = Field(
+        default=DEFAULT_SERVICE_DAEMON_MEMORY_MIB,
+        ge=SERVICE_DAEMON_MEMORY_MIB_MIN,
+        le=SERVICE_DAEMON_MEMORY_MIB_MAX,
+    )
+    max_processes: int = Field(
+        default=DEFAULT_SERVICE_DAEMON_MAX_PROCESSES,
+        ge=SERVICE_DAEMON_MAX_PROCESSES_MIN,
+        le=SERVICE_DAEMON_MAX_PROCESSES_MAX,
+    )
+    env: dict[str, str] | None = Field(default=None, max_length=SERVICE_DAEMON_ENV_MAX)
+
+    @field_validator("command")
+    @classmethod
+    def _command_tokens(cls, v: list[str]) -> list[str]:
+        if not _argv_ok(v):
+            raise ValueError("command tokens must be non-empty and bounded")
+        return v
+
+
 class ServiceSandbox(_Request):
     """The sandbox is a SERVICE's (calls run as per-call
     uids through `POST /sandboxes/{id}/calls`). *max_concurrent_calls* is the
@@ -201,6 +272,18 @@ class ServiceSandbox(_Request):
     # sends it only for a service that turned it on, so a runner that predates it still serves
     # the rest.
     storage: ServiceStorage | None = None
+    # The service's daemons. Absent = none; CollHive sends it only for a service that declares
+    # some, so a runner that predates it still serves the rest.
+    daemons: list[ServiceDaemon] | None = Field(
+        default=None, min_length=1, max_length=SERVICE_DAEMONS_MAX
+    )
+
+    @field_validator("daemons")
+    @classmethod
+    def _daemon_names_unique(cls, v: list[ServiceDaemon] | None) -> list[ServiceDaemon] | None:
+        if v is not None and len({d.name for d in v}) != len(v):
+            raise ValueError("daemon names must be unique")
+        return v
 
 
 class CreateSandboxRequest(_Request):
@@ -357,6 +440,31 @@ class CallRequest(_Request):
     timeout_seconds: float = Field(gt=0, le=SERVICE_CALL_TIMEOUT_MAX_SECONDS)
     runtime: Literal["python", "node", "stdio_mcp"]
     session: SessionSpec | None = None
+    # Daemons the call does not wait for (CollHive gave up on them: they are `failed` for the
+    # service). Sent only when there are some.
+    skip_daemons: list[str] | None = Field(default=None, max_length=SERVICE_DAEMONS_MAX)
+
+
+DaemonStateName = Literal["starting", "ready", "restarting", "exhausted", "stopped"]
+
+
+class DaemonBrief(BaseModel):
+    name: str
+    state: DaemonStateName
+
+
+class DaemonInfo(DaemonBrief):
+    """One daemon, as `GET /sandboxes/{id}/daemons` reports it: its state, how often the runner
+    restarted it, the exit code of its last run, and the tail of its combined stdout and stderr
+    (the last `SERVICE_DAEMON_LOG_BUFFER_BYTES`, restarts marked; in memory only)."""
+
+    restart_count: int
+    last_exit_code: int | None = None
+    log_tail: str
+
+
+class DaemonList(BaseModel):
+    daemons: list[DaemonInfo]
 
 
 class CallResponse(BaseModel):
@@ -375,6 +483,9 @@ class CallResponse(BaseModel):
     # for a call that asked for no session.
     session_reused: bool | None = None
     session_ended: bool | None = None
+    # The sandbox's daemons and their state when the call ended; None for a sandbox without
+    # daemons. CollHive replaces a container whose daemon is `exhausted`.
+    daemons: list[DaemonBrief] | None = None
 
 
 class SessionInfo(BaseModel):
@@ -606,6 +717,12 @@ GPU_UNAVAILABLE_CODE = "gpu_unavailable"
 #: `max_concurrent_calls` (or no call uid is free): `{"detail": {"code":
 #: "busy", "message": ...}}`. The caller waits and retries.
 BUSY_CODE = "busy"
+#: `POST /sandboxes/{id}/calls`'s 409 body when a daemon of the service is not ready in time (or
+#: is `exhausted`): `{"detail": {"code": "daemon_not_ready", "message": ..., "daemon": name,
+#: "state": ..., "log_tail": ..., "daemons": [{"name", "state"}]}}`. Nothing ran.
+DAEMON_NOT_READY_CODE = "daemon_not_ready"
+# A sandbox create the runner refuses: it has no free uid left for the daemons.
+DAEMON_UIDS_EXHAUSTED_CODE = "daemon_uids_exhausted"
 # A session call that waited its timeout for the same key's previous request.
 SESSION_BUSY_CODE = "session_busy"
 

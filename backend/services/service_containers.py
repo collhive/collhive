@@ -35,7 +35,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -79,6 +79,12 @@ from backend.sandbox_runner.schemas import (
     EgressRequest,
     PublicWebEgress,
     ServiceStorage,
+)
+from backend.sandbox_runner.schemas import ServiceDaemon as RunnerServiceDaemon
+from backend.schemas.service_daemons import (
+    ServiceDaemonDefinition,
+    daemons_json,
+    daemons_memory_mib,
 )
 from backend.services import sandbox_runners, sandbox_sizes, service_revisions
 from backend.services._session import session
@@ -152,6 +158,8 @@ class ServiceCallInfo:
     # The persistent data folder (off by default) and its size limit (MB).
     storage_enabled: bool = False
     storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
+    # The daemons the container keeps up (empty: none).
+    daemons: tuple[ServiceDaemonDefinition, ...] = ()
     # The hooks the revision declares (``forget_user``): never tools.
     hooks: frozenset[str] = frozenset()
     # The folder was last reported read-only (full).
@@ -197,7 +205,12 @@ class ServiceCallInfo:
             call_nproc=self.call_nproc,
             cpus=self.cpus,
             storage=self.storage_enabled,
+            daemons=daemons_json(list(self.daemons)),
         )
+
+    @property
+    def daemons_request(self) -> list[RunnerServiceDaemon] | None:
+        return service_daemons(self.daemons)
 
     @property
     def storage(self) -> ServiceStorage | None:
@@ -331,6 +344,15 @@ def service_storage(
     )
 
 
+def service_daemons(
+    daemons: Iterable[ServiceDaemonDefinition],
+) -> list[RunnerServiceDaemon] | None:
+    """The daemons a service's sandbox is created with: None (the field is not sent at all, so
+    a runner that predates it still serves the service) unless the service declares some."""
+    out = [RunnerServiceDaemon.model_validate(d.model_dump(mode="json")) for d in daemons]
+    return out or None
+
+
 def config_hash(
     network_allowlist: Iterable[str],
     max_concurrent_calls: int,
@@ -344,6 +366,7 @@ def config_hash(
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC,
     cpus: int = DEFAULT_SANDBOX_CPUS,
     storage: bool = False,
+    daemons: Sequence[Mapping[str, object]] | None = None,
 ) -> str:
     """The hash of the settings a sandbox is created with and cannot change:
     the network allowlist (as a set: order does not matter), the cap, the
@@ -373,7 +396,11 @@ def config_hash(
     The persistent data folder joins it ONLY when it is on, the same way: the mount is fixed at
     creation, so turning it on or off gives new calls a fresh container, and an upgraded
     service's hash is unchanged. Its size does not: it is the limit measured over the volume
-    later, never a setting of the container."""
+    later, never a setting of the container.
+
+    The daemons join it ONLY when the service declares some, the same way: they are started with
+    the container, so a change gives new calls a fresh container, and the hash of a service
+    without them is unchanged. They are part of the container's hash, never of the image's."""
     settings: dict[str, object] = {
         "allowlist": sorted(set(network_allowlist)),
         "max_concurrent_calls": max_concurrent_calls,
@@ -389,6 +416,8 @@ def config_hash(
         settings["cpus"] = cpus
     if storage:
         settings["storage"] = True
+    if daemons:
+        settings["daemons"] = [dict(d) for d in daemons]
     if lifecycle == ServiceLifecycle.PER_USER:
         settings["lifecycle"] = lifecycle
         settings["max_warm_sessions"] = max_warm_sessions
@@ -474,6 +503,9 @@ async def load_call_info(
 
             settings = await service_tool_settings.load(db, service_id)
             disabled = frozenset(name for name, s in settings.items() if not s.enabled)
+        # The daemons ride with the revision, like its code: a container keeps up those of the
+        # revision it runs (a draft edited since changes nothing here).
+        active_daemons = (getattr(active, "daemons", None) or []) if active is not None else []
         # The CPUs the container gets on the runner it runs on now, and whether that runner
         # still has room for the service.
         cpus, size_refusal = await sandbox_sizes.service_start_cpus(
@@ -481,7 +513,9 @@ async def load_call_info(
             name=server.display_name,
             runner_choice=service.runner_id,
             cpus=service.cpus,
-            memory_mib=service.memory_mib,
+            # The daemons' memory is part of the container the runner is asked for: those of the
+            # revision the container runs (the active one), never the draft's.
+            memory_mib=service.memory_mib + daemons_memory_mib(active_daemons),
         )
         return ServiceCallInfo(
             service_id=service.id,
@@ -499,6 +533,7 @@ async def load_call_info(
             call_nproc=service.call_nproc,
             storage_enabled=service.storage_enabled,
             storage_size_mb=service.storage_size_mb,
+            daemons=tuple(ServiceDaemonDefinition.model_validate(d) for d in active_daemons),
             storage_locked=service.storage_locked,
             hooks=frozenset(
                 h for h in (getattr(active, "hooks", None) or []) if isinstance(h, str)

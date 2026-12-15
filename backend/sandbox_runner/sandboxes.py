@@ -67,6 +67,7 @@ from backend.constants import (
     ENVIRONMENT_LABEL_RUNNER_ID,
     ENVIRONMENT_LABEL_SANDBOX_NETWORK,
     ENVIRONMENT_LABEL_SERVICE_CALL_NPROC,
+    ENVIRONMENT_LABEL_SERVICE_DAEMONS,
     ENVIRONMENT_LABEL_SERVICE_MAX_CALLS,
     ENVIRONMENT_LABEL_SERVICE_MEMORY_MIB,
     ENVIRONMENT_LABEL_SESSION_ID,
@@ -82,6 +83,7 @@ from backend.constants import (
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
     SERVICE_CALL_OUTPUT_MAX_BYTES,
     SERVICE_CALL_STDERR_MAX_BYTES,
+    SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_PROXYCHAINS_CONF_PATH,
     SERVICE_RUN_COMMANDS,
@@ -128,6 +130,8 @@ from backend.sandbox_runner.lease import Clock, Lease, LeaseBook, lease_from_lab
 from backend.sandbox_runner.process_sessions import SessionManager
 from backend.sandbox_runner.schemas import (
     BUSY_CODE,
+    DAEMON_NOT_READY_CODE,
+    DAEMON_UIDS_EXHAUSTED_CODE,
     EGRESS_UNAVAILABLE_CODE,
     GPU_BUSY_CODE,
     GPU_UNAVAILABLE_CODE,
@@ -137,6 +141,9 @@ from backend.sandbox_runner.schemas import (
     CallRequest,
     CallResponse,
     CreateSandboxRequest,
+    DaemonBrief,
+    DaemonInfo,
+    DaemonList,
     EnvironmentImagesRemoved,
     ExecResponse,
     FileListEntry,
@@ -158,6 +165,12 @@ from backend.sandbox_runner.service_calls import (
     ServiceCallBook,
     build_call_argv,
     proxychains_conf,
+)
+from backend.sandbox_runner.service_daemons import (
+    DaemonManager,
+    DaemonNotReadyError,
+    DaemonTiming,
+    DaemonUidsExhaustedError,
 )
 from backend.sandbox_runner.service_data import (
     ServiceDataError,
@@ -309,6 +322,7 @@ class SandboxService:
         runner_id: str = DEFAULT_SANDBOX_RUNNER_ID,
         gpu_setting: GpuSetting | None = None,
         gpu_probe: ProbeRunner | None = None,
+        daemon_timing: DaemonTiming | None = None,
     ) -> None:
         self._handle = docker
         # This runner acts only on sandboxes it owns.
@@ -344,6 +358,8 @@ class SandboxService:
         # shim's run commands (tests substitute stand-ins).
         self.call_uids = uid_pool or CallUidPool()
         self.calls = ServiceCallBook()
+        # The daemons of service sandboxes (`service_daemons`): in memory, like the uid pool.
+        self.daemons = DaemonManager(timing=daemon_timing)
         self._run_commands = dict(service_run_commands or SERVICE_RUN_COMMANDS)
         # Kept-open processes (`process_sessions`), keyed by the caller.
         self.sessions = SessionManager(
@@ -443,7 +459,7 @@ class SandboxService:
         if (
             lease is None
             or not _running(summary)
-            or self.book.expired(sandbox_id, lease, busy=self.calls.in_flight(sandbox_id) > 0)
+            or self.book.expired(sandbox_id, lease, busy=self.calls.busy(sandbox_id))
         ):
             await self._remove(sandbox_id, reason="lease expired", summary=summary)
             raise SandboxGoneError(sandbox_id)
@@ -673,6 +689,20 @@ class SandboxService:
         egress: SandboxEgress | None,
         gpu: GpuDevice | None = None,
     ) -> SandboxInfo:
+        daemons = (request.service.daemons or []) if request.service is not None else []
+        if daemons and not self._adopted:
+            # Daemon uids come from a pool that knows nothing of an older runner's sandboxes
+            # until the adoption has removed them: run it now, and refuse while it cannot.
+            await self.adopt_service_sandboxes()
+            if not self._adopted:
+                raise SandboxRequestError(
+                    409,
+                    {
+                        "code": DAEMON_UIDS_EXHAUSTED_CODE,
+                        "message": "the runner has not finished removing the sandboxes a "
+                        "previous run left with daemons; try again shortly",
+                    },
+                )
         spec = ContainerSpec(
             image=sandbox_image_tag(request.environment_id, request.definition_hash),
             environment_id=request.environment_id,
@@ -708,6 +738,9 @@ class SandboxService:
                 and request.service.storage is not None
                 and request.service.storage.unlock
             ),
+            service_daemon_count=len(daemons),
+            service_daemon_memory_mib=sum(d.memory_mib for d in daemons),
+            service_daemon_processes=sum(d.max_processes for d in daemons),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -773,6 +806,23 @@ class SandboxService:
                 ) from exc
         self.book.renew(sandbox_id)
         summary, lease = await self._live(sandbox_id)
+        if daemons:
+            # After the sandbox (and its proxychains config) exist: a detached exec per daemon,
+            # as its own uid. They never renew the lease.
+            try:
+                self.daemons.start(
+                    sandbox_id,
+                    daemons,
+                    self._backend(sandbox_id),
+                    proxychains=_network_key(summary) is not None,
+                    data_dir=has_service_data(summary),
+                    data_readonly=data_readonly_mounted(summary),
+                )
+            except DaemonUidsExhaustedError as exc:
+                await self._remove(sandbox_id, reason="no free daemon uid", summary=summary)
+                raise SandboxRequestError(
+                    409, {"code": DAEMON_UIDS_EXHAUSTED_CODE, "message": str(exc)}
+                ) from exc
         return self._info(sandbox_id, summary, lease)
 
     async def list(self) -> list[SandboxInfo]:
@@ -903,6 +953,7 @@ class SandboxService:
     def _drop_call_state(self, sandbox_id: str) -> None:
         # The sessions first: their uids go back to the pool with the sandbox.
         self.sessions.drop_sandbox(sandbox_id)
+        self.daemons.drop(sandbox_id)
         self.calls.forget(sandbox_id)
         self.call_uids.forget_sandbox(sandbox_id)
 
@@ -929,6 +980,71 @@ class SandboxService:
             int(raw_memory) if raw_memory and raw_memory.isdigit() else DEFAULT_SERVICE_MEMORY_MIB
         )
         limit = min(int(raw_limit), service_max_concurrent_calls_allowed(memory_mib))
+        request = await self._wait_for_daemons(sandbox_id, summary, request)
+        response = await self._call_admitted(
+            sandbox_id, summary, request, limit=limit, memory_mib=memory_mib
+        )
+        if self.daemons.has(sandbox_id):
+            response.daemons = [
+                DaemonBrief(name=d.name, state=d.state) for d in self.daemons.status(sandbox_id)
+            ]
+        return response
+
+    async def _wait_for_daemons(
+        self, sandbox_id: str, summary: Mapping[str, Any], request: CallRequest
+    ) -> CallRequest:
+        """A sandbox with daemons runs no call until every daemon with a ready check is ready
+        (but those the caller skips), bounded by each one's own timeout and the call's. 409
+        `daemon_not_ready` naming the daemon, with the end of its log, when one is not. The call
+        then runs with what is left of its own time. A sandbox that has daemons but no
+        supervision here (its runner restarted: the supervision is in memory) is removed, 410:
+        the caller's next call starts a fresh one. A sandbox without daemons: *request*, untouched,
+        and no wait at all."""
+        if ENVIRONMENT_LABEL_SERVICE_DAEMONS not in _labels(summary):
+            return request
+        if not self.daemons.has(sandbox_id):
+            await self._remove(sandbox_id, reason="its daemons were lost", summary=summary)
+            raise SandboxGoneError(sandbox_id)
+        # The wait is the call's own activity (unlike the daemons'): the sandbox is busy while it
+        # lasts, so the idle sweep never removes it from under the waiting call.
+        self.book.renew(sandbox_id)
+        self.calls.wait_begin(sandbox_id)
+        try:
+            waited = await self.daemons.wait_ready(
+                sandbox_id, request.timeout_seconds, skip=request.skip_daemons or ()
+            )
+        except DaemonNotReadyError as exc:
+            raise SandboxRequestError(
+                409,
+                {
+                    "code": DAEMON_NOT_READY_CODE,
+                    "message": str(exc),
+                    "daemon": exc.name,
+                    "state": exc.state,
+                    "log_tail": exc.log_tail[-SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS:],
+                    "daemons": [
+                        {"name": d.name, "state": d.state} for d in self.daemons.status(sandbox_id)
+                    ],
+                },
+            ) from exc
+        finally:
+            self.calls.wait_end(sandbox_id)
+        self.book.renew(sandbox_id)
+        if waited <= 0:
+            return request
+        return request.model_copy(
+            update={"timeout_seconds": max(request.timeout_seconds - waited, 1.0)}
+        )
+
+    async def _call_admitted(
+        self,
+        sandbox_id: str,
+        summary: Mapping[str, Any],
+        request: CallRequest,
+        *,
+        limit: int,
+        memory_mib: int,
+    ) -> CallResponse:
         # The threads per call the sandbox was made with; one made before the
         # setting existed has the default.
         raw_nproc = _labels(summary).get(ENVIRONMENT_LABEL_SERVICE_CALL_NPROC)
@@ -979,6 +1095,23 @@ class SandboxService:
 
         task.add_done_callback(finished)
         return await asyncio.shield(answer)
+
+    async def list_daemons(self, sandbox_id: str) -> DaemonList:
+        """The sandbox's daemons: state, restarts, last exit code, log tail. Empty for a
+        sandbox without any. Does not renew the lease: looking is not use."""
+        await self._live(sandbox_id)
+        return DaemonList(
+            daemons=[
+                DaemonInfo(
+                    name=d.name,
+                    state=d.state,
+                    restart_count=d.restart_count,
+                    last_exit_code=d.last_exit_code,
+                    log_tail=d.log_tail,
+                )
+                for d in self.daemons.status(sandbox_id)
+            ]
+        )
 
     async def list_sessions(self, sandbox_id: str) -> SessionList:
         """The kept-open processes of a service sandbox (their labels and times, never a
@@ -1188,8 +1321,11 @@ class SandboxService:
 
         This runs in the lifespan BEFORE the runner serves, so its worst case
         is `SERVICE_CALL_CLEANUP_TOTAL_SECONDS` per leftover uid. Docker being
-        unreachable is not fatal: it is logged, `_adopted` stays False and the
-        sweep retries it; the first-use cleanup of every uid covers
+        unreachable (or a sandbox whose daemons were lost not removable) is not fatal: it is
+        logged, `_adopted` stays False and the sweep retries it, and no sandbox with daemons is
+        created meanwhile - the uids a surviving older sandbox's daemons run as are unknown, so
+        a fresh pool could hand one out (two daemons of one uid share its host-wide process
+        limit and could signal each other); the first-use cleanup of every uid covers
         correctness meanwhile. Sandboxes with a call in flight, and uids a
         live call holds, are left alone (a retry can run while serving)."""
         try:
@@ -1199,6 +1335,7 @@ class SandboxService:
                 "could not list sandboxes to clean call leftovers; will retry", exc_info=True
             )
             return
+        lost_daemons_left = False
         for container in containers:
             summary = container_data(container)
             sandbox_id = container.id
@@ -1206,8 +1343,26 @@ class SandboxService:
                 not self._owns(summary)
                 or ENVIRONMENT_LABEL_SERVICE_MAX_CALLS not in _labels(summary)
                 or not _running(summary)
-                or self.calls.in_flight(sandbox_id) > 0
+                or self.calls.busy(sandbox_id)
             ):
+                continue
+            if ENVIRONMENT_LABEL_SERVICE_DAEMONS in _labels(summary) and not self.daemons.has(
+                sandbox_id
+            ):
+                # Its daemons were run by a runner that is gone, and nothing supervises them
+                # now (their output, their restarts): the safe, simple answer is to remove the
+                # sandbox. The caller's next call starts a fresh one.
+                try:
+                    await self._remove(sandbox_id, reason="its daemons were lost", summary=summary)
+                except Exception:  # noqa: BLE001 - the sweep and the next call retry
+                    # Its daemons may still run as uids this runner's fresh pool would hand out:
+                    # no sandbox with daemons is created until it is gone (see `create`).
+                    lost_daemons_left = True
+                    logger.warning(
+                        "could not remove sandbox %s with lost daemons",
+                        sandbox_id[:12],
+                        exc_info=True,
+                    )
                 continue
             try:
                 backend = self._backend(sandbox_id)
@@ -1233,7 +1388,7 @@ class SandboxService:
                 logger.warning(
                     "could not clean leftovers of sandbox %s", sandbox_id[:12], exc_info=True
                 )
-        self._adopted = True
+        self._adopted = not lost_daemons_left
 
     async def _work_path(self, backend: DockerWorkspaceBackend, path: str) -> str:
         """*path* (relative to `/work`, or absolute inside it), confined to
@@ -1338,8 +1493,10 @@ class SandboxService:
 
     async def _remove(self, sandbox_id: str, *, reason: str, summary: Mapping[str, Any]) -> bool:
         """Remove the container, then its network (if it has one). A network
-        that cannot go yet (a removal still in progress) is the sweep's."""
+        that cannot go yet (a removal still in progress) is the sweep's. The daemons are stopped
+        first (SIGTERM, a short grace, SIGKILL): the container's removal would kill them anyway."""
         self.book.forget(sandbox_id)
+        await self.daemons.stop(sandbox_id)
         try:
             await self._docker().containers.container(sandbox_id).delete(force=True, v=True)
         except DockerError as exc:
@@ -1573,9 +1730,7 @@ class SandboxService:
                     and now - lease.created_at < SANDBOX_CREATE_GRACE_SECONDS
                 ):
                     continue
-            elif not self.book.expired(
-                container.id, lease, busy=self.calls.in_flight(container.id) > 0
-            ):
+            elif not self.book.expired(container.id, lease, busy=self.calls.busy(container.id)):
                 survivors.append(summary)
                 continue
             try:

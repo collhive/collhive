@@ -48,7 +48,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -108,6 +108,7 @@ from backend.constants import (
     ENVIRONMENT_LABEL_RUNNER_ID,
     ENVIRONMENT_LABEL_SANDBOX_NETWORK,
     ENVIRONMENT_LABEL_SERVICE_CALL_NPROC,
+    ENVIRONMENT_LABEL_SERVICE_DAEMONS,
     ENVIRONMENT_LABEL_SERVICE_MAX_CALLS,
     ENVIRONMENT_LABEL_SERVICE_MEMORY_MIB,
     ENVIRONMENT_LABEL_SESSION_ID,
@@ -130,6 +131,8 @@ from backend.constants import (
     SERVICE_CALL_STDERR_MAX_BYTES,
     SERVICE_CALL_UID_MAX,
     SERVICE_CALL_UID_MIN,
+    SERVICE_DAEMON_UID_MAX,
+    SERVICE_DAEMON_UID_MIN,
     SERVICE_DATA_DIR,
     SERVICE_DATA_ENV,
     SERVICE_DATA_GID,
@@ -155,7 +158,9 @@ _MIB = 1024 * 1024
 _NANO_CPUS_PER_CPU = 1_000_000_000
 _EXEC_MARKER_ENV = "COLLHIVE_EXEC_ID"
 _REAP_SKIP_UIDS_ENV = "COLLHIVE_REAP_SKIP_UIDS"
-_CALL_UID_RANGE = f"{SERVICE_CALL_UID_MIN}-{SERVICE_CALL_UID_MAX}"
+# What the reaper leaves alone in a service sandbox: the call pool and, right after it, the
+# daemons' uids (a daemon is long-lived by design, never a leftover of a stopped command).
+_SERVICE_UID_RANGE = f"{SERVICE_CALL_UID_MIN}-{SERVICE_DAEMON_UID_MAX}"
 
 # Every argv runs through this fixed wrapper: `exec "$@"` hands the argv to
 # the kernel with each item as one literal argument (no word splitting, no
@@ -651,6 +656,12 @@ class ContainerSpec:
     # A caller that needs the folder writable even when it is over its limit (a `forget_user`
     # hook call): it decides `service_data_readonly` at create, never read after.
     service_data_unlock: bool = False
+    # A service's daemons: how many, and the memory (MiB) and processes they add on top of the
+    # container's own limits (the calls' share is computed from `service_memory_mib` and
+    # `service_call_nproc`, which these never change). All zero builds the body it always did.
+    service_daemon_count: int = 0
+    service_daemon_memory_mib: int = 0
+    service_daemon_processes: int = 0
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------
@@ -730,6 +741,8 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
     service = spec.service_max_concurrent_calls
     if service is not None and service < 1:
         raise ValueError("a service sandbox allows at least one concurrent call")
+    if spec.service_daemon_count and service is None:
+        raise ValueError("only a service sandbox has daemons")
     if service is not None and (
         spec.memory_mib != DEFAULT_SANDBOX_MEMORY_MIB or spec.work_mib != DEFAULT_SANDBOX_WORK_MIB
     ):
@@ -804,6 +817,13 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
         call_nproc = spec.service_call_nproc or DEFAULT_SERVICE_CALL_NPROC
         body["Labels"][ENVIRONMENT_LABEL_SERVICE_CALL_NPROC] = str(call_nproc)
         body["HostConfig"]["PidsLimit"] = SERVICE_SANDBOX_PIDS_BASE + service * call_nproc
+        if spec.service_daemon_count:
+            # The daemons' own memory and processes, added on top: the label the calls' memory
+            # share is read from keeps the service's own number.
+            total = (memory_mib + spec.service_daemon_memory_mib) * _MIB
+            body["HostConfig"]["Memory"] = body["HostConfig"]["MemorySwap"] = total
+            body["HostConfig"]["PidsLimit"] += spec.service_daemon_processes
+            body["Labels"][ENVIRONMENT_LABEL_SERVICE_DAEMONS] = str(spec.service_daemon_count)
         # Smaller tmpfs than an environment's: they count against the container's
         # memory, which the per-call data limit is computed net of.
         body["HostConfig"]["Tmpfs"]["/tmp"] = (
@@ -1600,7 +1620,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                     user=self._user,
                     environment={
                         _EXEC_MARKER_ENV: reap_id,
-                        **({_REAP_SKIP_UIDS_ENV: _CALL_UID_RANGE} if self._service else {}),
+                        **({_REAP_SKIP_UIDS_ENV: _SERVICE_UID_RANGE} if self._service else {}),
                     },
                     workdir=ENVIRONMENT_WORK_DIR,
                 )
@@ -1753,11 +1773,114 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             raise
         return channel
 
-    async def _exec_quiet(self, cmd: list[str], *, user: str) -> int | None:
+    async def run_daemon(
+        self,
+        argv: list[str],
+        *,
+        uid: int,
+        environment: Mapping[str, str],
+        on_output: Callable[[bytes], None],
+        on_started: Callable[[], None],
+    ) -> int | None:
+        """Run a service daemon as numeric uid:gid *uid* (outside the call pool) and wait for it
+        to exit: the exec's stdout and stderr go to *on_output* as they arrive, *on_started* is
+        called once the exec is running. Returns its exit code (None: not reported). The
+        exec holds no stdin. Cancelling this only lets go of the stream: stopping the process
+        is `stop_daemon_uid`. A sandbox that is gone raises `WorkspaceUnavailableError`."""
+        if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is not a daemon uid")
+        container = await self._ensure_container()
+        try:
+            execution = await container.exec(
+                cmd=argv,
+                stdout=True,
+                stderr=True,
+                stdin=False,
+                tty=False,
+                user=f"{uid}:{uid}",
+                environment=dict(environment),
+                workdir=ENVIRONMENT_WORK_DIR,
+            )
+            async with execution.start(detach=False) as stream:
+                on_started()
+                while True:
+                    try:
+                        message = await stream.read_out()
+                    except (aiohttp.ClientError, ConnectionError, OSError, RuntimeError):
+                        break  # the connection dropped: the exit check decides why
+                    if message is None:
+                        break
+                    on_output(message.data)
+            return await self._wait_for_exit(execution)
+        except DockerError as exc:
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+
+    async def check_as(
+        self,
+        argv: list[str],
+        *,
+        uid: int,
+        environment: Mapping[str, str],
+        timeout: float,
+    ) -> int | None:
+        """Run a short command as daemon uid *uid* (a ready check), output discarded, bounded by
+        *timeout*; its exit code. Raises on a failure to run it."""
+        if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is not a daemon uid")
+        try:
+            return await self._exec_quiet(
+                argv, user=f"{uid}:{uid}", environment=environment, timeout=timeout
+            )
+        except DockerError as exc:
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+
+    async def kill_daemon_uid(self, uid: int) -> None:
+        """SIGKILL everything daemon uid *uid* runs (what a daemon's previous run left behind,
+        before it is started again). Safe: the uid is the daemon's own, shared with no call."""
+        if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is not a daemon uid")
+        try:
+            await self._exec_quiet(["/bin/sh", "-c", "kill -9 -1"], user=f"{uid}:{uid}")
+        except DockerError as exc:
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+
+    async def stop_daemon_uid(self, uid: int, grace: float) -> None:
+        """Stop what daemon uid *uid* runs: SIGTERM to all of it, up to *grace* seconds for it
+        to go (counted from `/proc` as the sandbox user), then SIGKILL. Best effort and
+        bounded; the container's removal follows."""
+        if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is not a daemon uid")
+        sandbox_user = f"{ENVIRONMENT_CONTAINER_UID}:{ENVIRONMENT_CONTAINER_GID}"
+        await self._exec_quiet(["/bin/sh", "-c", "kill -TERM -1"], user=f"{uid}:{uid}")
+        loop = asyncio.get_running_loop()
+        end = loop.time() + grace
+        while loop.time() < end:
+            counted = await self._exec_quiet(
+                ["/bin/sh", "-c", _COUNT_UID_SCRIPT, "sh", str(uid)], user=sandbox_user
+            )
+            if counted == 0:
+                return
+            await asyncio.sleep(SERVICE_CALL_CLEANUP_ROUND_PAUSE_SECONDS)
+        await self._exec_quiet(["/bin/sh", "-c", "kill -9 -1"], user=f"{uid}:{uid}")
+
+    async def _exec_quiet(
+        self,
+        cmd: list[str],
+        *,
+        user: str,
+        environment: Mapping[str, str] | None = None,
+        timeout: float = SERVICE_CALL_CLEANUP_EXEC_TIMEOUT_SECONDS,
+    ) -> int | None:
         """Run a short cleanup command, output discarded, bounded. Returns its
         exit code; raises on any failure to run it."""
         container = await self._ensure_container()
-        async with asyncio.timeout(SERVICE_CALL_CLEANUP_EXEC_TIMEOUT_SECONDS):
+        async with asyncio.timeout(timeout):
             execution = await container.exec(
                 cmd=cmd,
                 stdout=True,
@@ -1765,6 +1888,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                 stdin=False,
                 tty=False,
                 user=user,
+                **({"environment": dict(environment)} if environment is not None else {}),
                 workdir=ENVIRONMENT_WORK_DIR,
             )
             try:
@@ -1780,7 +1904,10 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         outlives a process (files in `/tmp`, `/dev/shm`, `/dev/mqueue`; SysV
         shm / msg / sem objects) and check none remains. True only when all
         of it held, within `SERVICE_CALL_CLEANUP_TOTAL_SECONDS`; never raises
-        (a cleanup that cannot run is a failed one)."""
+        (a cleanup that cannot run is a failed one). Never a daemon's uid: a daemon is long-lived
+        by design, and nothing here may stop one."""
+        if SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
+            raise ValueError(f"uid {uid} is a daemon's, never a call's")
         try:
             async with asyncio.timeout(SERVICE_CALL_CLEANUP_TOTAL_SECONDS):
                 return await self._cleanup_uid(uid)

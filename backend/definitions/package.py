@@ -45,6 +45,7 @@ from backend.constants import (
     DEFINITION_ZIP_MAX_RATIO,
     DEFINITION_ZIP_RATIO_FLOOR_BYTES,
     SERVICE_CONTEXT_API_VERSION,
+    SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MIN_CONTEXT_API,
 )
@@ -214,6 +215,7 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
             "definition_invalid", field, f"{field or 'The definition'}: {message}"
         ) from exc
     _check_storage_context_api(definition)
+    _check_daemons_context_api(definition)
     return definition
 
 
@@ -230,6 +232,21 @@ def _check_storage_context_api(definition: WorkspaceDefinition | ServiceDefiniti
             "requires.context_api",
             f"requires.context_api must be {SERVICE_STORAGE_MIN_CONTEXT_API} or more for a "
             f"service with storage (it declares {declared}).",
+        )
+
+
+def _check_daemons_context_api(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """A service with ``daemons`` needs context API 3 or more: an older CollHive then says
+    "needs a newer CollHive", not a failure on the unknown field."""
+    if not isinstance(definition, ServiceDefinition) or definition.daemons is None:
+        return
+    declared = definition.requires.context_api
+    if declared is not None and declared < SERVICE_DAEMONS_MIN_CONTEXT_API:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.context_api",
+            f"requires.context_api must be {SERVICE_DAEMONS_MIN_CONTEXT_API} or more for a "
+            f"service with daemons (it declares {declared}).",
         )
 
 

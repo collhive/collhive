@@ -212,6 +212,57 @@ async def test_a_save_is_audited_with_the_code_hash_and_a_diff_against_the_previ
 
 
 @pytest.mark.asyncio
+async def test_a_daemons_edit_is_audited_with_both_lists_and_the_same_revision_hash(
+    db, runner, audit
+):
+    """``source_hash`` of an audit row is the revision's hash (code and daemons) after the save,
+    whether the save changed the code, the daemons or both; the daemons come with their
+    previous list, and no code diff is written for a save that left the code alone."""
+    web = {"name": "web", "command": ["run.sh"]}
+    idx = {"name": "idx", "command": ["idx.sh"]}
+    world = await make_service_world(db, runner)
+    source = world.revision.source
+    old_hash = service_revisions.source_hash(source)
+
+    # A create with daemons names the same folded hash.
+    born = await make_service_world(db, runner, daemons=[web])
+    (created,) = [
+        r for r in audit.of(AdminActionType.SERVICE_CREATED) if r.service_id == str(born.service.id)
+    ]
+    assert created.source_hash == (await svc.get_service(born.service.id)).source_hash
+
+    audit.calls.clear()
+    await svc.update_service(world.admin, world.service.id, ServicePatch(daemons=[web]))
+    (row,) = audit.of(AdminActionType.SERVICE_UPDATED)
+    assert row.previous_daemons is None
+    assert [d["name"] for d in row.daemons] == ["web"]
+    stored = (await svc.get_service(world.service.id)).daemons
+    after_web = service_revisions.source_hash(
+        source, [d.model_dump(mode="json", exclude_none=True) for d in stored]
+    )
+    assert row.previous_source_hash == old_hash and row.source_hash == after_web != old_hash
+    assert not hasattr(row, "source_diff")
+
+    # Both at once: the hash covers the new code and the new daemons.
+    await svc.update_service(
+        world.admin,
+        world.service.id,
+        ServicePatch(source=source + "# edit\n", daemons=[web, idx]),
+    )
+    last = audit.of(AdminActionType.SERVICE_UPDATED)[-1]
+    assert [d["name"] for d in last.previous_daemons] == ["web"]
+    assert [d["name"] for d in last.daemons] == ["web", "idx"]
+    assert last.previous_source_hash == after_web
+    assert last.source_hash == (await svc.get_service(world.service.id)).source_hash
+    assert "+# edit" in last.source_diff
+
+    # The same daemons again change nothing and write no daemons fields.
+    await svc.update_service(world.admin, world.service.id, ServicePatch(daemons=[web, idx]))
+    again = audit.of(AdminActionType.SERVICE_UPDATED)[-1]
+    assert not hasattr(again, "previous_daemons") and not hasattr(again, "previous_source_hash")
+
+
+@pytest.mark.asyncio
 async def test_publish_refuses_a_version_that_did_not_succeed_and_the_one_already_published(
     db, runner
 ):
@@ -801,6 +852,23 @@ async def _process_queue(limit: int = 10) -> list:
         await service_revisions.finish_revision(claimed.id, tools=[SEARCH_TOOL], error=None)
         done.append(claimed)
     return done
+
+
+@pytest.mark.asyncio
+async def test_an_image_rebuild_of_the_published_version_keeps_its_daemons(
+    db, runner, audit, shim_bump
+):
+    """The rebuild copies the published revision, daemons included (the draft may differ)."""
+    web = {"name": "web", "command": ["run.sh"]}
+    world = await make_service_world(db, runner, daemons=[web])
+    await svc.update_service(world.admin, world.service.id, ServicePatch(daemons=None))
+    shim_bump()
+    await service_revisions.reconcile_revisions()
+    await _process_queue()
+    current = await svc.get_service(world.service.id)
+    assert current.published_revision.id != world.revision.id
+    info = await containers.load_call_info(world.service.id)
+    assert [d.name for d in info.daemons] == ["web"]
 
 
 @pytest.mark.asyncio

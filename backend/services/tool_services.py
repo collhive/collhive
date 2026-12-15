@@ -98,6 +98,7 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
+from backend.schemas.service_daemons import daemons_json, daemons_memory_mib
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceBuildSummary,
@@ -416,7 +417,7 @@ def _response(
         runtime=service.runtime,
         source=service.source,
         launch=_launch_of(service),
-        source_hash=service_revisions.source_hash(service.source),
+        source_hash=service_revisions.source_hash(service.source, service.daemons),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
@@ -431,6 +432,7 @@ def _response(
         call_nproc=service.call_nproc,
         storage_enabled=service.storage_enabled,
         storage_size_mb=service.storage_size_mb,
+        daemons=service.daemons or None,
         storage_used_bytes=service.storage_used_bytes,
         storage_locked=service.storage_locked,
         storage_measured_at=service.storage_measured_at,
@@ -653,10 +655,12 @@ async def get_service(service_id: UUID) -> ServiceResponse:
 
 def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
     """A save's fields for its audit row: never the client secret, and the
-    (up to 256 KiB) source as its hash and size."""
+    (up to 256 KiB) source as its hash and size. ``source_hash`` is the revision's own hash
+    (``service_revisions.source_hash``: the code AND the daemons the row carries, as
+    ``daemons_json``), the same value every audit row of a service names."""
     out = {k: v for k, v in fields.items() if k not in {"oauth_client_secret", "source"}}
     if "source" in fields:
-        out["source_hash"] = service_revisions.source_hash(fields["source"])
+        out["source_hash"] = service_revisions.source_hash(fields["source"], fields.get("daemons"))
         out["source_bytes"] = len(fields["source"].encode())
     return out
 
@@ -814,7 +818,7 @@ async def create_service(
             name=display_name,
             runner_choice=body.runner_id,
             cpus=body.cpus,
-            memory_mib=body.memory_mib,
+            memory_mib=body.memory_mib + daemons_memory_mib(body.daemons),
         )
 
         now = datetime.now(UTC)
@@ -870,6 +874,7 @@ async def create_service(
             call_nproc=body.call_nproc,
             storage_enabled=body.storage_enabled,
             storage_size_mb=body.storage_size_mb,
+            daemons=daemons_json(body.daemons),
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -904,6 +909,7 @@ async def create_service(
                         **body.model_dump(exclude={"runner_id"}),
                         "network_access": network_access,
                         "source": stored_source,
+                        "daemons": daemons_json(body.daemons),
                         "pip_packages": stored_pip,
                         "npm_packages": stored_npm,
                     }
@@ -972,11 +978,15 @@ async def update_service(
         # A field sent as null means "unchanged" (every field is optional) - except the runner
         # where null is "follow the default runner".
         changes: dict[str, Any] = {
-            k: v for k, v in sent.items() if v is not None and k not in ("runner_id", "cpus")
+            k: v
+            for k, v in sent.items()
+            if v is not None and k not in ("runner_id", "cpus", "daemons")
         }
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
+        # The daemons too: an explicit null removes them all.
+        daemons_sent = "daemons" in sent
         if "runtime" in sent:
             raise _refusal(
                 ServiceDefinitionError(
@@ -1133,6 +1143,7 @@ async def update_service(
             )
 
         hashes_before = service_revisions.current_hashes(service)
+        daemons_before = service.daemons
         image_before = hashes_before[1]
         source_before = service.source
         now = datetime.now(UTC)
@@ -1144,7 +1155,7 @@ async def update_service(
         runner_moving = runner_sent and sent["runner_id"] != service.runner_id
         if runner_moving:
             await sandbox_runners.check_choice(db, sent["runner_id"])
-        if cpus_sent or "memory_mib" in changes or runner_moving:
+        if cpus_sent or "memory_mib" in changes or daemons_sent or runner_moving:
             # CPUs or memory above the runner it will run on (a new value, or a move to a runner
             # that cannot give the ones it has) is refused, never clamped.
             await sandbox_sizes.check_service_size(
@@ -1152,7 +1163,13 @@ async def update_service(
                 name=changes.get("display_name", server.display_name).strip(),
                 runner_choice=sent["runner_id"] if runner_sent else service.runner_id,
                 cpus=sent["cpus"] if cpus_sent else service.cpus,
-                memory_mib=changes.get("memory_mib", service.memory_mib),
+                # The container the runner must hold: the larger of the draft's daemons (what a
+                # publish would run) and the published revision's (what runs now).
+                memory_mib=changes.get("memory_mib", service.memory_mib)
+                + max(
+                    daemons_memory_mib(body.daemons if daemons_sent else service.daemons),
+                    daemons_memory_mib(await service_revisions.published_daemons(db, service)),
+                ),
             )
         storage_before = (service.storage_enabled, service.storage_size_mb)
         old_volume_runner: UUID | None = None
@@ -1201,6 +1218,10 @@ async def update_service(
             server.enabled = changes["enabled"]
         if cpus_sent:
             service.cpus = sent["cpus"]
+        if daemons_sent:
+            # The draft's: a container keeps up its revision's, so this changes nothing live
+            # until a revision of it is published.
+            service.daemons = daemons_json(body.daemons)
 
         # Employee tokens: gone when OAuth is switched off, or its settings changed.
         # Stored tokens (an OAuth token, or an employee's own API key, which lives
@@ -1285,16 +1306,29 @@ async def update_service(
             "service_id": str(service_id),
             **_audit_fields(changes),
             **({"cpus": sent["cpus"]} if cpus_sent else {}),
+            **(
+                {
+                    "daemons": daemons_json(body.daemons),
+                    "previous_daemons": daemons_before,
+                }
+                if daemons_sent and daemons_json(body.daemons) != daemons_before
+                else {}
+            ),
         }
         if build_id is not None:
             payload["build_id"] = str(build_id)
         if revision_id is not None:
             payload["revision_id"] = str(revision_id)
             payload["revision_number"] = revision_number
+        if "source_hash" in payload or source_hash_after != hashes_before[0]:
+            # The revision's hash (code and daemons, see ``_audit_fields``) after the save, and
+            # before it when it moved - whether the code or the daemons changed.
+            payload["source_hash"] = source_hash_after
         if source_hash_after != hashes_before[0]:
-            # What changed in the code, as a bounded diff, with the hashes either
-            # side (the audit row never holds the whole source).
             payload["previous_source_hash"] = hashes_before[0]
+        if source_before != service.source:
+            # What changed in the code, as a bounded diff (the audit row never holds the whole
+            # source).
             diff = service_versions.bounded_diff(
                 source_before, service.source, old_label="before", new_label="after"
             )
@@ -1309,7 +1343,7 @@ async def update_service(
             tables.append("environment_builds")
         if revision_id is not None:
             tables.append("service_revisions")
-        if changes or cpus_sent or runner_audit is None:
+        if changes or cpus_sent or daemons_sent or runner_audit is None:
             write_admin_action(
                 admin_user_id=actor.id,
                 action_type=AdminActionType.SERVICE_UPDATED,

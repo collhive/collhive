@@ -183,6 +183,13 @@ class Service(Base):
         default=DEFAULT_SERVICE_STORAGE_MB,
         server_default=sa.text(str(DEFAULT_SERVICE_STORAGE_MB)),
     )
+    # The DRAFT's daemons (migration 0208): the JSON of ServiceDaemonDefinition per daemon, at most
+    # 4; NULL: none. Edited like the draft's code; a container runs the daemons of the revision
+    # it is of (``service_revisions.daemons``), never these.
+    daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # Which daemons were replaced once or given up on (migration 0209), per daemon name:
+    # {"revision_id", "replaced_at", "failed_at"}; NULL: nothing remembered.
+    daemon_state = sa.Column(JSONB(none_as_null=True), nullable=True)
     # What the runner last reported of that folder (migration 0204; written only by the backend's
     # reconcile of the runners' data volumes): a volume exists, the bytes it held when measured
     # (NULL: none or not yet measured), read-only for calls (full), and when the runner was heard.
@@ -493,6 +500,11 @@ class ServiceRevision(Base):
     hooks = sa.Column(
         ARRAY(sa.Text), nullable=False, default=list, server_default=sa.text("'{}'::text[]")
     )
+    # The daemons the draft declared when this revision was queued (the JSON of
+    # ``ServiceDaemonDefinition``; NULL: none), frozen like the source: what a container of this
+    # revision keeps up. Part of the revision's ``source_hash`` (see
+    # ``service_revisions.source_hash``), so a draft that differs only in daemons is a new revision.
+    daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
     requested_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

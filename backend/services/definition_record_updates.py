@@ -7,9 +7,10 @@ the files the catalogue lists (downloaded and verified exactly as a first import
 - **preview** (``preview_update``) writes nothing. It returns the code diff (services), the package
   differences, and - for a service - the **live-setting** differences, which are never applied with
   the draft; a workspace's other differences (limits, flags, tools) are in ``workspace_changes``.
-- **a service update** (``apply_service_update``) saves the new code and packages through the
-  existing save path (``update_service``): a new **unpublished** revision (and an image build if the
-  packages changed) the admin tries and publishes as any other. Employees keep calling the published
+- **a service update** (``apply_service_update``) saves the new code, packages and daemons (the
+  daemons ride with the revision, like the code) through the existing save path
+  (``update_service``): a new **unpublished** revision (and an image build if the packages
+  changed) the admin tries and publishes as any other. Employees keep calling the published
   version. The live settings - the network allowlist, the sign-in, the limits - are listed in the
   response and applied only when the admin asks, one group at a time (``apply_service_settings``).
 - **a workspace update** (``apply_workspace_update``) is the whole definition as one PATCH through
@@ -29,7 +30,11 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from backend.constants import DEFAULT_SERVICE_CALL_NPROC, EnvironmentGpu
+from backend.constants import (
+    DEFAULT_SERVICE_CALL_NPROC,
+    SERVICE_DAEMONS_MIN_CONTEXT_API,
+    EnvironmentGpu,
+)
 from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
@@ -55,6 +60,7 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentPatch,
     ExecutionEnvironmentResponse,
 )
+from backend.schemas.service_daemons import ServiceDaemonDefinition
 from backend.schemas.tool_services import ServicePatch, ServiceResponse
 from backend.services import definition_sources as sources
 from backend.services import definitions as definitions_service
@@ -387,6 +393,61 @@ def _storage_after(current: ServiceResponse, definition: ServiceDefinition) -> t
     return definition.storage.enabled, definition.storage.size_mb
 
 
+def _daemons_stated(definition: ServiceDefinition) -> bool:
+    """Whether the definition speaks for the daemons: it states some, or is of a version that
+    knows them (then no block means none)."""
+    declared = definition.requires.context_api
+    return definition.daemons is not None or (
+        declared is not None and declared >= SERVICE_DAEMONS_MIN_CONTEXT_API
+    )
+
+
+def _daemons_after(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> list[ServiceDaemonDefinition] | None:
+    """The daemons the update would make of the draft. A definition that states none leaves the
+    record's own when it predates daemons (context API below 3, it could not have stated them),
+    and removes them when it is a version that knows them."""
+    if definition.daemons is not None:
+        return definition.daemons
+    declared = definition.requires.context_api
+    if declared is not None and declared >= SERVICE_DAEMONS_MIN_CONTEXT_API:
+        return None
+    return current.daemons
+
+
+def _daemon_changes(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> list[DefinitionChange]:
+    """The daemons difference, a change of the DRAFT like the code and packages: it is saved into
+    the new unpublished revision and runs once that revision is published."""
+    change = _change(
+        "daemons",
+        "Daemons",
+        _daemons_text(current.daemons),
+        _daemons_text(_daemons_after(current, definition)),
+    )
+    return [change] if change is not None else []
+
+
+def _daemons_text(daemons: list[ServiceDaemonDefinition] | None) -> str:
+    if not daemons:
+        return "none"
+    return "; ".join(
+        f"{d.name}: {' '.join(d.command)}"
+        f" (restart {d.restart}, {d.memory_mib} MiB, {d.max_processes} processes"
+        + (f", ready on {_ready_text(d.ready)}" if d.ready else "")
+        + (f", env {', '.join(f'{k}={v}' for k, v in sorted(d.env.items()))}" if d.env else "")
+        + ")"
+        for d in daemons
+    )
+
+
+def _ready_text(ready: Any) -> str:
+    check = f"port {ready.port}" if ready.port is not None else " ".join(ready.command)
+    return f"{check} within {ready.timeout_seconds}s"
+
+
 def _storage_text(enabled: bool, size_mb: int) -> str:
     return f"on, up to {size_mb} MB" if enabled else "off"
 
@@ -567,7 +628,8 @@ async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
             },
             current,
             definition,
-        ),
+        )
+        + _daemon_changes(current, definition),
         setting_changes=_setting_changes(
             current, definition, view.allowlist, view.auth_type, view.network_access
         ),
@@ -623,6 +685,14 @@ async def apply_service_update(
         pip_packages=definition.pip_packages,
         npm_packages=definition.npm_packages,
         allow_install_scripts=definition.allow_install_scripts,
+        # The daemons go into the draft with the code, whichever way they change (a definition
+        # of a version that knows daemons and states none removes them); one that predates them
+        # leaves the draft's own.
+        **(
+            {"daemons": _daemons_after(view.current, definition)}
+            if _daemons_stated(definition)
+            else {}
+        ),
     )
     updated = await services.update_service(actor, server_id, patch, provenance=_record(view.plan))
     remaining = _setting_changes(

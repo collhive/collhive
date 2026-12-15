@@ -3086,20 +3086,28 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 
 # --- service tool extraction ---------------------------------
 #
-# The context API version this backend provides, and the one it writes into the listing.
+# The context API version this backend provides. The shims (the in-process runtime a service's
+# code runs on) keep reporting the in-process API version, 2: daemons are run by the sandbox
+# runner from outside, so raising the shims' number would rebuild every image for nothing. The
+# listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
-# COLLHIVE_DATA_DIR) and the `forget_user` hook. Rule: a definition field or a runtime feature that
+# COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`).
+# Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
-SERVICE_CONTEXT_API_VERSION = 2
+SERVICE_CONTEXT_API_VERSION = 3
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
+# The first context API with daemons: a service definition with a `daemons` list must require at
+# least this (refused at import otherwise).
+SERVICE_DAEMONS_MIN_CONTEXT_API = 3
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
-# previous shim, which reports 1. Both are valid listings (2 adds nothing a listing carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2)
+# previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
+# carries).
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"
@@ -3168,6 +3176,63 @@ ENVIRONMENT_LABEL_SERVICE_CALL_NPROC = "collhive.service_call_nproc"
 DEFAULT_SERVICE_STORAGE_MB = 512
 SERVICE_STORAGE_MB_MIN = 16
 SERVICE_STORAGE_MB_MAX = 10240
+
+# --- service daemons -----------------------------------------------------------------------
+# Long-running processes a service's container keeps up between calls (context API 3).
+SERVICE_DAEMONS_MAX = 4
+SERVICE_DAEMON_NAME_PATTERN = r"^[a-z][a-z0-9-]{0,31}$"
+SERVICE_DAEMON_ARGV_MAX_TOKENS = 64
+SERVICE_DAEMON_ARGV_TOKEN_MAX_CHARS = 1024
+SERVICE_DAEMON_READY_TIMEOUT_DEFAULT_SECONDS = 60
+SERVICE_DAEMON_READY_TIMEOUT_MIN_SECONDS = 1
+SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS = 600
+DEFAULT_SERVICE_DAEMON_MEMORY_MIB = 256
+SERVICE_DAEMON_MEMORY_MIB_MIN = 16
+SERVICE_DAEMON_MEMORY_MIB_MAX = 8192
+DEFAULT_SERVICE_DAEMON_MAX_PROCESSES = 64
+SERVICE_DAEMON_MAX_PROCESSES_MIN = 1
+SERVICE_DAEMON_MAX_PROCESSES_MAX = 1024
+SERVICE_DAEMON_ENV_MAX = 32
+SERVICE_DAEMON_ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+SERVICE_DAEMON_ENV_VALUE_MAX_CHARS = 4096
+# A daemon runs as its own uid (and gid), right after the call pool's range, so neither a call's
+# cleanup nor the post-stop reaper can mistake it for a leftover (`sandbox_runner.docker_backend`).
+# ONE pool for the whole runner, one uid per live daemon (not per index in each sandbox):
+# `RLIMIT_NPROC` counts a uid host-wide, so two sandboxes sharing a daemon uid would share its
+# process limit. The reaper's skip range runs from the call pool's first uid to the last daemon
+# uid, so the two ranges must stay adjacent.
+SERVICE_DAEMON_UID_POOL_SIZE = 1000
+SERVICE_DAEMON_UID_MIN = SERVICE_CALL_UID_MAX + 1
+SERVICE_DAEMON_UID_MAX = SERVICE_DAEMON_UID_MIN + SERVICE_DAEMON_UID_POOL_SIZE - 1
+# Set on a sandbox that has daemons (its value: how many); a sandbox without it is built and
+# behaves exactly as before.
+ENVIRONMENT_LABEL_SERVICE_DAEMONS = "collhive.service_daemons"
+# The last bytes of a daemon's combined stdout and stderr the runner keeps, in memory only.
+SERVICE_DAEMON_LOG_BUFFER_BYTES = 64 * 1024
+# A daemon that exits is restarted in place after BASE * 2**(failures-1) seconds, at most CAP;
+# after this many failures in a row it is `exhausted`. The count resets once a run stayed up
+# STABLE seconds.
+SERVICE_DAEMON_RESTART_BACKOFF_BASE_SECONDS = 1.0
+SERVICE_DAEMON_RESTART_BACKOFF_CAP_SECONDS = 60.0
+SERVICE_DAEMON_MAX_CONSECUTIVE_FAILURES = 5
+SERVICE_DAEMON_STABLE_SECONDS = 60.0
+# The ready check is tried every POLL seconds until the daemon's `timeout_seconds`, then (so a
+# slow start is still noticed) every SLOW; one try is bounded by CHECK_TIMEOUT.
+SERVICE_DAEMON_READY_POLL_SECONDS = 0.25
+SERVICE_DAEMON_READY_SLOW_POLL_SECONDS = 2.0
+SERVICE_DAEMON_READY_CHECK_TIMEOUT_SECONDS = 5.0
+# A daemon is sent SIGTERM and given this long before the container (and with it every process)
+# is removed.
+SERVICE_DAEMON_STOP_GRACE_SECONDS = 3.0
+# How much of a daemon's log goes into the error of a call that failed because of it.
+SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS = 2000
+# A daemon whose container was replaced once and exhausted again is `failed` for the service
+# (calls run without it) for this long, until a new revision or an admin's restart; the same
+# window is how long the one replacement counts.
+SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS = 30 * 60
+# What is remembered of a revision's daemons (services.daemon_state) is dropped, once the revision
+# is not the published one, when nothing was recorded for it for this long.
+SERVICE_DAEMON_STATE_KEEP_SECONDS = 24 * 3600
 # Where the folder is mounted, and the env var that tells the service's code.
 SERVICE_DATA_DIR = "/data"
 SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"

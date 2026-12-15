@@ -21911,6 +21911,14 @@
             ],
             "title": "Storage Size Mb"
           },
+          "daemons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Daemons",
+            "default": []
+          },
           "cpus": {
             "anyOf": [
               {
@@ -34306,6 +34314,22 @@
             "title": "Storage Size Mb",
             "default": 512
           },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds",
@@ -34451,6 +34475,136 @@
           "runtime"
         ],
         "title": "ServiceCreate"
+      },
+      "ServiceDaemonDefinition": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "title": "Name",
+            "description": "Unique within the service."
+          },
+          "command": {
+            "items": {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Command",
+            "description": "The command to run, as an argv list."
+          },
+          "ready": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceDaemonReady"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: the daemon counts as ready once started."
+          },
+          "restart": {
+            "type": "string",
+            "enum": [
+              "on_failure",
+              "never"
+            ],
+            "title": "Restart",
+            "default": "on_failure"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 16.0,
+            "title": "Memory Mib",
+            "description": "Added on top of the container's memory.",
+            "default": 256
+          },
+          "max_processes": {
+            "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Max Processes",
+            "description": "Added on top of the container's process limit.",
+            "default": 64
+          },
+          "env": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env",
+            "description": "Environment variables: plain values, never a secret."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "command"
+        ],
+        "title": "ServiceDaemonDefinition",
+        "description": "One daemon: started with the service's container, as its own user, outside the calls'\npool. It is shared by every employee's calls."
+      },
+      "ServiceDaemonReady": {
+        "properties": {
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65535.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port",
+            "description": "A port on 127.0.0.1 that must accept a connection."
+          },
+          "command": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 64,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command",
+            "description": "A command (argv) that must exit 0."
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "description": "How long the first call waits for the daemon to be ready.",
+            "default": 60
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceDaemonReady",
+        "description": "How the runner knows a daemon is up: a local port that accepts connections, or a command\nthat exits 0. Exactly one of the two."
       },
       "ServiceLaunch": {
         "properties": {
@@ -34755,6 +34909,22 @@
               }
             ],
             "title": "Storage Size Mb"
+          },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
           },
           "idle_timeout_seconds": {
             "anyOf": [
@@ -35321,6 +35491,20 @@
               }
             ],
             "title": "Storage Measured At"
+          },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
           },
           "forget_user_hook": {
             "type": "boolean",

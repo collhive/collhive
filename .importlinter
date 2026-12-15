@@ -225,6 +225,7 @@ forbidden_modules =
     backend.sandbox_runner.sandboxes
     backend.sandbox_runner.lease
     backend.sandbox_runner.service_calls
+    backend.sandbox_runner.service_daemons
     backend.sandbox_runner.service_data
     backend.sandbox_runner.process_sessions
     backend.sandbox_runner.app

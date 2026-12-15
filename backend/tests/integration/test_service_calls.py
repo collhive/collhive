@@ -247,6 +247,69 @@ async def test_turning_the_folder_on_replaces_the_container_but_resizing_does_no
     assert len(runner.created) == 2, "the size is a limit measured later, not a container setting"
 
 
+_DAEMON = {"name": "searxng", "command": ["run.sh"], "ready": {"port": 8888}}
+
+
+@pytest.mark.asyncio
+async def test_daemons_are_asked_of_the_runner_only_when_the_service_declares_them(db, runner):
+    """The create request carries the declared daemons - and no `daemons` at all otherwise, so a
+    runner that predates them still serves the service."""
+    plain = await make_service_world(db, runner)
+    await drive(plain, db, {"q": "x"})
+    assert runner.created[0].service.daemons is None
+
+    runner.created.clear()
+    kept = await make_service_world(db, runner, daemons=[_DAEMON])
+    await drive(kept, db, {"q": "x"})
+    (daemon,) = runner.created[0].service.daemons
+    assert (daemon.name, daemon.command, daemon.ready.port) == ("searxng", ["run.sh"], 8888)
+
+
+@pytest.mark.asyncio
+async def test_daemons_ride_with_the_revision_a_draft_edit_changes_nothing_live(db, runner):
+    """The daemons are frozen on a revision like its code: editing the draft's leaves a running
+    container alone, publishing the revision that carries the change gives new calls a fresh
+    container with them, and a rollback brings the older revision's back."""
+    from backend.tests.fixtures.service_calls import SEARCH_TOOL, finish_revision
+
+    world = await make_service_world(db, runner)
+    sid = world.service.id
+    await drive(world, db, {"q": "one"})
+    (first_row,) = await _containers(db, sid)
+    # A draft that declares daemons: the container the employees' calls run in is unchanged.
+    await svc.update_service(world.admin, sid, ServicePatch(daemons=[_DAEMON]))
+    await drive(world, db, {"q": "two"})
+    assert len(runner.created) == 1 and runner.created[0].service.daemons is None
+    (still,) = await _containers(db, sid)
+    assert still.id == first_row.id and still.config_hash == first_row.config_hash
+    # Publishing the revision of that draft starts a container with them.
+    draft = await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.revision.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        daemons=[_DAEMON],
+    )
+    await svc.publish_revision(world.admin, sid, draft.id)
+    await drive(world, db, {"q": "three"})
+    assert len(runner.created) == 2
+    (daemon,) = runner.created[1].service.daemons
+    assert daemon.name == "searxng"
+    # Another draft edit still leaves it alone.
+    await svc.update_service(world.admin, sid, ServicePatch(daemons=None))
+    await drive(world, db, {"q": "four"})
+    assert len(runner.created) == 2
+    # Rolling back to the first revision (no daemons) brings its container back: that revision's
+    # own container (still running, left to idle out) serves the call again, daemon-less.
+    await svc.publish_revision(world.admin, sid, world.revision.id)  # a rollback
+    await drive(world, db, {"q": "five"})
+    assert len(runner.created) == 2
+    assert runner.requests[-1][0] == first_row.sandbox_id
+    assert runner.created[0].service.daemons is None
+
+
 @pytest.mark.asyncio
 async def test_saving_new_threads_per_call_replaces_the_container_for_new_calls(db, runner):
     world = await make_service_world(db, runner)

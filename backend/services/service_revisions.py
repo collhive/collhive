@@ -36,6 +36,7 @@ the runner, so no transaction is held across a runner call - and
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -78,14 +79,42 @@ _OPEN_PREDICATE = sql_in("status", _OPEN)
 _QUEUE_ATTEMPTS = 3
 
 
-def source_hash(source: str) -> str:
-    """The hash of a service's source (64 lower-case hex characters)."""
-    return hashlib.sha256(source.encode()).hexdigest()
+def source_hash(source: str, daemons: Sequence[Any] | None = None) -> str:
+    """The hash of a service's source (64 lower-case hex characters), with its daemons when it
+    declares any: a revision is the code AND its daemons, so a draft that differs only in
+    daemons is a different revision (needs its own extraction, is publishable, and a rollback
+    brings its daemons back). Without daemons it is the plain hash of the source, as it always
+    was. *daemons*: the models or their stored JSON, in their order."""
+    if not daemons:
+        return hashlib.sha256(source.encode()).hexdigest()
+    document = json.dumps(
+        [
+            d.model_dump(mode="json", exclude_none=True) if hasattr(d, "model_dump") else d
+            for d in daemons
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(source.encode() + b"\0daemons\0" + document.encode()).hexdigest()
+
+
+async def published_daemons(db: AsyncSession, service: Service) -> list[Any] | None:
+    """The daemons of the PUBLISHED revision (what employees' containers keep up); None when
+    nothing is published or it declares none. A single column read."""
+    if service.published_revision_id is None:
+        return None
+    return (
+        await db.execute(
+            select(ServiceRevision.daemons).where(
+                ServiceRevision.id == service.published_revision_id
+            )
+        )
+    ).scalar_one_or_none() or None
 
 
 def current_hashes(service: Service) -> tuple[str, str]:
-    """The service's current ``(source hash, image hash)``."""
-    return source_hash(service.source), definition_image_hash(service)
+    """The service's current ``(source hash, image hash)``: the draft's."""
+    return source_hash(service.source, service.daemons), definition_image_hash(service)
 
 
 def select_published_revision(
@@ -144,6 +173,7 @@ _LIGHT_COLUMNS = (
     ServiceRevision.error,
     ServiceRevision.tools,
     ServiceRevision.hooks,
+    ServiceRevision.daemons,
     ServiceRevision.requested_by,
     ServiceRevision.created_at,
     ServiceRevision.started_at,
@@ -243,6 +273,7 @@ async def queue_revision(
             .values(
                 service_id=service.id,
                 source=service.source,
+                daemons=service.daemons,
                 source_hash=source_hash_,
                 image_hash=image_hash,
                 runtime=service.runtime,
@@ -677,6 +708,7 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
     rebuild = ServiceRevision(
         service_id=service.id,
         source=published.source,
+        daemons=published.daemons,
         source_hash=published.source_hash,
         image_hash=new_hash,
         runtime=published.runtime,

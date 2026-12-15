@@ -231,6 +231,10 @@ def test_the_spec_cannot_express_a_container_setting():
         "service_data_readonly",
         # A hook call's writable folder: decides the read-only flag at create, never read after.
         "service_data_unlock",
+        # A service's daemons: how many, and the memory and processes they add on top.
+        "service_daemon_count",
+        "service_daemon_memory_mib",
+        "service_daemon_processes",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.
