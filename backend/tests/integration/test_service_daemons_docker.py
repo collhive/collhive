@@ -98,7 +98,8 @@ CALL_FETCH = (
     "cat > /dev/null; perl -e '"
     "use Socket; socket(my $s, PF_INET, SOCK_STREAM, 6) or die;"
     f'connect($s, sockaddr_in({PORT}, inet_aton("127.0.0.1"))) or die "connect: $!";'
-    'print $s "GET / HTTP/1.0\\r\\n\\r\\n"; print while <$s>;\''
+    # syswrite, not print: a buffered request is never sent before the read waits for the reply.
+    'syswrite $s, "GET / HTTP/1.0\\r\\n\\r\\n"; print while <$s>;\''
 )
 
 FAST = DaemonTiming(ready_poll=0.1, backoff_base=0.5)
