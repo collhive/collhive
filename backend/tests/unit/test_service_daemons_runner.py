@@ -595,9 +595,13 @@ async def test_a_daemon_that_never_gets_ready_fails_the_call_naming_it_with_its_
     timing = DaemonTiming(ready_poll=0.01, ready_slow_poll=0.01)
     runner = _runner(host, daemon, timing=timing, real_time=True)
     runner.start()
+    began = time.monotonic()
     with pytest.raises(DaemonNotReadyError) as raised:
         await runner.wait_ready(10.0)
     error = raised.value
+    # Its own 1 s timeout ended the wait, not the call's 10 s.
+    assert time.monotonic() - began < 5
+    assert "not ready after 1 seconds" in str(error)
     assert str(error).startswith("daemon searxng not ready")
     assert error.name == "searxng" and error.state == STARTING
     assert "starting up...\nstuck" in error.log_tail

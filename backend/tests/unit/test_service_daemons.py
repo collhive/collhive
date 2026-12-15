@@ -358,3 +358,17 @@ def test_a_runner_that_predates_daemons_is_named():
     assert _names_daemons(body)
     assert not _names_daemons({"detail": [{"type": "extra_forbidden", "loc": ["body", "gpu"]}]})
     assert "predates service daemons" in str(SandboxRunnerPredatesDaemonsClientError("r1", body))
+
+
+def test_the_daemons_memory_is_summed_from_models_or_stored_json_and_defaults_when_missing():
+    from backend.constants import DEFAULT_SERVICE_DAEMON_MEMORY_MIB
+    from backend.schemas.service_daemons import ServiceDaemonDefinition, daemons_memory_mib
+
+    assert daemons_memory_mib(None) == 0 and daemons_memory_mib([]) == 0
+    models = [
+        ServiceDaemonDefinition(name="a", command=["x"], memory_mib=300),
+        ServiceDaemonDefinition(name="b", command=["y"], memory_mib=200),
+    ]
+    assert daemons_memory_mib(models) == 500
+    stored = [{"name": "a", "memory_mib": 300}, {"name": "b"}]
+    assert daemons_memory_mib(stored) == 300 + DEFAULT_SERVICE_DAEMON_MEMORY_MIB
