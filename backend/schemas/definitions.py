@@ -64,6 +64,7 @@ from backend.environments.validation import EnvironmentRefusalCode
 from backend.schemas.definition_provenance import DefinitionFileInfo, DefinitionKindName
 from backend.schemas.execution_environments import EnvironmentFile, EnvironmentToolSpec
 from backend.schemas.mcp_servers import _validate_credential_header
+from backend.schemas.service_daemons import DaemonList
 from backend.schemas.tool_services import (
     ServiceLifecycleName,
     ServiceNetworkAccessName,
@@ -284,6 +285,15 @@ class ServiceDefinition(_DefinitionBase):
             "version, absent leaves the record's own setting."
         ),
     )
+    daemons: DaemonList | None = Field(
+        default=None,
+        description=(
+            "Long-running processes (at most 4) started with the service's container and kept up "
+            "between calls; the service's calls reach them on localhost. Each is shared by every "
+            "employee. Needs requires.context_api 3. Absent: none; when a record is updated from "
+            "a newer version, absent leaves the record's own setting."
+        ),
+    )
     secrets: list[SecretName] = Field(
         default=[],
         max_length=SERVICE_SECRETS_MAX,
@@ -368,6 +378,8 @@ class DefinitionNeeds(BaseModel):
     # A service's persistent data folder: whether it asks for one and its size (MB).
     storage_enabled: bool = False
     storage_size_mb: int | None = None
+    # A service's daemons: the names of the long-running processes it asks to keep up.
+    daemons: list[str] = []
     # The size the definition asks for, None where it states none (the
     # runner's default applies). A workspace: CPUs, memory and /work space (MiB). A service: its
     # CPUs, and its memory (always stated).
@@ -441,6 +453,10 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
         # Absent means no data folder: the key stays out unless a folder is asked for, so an
         # older CollHive, which does not know the field, still reads an ordinary definition.
         body.pop("storage", None)
+    if body.get("daemons") is None:
+        # Absent means no daemons: the key stays out unless there are some, so an older
+        # CollHive, which does not know the field, still reads an ordinary definition.
+        body.pop("daemons", None)
     if not body.get("files"):
         # Absent means no files: the key stays out unless there are some, so an
         # older CollHive still reads an ordinary workspace.
