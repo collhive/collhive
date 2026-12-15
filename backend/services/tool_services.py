@@ -655,10 +655,12 @@ async def get_service(service_id: UUID) -> ServiceResponse:
 
 def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
     """A save's fields for its audit row: never the client secret, and the
-    (up to 256 KiB) source as its hash and size."""
+    (up to 256 KiB) source as its hash and size. ``source_hash`` is the revision's own hash
+    (``service_revisions.source_hash``: the code AND the daemons the row carries, as
+    ``daemons_json``), the same value every audit row of a service names."""
     out = {k: v for k, v in fields.items() if k not in {"oauth_client_secret", "source"}}
     if "source" in fields:
-        out["source_hash"] = service_revisions.source_hash(fields["source"])
+        out["source_hash"] = service_revisions.source_hash(fields["source"], fields.get("daemons"))
         out["source_bytes"] = len(fields["source"].encode())
     return out
 
@@ -907,6 +909,7 @@ async def create_service(
                         **body.model_dump(exclude={"runner_id"}),
                         "network_access": network_access,
                         "source": stored_source,
+                        "daemons": daemons_json(body.daemons),
                         "pip_packages": stored_pip,
                         "npm_packages": stored_npm,
                     }
@@ -1140,6 +1143,7 @@ async def update_service(
             )
 
         hashes_before = service_revisions.current_hashes(service)
+        daemons_before = service.daemons
         image_before = hashes_before[1]
         source_before = service.source
         now = datetime.now(UTC)
@@ -1302,17 +1306,29 @@ async def update_service(
             "service_id": str(service_id),
             **_audit_fields(changes),
             **({"cpus": sent["cpus"]} if cpus_sent else {}),
-            **({"daemons": daemons_json(body.daemons)} if daemons_sent else {}),
+            **(
+                {
+                    "daemons": daemons_json(body.daemons),
+                    "previous_daemons": daemons_before,
+                }
+                if daemons_sent and daemons_json(body.daemons) != daemons_before
+                else {}
+            ),
         }
         if build_id is not None:
             payload["build_id"] = str(build_id)
         if revision_id is not None:
             payload["revision_id"] = str(revision_id)
             payload["revision_number"] = revision_number
+        if "source_hash" in payload or source_hash_after != hashes_before[0]:
+            # The revision's hash (code and daemons, see ``_audit_fields``) after the save, and
+            # before it when it moved - whether the code or the daemons changed.
+            payload["source_hash"] = source_hash_after
         if source_hash_after != hashes_before[0]:
-            # What changed in the code, as a bounded diff, with the hashes either
-            # side (the audit row never holds the whole source).
             payload["previous_source_hash"] = hashes_before[0]
+        if source_before != service.source:
+            # What changed in the code, as a bounded diff (the audit row never holds the whole
+            # source).
             diff = service_versions.bounded_diff(
                 source_before, service.source, old_label="before", new_label="after"
             )
