@@ -3436,6 +3436,7 @@ A warm service container is shared by up to `max_concurrent_calls` calls, each r
   - `intranet_docs_py`: Python standard library over `https://`, a per-user basic credential that is never forwarded on a redirect (`add_unredirected_header`);
   - `intranet_docs_node`: Node `fetch` (`redirect: "error"`), a per-user bearer credential;
   - `smb_share_py`: `smbprotocol` with SMB3 encryption, NTLM with a per-user basic credential, a listing capped at 500 entries (`truncated`). The server's own permissions are the boundary.
+  - `store_py`: a verbatim copy of the definitions repo's `services/store/1.0.0` (a notebook on SQLite in the service's persistent data folder, one database file per employee, with a `forget_user` hook). It is run by `test_service_store_docker.py` only (not part of `SERVICE_FIXTURES`); keep it byte-identical to the definitions repo.
 - **`test_service_e2e_docker.py`** runs each example through the real path: the orchestrator's image build and tool extraction, the shim, the runner, the egress proxy with proxychains, and the chat dispatch, as two employees with different credentials, against targets on the host's LAN address. It proves, per runtime:
   - each employee reaches the target as themselves, including two overlapping calls in one warm container;
   - a target outside the allowlist is never reached;

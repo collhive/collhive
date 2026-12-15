@@ -134,6 +134,10 @@ package = false
 target-version = "py313"
 line-length = 100
 src = ["backend"]
+# store_py is a byte-identical copy of the definitions repo's services/store/1.0.0 (its own lint
+# rules): never linted or reformatted here, also when pre-commit names the file (force-exclude).
+extend-exclude = ["backend/tests/fixtures/services/store_py"]
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
