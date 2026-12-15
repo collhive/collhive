@@ -289,7 +289,7 @@ async def test_export_of_an_unpublished_service_with_a_built_revision_writes_the
         source="def tools(): return []\n",
         image_hash=created.image_hash,
         tools=[SEARCH_TOOL],
-        daemons=[IDX],
+        daemons=[WEB],
     )
     doc = _exported(await definitions.export_service(created.id))
     assert [d["name"] for d in doc["daemons"]] == ["web"]
