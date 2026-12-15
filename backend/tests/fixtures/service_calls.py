@@ -238,15 +238,21 @@ async def finish_revision(
     minutes: int = 0,
     publish: bool = False,
     hooks: list[str] | None = None,
+    daemons: list[dict[str, Any]] | None = None,
 ) -> ServiceRevision:
     """A succeeded revision inserted directly (nothing here runs extraction).
     *publish*: also make it the one employees call (the service's published
     revision), as an admin's Publish would."""
     created = datetime.now(UTC) - timedelta(days=1) + timedelta(minutes=minutes)
+    daemons = [
+        d.model_dump(mode="json", exclude_none=True) if hasattr(d, "model_dump") else d
+        for d in daemons or []
+    ]
     row = ServiceRevision(
         service_id=service_id,
         source=source,
-        source_hash=service_revisions.source_hash(source),
+        daemons=daemons or None,
+        source_hash=service_revisions.source_hash(source, daemons),
         image_hash=image_hash,
         runtime=runtime,
         status="succeeded",
@@ -302,6 +308,7 @@ async def make_service_world(
         minutes=1,
         publish=True,
         hooks=hooks,
+        daemons=created.daemons,
     )
     user = await make_user(db)
     persona = await make_persona(db, model_id=(await _llm_model(db)).id)

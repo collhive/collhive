@@ -417,7 +417,7 @@ def _response(
         runtime=service.runtime,
         source=service.source,
         launch=_launch_of(service),
-        source_hash=service_revisions.source_hash(service.source),
+        source_hash=service_revisions.source_hash(service.source, service.daemons),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
@@ -1159,8 +1159,13 @@ async def update_service(
                 name=changes.get("display_name", server.display_name).strip(),
                 runner_choice=sent["runner_id"] if runner_sent else service.runner_id,
                 cpus=sent["cpus"] if cpus_sent else service.cpus,
+                # The container the runner must hold: the larger of the draft's daemons (what a
+                # publish would run) and the published revision's (what runs now).
                 memory_mib=changes.get("memory_mib", service.memory_mib)
-                + daemons_memory_mib(body.daemons if daemons_sent else service.daemons),
+                + max(
+                    daemons_memory_mib(body.daemons if daemons_sent else service.daemons),
+                    daemons_memory_mib(await service_revisions.published_daemons(db, service)),
+                ),
             )
         storage_before = (service.storage_enabled, service.storage_size_mb)
         old_volume_runner: UUID | None = None
@@ -1210,12 +1215,9 @@ async def update_service(
         if cpus_sent:
             service.cpus = sent["cpus"]
         if daemons_sent:
-            new_daemons = daemons_json(body.daemons)
-            if new_daemons != service.daemons:
-                # What CollHive gave up on was decided for the daemons as they were: a fix that
-                # changes them must not stay `failed` for the rest of the cool-down.
-                service.daemon_state = None
-            service.daemons = new_daemons
+            # The draft's: a container keeps up its revision's, so this changes nothing live
+            # until a revision of it is published.
+            service.daemons = daemons_json(body.daemons)
 
         # Employee tokens: gone when OAuth is switched off, or its settings changed.
         # Stored tokens (an OAuth token, or an employee's own API key, which lives

@@ -26,7 +26,7 @@ from sqlalchemy import func, or_, select
 from backend.constants import SANDBOX_RUNNER_IN_USE_NAMED_MAX
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import ExecutionEnvironment, SandboxRunner
-from backend.db.models.services import Service
+from backend.db.models.services import Service, ServiceRevision
 from backend.environments.sandbox_size import (
     SIZE_FIELDS,
     TODAY,
@@ -220,17 +220,21 @@ async def runner_misfits(
                 Service.cpus,
                 Service.memory_mib,
                 Service.daemons,
+                ServiceRevision.daemons,
             )
             .join(McpServer, McpServer.id == Service.id)
+            .outerjoin(ServiceRevision, ServiceRevision.id == Service.published_revision_id)
             .where(on_runner(Service.runner_id))
             .order_by(func.lower(McpServer.display_name), McpServer.id)
         )
     ).all()
-    for service_id, name, cpus, memory_mib, daemons in services:
-        # The container the runner is asked for holds the daemons' memory too.
+    for service_id, name, cpus, memory_mib, draft_daemons, published_daemons in services:
+        # The container the runner is asked for holds the daemons' memory too: the larger of the
+        # draft's (what a publish would run) and the published revision's (what runs now).
         size = SandboxSize(
             new.default.cpus if cpus is None else cpus,
-            memory_mib + daemons_memory_mib(daemons),
+            memory_mib
+            + max(daemons_memory_mib(draft_daemons), daemons_memory_mib(published_daemons)),
             new.default.work_mib,
         )
         problem = fit_refusal(new, name, size, check=("cpus", "memory_mib"))

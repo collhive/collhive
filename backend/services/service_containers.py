@@ -503,6 +503,9 @@ async def load_call_info(
 
             settings = await service_tool_settings.load(db, service_id)
             disabled = frozenset(name for name, s in settings.items() if not s.enabled)
+        # The daemons ride with the revision, like its code: a container keeps up those of the
+        # revision it runs (a draft edited since changes nothing here).
+        active_daemons = (getattr(active, "daemons", None) or []) if active is not None else []
         # The CPUs the container gets on the runner it runs on now, and whether that runner
         # still has room for the service.
         cpus, size_refusal = await sandbox_sizes.service_start_cpus(
@@ -510,8 +513,9 @@ async def load_call_info(
             name=server.display_name,
             runner_choice=service.runner_id,
             cpus=service.cpus,
-            # The daemons' memory is part of the container the runner is asked for.
-            memory_mib=service.memory_mib + daemons_memory_mib(service.daemons),
+            # The daemons' memory is part of the container the runner is asked for: those of the
+            # revision the container runs (the active one), never the draft's.
+            memory_mib=service.memory_mib + daemons_memory_mib(active_daemons),
         )
         return ServiceCallInfo(
             service_id=service.id,
@@ -529,7 +533,7 @@ async def load_call_info(
             call_nproc=service.call_nproc,
             storage_enabled=service.storage_enabled,
             storage_size_mb=service.storage_size_mb,
-            daemons=tuple(ServiceDaemonDefinition.model_validate(d) for d in service.daemons or ()),
+            daemons=tuple(ServiceDaemonDefinition.model_validate(d) for d in active_daemons),
             storage_locked=service.storage_locked,
             hooks=frozenset(
                 h for h in (getattr(active, "hooks", None) or []) if isinstance(h, str)

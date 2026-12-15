@@ -68,7 +68,7 @@ from backend.db.models.environments import (
     SandboxRunner,
 )
 from backend.db.models.platform import SystemConfig
-from backend.db.models.services import Service, ServiceContainer
+from backend.db.models.services import Service, ServiceContainer, ServiceRevision
 from backend.environments.sandbox_size import TODAY, SandboxSize
 from backend.process_role import resolve_process_roles
 from backend.sandbox_runner.client import (
@@ -487,18 +487,23 @@ _SIZE_FIELDS = (
 
 async def largest_service_memory(db) -> int:
     """The largest container memory a service asks for (``services.memory_mib`` plus its daemons'
-    memory; a service may ask for up to 16 GiB): a new runner's memory maximum is never below
-    it, so no service is left on a runner it does not fit."""
+    memory, the larger of the draft's and the published revision's; a service may ask for up to
+    16 GiB): a new runner's memory maximum is never below it, so no service is left on a runner
+    it does not fit."""
     largest = (
         await db.execute(select(func.coalesce(func.max(Service.memory_mib), 0)))
     ).scalar_one()
     with_daemons = (
         await db.execute(
-            select(Service.memory_mib, Service.daemons).where(Service.daemons.is_not(None))
+            select(Service.memory_mib, Service.daemons, ServiceRevision.daemons)
+            .outerjoin(ServiceRevision, ServiceRevision.id == Service.published_revision_id)
+            .where(or_(Service.daemons.is_not(None), ServiceRevision.daemons.is_not(None)))
         )
     ).all()
-    for memory_mib, daemons in with_daemons:
-        largest = max(largest, memory_mib + daemons_memory_mib(daemons))
+    for memory_mib, draft, published in with_daemons:
+        largest = max(
+            largest, memory_mib + max(daemons_memory_mib(draft), daemons_memory_mib(published))
+        )
     return largest
 
 

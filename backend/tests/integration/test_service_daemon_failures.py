@@ -391,15 +391,16 @@ async def test_a_container_replaced_again_on_the_retry_ends_in_a_clear_error_not
     assert calls["n"] == 2
 
 
-# --- a change of the daemons clears what was given up on ---------------------------------------
+# --- the daemons ride with the revision --------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_changing_the_daemons_clears_what_was_given_up_on_and_unrelated_edits_do_not(
+async def test_given_up_daemons_are_per_revision_a_draft_edit_keeps_them_a_publish_clears_them(
     db, runner
 ):
     from backend.schemas.tool_services import ServicePatch
     from backend.services import tool_services as svc
+    from backend.tests.fixtures.service_calls import SEARCH_TOOL, finish_revision
 
     world = await make_service_world(db, runner, daemons=DAEMONS)
     revision = world.revision.id
@@ -411,25 +412,32 @@ async def test_changing_the_daemons_clears_what_was_given_up_on_and_unrelated_ed
             container_started_at=when - timedelta(seconds=5) if when == NOW else when,
             now=when,
         )
-    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
-    # A change that is not the daemons leaves it...
-    await svc.update_service(world.admin, world.service.id, ServicePatch(call_timeout_seconds=45))
-    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
-    # ...the same daemons sent again leave it...
-    await svc.update_service(
-        world.admin,
-        world.service.id,
-        ServicePatch(daemons=DAEMONS),  # type: ignore[arg-type]
-    )
-    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
-    # ...a daemons-only fix clears it.
+    later = NOW + timedelta(minutes=1)
+    assert await service_daemon_state.failed_daemons(world.service.id, revision, later) == {"web"}
+    # A draft edit of the daemons changes nothing for the revision employees call.
     fixed = [{**DAEMONS[0], "env": {"FIXED": "1"}}, DAEMONS[1]]
     await svc.update_service(
         world.admin,
         world.service.id,
         ServicePatch(daemons=fixed),  # type: ignore[arg-type]
     )
-    assert await _state(db, world.service.id) is None
+    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
+    assert await service_daemon_state.failed_daemons(world.service.id, revision, later) == {"web"}
+    # The revision carrying the fix, once published, has no failed daemon (the state names the
+    # revision it was recorded for).
+    newer = await finish_revision(
+        db,
+        world.service.id,
+        source=world.revision.source,
+        image_hash=world.revision.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        daemons=fixed,
+    )
+    await svc.publish_revision(world.admin, world.service.id, newer.id)
+    assert (
+        await service_daemon_state.failed_daemons(world.service.id, newer.id, later) == frozenset()
+    )
 
 
 # --- the daemons' memory is part of the size a runner must give ---------------------------------
@@ -451,9 +459,10 @@ async def _runner_with_max_memory(db: AsyncSession, memory_mib: int):
 
 @pytest.mark.asyncio
 async def test_a_runner_too_small_for_the_daemons_memory_is_refused_at_start(db, runner):
-    """Service memory 1024 fits a 2048 MiB runner; with the daemons' 2 x 768 it does not."""
+    """Service memory 1024 fits a 2048 MiB runner; with the PUBLISHED revision's 2 x 768 it does
+    not, and a draft's daemons never count for the container that is started."""
     from backend.services import service_containers as containers_svc
-    from backend.services import tool_services as svc
+    from backend.tests.fixtures.service_calls import SEARCH_TOOL, finish_revision
 
     big = await _runner_with_max_memory(db, 8192)
     heavy = [{**DAEMONS[0], "memory_mib": 768}, {**DAEMONS[1], "memory_mib": 768}]
@@ -465,13 +474,47 @@ async def test_a_runner_too_small_for_the_daemons_memory_is_refused_at_start(db,
     await db.flush()
     info = await containers_svc.load_call_info(world.service.id)
     assert info.size_refusal is not None and "asks for 2.5 GiB" in info.size_refusal
-    # Without its daemons the same service fits the same runner.
+    # A revision without daemons, published, fits the same runner.
+    plain = await finish_revision(
+        db,
+        world.service.id,
+        source=world.revision.source,
+        image_hash=world.revision.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        publish=True,
+    )
+    info = await containers_svc.load_call_info(world.service.id)
+    assert info.revision_id == plain.id and info.size_refusal is None and info.daemons == ()
+
+
+@pytest.mark.asyncio
+async def test_a_draft_with_daemons_is_checked_against_the_runner_at_save_not_at_start(db, runner):
+    from backend.schemas.tool_services import ServicePatch
+    from backend.services import service_containers as containers_svc
+    from backend.services import tool_services as svc
+    from backend.services.errors import ValidationError
+
+    small = await _runner_with_max_memory(db, 2048)
+    world = await make_service_world(
+        db, runner, runner_id=small.id, memory_mib=1024, max_concurrent_calls=1
+    )
+    heavy = [{**DAEMONS[0], "memory_mib": 768}, {**DAEMONS[1], "memory_mib": 768}]
+    with pytest.raises(ValidationError):
+        await svc.update_service(
+            world.admin,
+            world.service.id,
+            ServicePatch(daemons=heavy),  # type: ignore[arg-type]
+        )
+    ok = [{**DAEMONS[0], "memory_mib": 256}]
     await svc.update_service(
         world.admin,
         world.service.id,
-        svc.ServicePatch(daemons=None),  # type: ignore[attr-defined]
+        ServicePatch(daemons=ok),  # type: ignore[arg-type]
     )
-    assert (await containers_svc.load_call_info(world.service.id)).size_refusal is None
+    # Nothing is published with them, so a container runs none of their memory.
+    info = await containers_svc.load_call_info(world.service.id)
+    assert info.daemons == () and info.size_refusal is None
 
 
 @pytest.mark.asyncio
