@@ -1,5 +1,6 @@
-"""Daemons in an update from a newer definition version: a change is a live-setting group
-(``daemons``) listed with before and after, applied only when asked, and an older definition that
+"""Daemons in an update from a newer definition version: they ride with the revision, like the
+code, so a change is listed with the draft's changes (before and after) and saved into the new
+unpublished revision with the code; it is not a live-setting group. An older definition that
 cannot state them never reads as asking to remove them."""
 
 from __future__ import annotations
@@ -33,51 +34,51 @@ async def _update(client, source_fixture, sid, server_id, version_files):
     return await client.post(f"{SERVICES}/{server_id}/update", json={})
 
 
-async def test_a_daemons_change_is_a_setting_group_applied_explicitly_and_removed_by_absence(
+async def test_a_daemons_change_goes_into_the_draft_with_the_code_and_is_removed_by_absence(
     db, admin, audit, source_fixture
 ):
     async with client_for(make_app(admin)) as client:
         sid = await _source(client)
         server_id = await _import_service(client, sid)
 
-        out = await _update(client, source_fixture, sid, server_id, _v11(daemons=[DAEMON]))
-        assert out.status_code == 200, out.text
-        daemons = next(c for c in out.json()["setting_changes"] if c["field"] == "daemons")
-        assert daemons["before"] == "none"
-        assert "searxng: run.sh" in daemons["after"] and "port 8888" in daemons["after"]
-        assert (await client.get(f"{SERVICES}/{server_id}")).json()["daemons"] is None
+        source_fixture.add_version(_v11(daemons=[DAEMON]))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        # The preview lists it with the draft's changes (code, packages), not the live settings.
+        preview = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        shown = next(c for c in preview["package_changes"] if c["field"] == "daemons")
+        assert shown["before"] == "none"
+        assert "searxng: run.sh" in shown["after"] and "port 8888" in shown["after"]
+        assert "daemons" not in [c["field"] for c in preview["setting_changes"]]
 
-        applied = await client.post(
-            f"{SERVICES}/{server_id}/update/settings",
-            json={"version": "1.1.0", "fields": ["daemons"]},
-        )
-        assert applied.status_code == 200, applied.text
-        assert "daemons" not in [c["field"] for c in applied.json()["setting_changes"]]
+        out = await client.post(f"{SERVICES}/{server_id}/update", json={})
+        assert out.status_code == 200, out.text
+        assert out.json()["revision_id"] is not None  # a new unpublished revision
+        assert "daemons" not in [c["field"] for c in out.json()["setting_changes"]]
         got = (await client.get(f"{SERVICES}/{server_id}")).json()
         assert [d["name"] for d in got["daemons"]] == ["searxng"]
+        assert got["has_unpublished_changes"] is True
 
-        again = await client.post(
+        # No longer a live-setting group.
+        refused = await client.post(
             f"{SERVICES}/{server_id}/update/settings",
             json={"version": "1.1.0", "fields": ["daemons"]},
         )
-        assert again.status_code == 422
-        assert again.json()["detail"]["code"] == "setting_not_changed"
+        assert refused.status_code == 422
+        assert refused.json()["detail"]["code"] == "setting_unknown"
 
-        # A change to the spec (here an env value) is detected too.
+        # A change to the spec (here an env value) is detected too, and is a new revision.
         changed = {**DAEMON, "env": {"A": "1"}}
         source_fixture.add_version(bump(_v11(daemons=[changed]), "1.2.0", daemons=[changed]))
         await client.post(f"{SOURCES}/{sid}/refresh")
-        shown = await client.post(f"{SERVICES}/{server_id}/update", json={})
-        assert "daemons" in [c["field"] for c in shown.json()["setting_changes"]]
+        shown = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        assert "daemons" in [c["field"] for c in shown["package_changes"]]
 
-        # A newer version that states none removes them, once applied.
+        # A newer version of a CollHive that knows daemons, stating none, removes them from the
+        # draft; an older definition (context API below 3) leaves the draft's alone.
         source_fixture.add_version(bump(_v11(), "1.3.0"))
         await client.post(f"{SOURCES}/{sid}/refresh")
-        gone = await client.post(f"{SERVICES}/{server_id}/update", json={})
-        change = next(c for c in gone.json()["setting_changes"] if c["field"] == "daemons")
+        gone = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        change = next(c for c in gone["package_changes"] if c["field"] == "daemons")
         assert change["after"] == "none"
-        await client.post(
-            f"{SERVICES}/{server_id}/update/settings",
-            json={"version": "1.3.0", "fields": ["daemons"]},
-        )
+        await client.post(f"{SERVICES}/{server_id}/update", json={})
         assert (await client.get(f"{SERVICES}/{server_id}")).json()["daemons"] is None

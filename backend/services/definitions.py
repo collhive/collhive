@@ -529,9 +529,10 @@ def _scan_hooks(source: str) -> list[str]:
 
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
-) -> tuple[str, list[str]]:
-    """The code to export (the chosen version's, else the published version's, else the draft)
-    and the hooks that version declares.
+) -> tuple[str, list[str], list[Any] | None]:
+    """The code to export (the chosen version's, else the published version's, else the draft),
+    the hooks that version declares and its daemons (a version's are frozen on it, like its code;
+    the draft's are the service's own).
 
     A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
     so with nothing published and no *revision_id* they come from the newest succeeded revision
@@ -558,11 +559,11 @@ async def _export_source(
                 )
             ).scalar_one_or_none()
             if built is not None:
-                return service.source, list(built.hooks or [])
+                return service.source, list(built.hooks or []), service.daemons or None
             if service.runtime == ServiceRuntime.STDIO_MCP:
                 # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
-                return service.source, []
-            return service.source, _scan_hooks(service.source)
+                return service.source, [], service.daemons or None
+            return service.source, _scan_hooks(service.source), service.daemons or None
         revision = (
             await db.execute(
                 select(ServiceRevision).where(
@@ -572,7 +573,7 @@ async def _export_source(
         ).scalar_one_or_none()
         if revision is None:
             raise NotFoundError("Revision not found")
-        return revision.source, list(revision.hooks or [])
+        return revision.source, list(revision.hooks or []), revision.daemons or None
 
 
 async def export_service(
@@ -587,7 +588,7 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source, hooks = await _export_source(service, revision_id)
+    source, hooks, daemons = await _export_source(service, revision_id)
     chosen_id, chosen_version = _export_identity(
         service.display_name,
         "service",
@@ -602,7 +603,9 @@ async def export_service(
         {s.name for s in overview.secrets}
         | set(service_secrets.referenced_names(source, service.runtime))
     )
-    return _packaged(_service_definition(service, chosen_id, chosen_version, names, hooks), source)
+    return _packaged(
+        _service_definition(service, chosen_id, chosen_version, names, hooks, daemons), source
+    )
 
 
 def _service_definition(
@@ -611,9 +614,10 @@ def _service_definition(
     chosen_version: str,
     names: list[str],
     hooks: list[str],
+    daemons: list[Any] | None,
 ) -> ServiceDefinition:
     try:
-        return _build_service_definition(service, chosen_id, chosen_version, names, hooks)
+        return _build_service_definition(service, chosen_id, chosen_version, names, hooks, daemons)
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
 
@@ -636,6 +640,7 @@ def _build_service_definition(
     chosen_version: str,
     names: list[str],
     hooks: list[str],
+    daemons: list[Any] | None,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -650,7 +655,7 @@ def _build_service_definition(
             # stays readable by an older CollHive.
             context_api=(
                 SERVICE_DAEMONS_MIN_CONTEXT_API
-                if service.daemons
+                if daemons
                 else SERVICE_STORAGE_MIN_CONTEXT_API
                 if service.storage_enabled or HOOK_FORGET_USER in hooks
                 else 1
@@ -696,7 +701,7 @@ def _build_service_definition(
             if service.storage_enabled
             else None
         ),
-        daemons=service.daemons or None,
+        daemons=daemons or None,
         idle_timeout_seconds=service.idle_timeout_seconds,
         max_lifetime_seconds=service.max_lifetime_seconds,
         lifecycle=service.lifecycle,

@@ -381,10 +381,8 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
                         _daemon_names(after_daemons),
                     ]
                 )
-                notes.append(
-                    "Changing the daemons replaces the service's warm containers: the next call "
-                    "starts a fresh one with the new daemons."
-                )
+                # Like the code: saved into the draft, run once a version is published.
+                versioned = True
             continue
         before = current_data.get(field)
         if field == "network_allowlist" or isinstance(before, list):
@@ -526,7 +524,8 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "storage_size_mb), daemons (a list of long-running processes kept up in the service's "
         "container, each {name, command, ready, restart, memory_mib, max_processes, env}; "
         "it REPLACES the whole list - send every daemon to keep; null or absent leaves them "
-        "as they are, and this tool cannot remove them all), process lifecycle (lifecycle, "
+        "as they are, and this tool cannot remove them all; like the code they go into the "
+        "draft version and run once it is published), process lifecycle (lifecycle, "
         "session_idle_seconds, "
         "session_max_lifetime_seconds, max_warm_sessions), name or enabled switch "
         "(enabled=false stops employees' calls; "
