@@ -47,6 +47,7 @@ from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
     ServiceNetworkAccess,
+    ServiceRevisionStatus,
     ServiceRuntime,
 )
 from backend.db.models.services import ServiceRevision
@@ -524,7 +525,8 @@ async def _export_source(
 
     A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
     so with nothing published and no *revision_id* they come from the newest succeeded revision
-    whose source equals the draft's. With no such build (never built, or edited since) they
+    whose source hash equals the draft's (both are ``service_revisions.source_hash`` of the
+    source). With no such build (never built, or edited since) they
     cannot be known from storage, so the draft source is scanned for the shims' public hook
     names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
     worst declares ``context_api`` 2 for a service that does not register it."""
@@ -538,8 +540,8 @@ async def _export_source(
                     select(ServiceRevision)
                     .where(
                         ServiceRevision.service_id == service.id,
-                        ServiceRevision.status == "succeeded",
-                        ServiceRevision.source == service.source,
+                        ServiceRevision.status == ServiceRevisionStatus.SUCCEEDED,
+                        ServiceRevision.source_hash == service.source_hash,
                     )
                     .order_by(ServiceRevision.created_at.desc())
                     .limit(1)
@@ -547,6 +549,9 @@ async def _export_source(
             ).scalar_one_or_none()
             if built is not None:
                 return service.source, list(built.hooks or [])
+            if service.runtime == ServiceRuntime.STDIO_MCP:
+                # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
+                return service.source, []
             return service.source, _scan_hooks(service.source)
         revision = (
             await db.execute(

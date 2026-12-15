@@ -17,8 +17,14 @@ import pytest_asyncio
 import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_URL_ASYNC
+from backend.db.constants import (
+    DEFAULT_TEST_DB_URL_ASYNC,
+    ENV_TEST_DATABASE_URL_ASYNC,
+    ServiceRevisionStatus,
+    ServiceRuntime,
+)
 from backend.db.models.services import Service, ServiceRevision
+from backend.services import service_revisions
 from backend.tests.integration.conftest import _current_test_session
 from backend.tests.integration.test_definitions_api import (
     _DEFS,
@@ -219,7 +225,7 @@ async def test_export_declares_context_api_2_for_a_forget_hook_even_with_the_fol
             source_hash="a" * 64,
             image_hash="b" * 64,
             runtime=service.runtime,
-            status="succeeded",
+            status=ServiceRevisionStatus.SUCCEEDED,
             hooks=["forget_user"],
             finished_at=datetime.now(UTC),
             published_at=datetime.now(UTC),
@@ -253,10 +259,10 @@ async def _draft_export_document(client, db, name, *, source=None, hooks=None):
             ServiceRevision(
                 service_id=service.id,
                 source=service.source,
-                source_hash="c" * 64,
+                source_hash=service_revisions.source_hash(service.source),
                 image_hash="d" * 64,
                 runtime=service.runtime,
-                status="succeeded",
+                status=ServiceRevisionStatus.SUCCEEDED,
                 hooks=hooks,
                 finished_at=datetime.now(UTC),
             )
@@ -290,4 +296,25 @@ async def test_export_of_an_unbuilt_draft_scans_its_source_for_the_hook(db, admi
 async def test_export_of_a_plain_unpublished_draft_stays_context_api_1(db, admin):
     async with _client(_app(admin)) as client:
         document = await _draft_export_document(client, db, "Plain", source="print('hi')\n")
+    assert document["requires"]["context_api"] == 1
+
+
+@pytest.mark.asyncio
+async def test_export_of_a_never_built_stdio_draft_is_not_scanned_for_hooks(db, admin):
+    async with _client(_app(admin)) as client:
+        imported = await client.post(
+            f"{_DEFS}/import",
+            files=_upload(_service_zip(_document())),
+            data={"display_name": "Stdio"},
+        )
+        assert imported.status_code == 201, imported.text
+        service_id = imported.json()["server_id"]
+        service = await db.get(Service, uuid.UUID(service_id))
+        assert service is not None
+        service.runtime = ServiceRuntime.STDIO_MCP
+        service.source = "command: [server, --on, forget_user]\n"
+        await db.flush()
+        exported = await client.get(f"{_SERVICES}/{service_id}/export")
+        assert exported.status_code == 200, exported.text
+        document = yaml.safe_load(_unzip(exported.content)["definition.yaml"])
     assert document["requires"]["context_api"] == 1
