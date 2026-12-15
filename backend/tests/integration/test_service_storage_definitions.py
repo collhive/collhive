@@ -233,3 +233,61 @@ async def test_export_declares_context_api_2_for_a_forget_hook_even_with_the_fol
         document = yaml.safe_load(_unzip(exported.content)["definition.yaml"])
         assert "storage" not in document
         assert document["requires"]["context_api"] == 2
+
+
+async def _draft_export_document(client, db, name, *, source=None, hooks=None):
+    imported = await client.post(
+        f"{_DEFS}/import",
+        files=_upload(_service_zip(_document())),
+        data={"display_name": name},
+    )
+    assert imported.status_code == 201, imported.text
+    service_id = imported.json()["server_id"]
+    service = await db.get(Service, uuid.UUID(service_id))
+    assert service is not None and service.storage_enabled is False
+    assert service.published_revision_id is None
+    if source is not None:
+        service.source = source
+    if hooks is not None:
+        db.add(
+            ServiceRevision(
+                service_id=service.id,
+                source=service.source,
+                source_hash="c" * 64,
+                image_hash="d" * 64,
+                runtime=service.runtime,
+                status="succeeded",
+                hooks=hooks,
+                finished_at=datetime.now(UTC),
+            )
+        )
+    await db.flush()
+    exported = await client.get(f"{_SERVICES}/{service_id}/export")
+    assert exported.status_code == 200, exported.text
+    return yaml.safe_load(_unzip(exported.content)["definition.yaml"])
+
+
+@pytest.mark.asyncio
+async def test_export_of_an_unpublished_draft_takes_hooks_from_its_matching_build(db, admin):
+    async with _client(_app(admin)) as client:
+        document = await _draft_export_document(client, db, "Built", hooks=["forget_user"])
+    assert "storage" not in document
+    assert document["requires"]["context_api"] == 2
+
+
+@pytest.mark.asyncio
+async def test_export_of_an_unbuilt_draft_scans_its_source_for_the_hook(db, admin):
+    source = (
+        "from collhive import forget_user\n\n@forget_user\n"
+        "def forget(context, user_id):\n    pass\n"
+    )
+    async with _client(_app(admin)) as client:
+        document = await _draft_export_document(client, db, "Unbuilt", source=source)
+    assert document["requires"]["context_api"] == 2
+
+
+@pytest.mark.asyncio
+async def test_export_of_a_plain_unpublished_draft_stays_context_api_1(db, admin):
+    async with _client(_app(admin)) as client:
+        document = await _draft_export_document(client, db, "Plain", source="print('hi')\n")
+    assert document["requires"]["context_api"] == 1

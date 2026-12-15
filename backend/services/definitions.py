@@ -508,17 +508,46 @@ async def export_environment(
     return _packaged(definition, None)
 
 
+_HOOK_NAME_RE = re.compile(r"\b(?:forget_user|forgetUser)\b")
+
+
+def _scan_hooks(source: str) -> list[str]:
+    """The hooks an unbuilt draft appears to use, by the shims' public names."""
+    return [HOOK_FORGET_USER] if _HOOK_NAME_RE.search(source) else []
+
+
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
 ) -> tuple[str, list[str]]:
     """The code to export (the chosen version's, else the published version's, else the draft)
-    and the hooks that version declares (the draft has none: hooks are read at publish)."""
+    and the hooks that version declares.
+
+    A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
+    so with nothing published and no *revision_id* they come from the newest succeeded revision
+    whose source equals the draft's. With no such build (never built, or edited since) they
+    cannot be known from storage, so the draft source is scanned for the shims' public hook
+    names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
+    worst declares ``context_api`` 2 for a service that does not register it."""
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
             wanted = service.published_revision.id
         if wanted is None:
-            return service.source, []
+            built = (
+                await db.execute(
+                    select(ServiceRevision)
+                    .where(
+                        ServiceRevision.service_id == service.id,
+                        ServiceRevision.status == "succeeded",
+                        ServiceRevision.source == service.source,
+                    )
+                    .order_by(ServiceRevision.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if built is not None:
+                return service.source, list(built.hooks or [])
+            return service.source, _scan_hooks(service.source)
         revision = (
             await db.execute(
                 select(ServiceRevision).where(
