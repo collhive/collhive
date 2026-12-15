@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError as PydanticValidationError
@@ -69,6 +70,7 @@ from backend.schemas.definitions import (
     DefinitionRequires,
     DefinitionTool,
     ServiceDefinition,
+    ServiceStorageDefinition,
     WorkspaceDefinition,
 )
 from backend.schemas.execution_environments import (
@@ -165,6 +167,17 @@ def environment_create_body(
     )
 
 
+def _storage_fields(definition: ServiceDefinition) -> dict[str, Any]:
+    """The data-folder fields a create takes: only what the definition states (the create's own
+    defaults, no folder, otherwise)."""
+    if definition.storage is None:
+        return {}
+    return {
+        "storage_enabled": definition.storage.enabled,
+        "storage_size_mb": definition.storage.size_mb,
+    }
+
+
 def service_create_body(
     definition: ServiceDefinition,
     source: str,
@@ -198,6 +211,7 @@ def service_create_body(
         max_concurrent_calls=definition.max_concurrent_calls,
         memory_mib=definition.memory_mib,
         call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+        **_storage_fields(definition),
         idle_timeout_seconds=definition.idle_timeout_seconds,
         max_lifetime_seconds=definition.max_lifetime_seconds,
         lifecycle=definition.lifecycle,
@@ -234,6 +248,8 @@ def _needs(
                 definition.network_access, definition.network_allowlist
             ),
             call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
+            storage_enabled=bool(definition.storage and definition.storage.enabled),
+            storage_size_mb=definition.storage.size_mb if definition.storage else None,
             cpus=definition.cpus,
             memory_mib=definition.memory_mib,
             auth_type=definition.auth_type,
@@ -605,6 +621,13 @@ def _build_service_definition(
             None if service.call_nproc == DEFAULT_SERVICE_CALL_NPROC else service.call_nproc
         ),
         cpus=service.cpus,
+        # Only a folder that is on, so an export of an ordinary service still imports into an
+        # older CollHive.
+        storage=(
+            ServiceStorageDefinition(enabled=True, size_mb=service.storage_size_mb)
+            if service.storage_enabled
+            else None
+        ),
         idle_timeout_seconds=service.idle_timeout_seconds,
         max_lifetime_seconds=service.max_lifetime_seconds,
         lifecycle=service.lifecycle,

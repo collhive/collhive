@@ -75,7 +75,12 @@ from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.credentials import OauthToken
 from backend.db.models.identity import User
 from backend.db.models.personas import Persona, PersonaServer
-from backend.db.models.services import Service, ServiceRevision, ServiceSecret
+from backend.db.models.services import (
+    DeletedService,
+    Service,
+    ServiceRevision,
+    ServiceSecret,
+)
 from backend.environments.service_manifest import service_manifest
 from backend.environments.service_tool_settings import ToolSetting, apply_settings
 from backend.environments.service_validation import (
@@ -91,6 +96,7 @@ from backend.environments.service_validation import (
 from backend.environments.stdio_mcp_spec import LaunchSpecError, parse_launch_spec
 from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
+from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
@@ -110,6 +116,7 @@ from backend.schemas.tool_services import (
     ServiceSessionUser,
     ServiceSourceWarning,
     ServiceStatusResponse,
+    ServiceStorageDeleteResponse,
     ServiceToolResponse,
 )
 from backend.services import (
@@ -117,9 +124,11 @@ from backend.services import (
     sandbox_runners,
     sandbox_sizes,
     service_containers,
+    service_forget,
     service_revisions,
     service_secrets,
     service_sessions,
+    service_storage,
     service_tool_settings,
     service_versions,
 )
@@ -420,6 +429,16 @@ def _response(
         memory_mib=service.memory_mib,
         cpus=service.cpus,
         call_nproc=service.call_nproc,
+        storage_enabled=service.storage_enabled,
+        storage_size_mb=service.storage_size_mb,
+        storage_used_bytes=service.storage_used_bytes,
+        storage_locked=service.storage_locked,
+        storage_measured_at=service.storage_measured_at,
+        forget_user_hook=(
+            service.runtime != ServiceRuntime.STDIO_MCP
+            and revisions.published is not None
+            and service_forget.HOOK_FORGET_USER in (revisions.published.hooks or [])
+        ),
         max_concurrent_calls_allowed=service_max_concurrent_calls_allowed(service.memory_mib),
         call_memory_mib=service_call_memory_bytes(
             min(
@@ -565,7 +584,18 @@ async def _full_response(db: AsyncSession, server: McpServer, service: Service) 
     refs = await sandbox_runners.runner_refs(db, [service.runner_id])
     response.runner_id = service.runner_id
     response.runner = refs[service.runner_id]
+    _set_pending_forgets(response, (await service_forget.pending_for_services(db, [service.id])))
     return response
+
+
+def _set_pending_forgets(
+    response: ServiceResponse, pending: dict[UUID, service_forget.PendingForgets]
+) -> None:
+    found = pending.get(response.id)
+    if found is not None:
+        response.pending_forget_jobs = found.count
+        response.forget_user_last_error = found.last_error
+        response.forget_jobs_without_hook = found.parked_no_hook
 
 
 async def list_services() -> list[ServiceResponse]:
@@ -604,6 +634,9 @@ async def list_services() -> list[ServiceResponse]:
             response.update_available = updates.get(response.id)
             response.runner_id = service.runner_id
             response.runner = refs[service.runner_id]
+        pending = await service_forget.pending_for_services(db, [s.id for s in services])
+        for response in responses:
+            _set_pending_forgets(response, pending)
         return responses
 
 
@@ -700,6 +733,7 @@ def validate_create(
             max_concurrent_calls=body.max_concurrent_calls,
             memory_mib=body.memory_mib,
             call_nproc=body.call_nproc,
+            storage_size_mb=body.storage_size_mb,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -834,6 +868,8 @@ async def create_service(
             memory_mib=body.memory_mib,
             cpus=body.cpus,
             call_nproc=body.call_nproc,
+            storage_enabled=body.storage_enabled,
+            storage_size_mb=body.storage_size_mb,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -1005,6 +1041,7 @@ async def update_service(
                 # clamped at run time and its page warns).
                 memory_mib=effective("memory_mib", service.memory_mib),
                 call_nproc=effective("call_nproc", service.call_nproc),
+                storage_size_mb=effective("storage_size_mb", service.storage_size_mb),
                 check_memory_share=(
                     changes.get("max_concurrent_calls", service.max_concurrent_calls)
                     != service.max_concurrent_calls
@@ -1117,9 +1154,29 @@ async def update_service(
                 cpus=sent["cpus"] if cpus_sent else service.cpus,
                 memory_mib=changes.get("memory_mib", service.memory_mib),
             )
+        storage_before = (service.storage_enabled, service.storage_size_mb)
+        old_volume_runner: UUID | None = None
+        old_volume = False
         if runner_moving:
             old_effective = await sandbox_runners.effective_runner_id(db, service.runner_id)
             new_effective = await sandbox_runners.effective_runner_id(db, sent["runner_id"])
+            if old_effective != new_effective:
+                # The data folder is on the old runner's disk and is never copied: a service
+                # that holds data (or whose usage is unknown) stays where it is.
+                why = service_storage.move_refusal_for(service)
+                if why is not None:
+                    raise sandbox_runners.refusal(
+                        "service_storage_data_present",
+                        "runner_id",
+                        f"The service cannot move to another runner: {why}.",
+                    )
+                old_volume, old_volume_runner = service.storage_volume_exists, old_effective
+                # Nothing is known of the new runner until its next listing.
+                service.storage_volume_exists = False
+                service.storage_used_bytes = None
+                service.storage_locked = False
+                service.storage_measured_at = None
+                service.storage_volume_runner_id = None
             runner_audit = {
                 "from": await sandbox_runners.runner_label(db, old_effective),
                 "to": await sandbox_runners.runner_label(db, new_effective),
@@ -1175,6 +1232,8 @@ async def update_service(
             "max_concurrent_calls",
             "memory_mib",
             "call_nproc",
+            "storage_enabled",
+            "storage_size_mb",
             "idle_timeout_seconds",
             "max_lifetime_seconds",
             "lifecycle",
@@ -1258,6 +1317,24 @@ async def update_service(
                 confirmed_payload=payload,
                 tables_written=tables,
             )
+        for event, details in service_storage.storage_events(
+            was_enabled=storage_before[0],
+            was_size_mb=storage_before[1],
+            enabled=service.storage_enabled,
+            size_mb=service.storage_size_mb,
+        ):
+            write_admin_action(
+                admin_user_id=actor.id,
+                action_type=AdminActionType.SERVICE_STORAGE_CHANGED,
+                status=AdminActionStatus.CONFIRMED,
+                confirmed_payload={
+                    "service_id": str(service_id),
+                    "display_name": server.display_name,
+                    "event": event,
+                    **details,
+                },
+                tables_written=["services"],
+            )
         if runner_audit is not None:
             write_admin_action(
                 admin_user_id=actor.id,
@@ -1280,6 +1357,9 @@ async def update_service(
             service_id, ServiceContainerEndReason.ADMIN_STOPPED, moved_to
         )
         await service_containers.remove_sandboxes(ended)
+        if old_volume:
+            # An empty folder was left on the old runner (a folder with data refuses the move).
+            await service_containers.remove_service_data(service_id, [old_volume_runner])
     if set(changes) - {"display_name"}:
         # The kept-open processes of a per-user service were started under the old settings
         # (the allowlist, the auth, the lifecycle, the memory ...): they end now. The new
@@ -1369,6 +1449,9 @@ async def delete_service(actor: Actor, service_id: UUID) -> None:
         # The runners holding its images, read before the builds cascade away.
         image_runners = await environment_builds.image_runner_ids(db, service_id)
         await db.delete(server)
+        # The proof, in the same transaction, that THIS database deleted it (the data volume's
+        # orphan reconcile asks for it).
+        db.add(DeletedService(service_id=service_id))
         await db.commit()
 
         write_admin_action(
@@ -1381,7 +1464,62 @@ async def delete_service(actor: Actor, service_id: UUID) -> None:
     # After the commit and outside the session: no transaction is held while the
     # runner works, and its answer can never undo the delete.
     await service_containers.remove_sandboxes(live_containers)
+    # Its data folder (every runner that holds an image of it, or that a container was on):
+    # only after the sandboxes are gone, since Docker refuses a volume still mounted.
+    await service_containers.remove_service_data(
+        service_id, [*image_runners, *(c.runner_id for c in live_containers)]
+    )
     await remove_server_images(service_id, label="service", runner_ids=image_runners)
+
+
+async def delete_stored_data(actor: Actor, service_id: UUID) -> ServiceStorageDeleteResponse:
+    """Delete the service's stored data (its data folder on the runner): its warm containers are
+    ended and their sandboxes removed first (Docker refuses a folder a sandbox still mounts),
+    its kept-open processes end, then the runner removes the folder. The next call starts with an
+    empty one (storage on) or none (off). Audited as ``service_storage_deleted`` with the size
+    last measured. ``NotFoundError`` (404); ``ConflictError`` (409) when the runner cannot be
+    reached or still has a sandbox mounting the folder (nothing is lost then: try again)."""
+    async with session() as db:
+        server, service = await _load_or_404(db, service_id)
+        runner_id = await sandbox_runners.effective_runner_id(db, service.runner_id)
+        display_name = server.display_name
+        measured = service.storage_used_bytes
+    ended = await service_containers.end_service_containers(
+        service_id, ServiceContainerEndReason.ADMIN_STOPPED
+    )
+    await service_containers.remove_sandboxes(ended)
+    await service_sessions.end_sessions(service_id)
+    try:
+        client = await sandbox_runners.client_for_recorded(runner_id, allow_disabled=True)
+        result = await client.remove_service_data(service_id)
+    except SandboxRunnerRequestError as exc:
+        if exc.status_code == 409:
+            raise ConflictError(
+                "The data folder is still in use by a running sandbox; try again in a moment."
+            ) from exc
+        raise ConflictError(str(exc)) from exc
+    except SandboxRunnerError as exc:
+        raise ConflictError(f"The stored data could not be deleted: {exc}") from exc
+    await service_storage.store_deleted(service_id)
+    # The data is gone: there is nothing left for a pending `forget_user` to remove.
+    async with session() as db:
+        await service_forget.drop_for_service(db, service_id)
+        await db.commit()
+    write_admin_action(
+        admin_user_id=actor.id,
+        action_type=AdminActionType.SERVICE_STORAGE_DELETED,
+        status=AdminActionStatus.CONFIRMED,
+        confirmed_payload={
+            "service_id": str(service_id),
+            "display_name": display_name,
+            "deleted": result.removed,
+            "used_bytes": measured,
+        },
+        tables_written=["services"],
+    )
+    return ServiceStorageDeleteResponse(
+        service_id=service_id, deleted=result.removed, deleted_bytes=measured
+    )
 
 
 async def request_service_build(actor: Actor, service_id: UUID) -> ServiceBuildResponse:

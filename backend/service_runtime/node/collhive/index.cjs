@@ -1,7 +1,7 @@
 "use strict";
 // CollHive's service runtime for Node.js (context API v1).
 //
-//   import { tool, ToolError, attachment } from "collhive";
+//   import { tool, ToolError, attachment, forgetUser } from "collhive";
 //   export const searchFiles = tool(
 //     { description: "Search the archive.", readOnly: true,
 //       parameters: { query: { type: "string" }, limit: { type: "integer", default: 10 } } },
@@ -15,6 +15,9 @@ const ATTACHMENT_HINT =
   "A file from the conversation: pass its <attachment:N> token exactly as listed with the message.";
 // Symbol.for, so list mode finds a tool even if two copies of this module load.
 const MARK = Symbol.for("collhive.tool");
+// The hooks CollHive calls (never tools): marked the same way, with the hook's name.
+const HOOK = Symbol.for("collhive.hook");
+const HOOK_FORGET_USER = "forget_user";
 const OPTIONS = new Set(["name", "description", "readOnly", "destructive", "parameters"]);
 let sequence = 0;
 
@@ -100,6 +103,17 @@ function tool(options, fn) {
   });
 }
 
+// The function CollHive calls when an employee is deleted, so the service can remove that
+// employee's data from its own storage (the folder named by COLLHIVE_DATA_DIR). Export it like a
+// tool; it is NOT a tool: the model never sees it and no persona can call it. At most one per
+// service. It may run more than once for one employee (a failed run is retried), so it must be
+// idempotent, and it must delete every record of that user. Throw to have the call retried.
+//   export const forget = forgetUser(async (context, userId) => { ... });
+function forgetUser(fn) {
+  if (typeof fn !== "function") throw new TypeError("forgetUser(fn): fn must be a function");
+  return Object.freeze({ [HOOK]: HOOK_FORGET_USER, line: callerLine(), fn });
+}
+
 // A string parameter that takes an <attachment:N> token of a file in the
 // conversation; read its bytes with context.readFile(value).
 //   parameters: { file: attachment("The file to upload.") }
@@ -116,6 +130,7 @@ function attachment(description) {
 }
 
 exports.tool = tool;
+exports.forgetUser = forgetUser;
 exports.attachment = attachment;
 exports.ToolError = ToolError;
 exports.CredentialRejected = CredentialRejected;

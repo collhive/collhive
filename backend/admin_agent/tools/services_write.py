@@ -110,6 +110,17 @@ _CODE_RULES = (
     "each way per call). A tool that writes anywhere (an upload, an email) must not be marked "
     "read_only: employees are asked before it runs. Raise CredentialRejected BEFORE any side "
     "effect: it is never retried with the same credential. "
+    "A service with its persistent data folder on (storage_enabled) finds it at the path in the "
+    "COLLHIVE_DATA_DIR environment variable (os.environ / process.env), shared by EVERY "
+    "employee's calls and kept across versions: keep each employee's files apart by "
+    "context.user.id, and create files group-writable only through the default umask (never "
+    "chmod 600). "
+    "A service that keeps per-employee data in that folder should declare ONE hook CollHive "
+    "calls when an employee is deleted: Python '@forget_user' (from collhive import forget_user) "
+    "on 'def forget(context, user_id: str) -> None', Node 'export const forget = "
+    "forgetUser(async (context, userId) => {...})'. It is not a tool, may run more than once "
+    "(be idempotent) and must delete every record of that user; context.user has only the id "
+    "there. "
     "Never put a password, key or token in the source. "
 )
 
@@ -152,6 +163,15 @@ _SAVE_RULES = (
     "idle time); max_warm_sessions (1 to 64, default 5) is how many one container keeps, each "
     "holding one of the memory shares above (so it obeys the same memory limit). A kept "
     "server may remember state between ONE employee's calls, never between employees. "
+)
+
+_STORAGE_RULES = (
+    "storage_enabled (default false) gives the service a persistent data folder at "
+    "COLLHIVE_DATA_DIR, kept when its container is removed or replaced and when a new version "
+    "is published, removed only with the service (turning it off keeps the data); "
+    "storage_size_mb (16 to 10240, default 512) is the most it may hold. It is one folder for "
+    "the whole service, never per employee, and CollHive never reads it. Changing either takes "
+    "effect immediately. "
 )
 
 
@@ -230,6 +250,8 @@ _LABELS = {
     "memory_mib": "Memory (MiB)",
     "cpus": "CPUs",
     "call_nproc": "Threads per call",
+    "storage_enabled": "Persistent data folder",
+    "storage_size_mb": "Data folder size (MB)",
     "idle_timeout_seconds": "Idle timeout (seconds)",
     "max_lifetime_seconds": "Maximum lifetime (seconds)",
     "lifecycle": "Process lifecycle",
@@ -441,7 +463,7 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
         "client secret is oauth_client_secret, a secret value the admin gave you: it is kept out "
         "of the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn) or none. "
-        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}"
+        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}"
         "The first version is created as an unpublished draft: nobody can call the service "
         "until it succeeds extraction and publish_service_version publishes it. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
@@ -474,7 +496,8 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "refused while the service has an auth mode or any secret, and a secret or auth mode "
         "is refused on a 'public_web' service), auth settings, limits "
         "(call_timeout_seconds, max_concurrent_calls, memory_mib, cpus, call_nproc, "
-        "idle_timeout_seconds, max_lifetime_seconds), process lifecycle (lifecycle, "
+        "idle_timeout_seconds, max_lifetime_seconds), data folder (storage_enabled, "
+        "storage_size_mb), process lifecycle (lifecycle, "
         "session_idle_seconds, "
         "session_max_lifetime_seconds, max_warm_sessions), name or enabled switch "
         "(enabled=false stops employees' calls; "
@@ -483,6 +506,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn; never repeat it). Changing the auth type or OAuth settings removes the "
         f"credentials employees stored. {_RUNNER_RULES}{_SAVE_RULES}{_CODE_RULES}{_STDIO_RULES}"
+        f"{_STORAGE_RULES}"
         "The admin's confirm card shows what changes, including the code diff. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
         "declined, nothing changes."
@@ -977,6 +1001,55 @@ async def set_service_tool_setting(
 
 
 # --- kept-open processes ---------------------------------------------------------------------
+
+
+def _mb(size_bytes: int | None) -> str:
+    if size_bytes is None:
+        return "unknown"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+async def _delete_storage_confirm_details(args: ServiceIdInput, *, actor: Actor) -> ConfirmDetails:
+    service = await services.get_service(args.service_id)
+    return ConfirmDetails(
+        columns=["", "Value"],
+        rows=[
+            ["Service", service.display_name],
+            ["Stored data", f"{_mb(service.storage_used_bytes)} of {service.storage_size_mb} MB"],
+            ["Folder", "full (read-only)" if service.storage_locked else "writable"],
+        ],
+        notes=[
+            "Deletes everything the service stored in its data folder, and stops its warm "
+            "containers (a call in flight is lost). Its next call starts with an empty folder. "
+            "This cannot be undone."
+        ],
+    )
+
+
+@admin_tool(
+    name="delete_service_storage",
+    mutating=True,
+    confirm_details=_delete_storage_confirm_details,
+    input_model=ServiceIdInput,
+    on_success_ui=UiEffect(navigate=Ref("result.route")),
+    description=(
+        "(Tools page, Services tab, Storage.) "
+        "Delete everything a service stored in its persistent data folder (get_service shows "
+        "storage_used_bytes, storage_size_mb and storage_locked: a full folder is read-only for "
+        "its calls). Its warm containers are stopped first; the next call starts with an empty "
+        "folder. Audited. Needed before moving a service that holds data to another runner. "
+        "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
+        "declined, nothing is deleted."
+    ),
+)
+async def delete_service_storage(args: ServiceIdInput, *, actor: Actor) -> dict[str, Any]:
+    result = await services.delete_stored_data(actor, args.service_id)
+    return {
+        "deleted": result.deleted,
+        "deleted_bytes": result.deleted_bytes,
+        "service_id": str(args.service_id),
+        "route": service_route(args.service_id, "settings"),
+    }
 
 
 class EndServiceSessionInput(BaseModel):

@@ -143,6 +143,7 @@ _LIGHT_COLUMNS = (
     ServiceRevision.status,
     ServiceRevision.error,
     ServiceRevision.tools,
+    ServiceRevision.hooks,
     ServiceRevision.requested_by,
     ServiceRevision.created_at,
     ServiceRevision.started_at,
@@ -559,6 +560,7 @@ async def _auto_publish_image_update(db: AsyncSession, revision_id: UUID) -> dic
         or published.image_hash == revision.image_hash
         or published.number > revision.number
         or not _same_tools(published.tools, revision.tools)
+        or sorted(published.hooks or []) != sorted(revision.hooks or [])
     ):
         return None
     before = await _latest_build(db, service.id, published.image_hash)
@@ -688,9 +690,14 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
 
 
 async def finish_revision(
-    revision_id: UUID, *, tools: list[dict[str, Any]] | None, error: str | None
+    revision_id: UUID,
+    *,
+    tools: list[dict[str, Any]] | None,
+    error: str | None,
+    hooks: list[str] | None = None,
 ) -> bool:
     """Record a running revision's outcome, once: ``succeeded`` with *tools*
+    (and the *hooks* the service declares, none when omitted)
     when *error* is None (and *tools* given), else ``failed`` with *error*.
     False when it is no longer running (the stale rule failed it meanwhile, or
     its service was deleted): nothing changes. Prunes the service's log."""
@@ -717,6 +724,7 @@ async def finish_revision(
                     ServiceRevisionStatus.SUCCEEDED if succeeded else ServiceRevisionStatus.FAILED
                 ),
                 tools=tools if succeeded else None,
+                hooks=list(hooks or []) if succeeded else [],
                 error=None if succeeded else error,
                 finished_at=_now(),
             )

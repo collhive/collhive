@@ -49,6 +49,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
@@ -76,6 +77,8 @@ from backend.constants import (
     SERVICE_SESSION_MAX_LIFETIME_MAX_SECONDS,
     SERVICE_SESSION_MAX_LIFETIME_MIN_SECONDS,
     SERVICE_SOURCE_MAX_BYTES,
+    SERVICE_STORAGE_MB_MAX,
+    SERVICE_STORAGE_MB_MIN,
 )
 from backend.db.base import Base
 from backend.db.constants import (
@@ -169,6 +172,33 @@ class Service(Base):
         nullable=False,
         default=DEFAULT_SERVICE_CALL_NPROC,
         server_default=sa.text(str(DEFAULT_SERVICE_CALL_NPROC)),
+    )
+    # The optional persistent data folder (migration 0203): on/off and the size it may grow to.
+    storage_enabled = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_size_mb = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=DEFAULT_SERVICE_STORAGE_MB,
+        server_default=sa.text(str(DEFAULT_SERVICE_STORAGE_MB)),
+    )
+    # What the runner last reported of that folder (migration 0204; written only by the backend's
+    # reconcile of the runners' data volumes): a volume exists, the bytes it held when measured
+    # (NULL: none or not yet measured), read-only for calls (full), and when the runner was heard.
+    storage_volume_exists = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_used_bytes = sa.Column(sa.BigInteger, nullable=True)
+    storage_locked = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    storage_measured_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # The runner a listing last showed the volume on (migration 0207); NULL: never seen.
+    storage_volume_runner_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("sandbox_runners.id", ondelete="SET NULL"),
+        nullable=True,
     )
     # The warm container's lease: unused this long it is removed,
     # and it never lives past the maximum lifetime (idle <= lifetime, CHECK).
@@ -328,6 +358,10 @@ class Service(Base):
             name="ck_services_memory_mib",
         ),
         sa.CheckConstraint(
+            f"storage_size_mb BETWEEN {SERVICE_STORAGE_MB_MIN} AND {SERVICE_STORAGE_MB_MAX}",
+            name="ck_services_storage_size_mb",
+        ),
+        sa.CheckConstraint(
             f"call_nproc BETWEEN {SERVICE_CALL_NPROC_MIN} AND {SERVICE_CALL_NPROC_MAX}",
             name="ck_services_call_nproc",
         ),
@@ -454,6 +488,11 @@ class ServiceRevision(Base):
     error = sa.Column(sa.Text, nullable=True)
     # none_as_null: an unset list is SQL NULL, never the JSON value null.
     tools = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The hooks the source declares (migration 0206), e.g. ``{forget_user}``: found by the same
+    # list-mode run as the tools, and the published version's value is what counts. Never tools.
+    hooks = sa.Column(
+        ARRAY(sa.Text), nullable=False, default=list, server_default=sa.text("'{}'::text[]")
+    )
     requested_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -546,6 +585,45 @@ class ServiceSecret(Base):
         sa.CheckConstraint(
             f"name ~ '^{SERVICE_SECRET_NAME_PATTERN}$'", name="ck_service_secrets_name"
         ),
+    )
+
+
+class DeletedService(Base):
+    """A tombstone (migration 0205): this database deleted the service with this id. Written in
+    the same transaction as the deletion, and the ONLY proof the reconcile of the runners' data
+    volumes accepts before removing a volume whose service no longer exists
+    (``backend/services/service_storage.py``): a volume of an id this database never knew is
+    never touched, whatever database the backend happens to be pointed at."""
+
+    __tablename__ = "deleted_services"
+
+    service_id = sa.Column(UUID(as_uuid=True), primary_key=True)
+    deleted_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+
+class ServiceForgetJob(Base):
+    """A pending ``forget_user`` hook call (migration 0206): the employee ``user_id`` was deleted
+    and this service, which keeps data of its own, must be told to remove theirs. Written in the
+    SAME transaction as the user's deletion, one row per storage-enabled service whose published
+    version declares the hook; removed when the call succeeds, with the service (``ON DELETE
+    CASCADE``), or when an admin deletes the service's stored data. ``user_id`` is NOT a foreign
+    key: the user's row is gone. The service gets the id only."""
+
+    __tablename__ = "service_forget_jobs"
+
+    id = sa.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    service_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("services.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = sa.Column(UUID(as_uuid=True), nullable=False)
+    created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    attempts = sa.Column(sa.Integer, nullable=False, default=0, server_default=sa.text("0"))
+    next_attempt_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    last_error = sa.Column(sa.Text, nullable=True)
+
+    __table_args__ = (
+        sa.UniqueConstraint("service_id", "user_id", name="uq_service_forget_jobs_service_user"),
+        sa.Index("ix_service_forget_jobs_next_attempt_at", "next_attempt_at"),
     )
 
 

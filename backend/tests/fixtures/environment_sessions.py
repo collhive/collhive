@@ -94,6 +94,8 @@ class SessionRunner:
         # Every call, in order, by name (an order across kinds of call).
         self.calls: list[str] = []
         self.images_removed_for: list[str] = []
+        # The services whose data volume the backend asked this runner to remove.
+        self.service_data_removed: list[str] = []
         # The View page's live reading: what the next call
         # answers, or an error to raise instead.
         self.stats = SandboxStats(
@@ -324,6 +326,13 @@ class SessionRunner:
         await self._seen("remove_environment_images")
         self.images_removed_for.append(str(environment_id))
         return EnvironmentImagesRemoved(removed=1, in_use=0)
+
+    async def remove_service_data(self, service_id, *, timeout=None):
+        from backend.sandbox_runner.schemas import ServiceDataRemoved
+
+        await self._seen("remove_service_data")
+        self.service_data_removed.append(str(service_id))
+        return ServiceDataRemoved(removed=True)
 
     @property
     def runner_calls(self) -> int:

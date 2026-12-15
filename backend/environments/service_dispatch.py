@@ -259,6 +259,9 @@ class PreparedServiceCall:
     arguments: dict[str, Any]
     # The conversation's attachments the arguments' tokens name (never in repr).
     files: tuple[service_files.InputFile, ...] = ()
+    # A hook CollHive calls (``forget_user``) instead of a tool: ``tool`` is then the hook's
+    # name too, and the payload names it as ``hook``.
+    hook: str | None = None
 
 
 async def prepare_service_call(
@@ -316,6 +319,39 @@ async def prepare_service_call(
         if info.runtime != ServiceRuntime.STDIO_MCP:
             raise
     return PreparedServiceCall(info=info, tool=tool, arguments=args)
+
+
+async def prepare_hook_call(
+    service_id: uuid.UUID, hook: str, user_id: uuid.UUID
+) -> PreparedServiceCall:
+    """A call of the service's ``forget_user`` hook for the deleted employee *user_id*: the
+    same service, the same published version, sandbox, runner and limits as a tool call, with
+    the payload ``{"hook": ..., "args": {"user_id": ...}}``. ``ModelRetry`` (with the reason) when
+    the call cannot run now: the service is gone or has no published version that declares the
+    hook, or its runner is unavailable. A switched-off service still runs it (the employee's
+    data must go whatever the switch says).
+
+    The folder is mounted WRITABLE for the call even when it is full (read-only for tool calls):
+    deleting data is how a full folder gets room again. The call runs in a sandbox of its own
+    (``dispatch_hook_call``), never in the service's live container, so hook work never replaces
+    an employee's container."""
+    info = await containers.load_call_info(service_id)
+    if info is None:
+        raise ModelRetry("This service is no longer available.")
+    unavailable = await runners.unavailable_reason(info.runner_id, kind="service")
+    if unavailable is not None:
+        raise ModelRetry(unavailable)
+    if info.size_refusal is not None:
+        raise ModelRetry(info.size_refusal)
+    if info.revision_id is None or hook not in info.hooks:
+        raise ModelRetry(
+            f"The «{info.display_name}» service's published version declares no {hook} hook."
+        )
+    if info.runtime == ServiceRuntime.STDIO_MCP:
+        raise ModelRetry("A stdio MCP service has no hooks.")
+    if info.storage_enabled:
+        info = replace(info, unlock_data=True)
+    return PreparedServiceCall(info=info, tool=hook, arguments={"user_id": str(user_id)}, hook=hook)
 
 
 # --- scrubbing and clipping -------------------------------------------------------------
@@ -840,6 +876,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     memory_mib=info.memory_mib,
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
+                    storage=info.storage,
                 ),
             )
             sandbox_id = sandbox.sandbox_id
@@ -947,7 +984,7 @@ def _payload(
     prepared: PreparedServiceCall, identity: ServiceIdentity, call_id: str
 ) -> dict[str, Any]:
     return {
-        "tool": prepared.tool,
+        **({"hook": prepared.hook} if prepared.hook else {"tool": prepared.tool}),
         "args": prepared.arguments,
         "context": identity.payload_context(call_id),
         "limits": {
@@ -961,7 +998,7 @@ def _payload(
 
 
 def _session_spec(
-    info: ServiceCallInfo, identity: ServiceIdentity, record: _Record
+    info: ServiceCallInfo, identity: ServiceIdentity, record: _Record, prepared_hook: bool = False
 ) -> SessionSpec | None:
     """The kept-open process this call runs in, or None for a service that
     starts a fresh one per call. The key is the isolation (``service_sessions.session_key``): it
@@ -969,7 +1006,7 @@ def _session_spec(
     them, so a different employee, credential, secret or setting is another process. The
     settings of the process's life are the service's current ones, applied to a live session
     on its next call."""
-    if not info.per_user or info.revision_id is None:
+    if not info.per_user or info.revision_id is None or prepared_hook:
         return None
     key = service_sessions.session_key(
         service_id=info.service_id,
@@ -1001,7 +1038,7 @@ async def _call_runner(
         payload=_payload(prepared, identity, call_id),
         timeout_seconds=info.call_timeout_seconds,
         runtime=info.runtime,  # type: ignore[arg-type]  # 'python' | 'node', CHECK-constrained
-        session=_session_spec(info, identity, record),
+        session=_session_spec(info, identity, record, prepared.hook is not None),
     )
     for attempt in range(2):
         row = await ensure_container(info)
@@ -1149,6 +1186,76 @@ async def dispatch_service_tool(
     finally:
         if audit_event_id is not None:
             _write_trace(prepared, call_id, record, loop.time() - started, audit_event_id, seq_ref)
+
+
+async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIdentity) -> Any:
+    """Run a hook call (``prepare_hook_call``) in a SHORT-LIVED sandbox of its own: made for this
+    call with the folder mounted writable whether or not it is full, the hook run, the sandbox
+    removed right after (success or failure; the runner's lease is the backstop). It has no
+    ``service_containers`` row, so it never replaces or is replaced by the employees' live
+    container, and it is not counted against the global sandbox ceiling: the worker bounds it
+    (one job per service per pass, at most ``SERVICE_FORGET_PARALLELISM`` at once), as
+    ``read_tools_as_me`` bounds its own. Returns the hook's result; raises ``ServiceCallError`` /
+    ``ModelRetry`` as a tool call does."""
+    from backend.orchestrator import EnvironmentUnavailableError, start_sandbox
+
+    info = prepared.info
+    assert info.revision_id is not None and info.image_hash is not None
+    record = _Record()
+    identity = replace(identity, secrets=await service_secrets.load_values(info.service_id))
+    runner_id = await containers.effective_runner_of(info.runner_id)
+    sandbox_id: str | None = None
+    client = None
+    try:
+        async with asyncio.timeout(ENVIRONMENT_SESSION_START_TIMEOUT_SECONDS):
+            definition = await containers.image_definition(info.service_id, info.image_hash)
+            source = await containers.revision_source(info.revision_id)
+            if definition is None or source is None:
+                raise EnvironmentUnavailableError("the revision's image or code is gone")
+            client, sandbox, _image = await start_sandbox(
+                definition,
+                runner_id=runner_id,
+                session_id=sandbox_label(await install_id(), f"svchook-{uuid.uuid4()}"),
+                idle_ttl=info.call_timeout_seconds + 60,
+                max_lifetime=info.call_timeout_seconds + 300,
+                internet_access=info.egress is not None,
+                build_inline=False,
+                egress=info.egress,
+                service=ServiceSandbox(
+                    max_concurrent_calls=1,
+                    memory_mib=info.memory_mib,
+                    call_nproc=info.call_nproc,
+                    cpus=info.cpus,
+                    storage=info.storage,
+                ),
+            )
+            sandbox_id = sandbox.sandbox_id
+            await client.write_file(
+                sandbox_id, _source_path(info.runtime), _source_bytes(info.runtime, source)
+            )
+        response = await client.call(
+            sandbox_id,
+            CallRequest(
+                payload=_payload(prepared, identity, str(uuid.uuid4())),
+                timeout_seconds=info.call_timeout_seconds,
+                runtime=info.runtime,  # type: ignore[arg-type]
+            ),
+        )
+    except (EnvironmentUnavailableError, SandboxRunnerError, TimeoutError) as exc:
+        raise ServiceCallError(
+            f"The «{info.display_name}» service's hook sandbox could not run the call: {exc}"
+        ) from exc
+    finally:
+        if sandbox_id is not None and client is not None:
+            await asyncio.shield(_remove_sandbox_with(client, sandbox_id))
+    return interpret_response(response, info, identity, record)
+
+
+async def _remove_sandbox_with(client: Any, sandbox_id: str) -> None:
+    try:
+        await client.remove_sandbox(sandbox_id)
+    except Exception:  # noqa: BLE001 - the runner's lease removes it
+        logger.warning("could not delete the hook sandbox %s", sandbox_id[:12], exc_info=True)
 
 
 def _finish_files(info: ServiceCallInfo, result: Any, record: _Record, deliver_files: bool) -> Any:

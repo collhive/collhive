@@ -1105,6 +1105,8 @@ The backend with `SANDBOX_RUNNER_URL` set, and the runner itself, refuse to boot
 
 **Development:** in `make dev` (`PROCESS_ROLE=all`), `ENVIRONMENTS_ENABLED=true` serves the runner in-process on `127.0.0.1:8100` if your user can reach Docker; otherwise it logs one warning and the backend starts anyway. Your user must be in the `docker` group, and a session started before you were added doesn't have it yet: use `sg docker -c '…'` or log in again. The pre-push hook's real-daemon conformance test skips when its shell can't reach Docker.
 
+**Service data folders.** A service whose definition turns on `storage` keeps a persistent folder in a named Docker volume on its runner's Docker host (`collhive-svc-data-<service id>`, under the Docker data directory, usually `/var/lib/docker/volumes/`). The runner measures it every 60 s and makes it read-only for the service once it is over its size, so a service can briefly exceed the limit; leave headroom on that disk. A runner refuses to start a service with a data folder on **Docker Engine older than 25 that uses the containerd image store** (those engines drop the folder's group on every call); upgrade Docker, or use the classic image store. CollHive does **not** encrypt these volumes: if a service may store personal or sensitive data, put the Docker data directory on an encrypted disk. They are **not** part of the backup below (see there).
+
 ## Backups
 
 A backup of this stack is **the `pg_dump` plus the `BLOB_DATA_PATH`
@@ -1130,6 +1132,8 @@ is a usable backup: the database without the blob directory is missing
 every attachment written on this release; the blob directory without the
 database is an opaque pile of ciphertext files with no `message_attachments`
 rows to make sense of them.
+
+**Service data folders are not in this backup, and CollHive does not back them up or restore them.** They live on each runner's Docker host as named volumes `collhive-svc-data-<service id>`. To keep them, include those volumes in that host's own backup (for example a file-level copy of `/var/lib/docker/volumes/collhive-svc-data-*` while the services are idle). A restored database whose services no longer match the volumes leaves them in place: CollHive removes a volume only for a service it deleted itself.
 
 - **Take a logical dump AND copy the blob directory, together, regularly:**
   ```bash

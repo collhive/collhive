@@ -69,6 +69,10 @@ CASES = {
         {"route": f"{PAGE}?tab=try"},
         [NavigateTo(route=f"{PAGE}?tab=try")],
     ),
+    "delete_service_storage": (
+        {"route": f"{PAGE}?tab=settings"},
+        [NavigateTo(route=f"{PAGE}?tab=settings")],
+    ),
     "end_service_session": (
         {"route": f"{PAGE}?tab=status"},
         [NavigateTo(route=f"{PAGE}?tab=status")],

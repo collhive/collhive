@@ -281,16 +281,28 @@ class ServiceIdentity:
     # The service's own secrets: ``context.secrets``. Not the
     # employee's, but they travel and are scrubbed the same way - on stdin only.
     secrets: dict[str, str] = field(default_factory=dict, repr=False)
+    # A deleted employee's stub (the ``forget_user`` hook call): ``context.user`` carries only
+    # the id, and there is no credential or OAuth token.
+    id_only: bool = False
+
+    @classmethod
+    def deleted_user(cls, user_id: UUID) -> ServiceIdentity:
+        """The identity of a hook call about an employee who no longer exists."""
+        return cls(user_id=user_id, email="", display_name="", id_only=True)
 
     def payload_context(self, call_id: str) -> dict[str, Any]:
         """The ``context`` object of the shim's stdin payload."""
         context: dict[str, Any] = {
             "call_id": call_id,
-            "user": {
-                "id": str(self.user_id),
-                "email": self.email,
-                "display_name": self.display_name,
-            },
+            "user": (
+                {"id": str(self.user_id)}
+                if self.id_only
+                else {
+                    "id": str(self.user_id),
+                    "email": self.email,
+                    "display_name": self.display_name,
+                }
+            ),
         }
         if self.credential is not None:
             context["credential"] = dict(self.credential)

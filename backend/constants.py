@@ -3149,6 +3149,57 @@ SERVICE_CALL_NPROC_MAX = 512
 # The label carrying a service sandbox's per-call limit; a sandbox without it (made before the
 # setting existed) has the default.
 ENVIRONMENT_LABEL_SERVICE_CALL_NPROC = "collhive.service_call_nproc"
+# A service's optional persistent data folder (migration 0203): one named Docker volume per
+# service on its runner, mounted at `SERVICE_DATA_DIR` in the service's container and kept
+# across container removal, idle cleanup, runner restarts and new versions. CollHive never
+# reads its contents. `size_mb` is the limit the runner will measure and lock over later.
+DEFAULT_SERVICE_STORAGE_MB = 512
+SERVICE_STORAGE_MB_MIN = 16
+SERVICE_STORAGE_MB_MAX = 10240
+# Where the folder is mounted, and the env var that tells the service's code.
+SERVICE_DATA_DIR = "/data"
+SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"
+# The group that owns the folder (mode 2770, setgid): every call runs as its own pool uid, so
+# the folder is shared through this gid, which each call process holds as a supplementary group.
+SERVICE_DATA_GID = 199000
+# The runner's volume name is this prefix plus the service id; labels on the volume.
+SERVICE_DATA_VOLUME_PREFIX = "collhive-svc-data-"
+SERVICE_DATA_LABEL_SERVICE_ID = "collhive.service_id"
+# Labels of a service's SANDBOX with a data folder: the size limit (MB) it was created with, and
+# `1` when the folder is mounted read-only because it was full at creation (see `service_data`).
+SERVICE_DATA_LABEL_SIZE_MB = "collhive.service_data_size_mb"
+SERVICE_DATA_LABEL_READONLY = "collhive.service_data_readonly"
+# `1` on a sandbox created with the folder writable although it may be full (a `forget_user` hook
+# call's): the sweep re-locks it only once it has no call in flight.
+SERVICE_DATA_LABEL_UNLOCKED = "collhive.service_data_unlocked"
+# The env var that tells the service's code its folder is full and mounted read-only.
+SERVICE_DATA_READONLY_ENV = "COLLHIVE_DATA_READONLY"
+# The runner measures its data volumes on its sweep (Docker's `GET /system/df?type=volume`),
+# bounded by this timeout; a measurement older than the max age is not trusted for a create.
+SERVICE_DATA_MEASURE_TIMEOUT_SECONDS = 45.0
+SERVICE_DATA_MEASURE_MAX_AGE_SECONDS = 180.0
+# The backend's reconcile of the runners' data volumes: how often, and how long a volume with no
+# service must be seen as an orphan before it is removed (a service created on one backend
+# instance and listed by another is never "unknown" for minutes).
+SERVICE_DATA_RECONCILE_INTERVAL_SECONDS = 300
+SERVICE_DATA_RECONCILE_START_DELAY_SECONDS = 20
+SERVICE_DATA_ORPHAN_GRACE_SECONDS = 900
+# The `forget_user` hook (a service removes a deleted employee's data from its folder): the
+# worker looks for due jobs this often and takes at most this many per pass (it goes on at once
+# while a pass was full); one call may run this long (a wipe takes longer than a tool call, so
+# the service's own call timeout does not apply); a job that fails waits
+# BASE * 2**(attempts-1) seconds, at most CAP, and is retried for ever (the data must go); one
+# that has failed this many times shows on the service's page. A job another pass took is not
+# taken again for the claim lease.
+SERVICE_FORGET_WORKER_INTERVAL_SECONDS = 30
+SERVICE_FORGET_BATCH_SIZE = 50
+SERVICE_FORGET_HOOK_TIMEOUT_SECONDS = 300
+SERVICE_FORGET_PARALLELISM = 8
+SERVICE_FORGET_BACKOFF_BASE_SECONDS = 60
+SERVICE_FORGET_BACKOFF_CAP_SECONDS = 3600
+SERVICE_FORGET_SURFACE_AFTER_ATTEMPTS = 3
+SERVICE_FORGET_CLAIM_LEASE_SECONDS = 900
+SERVICE_FORGET_ERROR_MAX_CHARS = 300
 # Cleanup after a call: `kill -9 -1` rounds until no process of the uid is
 # left, each exec bounded; after this many failed cleanups in a row the
 # sandbox is destroyed (fail closed).

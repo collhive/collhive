@@ -418,3 +418,51 @@ def test_an_mcp_description_may_be_8000_characters_and_no_more():
     assert len(tool["description"]) == 8000
     with pytest.raises(ToolExtractionError, match="8000"):
         validate_tools([_mcp(description="d" * 8001)], mcp=True)
+
+
+# --- hooks (the shims' ``forget_user``) ---------------------------------------------------
+
+
+def test_the_hooks_a_shim_lists_are_read_beside_the_tools_and_are_never_tools():
+    from backend.environments.service_tools import interpret_list
+
+    listed = interpret_list(
+        runtime="python",
+        exit_code=0,
+        stdout=_document([_tool()], hooks=["forget_user"]),
+        stderr="",
+    )
+    assert listed.hooks == ["forget_user"]
+    assert [t["name"] for t in listed.tools] == ["find_note"]
+    # A shim from before hooks lists none.
+    assert (
+        interpret_list(runtime="python", exit_code=0, stdout=_document([_tool()]), stderr="").hooks
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "hooks, fragment",
+    [
+        ("forget_user", "list"),
+        (["forget_user", "forget_user"], "distinct"),
+        ([3], "list"),
+        (["wipe_everything"], "unknown hook"),
+    ],
+)
+def test_a_bad_hooks_list_is_refused_in_one_line(hooks, fragment):
+    with pytest.raises(ToolExtractionError, match=fragment) as caught:
+        _read(_document([_tool()], hooks=hooks))
+    assert "\n" not in str(caught.value)
+
+
+def test_a_stdio_mcp_service_has_no_hooks_whatever_its_listing_says():
+    from backend.environments.service_tools import interpret_list
+
+    listed = interpret_list(
+        runtime="stdio_mcp",
+        exit_code=0,
+        stdout=_document([_tool()], runtime="stdio_mcp", hooks=["forget_user"]),
+        stderr="",
+    )
+    assert listed.hooks == []

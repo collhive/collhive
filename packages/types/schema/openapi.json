@@ -8463,6 +8463,55 @@
         }
       }
     },
+    "/api/admin/tools/services/{service_id}/storage/delete": {
+      "post": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Delete Service Storage",
+        "description": "Delete the service's stored data (its data folder on the runner): its warm containers are\nstopped first, the next call starts with an empty folder.",
+        "operationId": "delete_service_storage_api_admin_tools_services__service_id__storage_delete_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStorageDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/services/{service_id}/build": {
       "post": {
         "tags": [
@@ -21846,6 +21895,22 @@
             "title": "Call Nproc",
             "default": 64
           },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Size Mb"
+          },
           "cpus": {
             "anyOf": [
               {
@@ -22218,6 +22283,7 @@
                   "max_concurrent_calls_too_high",
                   "memory_out_of_range",
                   "call_nproc_out_of_range",
+                  "storage_size_out_of_range",
                   "idle_timeout_out_of_range",
                   "max_lifetime_out_of_range",
                   "idle_exceeds_lifetime",
@@ -34230,6 +34296,16 @@
             "title": "Call Nproc",
             "default": 64
           },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "type": "integer",
+            "title": "Storage Size Mb",
+            "default": 512
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds",
@@ -34658,6 +34734,28 @@
             ],
             "title": "Call Nproc"
           },
+          "storage_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Enabled"
+          },
+          "storage_size_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Size Mb"
+          },
           "idle_timeout_seconds": {
             "anyOf": [
               {
@@ -34946,6 +35044,7 @@
               "max_concurrent_calls_too_high",
               "memory_out_of_range",
               "call_nproc_out_of_range",
+              "storage_size_out_of_range",
               "idle_timeout_out_of_range",
               "max_lifetime_out_of_range",
               "idle_exceeds_lifetime",
@@ -35184,6 +35283,70 @@
             "type": "integer",
             "title": "Call Nproc",
             "default": 64
+          },
+          "storage_enabled": {
+            "type": "boolean",
+            "title": "Storage Enabled",
+            "default": false
+          },
+          "storage_size_mb": {
+            "type": "integer",
+            "title": "Storage Size Mb",
+            "default": 512
+          },
+          "storage_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Used Bytes"
+          },
+          "storage_locked": {
+            "type": "boolean",
+            "title": "Storage Locked",
+            "default": false
+          },
+          "storage_measured_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Measured At"
+          },
+          "forget_user_hook": {
+            "type": "boolean",
+            "title": "Forget User Hook",
+            "default": false
+          },
+          "pending_forget_jobs": {
+            "type": "integer",
+            "title": "Pending Forget Jobs",
+            "default": 0
+          },
+          "forget_user_last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forget User Last Error"
+          },
+          "forget_jobs_without_hook": {
+            "type": "integer",
+            "title": "Forget Jobs Without Hook",
+            "default": 0
           },
           "idle_timeout_seconds": {
             "type": "integer",
@@ -36069,6 +36232,37 @@
         ],
         "title": "ServiceSourceWarning",
         "description": "A line of the code that looks like it holds a credential: the save went\nthrough, the admin is told (the message never contains the value)."
+      },
+      "ServiceStorageDeleteResponse": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Service Id"
+          },
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          },
+          "deleted_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id",
+          "deleted"
+        ],
+        "title": "ServiceStorageDeleteResponse",
+        "description": "`POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes\nwere stopped first; the next call starts with an empty folder). `deleted` is False when the\nrunner had no folder; `deleted_bytes` what it held when last measured (None: unknown)."
       },
       "ServiceToolResponse": {
         "properties": {

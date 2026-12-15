@@ -34,6 +34,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
@@ -100,6 +101,9 @@ class ServiceCreate(RefusesNameField):
     memory_mib: int = DEFAULT_SERVICE_MEMORY_MIB
     # The process and thread limit of each call: a headless browser needs about 130.
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC
+    # The optional persistent data folder: on/off, and the size (MB) it may grow to.
+    storage_enabled: bool = False
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
     # The warm container's lease: unused this long it is removed; it never
     # lives past the maximum lifetime (idle <= lifetime).
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS
@@ -159,6 +163,8 @@ class ServicePatch(BaseModel):
     max_concurrent_calls: int | None = None
     memory_mib: int | None = None
     call_nproc: int | None = None
+    storage_enabled: bool | None = None
+    storage_size_mb: int | None = None
     idle_timeout_seconds: int | None = None
     max_lifetime_seconds: int | None = None
     lifecycle: ServiceLifecycleName | None = None
@@ -363,6 +369,26 @@ class ServiceResponse(BaseModel):
     max_concurrent_calls_allowed: int = Field(default_factory=service_max_concurrent_calls_allowed)
     call_memory_mib: int = 0
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC
+    # The persistent data folder: on/off and its size limit (MB).
+    storage_enabled: bool = False
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
+    # What the runner last reported of it (read-only; None until it has measured): the bytes it
+    # holds, whether it is full (read-only for calls), and when the runner was last heard.
+    # `storage_used_bytes` is null when there is no folder yet or it has not been measured.
+    storage_used_bytes: int | None = None
+    storage_locked: bool = False
+    storage_measured_at: datetime | None = None
+    # Whether the PUBLISHED version declares the `forget_user` hook (CollHive calls it when an
+    # employee is deleted, so the service removes their data from its folder). False for a
+    # service with no published version and for every stdio MCP service (no SDK there).
+    forget_user_hook: bool = False
+    # Deletions of removed employees' data that keep failing (3 or more attempts, retried for
+    # ever) and the last error of the oldest of them; 0 and null when none is failing.
+    pending_forget_jobs: int = 0
+    forget_user_last_error: str | None = None
+    # Deletions of removed employees' data that wait because the published version no longer
+    # declares the hook (they run again once a version with it is published).
+    forget_jobs_without_hook: int = 0
     idle_timeout_seconds: int
     max_lifetime_seconds: int
     # The process lifecycle: `per_call` (a fresh process for every call) or `per_user`
@@ -624,6 +650,16 @@ class ServiceContainerStopResponse(BaseModel):
     service_id: UUID
     # False when the container had already ended.
     stopped: bool
+
+
+class ServiceStorageDeleteResponse(BaseModel):
+    """`POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes
+    were stopped first; the next call starts with an empty folder). `deleted` is False when the
+    runner had no folder; `deleted_bytes` what it held when last measured (None: unknown)."""
+
+    service_id: UUID
+    deleted: bool
+    deleted_bytes: int | None = None
 
 
 class ServiceStatusResponse(BaseModel):

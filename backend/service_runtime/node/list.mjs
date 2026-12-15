@@ -3,7 +3,7 @@
 // Imports the service file, collects its exported tools in definition order
 // (the order their tool() calls ran: a module namespace is sorted by name, so
 // export order is not available) and prints ONE JSON document on stdout:
-//   {"runtime":"node","context_api":1,"tools":[...]}
+//   {"runtime":"node","context_api":1,"tools":[...],"hooks":["forget_user"]}
 //   {"runtime":"node","context_api":1,"error":"<one line>"}      (exit 1)
 // The author's top-level code runs here. Node cannot dup2, so the file
 // descriptor itself is isolated by running the listing in a CHILD node whose
@@ -16,7 +16,7 @@
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { loadTools } from "./tools.mjs";
+import { loadHooks, loadTools } from "./tools.mjs";
 
 const RUNTIME = "node";
 const CONTEXT_API = 1;
@@ -141,7 +141,8 @@ if (!file || process.argv.length !== (isChild ? 4 : 3)) {
 } else {
   try {
     const tools = await collect(file);
-    finish({ runtime: RUNTIME, context_api: CONTEXT_API, tools }, 0);
+    const hooks = (await loadHooks(file)).map((h) => h.name);
+    finish({ runtime: RUNTIME, context_api: CONTEXT_API, tools, hooks }, 0);
   } catch (err) {
     failure(err);
   }

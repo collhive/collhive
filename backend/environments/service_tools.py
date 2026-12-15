@@ -29,6 +29,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from backend.constants import (
@@ -95,10 +96,50 @@ def _parse_document(stdout: str) -> Any:
         return None
 
 
+#: The hooks a service may declare (the shims' ``forget_user``); the only one there is.
+HOOK_FORGET_USER = "forget_user"
+KNOWN_HOOKS = frozenset({HOOK_FORGET_USER})
+
+
+@dataclass(frozen=True)
+class ListedService:
+    """What a finished list-mode run found: the tools to store, and the hooks the service
+    declares (CollHive calls them; they are never tools). A stdio MCP service has no hooks."""
+
+    tools: list[dict[str, Any]]
+    hooks: list[str]
+
+
+def validate_hooks(hooks: Any) -> list[str]:
+    """The hooks the shim reported, as a sorted list of known names. A shim older than hooks
+    reports none (absent is empty); anything else that is not a list of known names is refused."""
+    if hooks is None:
+        return []
+    if (
+        not isinstance(hooks, list)
+        or not all(isinstance(h, str) for h in hooks)
+        or len(set(hooks)) != len(hooks)
+    ):
+        raise ToolExtractionError("The tool listing's 'hooks' must be a list of distinct names.")
+    unknown = sorted(set(hooks) - KNOWN_HOOKS)
+    if unknown:
+        raise ToolExtractionError(
+            one_line(f"The service declares an unknown hook: {unknown[0]!r}.")
+        )
+    return sorted(hooks)
+
+
 def interpret_list_output(
     *, runtime: str, exit_code: int | None, stdout: str, stderr: str
 ) -> list[dict[str, Any]]:
-    """The validated tools of a finished list-mode run. ``ToolExtractionError``
+    """The validated tools of a finished list-mode run (see ``interpret_list``)."""
+    return interpret_list(runtime=runtime, exit_code=exit_code, stdout=stdout, stderr=stderr).tools
+
+
+def interpret_list(
+    *, runtime: str, exit_code: int | None, stdout: str, stderr: str
+) -> ListedService:
+    """The validated tools and hooks of a finished list-mode run. ``ToolExtractionError``
     with the first problem found: a reported ``error`` document; no document;
     or the first tool/field violation, naming both."""
     if len(stdout.encode(errors="replace")) > SERVICE_TOOL_LIST_MAX_BYTES:
@@ -127,7 +168,10 @@ def interpret_list_output(
         )
     if document.get("runtime") != runtime:
         raise _failure(f"The tool listing is for runtime {document.get('runtime')!r}.")
-    return validate_tools(document.get("tools"), mcp=runtime == ServiceRuntime.STDIO_MCP)
+    mcp = runtime == ServiceRuntime.STDIO_MCP
+    tools = validate_tools(document.get("tools"), mcp=mcp)
+    # A stdio MCP server has no CollHive SDK, so no hook, whatever its listing says.
+    return ListedService(tools=tools, hooks=[] if mcp else validate_hooks(document.get("hooks")))
 
 
 def _bad(tool: str, field: str, message: str, line: Any = None) -> ToolExtractionError:

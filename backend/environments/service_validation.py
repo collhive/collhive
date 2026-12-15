@@ -27,6 +27,7 @@ from backend.constants import (
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
+    DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
@@ -52,6 +53,8 @@ from backend.constants import (
     SERVICE_SESSION_MAX_LIFETIME_MIN_SECONDS,
     SERVICE_SESSION_RUNTIMES,
     SERVICE_SOURCE_MAX_BYTES,
+    SERVICE_STORAGE_MB_MAX,
+    SERVICE_STORAGE_MB_MIN,
     service_call_memory_bytes,
     service_max_concurrent_calls_allowed,
     service_memory_mib_needed,
@@ -105,6 +108,7 @@ ServiceRefusalCode = Literal[
     "max_concurrent_calls_too_high",
     "memory_out_of_range",
     "call_nproc_out_of_range",
+    "storage_size_out_of_range",
     "idle_timeout_out_of_range",
     "max_lifetime_out_of_range",
     "idle_exceeds_lifetime",
@@ -440,6 +444,7 @@ def validate_service(
     max_lifetime_seconds: int = DEFAULT_SERVICE_MAX_LIFETIME_SECONDS,
     memory_mib: int = DEFAULT_SERVICE_MEMORY_MIB,
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC,
+    storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB,
     check_memory_share: bool = True,
     lifecycle: str = ServiceLifecycle.PER_CALL,
     session_idle_seconds: int = DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
@@ -575,6 +580,13 @@ def validate_service(
             "call_nproc",
             f"The threads per call must be between {SERVICE_CALL_NPROC_MIN} and "
             f"{SERVICE_CALL_NPROC_MAX}, got {call_nproc}.",
+        )
+    if not SERVICE_STORAGE_MB_MIN <= storage_size_mb <= SERVICE_STORAGE_MB_MAX:
+        raise ServiceDefinitionError(
+            "storage_size_out_of_range",
+            "storage_size_mb",
+            f"The data folder's size (MB) must be between {SERVICE_STORAGE_MB_MIN} and "
+            f"{SERVICE_STORAGE_MB_MAX}, got {storage_size_mb}.",
         )
     if not (
         SERVICE_IDLE_TIMEOUT_MIN_SECONDS <= idle_timeout_seconds <= SERVICE_IDLE_TIMEOUT_MAX_SECONDS

@@ -44,6 +44,11 @@ SH = "/bin/sh"
 # create anything in the sticky /tmp) fails the mkdir, so the call never runs in a
 # directory another uid owns. The removal is the uid cleanup after the call.
 _MAKE_TMPDIR = 'mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
+# With a persistent data folder the call also runs with umask 007: what it writes in `/data`
+# is group-writable (the folder is shared through its group, see `service_data`), and no file
+# it makes anywhere is readable by another uid. Only then, so a service without a folder
+# runs exactly as before.
+_MAKE_TMPDIR_DATA = "umask 007 && " + _MAKE_TMPDIR
 
 
 def build_call_argv(
@@ -54,6 +59,7 @@ def build_call_argv(
     nproc: int = SERVICE_CALL_NPROC,
     data_bytes: int | None = None,
     fsize_bytes: int = SERVICE_CALL_FSIZE_BYTES,
+    data_dir: bool = False,
 ) -> list[str]:
     """`prlimit --nproc=N:N [--data=D:D] --fsize=F:F -- sh -c '<make $TMPDIR>;
     exec "$@"' sh [proxychains4 -q -f <conf>] <run command>`.
@@ -62,13 +68,21 @@ def build_call_argv(
     RLIMIT_DATA (private writable memory), never `--as`: V8 reserves address
     space it does not commit, so an address-space limit kills Node.
     *data_bytes* is the call's share of the container's memory
-    (`service_call_memory_bytes`); None leaves it unlimited (tests only)."""
+    (`service_call_memory_bytes`); None leaves it unlimited (tests only). *data_dir*: the
+    sandbox has a persistent data folder, so the call runs with umask 007."""
     if runtime not in run_commands:
         raise ValueError(f"unknown service runtime {runtime!r}")
     argv = [PRLIMIT, f"--nproc={nproc}:{nproc}"]
     if data_bytes is not None:
         argv.append(f"--data={data_bytes}:{data_bytes}")
-    argv += [f"--fsize={fsize_bytes}:{fsize_bytes}", "--", SH, "-c", _MAKE_TMPDIR, "sh"]
+    argv += [
+        f"--fsize={fsize_bytes}:{fsize_bytes}",
+        "--",
+        SH,
+        "-c",
+        _MAKE_TMPDIR_DATA if data_dir else _MAKE_TMPDIR,
+        "sh",
+    ]
     if proxychains:
         argv += [PROXYCHAINS, "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
     return [*argv, *run_commands[runtime]]

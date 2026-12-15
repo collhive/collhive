@@ -1028,6 +1028,34 @@ async def set_default(actor: Actor, runner_id: UUID) -> SandboxRunnerResponse:
             headline=f"«{row.display_name}» cannot be the default runner: records that follow "
             "the default need more.",
         )
+        # ...nor leave a service's stored data behind: a service with no runner of its own that
+        # holds data (or whose usage is unknown) would silently start empty on the new default.
+        from backend.services import service_storage  # lazy: it imports this module
+
+        stuck = [
+            (name, why)
+            for name, service in (
+                await db.execute(
+                    select(McpServer.display_name, Service)
+                    .join(Service, Service.id == McpServer.id)
+                    .where(Service.runner_id.is_(None))
+                    .order_by(func.lower(McpServer.display_name))
+                )
+            ).all()
+            if (why := service_storage.move_refusal_for(service)) is not None
+        ]
+        if stuck:
+            names = ", ".join(f"«{name}»" for name, _ in stuck[:5])
+            more = f" and {len(stuck) - 5} more" if len(stuck) > 5 else ""
+            raise refusal(
+                "service_storage_data_present",
+                None,
+                f"«{row.display_name}» cannot be the default runner: {names}{more} "
+                f"{'follows' if len(stuck) == 1 else 'follow'} the default and "
+                f"{'keeps' if len(stuck) == 1 else 'keep'} data on the current "
+                "one, which is never copied. Delete their stored data, or give them a runner of "
+                "their own, first.",
+            )
         previous = (
             await db.execute(select(SandboxRunner).where(SandboxRunner.is_default.is_(True)))
         ).scalar_one_or_none()

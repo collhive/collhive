@@ -26,6 +26,7 @@ renews the lease, so looking at a sandbox never keeps it alive);
 `POST /sandboxes/{id}/heartbeat`; `DELETE /sandboxes/{id}`;
 `POST /images/build` (environment_id, image_hash, base_image, packages —
 nothing else); `GET /images` (the `collhive-env/...` tags on the host);
+`DELETE /service-data/{service_id}` (a deleted service's data volume);
 `DELETE /images/{tag}`; `DELETE /environments/{environment_id}/images`
 (every image of a deleted environment, by its `collhive.environment_id`
 label). A sandbox that is gone answers 410 `{"detail":
@@ -77,6 +78,7 @@ from backend.sandbox_runner.sandboxes import (
     SandboxService,
 )
 from backend.sandbox_runner.schemas import (
+    ID_PATTERN,
     BuildImageRequest,
     BuildImageResponse,
     CallRequest,
@@ -95,6 +97,8 @@ from backend.sandbox_runner.schemas import (
     SandboxInfo,
     SandboxList,
     SandboxStats,
+    ServiceDataList,
+    ServiceDataRemoved,
     SessionEnded,
     SessionList,
 )
@@ -434,5 +438,16 @@ def create_runner_app(
         # A UUID or 422: the id lands in a label filter and a tag prefix, so
         # nothing else may reach them. Canonical form, as the backend tags it.
         return await service.remove_environment_images(str(environment_id))
+
+    @app.get("/service-data", response_model=ServiceDataList)
+    async def service_data() -> ServiceDataList:
+        return await service.service_data()
+
+    @app.delete("/service-data/{service_id}", response_model=ServiceDataRemoved)
+    async def remove_service_data(
+        # The id lands in a volume name: the pattern of every id on the wire.
+        service_id: str = Path(pattern=ID_PATTERN),
+    ) -> ServiceDataRemoved:
+        return await service.remove_service_data(service_id)
 
     return app

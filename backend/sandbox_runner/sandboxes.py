@@ -24,6 +24,7 @@ refused (409 `egress_unavailable`), never given an open network.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import posixpath
@@ -81,6 +82,7 @@ from backend.constants import (
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
     SERVICE_CALL_OUTPUT_MAX_BYTES,
     SERVICE_CALL_STDERR_MAX_BYTES,
+    SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_PROXYCHAINS_CONF_PATH,
     SERVICE_RUN_COMMANDS,
     SERVICE_SESSION_COMMANDS,
@@ -147,6 +149,8 @@ from backend.sandbox_runner.schemas import (
     ProcessList,
     SandboxInfo,
     SandboxStats,
+    ServiceDataList,
+    ServiceDataRemoved,
     SessionList,
 )
 from backend.sandbox_runner.service_calls import (
@@ -155,10 +159,27 @@ from backend.sandbox_runner.service_calls import (
     build_call_argv,
     proxychains_conf,
 )
+from backend.sandbox_runner.service_data import (
+    ServiceDataError,
+    ServiceDataUsage,
+    check_data_folder_engine,
+    data_limit_mb,
+    data_readonly_mounted,
+    data_unlocked,
+    ensure_service_data_volume,
+    has_service_data,
+    list_service_data,
+    over_limit,
+    remove_service_data,
+)
 
 logger = logging.getLogger(__name__)
 
 _MANAGED_FILTER = json.dumps({"label": [f"{ENVIRONMENT_LABEL_MANAGED}=true"]})
+# The service-data volumes (and the sandboxes that mount one) carry the service's id label.
+_MANAGED_FILTER_DATA = json.dumps(
+    {"label": [f"{ENVIRONMENT_LABEL_MANAGED}=true", SERVICE_DATA_LABEL_SERVICE_ID]}
+)
 _IMAGE_TAG = re.compile(
     rf"^{re.escape(ENVIRONMENT_IMAGE_REPOSITORY)}/[a-z0-9][a-z0-9_.-]*:[A-Za-z0-9_.-]+$"
 )
@@ -331,6 +352,12 @@ class SandboxService:
             clock=clock,
         )
         self._call_tasks: set[asyncio.Task] = set()
+        # What the sweep last measured of the service-data volumes (`service_data`).
+        self.data_usage = ServiceDataUsage(clock)
+        # One lock per service id around (ensure volume + init + sandbox create) and the
+        # removal of its volume, so a DELETE cannot land between the two (Docker would make
+        # the volume again, root:root 0755).
+        self._data_locks: dict[str, asyncio.Lock] = {}
         # Whether the startup adoption (leftovers of a previous runner) has
         # run once; retried from the sweep until it has.
         self._adopted = False
@@ -633,6 +660,19 @@ class SandboxService:
         egress: SandboxEgress | None,
         gpu: GpuDevice | None = None,
     ) -> SandboxInfo:
+        storage = request.service.storage if request.service is not None else None
+        if storage is None:
+            return await self._create_unlocked(request, egress=egress, gpu=gpu)
+        async with self._data_locks.setdefault(storage.service_id, asyncio.Lock()):
+            return await self._create_unlocked(request, egress=egress, gpu=gpu)
+
+    async def _create_unlocked(
+        self,
+        request: CreateSandboxRequest,
+        *,
+        egress: SandboxEgress | None,
+        gpu: GpuDevice | None = None,
+    ) -> SandboxInfo:
         spec = ContainerSpec(
             image=sandbox_image_tag(request.environment_id, request.definition_hash),
             environment_id=request.environment_id,
@@ -653,12 +693,54 @@ class SandboxService:
             service_call_nproc=(
                 request.service.call_nproc if request.service is not None else None
             ),
+            service_data_id=(
+                request.service.storage.service_id
+                if request.service is not None and request.service.storage is not None
+                else None
+            ),
+            service_data_size_mb=(
+                request.service.storage.size_mb
+                if request.service is not None and request.service.storage is not None
+                else None
+            ),
+            service_data_unlock=bool(
+                request.service is not None
+                and request.service.storage is not None
+                and request.service.storage.unlock
+            ),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
             work_mib=request.work_mib,
             gpu=gpu,
         )
+        if spec.service_data_id is not None:
+            # The service's volume, created if missing and its root made shareable between
+            # the calls' uids, BEFORE the sandbox that mounts it. Nothing is left to clean.
+            try:
+                await check_data_folder_engine(self._docker())
+                await ensure_service_data_volume(
+                    self._docker(),
+                    image=spec.image,
+                    service_id=spec.service_data_id,
+                    runner_id=self.runner_id,
+                    runtime=self._runtime,
+                )
+            except ServiceDataError as exc:
+                if exc.status == 404:
+                    raise SandboxRequestError(
+                        404, ImageMissingDetail(message=str(exc)).model_dump()
+                    ) from exc
+                raise SandboxRequestError(exc.status, str(exc)) from exc
+            # Full: this sandbox mounts the folder read-only (and so does every one after it,
+            # until the volume is under the limit again).
+            locked = await self.data_usage.locked_at_create(
+                self._docker(), self.runner_id, spec.service_data_id, spec.service_data_size_mb
+            )
+            # ... unless the caller needs it writable anyway (a `forget_user` hook call).
+            spec = dataclasses.replace(
+                spec, service_data_readonly=locked and not spec.service_data_unlock
+            )
         backend = DockerWorkspaceBackend(
             self._docker(), max_output_bytes=self._max_output_bytes, spec=spec
         )
@@ -993,12 +1075,15 @@ class SandboxService:
                 raise SandboxRequestError(
                     409, {"code": BUSY_CODE, "message": "no clean call identity is free"}
                 )
+            data_dir = has_service_data(summary)
+            data_readonly = data_dir and data_readonly_mounted(summary)
             argv = build_call_argv(
                 request.runtime,
                 proxychains=proxychains,
                 run_commands=self._run_commands,
                 nproc=nproc,
                 data_bytes=data_bytes,
+                data_dir=data_dir,
             )
             payload = json.dumps(request.payload, separators=(",", ":")).encode()
             try:
@@ -1010,6 +1095,8 @@ class SandboxService:
                     # A call's own cap (its document and the files in it), not the
                     # exec cap an operator sets for environments.
                     max_output=SERVICE_CALL_OUTPUT_MAX_BYTES,
+                    data_dir=data_dir,
+                    data_readonly=data_readonly,
                 )
             except WorkspaceUnavailableError:
                 # Lost during the call: it may have partly run.
@@ -1292,6 +1379,90 @@ class SandboxService:
             raise SandboxRequestError(409, "the image is in use by a container")
         await docker.images.delete(tag)
 
+    async def remove_service_data(self, service_id: str) -> ServiceDataRemoved:
+        """Remove a deleted service's data volume (`DELETE /service-data/{service_id}`):
+        `removed` is whether this runner had one. Only that one volume, only when it is this
+        runner's and labelled for that service. A volume a container still has mounted is
+        refused by Docker (409): the service's sandboxes go first. No sweep calls this."""
+        try:
+            async with self._data_locks.setdefault(service_id, asyncio.Lock()):
+                removed = await remove_service_data(
+                    self._docker(), service_id=service_id, runner_id=self.runner_id
+                )
+        except ServiceDataError as exc:
+            raise SandboxRequestError(exc.status, str(exc)) from exc
+        self.data_usage.forget(service_id)
+        return ServiceDataRemoved(removed=removed)
+
+    async def service_data(self) -> ServiceDataList:
+        """`GET /service-data`: this runner's data volumes with usage, limit and lock state."""
+        sandboxes = [
+            summary
+            for container in await self._docker().containers.list(
+                all="1", filters=_MANAGED_FILTER_DATA
+            )
+            if self._owns(summary := container_data(container)) and _running(summary)
+        ]
+        try:
+            return await list_service_data(
+                self._docker(), self.runner_id, self.data_usage, sandboxes
+            )
+        except ServiceDataError as exc:
+            raise SandboxRequestError(exc.status, str(exc)) from exc
+
+    async def sweep_service_data(self, summaries: list[Mapping[str, Any]]) -> list[str]:
+        """Measure the volumes and recycle each running sandbox whose data-folder mode no longer
+        matches its volume: over its limit but read-write (lock it), or under it but read-only
+        (unlock it). *summaries* are this runner's managed sandboxes the sweep listed. The
+        removal is the ordinary one (`_remove`): in-flight calls of it end with the sandbox, and
+        the next call creates one with the right mode. A volume that could not be measured is
+        left as it is. Returns the removed sandbox ids."""
+        mine = [
+            s
+            for s in summaries
+            if self._owns(s) and _running(s) and has_service_data(s) and data_limit_mb(s)
+        ]
+        if not mine:
+            volumes = await self._docker().volumes.list(filters=json.loads(_MANAGED_FILTER_DATA))
+            if not (volumes or {}).get("Volumes"):
+                return []
+        usage = await self.data_usage.measure(self._docker(), self.runner_id)
+        removed: list[str] = []
+        for summary in mine:
+            service_id = _labels(summary)[SERVICE_DATA_LABEL_SERVICE_ID]
+            limit = data_limit_mb(summary)
+            assert limit is not None
+            self.data_usage.limits[service_id] = limit
+            used = usage.get(service_id)
+            if used is None:
+                continue
+            if over_limit(used, limit) == data_readonly_mounted(summary):
+                continue
+            locking = not data_readonly_mounted(summary)
+            if locking and data_unlocked(summary) and self.calls.in_flight(summary["Id"]) > 0:
+                # A hook call's writable sandbox of a full folder is locked again only once it
+                # is idle: removing it now would end the call that is deleting the data.
+                continue
+            try:
+                if await self._remove(
+                    summary["Id"],
+                    reason=(
+                        "its data folder is full: next call mounts it read-only"
+                        if locking
+                        else "its data folder is under its limit again: next call mounts it "
+                        "read-write"
+                    ),
+                    summary=summary,
+                ):
+                    removed.append(summary["Id"])
+            except Exception:  # noqa: BLE001 - one bad container must not stop the sweep
+                logger.warning(
+                    "could not recycle sandbox %s for its data folder's lock state",
+                    str(summary.get("Id"))[:12],
+                    exc_info=True,
+                )
+        return removed
+
     async def remove_environment_images(self, environment_id: str) -> EnvironmentImagesRemoved:
         """Remove every image of a deleted environment: the
         images Docker lists under BOTH labels `collhive.managed=true` and
@@ -1380,6 +1551,7 @@ class SandboxService:
         logged and skipped; it never stops the rest. Returns the removed
         sandbox ids."""
         removed = []
+        survivors: list[Mapping[str, Any]] = []
         now = self.book.clock()
         if not self._adopted:
             await self.adopt_service_sandboxes()
@@ -1404,6 +1576,7 @@ class SandboxService:
             elif not self.book.expired(
                 container.id, lease, busy=self.calls.in_flight(container.id) > 0
             ):
+                survivors.append(summary)
                 continue
             try:
                 if await self._remove(container.id, reason="lease sweep", summary=summary):
@@ -1422,6 +1595,10 @@ class SandboxService:
             await self.prune_images()
         except Exception:  # noqa: BLE001 - the listing itself failed; next sweep retries
             logger.warning("image prune failed; retrying next sweep", exc_info=True)
+        try:
+            removed += await self.sweep_service_data(survivors)
+        except Exception:  # noqa: BLE001 - measuring is best effort; the next sweep retries
+            logger.warning("service data measurement failed; retrying next sweep", exc_info=True)
         return removed
 
     async def _sweep_foreign(self, sandbox_id: str, summary: Mapping[str, Any], now: float) -> bool:

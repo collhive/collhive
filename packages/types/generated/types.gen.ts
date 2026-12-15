@@ -3932,6 +3932,14 @@ export type DefinitionNeeds = {
      */
     call_nproc?: number;
     /**
+     * Storage Enabled
+     */
+    storage_enabled?: boolean;
+    /**
+     * Storage Size Mb
+     */
+    storage_size_mb?: number | null;
+    /**
      * Cpus
      */
     cpus?: number | null;
@@ -4090,7 +4098,7 @@ export type DefinitionRefusal = {
     /**
      * Code
      */
-    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -11206,6 +11214,14 @@ export type ServiceCreate = {
      */
     call_nproc?: number;
     /**
+     * Storage Enabled
+     */
+    storage_enabled?: boolean;
+    /**
+     * Storage Size Mb
+     */
+    storage_size_mb?: number;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds?: number;
@@ -11389,6 +11405,14 @@ export type ServicePatch = {
      */
     call_nproc?: number | null;
     /**
+     * Storage Enabled
+     */
+    storage_enabled?: boolean | null;
+    /**
+     * Storage Size Mb
+     */
+    storage_size_mb?: number | null;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds?: number | null;
@@ -11491,7 +11515,7 @@ export type ServiceRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential';
+    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential';
     /**
      * Field
      */
@@ -11601,6 +11625,42 @@ export type ServiceResponse = {
      * Call Nproc
      */
     call_nproc?: number;
+    /**
+     * Storage Enabled
+     */
+    storage_enabled?: boolean;
+    /**
+     * Storage Size Mb
+     */
+    storage_size_mb?: number;
+    /**
+     * Storage Used Bytes
+     */
+    storage_used_bytes?: number | null;
+    /**
+     * Storage Locked
+     */
+    storage_locked?: boolean;
+    /**
+     * Storage Measured At
+     */
+    storage_measured_at?: string | null;
+    /**
+     * Forget User Hook
+     */
+    forget_user_hook?: boolean;
+    /**
+     * Pending Forget Jobs
+     */
+    pending_forget_jobs?: number;
+    /**
+     * Forget User Last Error
+     */
+    forget_user_last_error?: string | null;
+    /**
+     * Forget Jobs Without Hook
+     */
+    forget_jobs_without_hook?: number;
     /**
      * Idle Timeout Seconds
      */
@@ -12043,6 +12103,28 @@ export type ServiceSourceWarning = {
      * Message
      */
     message: string;
+};
+
+/**
+ * ServiceStorageDeleteResponse
+ *
+ * `POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes
+ * were stopped first; the next call starts with an empty folder). `deleted` is False when the
+ * runner had no folder; `deleted_bytes` what it held when last measured (None: unknown).
+ */
+export type ServiceStorageDeleteResponse = {
+    /**
+     * Service Id
+     */
+    service_id: string;
+    /**
+     * Deleted
+     */
+    deleted: boolean;
+    /**
+     * Deleted Bytes
+     */
+    deleted_bytes?: number | null;
 };
 
 /**
@@ -21913,6 +21995,36 @@ export type PatchServiceApiAdminToolsServicesServiceIdPatchResponses = {
 };
 
 export type PatchServiceApiAdminToolsServicesServiceIdPatchResponse = PatchServiceApiAdminToolsServicesServiceIdPatchResponses[keyof PatchServiceApiAdminToolsServicesServiceIdPatchResponses];
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/storage/delete';
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostError = DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors[keyof DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostErrors];
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceStorageDeleteResponse;
+};
+
+export type DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponse = DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses[keyof DeleteServiceStorageApiAdminToolsServicesServiceIdStorageDeletePostResponses];
 
 export type BuildServiceApiAdminToolsServicesServiceIdBuildPostData = {
     body?: never;

@@ -21,8 +21,24 @@ A file the employee attached (or one delivered earlier) reaches a tool as an
         '''Upload a file.'''
         data = context.read_file(file)
         context.send_file("receipt.txt", b"uploaded " + str(len(data)).encode())
+
+A service with a data folder may also declare ONE function CollHive calls when an employee is
+deleted, so it can remove that employee's data (it is not a tool; the model never sees it):
+
+    from collhive import forget_user
+
+    @forget_user
+    def forget(context, user_id: str) -> None:
+        ...  # idempotent: it may run more than once
 """
 
-from collhive._tool import CONTEXT_API, Attachment, CredentialRejected, ToolError, tool
+from collhive._tool import (
+    CONTEXT_API,
+    Attachment,
+    CredentialRejected,
+    ToolError,
+    forget_user,
+    tool,
+)
 
-__all__ = ["CONTEXT_API", "Attachment", "CredentialRejected", "ToolError", "tool"]
+__all__ = ["CONTEXT_API", "Attachment", "CredentialRejected", "ToolError", "forget_user", "tool"]

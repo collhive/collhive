@@ -120,8 +120,9 @@ from backend.db.constants import (
 from backend.environments.install_output import InstalledPackages
 from backend.environments.sandbox_size import SandboxSize
 from backend.environments.service_tools import (
+    ListedService,
     ToolExtractionError,
-    interpret_list_output,
+    interpret_list,
     one_line,
     stderr_tail,
 )
@@ -719,9 +720,9 @@ def _list_input(runtime: str, source: str) -> bytes:
 
 async def _list_tools(
     client: SandboxRunnerClient, sandbox_id: str, claimed: revisions.ClaimedRevision
-) -> list[dict]:
+) -> ListedService:
     """Write the source into the started sandbox, run list mode and return
-    the validated tools, and ALWAYS delete the sandbox. ``ToolExtractionError``
+    the validated tools and hooks, and ALWAYS delete the sandbox. ``ToolExtractionError``
     (one line) for anything wrong with the service or the listing."""
     try:
         path, argv = _list_command(claimed.runtime)
@@ -747,7 +748,7 @@ async def _list_tools(
             raise ToolExtractionError(
                 one_line(f"The sandbox was destroyed while listing the tools{suffix}")
             )
-        return interpret_list_output(
+        return interpret_list(
             runtime=claimed.runtime,
             exit_code=result.exit_code,
             stdout=result.stdout,
@@ -773,6 +774,7 @@ async def run_extraction(
     bounded to one line). Cancelled (the worker stopping), it records itself
     failed - shielded - and re-raises."""
     tools: list[dict] | None = None
+    hooks: list[str] = []
     error: str | None = None
     try:
         async with heartbeat(revisions.heartbeat_revision, claimed.id):
@@ -790,7 +792,8 @@ async def run_extraction(
                     client_factory=client_factory,
                     failed_since=claimed.created_at,
                 )
-                tools = await _list_tools(client, sandbox.sandbox_id, claimed)
+                listed = await _list_tools(client, sandbox.sandbox_id, claimed)
+                tools, hooks = listed.tools, listed.hooks
             except (EnvironmentUnavailableError, SandboxRunnerError, ToolExtractionError) as exc:
                 error = one_line(str(exc))
     except asyncio.CancelledError:
@@ -799,7 +802,7 @@ async def run_extraction(
     except Exception:
         logger.exception("revision %s failed unexpectedly", claimed.id)
         error = UNEXPECTED_ERROR
-    recorded = await revisions.finish_revision(claimed.id, tools=tools, error=error)
+    recorded = await revisions.finish_revision(claimed.id, tools=tools, error=error, hooks=hooks)
     if not recorded:
         logger.warning("revision %s finished after the stale rule failed it", claimed.id)
         return False

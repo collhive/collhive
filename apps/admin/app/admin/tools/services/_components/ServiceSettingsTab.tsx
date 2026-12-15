@@ -37,13 +37,14 @@ import {
 import { RunsOnField } from "../../_components/RunsOnField";
 import { ServiceConcurrencyWarning } from "./ServiceConcurrencyWarning";
 import { ServiceLifecycleCard } from "./ServiceLifecycleCard";
+import { ServiceStorageCard } from "./ServiceStorageCard";
 import { TabSaveRow } from "./TabSaveRow";
 
 /**
  * The Settings tab: name, whether employees can call the service at all, the
  * call timeout, how many calls run at once, the warm container's idle
  * timeout and maximum lifetime, and the process lifecycle (a fresh process per
- * call, or one kept per employee). None of these is part of a version: a save
+ * call, or one kept per employee), and the persistent data folder's card. None of these is part of a version: a save
  * applies from the next call. Switching the service off stops employees'
  * calls; Try it still works. Delete opens a plain yes/no confirm.
  */
@@ -222,6 +223,13 @@ export function ServiceSettingsTab({
           />
         </div>
       </Card>
+      <ServiceStorageCard
+        service={service}
+        draft={draft}
+        errors={errors}
+        onChange={update}
+        onDeleted={onSaved}
+      />
       <ServiceLifecycleCard service={service} draft={draft} errors={errors} onChange={update} />
       <TabSaveRow
         agentId="btn-save-service-settings"

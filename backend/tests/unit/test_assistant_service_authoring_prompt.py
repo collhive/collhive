@@ -69,3 +69,18 @@ def test_the_system_prompt_teaches_files_secrets_and_the_draft_to_publish_path()
     for fragment in ("attachment", "secret", "publish", "download"):
         assert fragment in prompt, fragment
     assert len(_TOOLS_SYSTEM_PROMPT) < 4500, "the prompt stays tight"
+
+
+def test_the_assistant_is_told_where_the_persistent_data_folder_is():
+    """The env var the README documents is the one the authoring rules name, and the setting
+    the rules describe is a field of the tool's input."""
+    assert (
+        "COLLHIVE_DATA_DIR"
+        in README.split("## Persistent data folder", 1)[1].split("## `mcp/`", 1)[0]
+    )
+    assert "COLLHIVE_DATA_DIR" in _CODE_RULES
+    for name in ("create_service", "update_service"):
+        description = get_admin_tool(name).description
+        assert "storage_enabled" in description and "storage_size_mb" in description, name
+        fields = get_admin_tool(name).input_model.model_fields
+        assert {"storage_enabled", "storage_size_mb"} <= set(fields), name

@@ -81,6 +81,8 @@ SETTING_GROUPS: dict[str, str] = {
     # How the service's process lives between calls. The four settings
     # constrain each other (idle within lifetime; the kept processes by the memory), so one group.
     "lifecycle": "Process lifecycle",
+    # The persistent data folder: on/off and its size, one group (the size means nothing off).
+    "storage": "Persistent data folder",
 }
 
 _PACKAGE_FIELDS: dict[str, str] = {
@@ -358,6 +360,12 @@ def _setting_changes(
             _lifecycle_text(_lifecycle_of(current)),
             _lifecycle_text(_lifecycle_after(current, definition)),
         ),
+        _change(
+            "storage",
+            SETTING_GROUPS["storage"],
+            _storage_text(current.storage_enabled, current.storage_size_mb),
+            _storage_text(*_storage_after(current, definition)),
+        ),
     ]
     return [c for c in candidates if c is not None]
 
@@ -369,6 +377,18 @@ def _concurrency_text(calls: int, memory_mib: int, call_nproc: int, cpus: int | 
     if cpus is not None:
         text += f", {cpus_text(cpus)}"
     return text
+
+
+def _storage_after(current: ServiceResponse, definition: ServiceDefinition) -> tuple[bool, int]:
+    """The data folder the group would make of the record: a definition that does not state
+    one leaves the record's own, so an older definition never reads as asking to turn it off."""
+    if definition.storage is None:
+        return current.storage_enabled, current.storage_size_mb
+    return definition.storage.enabled, definition.storage.size_mb
+
+
+def _storage_text(enabled: bool, size_mb: int) -> str:
+    return f"on, up to {size_mb} MB" if enabled else "off"
 
 
 def _network_text(network_access: str, allowlist: list[str]) -> str:
@@ -437,6 +457,10 @@ def _setting_patch(
     if group == "lifecycle":
         assert current is not None
         return _lifecycle_after(current, definition)
+    if group == "storage":
+        assert current is not None
+        enabled, size_mb = _storage_after(current, definition)
+        return {"storage_enabled": enabled, "storage_size_mb": size_mb}
     if group == "network_allowlist":
         return {"network_access": network_access, "network_allowlist": allowlist}
     if group == "call_timeout_seconds":
