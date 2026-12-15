@@ -132,9 +132,7 @@ class Recorder:
 
 
 @pytest.mark.asyncio
-async def test_deleting_a_user_enqueues_a_job_only_for_storage_services_with_the_hook(
-    db, runner, audit
-):
+async def test_deleting_a_user_enqueues_a_job_only_for_services_with_the_hook(db, runner, audit):
     hooked = await _world(db, runner)
     no_hook = await _world(db, runner, hooks=[])
     storage_off = await _world(db, runner, storage_enabled=False)
@@ -144,10 +142,10 @@ async def test_deleting_a_user_enqueues_a_job_only_for_storage_services_with_the
 
     assert await db.get(User, gone.id) is None
     jobs = await _jobs(db)
-    assert [(j.service_id, j.user_id, j.attempts) for j in jobs] == [
-        (hooked.service.id, gone.id, 0)
-    ]
-    assert not await _jobs(db, no_hook.service.id) and not await _jobs(db, storage_off.service.id)
+    assert sorted((j.service_id, j.user_id, j.attempts) for j in jobs) == sorted(
+        [(hooked.service.id, gone.id, 0), (storage_off.service.id, gone.id, 0)]
+    )  # storage off: the job waits, parked
+    assert not await _jobs(db, no_hook.service.id)
 
 
 @pytest.mark.asyncio
@@ -373,9 +371,11 @@ async def test_the_hook_call_payload_context_and_timeout(db, runner, audit):
     assert context["secrets"] == {"API_KEY": "key-12345"}
     assert request.timeout_seconds == SERVICE_FORGET_HOOK_TIMEOUT_SECONDS
     assert request.session is None
-    # The service's own storage mount, exactly as for any call.
+    # The service's own storage mount, writable whatever the lock says, in a sandbox that is
+    # removed right after the call.
     assert runner.created[-1].service.storage is not None
-    assert runner.created[-1].service.storage.unlock is False
+    assert runner.created[-1].service.storage.unlock is True
+    assert sandbox_id in runner.removed and sandbox_id not in runner.sandbox_ids
 
 
 @pytest.mark.asyncio
@@ -421,33 +421,51 @@ async def test_a_hook_is_never_a_tool_of_the_manifest_or_callable_by_a_persona(d
 
 
 @pytest.mark.asyncio
-async def test_a_locked_folder_is_mounted_writable_for_the_hook_and_the_pending_hook_runs(
+async def test_hook_calls_run_in_their_own_short_lived_sandboxes_and_never_replace_the_employees(
     db, runner, audit
 ):
     world = await _world(db, runner)
     service = await db.get(Service, world.service.id)
-    service.storage_locked = True
+    service.storage_locked = True  # a full folder: read-only for tool calls
     await db.flush()
-    runner.call_handler = lambda request: ok_response(None)
-    # A warm sandbox exists (mounted read-only): a tool call started it.
     runner.call_handler = lambda request: ok_response({"ok": True})
+    from sqlalchemy import func
+
+    from backend.db.models.services import ServiceContainer
     from backend.tests.fixtures.service_calls import drive
 
     await drive(world, db, {"q": "x"})
-    first_sandbox = runner.created and next(iter(runner.sandbox_ids))
-    created_before = len(runner.created)
+    (employee_sandbox,) = runner.sandbox_ids
+    assert runner.created[0].service.storage.unlock is False  # the employees' mount: unchanged
 
-    await service_forget.call_hook(world.service.id, uuid.uuid4())
+    for _ in range(5):
+        await service_forget.call_hook(world.service.id, uuid.uuid4())
+        await drive(world, db, {"q": "x"})
 
-    # The read-only container was replaced by one the runner creates with the folder unlocked.
-    assert len(runner.created) == created_before + 1
-    assert runner.created[-1].service.storage.unlock is True
-    assert first_sandbox is not None
+    # The employees' container was created once and never replaced; every hook sandbox was
+    # made writable (unlocked) and removed; only the employees' container is left.
+    assert len(runner.created) == 6
+    assert [r.service.storage.unlock for r in runner.created[1:]] == [True] * 5
+    assert len(runner.removed) == 5 and employee_sandbox not in runner.removed
+    assert runner.sandbox_ids == [employee_sandbox]
+    db.expire_all()
+    rows = (
+        await db.execute(
+            select(ServiceContainer.status, func.count())
+            .where(ServiceContainer.service_id == world.service.id)
+            .group_by(ServiceContainer.status)
+        )
+    ).all()
+    assert rows == [("running", 1)]  # no 'replaced' row, no row for a hook sandbox
 
-    # The rest of a batch reuses that container: one recycle per batch, not one per job.
-    await service_forget.call_hook(world.service.id, uuid.uuid4())
-    await service_forget.call_hook(world.service.id, uuid.uuid4())
-    assert len(runner.created) == created_before + 1
+
+@pytest.mark.asyncio
+async def test_a_failing_hook_still_removes_its_sandbox(db, runner, audit):
+    world = await _world(db, runner)
+    runner.call_handler = lambda request: failure_response("boom")
+    with pytest.raises(Exception):  # noqa: B017, PT011 - any failure is a retry
+        await service_forget.call_hook(world.service.id, uuid.uuid4())
+    assert runner.sandbox_ids == [] and len(runner.removed) == 1
 
 
 # --- what the admin sees ------------------------------------------------------------------------
@@ -506,10 +524,12 @@ async def test_a_job_is_written_while_storage_is_off_if_the_volume_exists_and_ru
 
 
 @pytest.mark.asyncio
-async def test_a_service_with_no_volume_and_storage_off_gets_no_job(db, runner, audit):
+async def test_a_service_with_no_volume_and_storage_off_still_gets_a_parked_job(db, runner, audit):
     world = await _world(db, runner, storage_enabled=False)
     await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
-    assert not await _jobs(db, world.service.id)
+    assert len(await _jobs(db, world.service.id)) == 1
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 0 and not hook.calls
 
 
 @pytest.mark.asyncio
@@ -579,3 +599,22 @@ async def test_a_job_fails_instead_of_succeeding_when_the_volume_is_on_another_r
     assert not hook.calls  # never run on the wrong runner
     (job,) = await _jobs(db, world.service.id)
     assert job.attempts == 1 and "another runner" in (job.last_error or "")
+
+
+@pytest.mark.asyncio
+async def test_one_jobs_bookkeeping_failure_does_not_abort_the_pass(db, runner, audit, monkeypatch):
+    first = await _world(db, runner)
+    second = await _world(db, runner)
+    await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
+    real = service_forget._succeeded
+
+    async def flaky(job_id, service_id, user_id, attempts):
+        if service_id == first.service.id:
+            raise RuntimeError("database went away")
+        await real(job_id, service_id, user_id, attempts)
+
+    monkeypatch.setattr(service_forget, "_succeeded", flaky)
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 2  # no exception out of the pass
+    assert not await _jobs(db, second.service.id)  # the other service's job was settled
+    assert len(await _jobs(db, first.service.id)) == 1  # kept, retried after its lease

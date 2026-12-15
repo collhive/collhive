@@ -7,13 +7,14 @@ with the employee's id. This module is the durable half:
 
 - ``enqueue_for_deleted_user`` runs in the SAME transaction as the user's deletion
   (``admin_users.delete_user``) and writes one ``service_forget_jobs`` row for every service
-  that has storage turned on (or still holds a volume: it is kept while storage is off and
-  mounted again when it is turned on) and whose PUBLISHED version declares the hook. A service
+  whose PUBLISHED version declares the hook, whatever its storage state (the job waits while
+  storage is off and runs once it is on again; Delete stored data drops it). A service
   without the hook (every stdio MCP service, any service published before it declared one)
   gets none: CollHive cannot do anything for it, and the admin's Storage card says so.
 - ``run_due`` (the housekeeping loop, ``SERVICE_FORGET_WORKER_INTERVAL_SECONDS``) takes the due
-  jobs, calls the hook through the ordinary service call path (``prepare_hook_call`` /
-  ``dispatch_service_tool``: same sandbox, runner, uid pool and limits; the call timeout is
+  jobs, calls the hook in a short-lived sandbox of its own (``prepare_hook_call`` /
+  ``dispatch_hook_call``: same image, runner and limits as the service, never the employees'
+  live container; removed right after the call; the call timeout is
   ``SERVICE_FORGET_HOOK_TIMEOUT_SECONDS``) and, on success, deletes the job and writes ONE
   ``service_user_data_forgotten`` audit row (service id, user id) so the erasure is traceable.
   On failure (a ToolError, a crash, a timeout, a runner that cannot run it now) it records a
@@ -26,7 +27,7 @@ with the employee's id. This module is the durable half:
   with the hook is published). Parked jobs wait, untouched, until storage is on again,
   the service is deleted (they go with it, ``ON DELETE CASCADE``) or an admin deletes its stored
   data (``drop_for_service``: the data is gone, there is nothing left to forget).
-- A folder that is full is read-only for tool calls; a hook call gets it writable
+- A folder that is full is read-only for tool calls; a hook call's own sandbox gets it writable
   (``prepare_hook_call``), since deleting data is how a full folder gets room again.
 
 A job fails (and is retried) when the service's runner is no longer the one its volume was last
@@ -108,16 +109,14 @@ def _declares_hook():
 
 
 async def enqueue_for_deleted_user(db: AsyncSession, user_id: UUID) -> int:
-    """One job per service whose published version declares the hook and that keeps data:
-    storage is on, or its volume still exists (kept while storage is off, mounted again later).
-    In the caller's transaction (does not commit). Returns how many were written."""
+    """One job per service whose published version declares the hook, whatever its storage state
+    (a job waits, parked, while storage is off, and is dropped by Delete stored data; storage
+    turned off before a reconcile saw the volume must not lose the deletion). In the caller's
+    transaction (does not commit). Returns how many were written."""
     hooked = (
         select(Service.id)
         .join(ServiceRevision, ServiceRevision.id == Service.published_revision_id)
-        .where(
-            or_(Service.storage_enabled.is_(True), Service.storage_volume_exists.is_(True)),
-            _declares_hook(),
-        )
+        .where(_declares_hook())
     )
     service_ids = list((await db.execute(hooked)).scalars().all())
     if not service_ids:
@@ -305,13 +304,7 @@ async def call_hook(service_id: UUID, user_id: UUID) -> None:
         prepared,
         info=replace(prepared.info, call_timeout_seconds=SERVICE_FORGET_HOOK_TIMEOUT_SECONDS),
     )
-    await service_dispatch.dispatch_service_tool(
-        prepared,
-        ServiceIdentity.deleted_user(user_id),
-        audit_event_id=None,
-        seq_ref=[0],
-        deliver_files=False,
-    )
+    await service_dispatch.dispatch_hook_call(prepared, ServiceIdentity.deleted_user(user_id))
 
 
 async def run_due(
@@ -350,7 +343,14 @@ async def run_due(
             else:
                 await _succeeded(job_id, service_id, user_id, attempts)
 
-    await asyncio.gather(*(one(*job) for job in taken))
+    results = await asyncio.gather(*(one(*job) for job in taken), return_exceptions=True)
+    for job, result in zip(taken, results, strict=True):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, BaseException):
+            # A failure of the job's own bookkeeping (a database error): the job keeps its lease
+            # and is taken again after it; the pass goes on for the others.
+            logger.error("forget_user job %s could not be settled: %r", job[0], result)
     return len(taken)
 
 

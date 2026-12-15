@@ -154,9 +154,11 @@ class ServiceCallInfo:
     storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
     # The hooks the revision declares (``forget_user``): never tools.
     hooks: frozenset[str] = frozenset()
-    # The folder was last reported read-only (full), and this call must still get it writable
-    # (a ``forget_user`` hook call: deleting data is how a full folder gets room again).
+    # The folder was last reported read-only (full).
     storage_locked: bool = False
+    # The sandbox mounts the folder writable even when it is full: only a ``forget_user`` hook
+    # call's own short-lived sandbox (deleting data is how a full folder gets room again). Never
+    # part of a live container: employee calls never run in such a sandbox.
     unlock_data: bool = False
 
     def __post_init__(self) -> None:
@@ -195,7 +197,6 @@ class ServiceCallInfo:
             call_nproc=self.call_nproc,
             cpus=self.cpus,
             storage=self.storage_enabled,
-            unlock_data=self.unlock_data,
         )
 
     @property
@@ -343,7 +344,6 @@ def config_hash(
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC,
     cpus: int = DEFAULT_SANDBOX_CPUS,
     storage: bool = False,
-    unlock_data: bool = False,
 ) -> str:
     """The hash of the settings a sandbox is created with and cannot change:
     the network allowlist (as a set: order does not matter), the cap, the
@@ -389,11 +389,6 @@ def config_hash(
         settings["cpus"] = cpus
     if storage:
         settings["storage"] = True
-        if unlock_data:
-            # A hook call's sandbox mounts a full folder writable: a different container from
-            # the read-only one (replaced, never killed), and one that every job of a batch
-            # shares.
-            settings["unlock_data"] = True
     if lifecycle == ServiceLifecycle.PER_USER:
         settings["lifecycle"] = lifecycle
         settings["max_warm_sessions"] = max_warm_sessions
@@ -1193,3 +1188,9 @@ async def remove_service_data(service_id: UUID, runner_ids: Iterable[UUID | None
             service_id,
             exc_info=True,
         )
+
+
+async def effective_runner_of(runner_choice: UUID | None) -> UUID | None:
+    """The runner a service with this own choice runs on now (the default's when None)."""
+    async with session() as db:
+        return await sandbox_runners.effective_runner_id(db, runner_choice)

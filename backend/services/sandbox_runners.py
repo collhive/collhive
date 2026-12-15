@@ -1050,8 +1050,9 @@ async def set_default(actor: Actor, runner_id: UUID) -> SandboxRunnerResponse:
             raise refusal(
                 "service_storage_data_present",
                 None,
-                f"«{row.display_name}» cannot be the default runner: {names}{more} follow"
-                f"{'s' if len(stuck) == 1 else ''} the default and keep data on the current "
+                f"«{row.display_name}» cannot be the default runner: {names}{more} "
+                f"{'follows' if len(stuck) == 1 else 'follow'} the default and "
+                f"{'keeps' if len(stuck) == 1 else 'keep'} data on the current "
                 "one, which is never copied. Delete their stored data, or give them a runner of "
                 "their own, first.",
             )
