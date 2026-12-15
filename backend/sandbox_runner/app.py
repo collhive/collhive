@@ -84,6 +84,7 @@ from backend.sandbox_runner.schemas import (
     CallRequest,
     CallResponse,
     CreateSandboxRequest,
+    DaemonList,
     EnvironmentImagesRemoved,
     ExecRequest,
     ExecResponse,
@@ -284,6 +285,12 @@ def create_runner_app(
                 await asyncio.wait_for(
                     service.sessions.end_all(), SANDBOX_RUNNER_SHUTDOWN_SETTLE_SECONDS
                 )
+            # A service's daemons get their SIGTERM (the sandboxes that kept them are removed at
+            # the next start: nothing would supervise them).
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    service.daemons.stop_all(), SANDBOX_RUNNER_SHUTDOWN_SETTLE_SECONDS
+                )
             # Pending call cleanups get a bounded chance to finish.
             with suppress(TimeoutError):
                 await asyncio.wait_for(service.settle(), SANDBOX_RUNNER_SHUTDOWN_SETTLE_SECONDS)
@@ -363,6 +370,12 @@ def create_runner_app(
         # 409 `busy` above the sandbox's concurrent-call cap. The payload is
         # never logged.
         return await service.call(sandbox_id, request)
+
+    @app.get("/sandboxes/{sandbox_id}/daemons", response_model=DaemonList)
+    async def list_daemons(sandbox_id: str = Path(pattern=_SANDBOX_ID)) -> DaemonList:
+        # A service's daemons: state, restarts, last exit code and log tail. Not a use of the
+        # sandbox (the lease is not renewed).
+        return await service.list_daemons(sandbox_id)
 
     @app.get("/sandboxes/{sandbox_id}/sessions", response_model=SessionList)
     async def list_sessions(sandbox_id: str = Path(pattern=_SANDBOX_ID)) -> SessionList:

@@ -88,6 +88,66 @@ def build_call_argv(
     return [*argv, *run_commands[runtime]]
 
 
+# A daemon's wrapper: its private $TMPDIR is made fresh at every (re)start. A directory left by
+# the previous run is the daemon's own and goes; one another uid planted cannot be removed (the
+# sticky /tmp), so the `mkdir` fails and the daemon does not run in a directory it does not own.
+_MAKE_DAEMON_TMPDIR = 'rm -rf -- "$TMPDIR" 2>/dev/null; mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
+_MAKE_DAEMON_TMPDIR_DATA = "umask 007 && " + _MAKE_DAEMON_TMPDIR
+# Exit 0 when something LISTENs on port $1 at an address that loopback reaches (read as any
+# uid from the container's own /proc/net, so it needs no tool the image may lack).
+PORT_READY_SCRIPT = r"""
+hex=$(printf '%04X' "$1")
+for f in /proc/net/tcp /proc/net/tcp6; do
+  {
+    while read -r sl local remote st rest; do
+      [ "$st" = 0A ] || continue
+      case $local in
+        00000000:$hex|0100007F:$hex|00000000000000000000000000000000:$hex) exit 0;;
+        00000000000000000000000001000000:$hex|0000000000000000FFFF00000100007F:$hex) exit 0;;
+      esac
+    done < "$f"
+  } 2>/dev/null
+done
+exit 1
+"""
+
+
+def build_daemon_argv(
+    command: list[str],
+    *,
+    max_processes: int,
+    proxychains: bool,
+    data_dir: bool = False,
+) -> list[str]:
+    """What a daemon runs: the same wrapper a call gets (prlimit with the daemon's own process
+    limit, its private `$TMPDIR`, proxychains4 when the sandbox has network access so its
+    egress goes through the egress proxy and allowlist), then its command. No `--data`: its
+    memory is added to the container's, not carved out of the calls' share."""
+    argv = [
+        PRLIMIT,
+        f"--nproc={max_processes}:{max_processes}",
+        "--",
+        SH,
+        "-c",
+        _MAKE_DAEMON_TMPDIR_DATA if data_dir else _MAKE_DAEMON_TMPDIR,
+        "sh",
+    ]
+    if proxychains:
+        argv += [PROXYCHAINS, "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
+    return [*argv, *command]
+
+
+def build_ready_argv(command: list[str] | None, port: int | None, max_processes: int) -> list[str]:
+    """The ready check, run as the daemon's uid: a `command` that must exit 0 (under the
+    daemon's process limit), or the port script for a local `port`."""
+    if (command is None) == (port is None):
+        raise ValueError("a ready check is exactly one of a command or a port")
+    if port is not None:
+        return [SH, "-c", PORT_READY_SCRIPT, "sh", str(port)]
+    assert command is not None
+    return [PRLIMIT, f"--nproc={max_processes}:{max_processes}", "--", *command]
+
+
 def proxychains_conf(host: str, port: int) -> bytes:
     """The fixed proxychains-ng config of a service sandbox with network
     access: the egress proxy as an IP literal (proxychains cannot use the
@@ -100,6 +160,9 @@ def proxychains_conf(host: str, port: int) -> bytes:
         "remote_dns_subnet 224\n"
         "tcp_read_time_out 15000\n"
         "tcp_connect_time_out 8000\n"
+        # Loopback never goes through the proxy: a call reaches a daemon of its service, and a
+        # daemon reaches itself, directly (names and everything else still go to the proxy).
+        "localnet 127.0.0.0/255.0.0.0\n"
         "[ProxyList]\n"
         f"http {host} {port}\n"
     ).encode()

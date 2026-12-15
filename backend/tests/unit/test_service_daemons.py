@@ -1,6 +1,6 @@
-"""Service daemons, slice 1: the definition block and its bounds, the context API 3 guard, the
-listing, the container's config hash and the runner request field. (The runner does nothing with
-the field yet.)"""
+"""Service daemons: the definition block and its bounds, the context API 3 guard, the listing, the
+container's config hash and the runner request field. (What the runner does with them is
+`test_service_daemons_runner.py` and `test_service_daemons_sandbox.py`.)"""
 
 from __future__ import annotations
 

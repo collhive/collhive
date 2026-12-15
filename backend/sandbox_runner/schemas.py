@@ -440,6 +440,31 @@ class CallRequest(_Request):
     timeout_seconds: float = Field(gt=0, le=SERVICE_CALL_TIMEOUT_MAX_SECONDS)
     runtime: Literal["python", "node", "stdio_mcp"]
     session: SessionSpec | None = None
+    # Daemons the call does not wait for (CollHive gave up on them: they are `failed` for the
+    # service). Sent only when there are some.
+    skip_daemons: list[str] | None = Field(default=None, max_length=SERVICE_DAEMONS_MAX)
+
+
+DaemonStateName = Literal["starting", "ready", "restarting", "exhausted", "stopped"]
+
+
+class DaemonBrief(BaseModel):
+    name: str
+    state: DaemonStateName
+
+
+class DaemonInfo(DaemonBrief):
+    """One daemon, as `GET /sandboxes/{id}/daemons` reports it: its state, how often the runner
+    restarted it, the exit code of its last run, and the tail of its combined stdout and stderr
+    (the last `SERVICE_DAEMON_LOG_BUFFER_BYTES`, restarts marked; in memory only)."""
+
+    restart_count: int
+    last_exit_code: int | None = None
+    log_tail: str
+
+
+class DaemonList(BaseModel):
+    daemons: list[DaemonInfo]
 
 
 class CallResponse(BaseModel):
@@ -458,6 +483,9 @@ class CallResponse(BaseModel):
     # for a call that asked for no session.
     session_reused: bool | None = None
     session_ended: bool | None = None
+    # The sandbox's daemons and their state when the call ended; None for a sandbox without
+    # daemons. CollHive replaces a container whose daemon is `exhausted`.
+    daemons: list[DaemonBrief] | None = None
 
 
 class SessionInfo(BaseModel):
@@ -689,6 +717,10 @@ GPU_UNAVAILABLE_CODE = "gpu_unavailable"
 #: `max_concurrent_calls` (or no call uid is free): `{"detail": {"code":
 #: "busy", "message": ...}}`. The caller waits and retries.
 BUSY_CODE = "busy"
+#: `POST /sandboxes/{id}/calls`'s 409 body when a daemon of the service is not ready in time (or
+#: is `exhausted`): `{"detail": {"code": "daemon_not_ready", "message": ..., "daemon": name,
+#: "state": ..., "log_tail": ..., "daemons": [{"name", "state"}]}}`. Nothing ran.
+DAEMON_NOT_READY_CODE = "daemon_not_ready"
 # A session call that waited its timeout for the same key's previous request.
 SESSION_BUSY_CODE = "session_busy"
 

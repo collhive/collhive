@@ -66,6 +66,7 @@ from backend.constants import (
 )
 from backend.sandbox_runner.schemas import (
     BUSY_CODE,
+    DAEMON_NOT_READY_CODE,
     EGRESS_UNAVAILABLE_CODE,
     GPU_BUSY_CODE,
     GPU_UNAVAILABLE_CODE,
@@ -77,6 +78,8 @@ from backend.sandbox_runner.schemas import (
     CallRequest,
     CallResponse,
     CreateSandboxRequest,
+    DaemonInfo,
+    DaemonList,
     EnvironmentImagesRemoved,
     ExecRequest,
     ExecResponse,
@@ -252,6 +255,33 @@ def _names_storage(body: Any) -> bool:
     return False
 
 
+class SandboxDaemonNotReadyClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes/{id}/calls` refused (409 `daemon_not_ready`): a daemon of the service is
+    not ready in time, or keeps exiting (`state` is `exhausted`). Nothing ran. `str()` is
+    "daemon <name> not ready: ..."; *log_tail* is the end of the daemon's output; *states* what
+    every daemon of the sandbox was doing."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        daemon: str,
+        state: str,
+        log_tail: str,
+        states: dict[str, str],
+        body: Any = None,
+    ) -> None:
+        super().__init__(409, message, body)
+        self.args = (message,)
+        self.daemon = daemon
+        self.state = state
+        self.log_tail = log_tail
+        self.states = states
+
+    def __str__(self) -> str:
+        return self.detail
+
+
 class SandboxRunnerPredatesDaemonsClientError(SandboxRunnerRequestError):
     """`POST /sandboxes` refused a service with daemons: the runner predates them and rejects
     the field as unknown. The sandbox is never started without its daemons. `str()` says what to
@@ -265,6 +295,17 @@ class SandboxRunnerPredatesDaemonsClientError(SandboxRunnerRequestError):
 
     def __str__(self) -> str:
         return self.detail
+
+
+def _call_exclusions(request: CallRequest) -> set[str] | None:
+    """What a call request leaves out of its JSON: the fields it does not use, so a call with no
+    session and no skipped daemon is the request it always was, byte for byte."""
+    out = set()
+    if request.session is None:
+        out.add("session")
+    if not request.skip_daemons:
+        out.add("skip_daemons")
+    return out or None
 
 
 def _names_daemons(body: Any) -> bool:
@@ -718,7 +759,7 @@ class SandboxRunnerClient:
                 f"/sandboxes/{sandbox_id}/calls",
                 # A call with no session is the request it always was, byte for byte (a runner
                 # that predates sessions refuses a field it does not know).
-                json=request.model_dump(exclude={"session"} if request.session is None else None),
+                json=request.model_dump(exclude=_call_exclusions(request)),
                 # A session call may wait its turn behind the same key's previous request
                 # (at most its timeout) before it runs (at most its timeout).
                 timeout=request.timeout_seconds * (2 if request.session is not None else 1)
@@ -737,10 +778,40 @@ class SandboxRunnerClient:
             if (
                 exc.status_code == 409
                 and isinstance(detail, dict)
+                and detail.get("code") == DAEMON_NOT_READY_CODE
+            ):
+                listed = detail.get("daemons")
+                raise SandboxDaemonNotReadyClientError(
+                    str(detail.get("message", "")),
+                    daemon=str(detail.get("daemon", "")),
+                    state=str(detail.get("state", "")),
+                    log_tail=str(detail.get("log_tail", "")),
+                    states={
+                        str(d.get("name")): str(d.get("state"))
+                        for d in (listed if isinstance(listed, list) else [])
+                        if isinstance(d, dict)
+                    },
+                    body=exc.body,
+                ) from exc
+            if (
+                exc.status_code == 409
+                and isinstance(detail, dict)
                 and detail.get("code") == BUSY_CODE
             ):
                 raise SandboxBusyClientError(str(detail.get("message", "")), exc.body) from exc
             raise
+
+    async def list_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        """A service sandbox's daemons: state, restart count, last exit code and the tail of the
+        daemon's output. Empty for a sandbox without any. `SandboxGoneClientError` when the
+        sandbox is gone. Reading does not keep the sandbox alive."""
+        body = await self._model(
+            DaemonList,
+            "GET",
+            f"/sandboxes/{sandbox_id}/daemons",
+            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
+        )
+        return body.daemons
 
     async def list_sessions(self, sandbox_id: str) -> list[SessionInfo]:
         """The kept-open processes of a service sandbox: their labels and
