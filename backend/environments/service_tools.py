@@ -35,6 +35,7 @@ from typing import Any
 from backend.constants import (
     ENVIRONMENT_MAX_TOOLS,
     SERVICE_CONTEXT_API_VERSION,
+    SERVICE_LISTING_CONTEXT_APIS,
     SERVICE_MCP_TOOL_DESCRIPTION_MAX_CHARS,
     SERVICE_MCP_TOOL_NAME_PATTERN,
     SERVICE_REVISION_ERROR_MAX_CHARS,
@@ -161,7 +162,7 @@ def interpret_list(
         )
     if not isinstance(document, dict):
         raise _failure("The tool listing is not a JSON document.", stderr)
-    if document.get("context_api") != SERVICE_CONTEXT_API_VERSION:
+    if document.get("context_api") not in SERVICE_LISTING_CONTEXT_APIS:
         raise _failure(
             f"The tool listing is for context API {document.get('context_api')!r}, "
             f"not {SERVICE_CONTEXT_API_VERSION}."

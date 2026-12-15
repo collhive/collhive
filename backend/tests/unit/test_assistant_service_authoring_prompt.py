@@ -20,7 +20,7 @@ README = (Path(__file__).resolve().parents[2] / "service_runtime" / "README.md")
 
 def _context_members() -> set[str]:
     """The Python ``context.*`` members of the README's API table."""
-    table = README.split("## `context` API v1 reference", 1)[1].split("### Files", 1)[0]
+    table = README.split("## `context` API reference (v2)", 1)[1].split("### Files", 1)[0]
     return {
         m.group(1)
         for line in table.splitlines()

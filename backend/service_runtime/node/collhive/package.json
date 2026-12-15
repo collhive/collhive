@@ -2,7 +2,7 @@
   "name": "collhive",
   "version": "0.0.0",
   "private": true,
-  "description": "CollHive's service runtime (context API v1)",
+  "description": "CollHive's service runtime (context API v2)",
   "main": "index.cjs",
   "exports": {
     ".": "./index.cjs"

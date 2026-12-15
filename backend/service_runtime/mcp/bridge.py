@@ -24,7 +24,7 @@ MCP server's authentication failure is its own error text, a ``tool_error``.
 
 **list** takes no stdin: the templates are rendered with placeholder values, the server is
 started and its ``tools/list`` (all pages) is printed as ``{runtime: "stdio_mcp",
-context_api: 1, tools: [...]}`` - the shape the shims print - or ``{..., error}`` with exit
+context_api: 2, tools: [...]}`` - the shape the shims print - or ``{..., error}`` with exit
 code 1 when the server will not start without a real credential.
 
 **serve** is **run** kept open: the runner starts it once for a session
@@ -85,7 +85,7 @@ MAX_LIST_PAGES = 50
 MAX_LISTED_TOOLS = 1000
 
 RUNTIME = "stdio_mcp"
-CONTEXT_API = 1
+CONTEXT_API = 2
 _PROGRAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
 _FILENAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 _PASS_THROUGH_PREFIXES = ("PROXYCHAINS_",)

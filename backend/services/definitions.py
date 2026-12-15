@@ -38,15 +38,16 @@ from backend.constants import (
     DEFAULT_DEFINITION_EXPORT_VERSION,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
-    SERVICE_CONTEXT_API_VERSION,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
+    SERVICE_STORAGE_MIN_CONTEXT_API,
 )
 from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
     ServiceNetworkAccess,
+    ServiceRevisionStatus,
     ServiceRuntime,
 )
 from backend.db.models.services import ServiceRevision
@@ -85,6 +86,7 @@ from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.definition_imports import ImportOrigin, ImportRecord
 from backend.services.errors import NotFoundError, ValidationError
+from backend.services.service_forget import HOOK_FORGET_USER
 from backend.telemetry.writer import write_admin_action
 
 _DEFINITION_ID_RE = re.compile(DEFINITION_ID_PATTERN)
@@ -507,14 +509,50 @@ async def export_environment(
     return _packaged(definition, None)
 
 
-async def _export_source(service: ServiceResponse, revision_id: UUID | None) -> str:
-    """The code to export: the chosen version's, else the published version's, else the draft."""
+_HOOK_NAME_RE = re.compile(r"\b(?:forget_user|forgetUser)\b")
+
+
+def _scan_hooks(source: str) -> list[str]:
+    """The hooks an unbuilt draft appears to use, by the shims' public names."""
+    return [HOOK_FORGET_USER] if _HOOK_NAME_RE.search(source) else []
+
+
+async def _export_source(
+    service: ServiceResponse, revision_id: UUID | None
+) -> tuple[str, list[str]]:
+    """The code to export (the chosen version's, else the published version's, else the draft)
+    and the hooks that version declares.
+
+    A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
+    so with nothing published and no *revision_id* they come from the newest succeeded revision
+    whose source hash equals the draft's (both are ``service_revisions.source_hash`` of the
+    source). With no such build (never built, or edited since) they
+    cannot be known from storage, so the draft source is scanned for the shims' public hook
+    names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
+    worst declares ``context_api`` 2 for a service that does not register it."""
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
             wanted = service.published_revision.id
         if wanted is None:
-            return service.source
+            built = (
+                await db.execute(
+                    select(ServiceRevision)
+                    .where(
+                        ServiceRevision.service_id == service.id,
+                        ServiceRevision.status == ServiceRevisionStatus.SUCCEEDED,
+                        ServiceRevision.source_hash == service.source_hash,
+                    )
+                    .order_by(ServiceRevision.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if built is not None:
+                return service.source, list(built.hooks or [])
+            if service.runtime == ServiceRuntime.STDIO_MCP:
+                # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
+                return service.source, []
+            return service.source, _scan_hooks(service.source)
         revision = (
             await db.execute(
                 select(ServiceRevision).where(
@@ -524,7 +562,7 @@ async def _export_source(service: ServiceResponse, revision_id: UUID | None) -> 
         ).scalar_one_or_none()
         if revision is None:
             raise NotFoundError("Revision not found")
-        return revision.source
+        return revision.source, list(revision.hooks or [])
 
 
 async def export_service(
@@ -539,7 +577,7 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source = await _export_source(service, revision_id)
+    source, hooks = await _export_source(service, revision_id)
     chosen_id, chosen_version = _export_identity(
         service.display_name,
         "service",
@@ -554,14 +592,18 @@ async def export_service(
         {s.name for s in overview.secrets}
         | set(service_secrets.referenced_names(source, service.runtime))
     )
-    return _packaged(_service_definition(service, chosen_id, chosen_version, names), source)
+    return _packaged(_service_definition(service, chosen_id, chosen_version, names, hooks), source)
 
 
 def _service_definition(
-    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+    service: ServiceResponse,
+    chosen_id: str,
+    chosen_version: str,
+    names: list[str],
+    hooks: list[str],
 ) -> ServiceDefinition:
     try:
-        return _build_service_definition(service, chosen_id, chosen_version, names)
+        return _build_service_definition(service, chosen_id, chosen_version, names, hooks)
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
 
@@ -579,7 +621,11 @@ def _export_invalid(exc: PydanticValidationError) -> ValidationError:
 
 
 def _build_service_definition(
-    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+    service: ServiceResponse,
+    chosen_id: str,
+    chosen_version: str,
+    names: list[str],
+    hooks: list[str],
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -587,7 +633,17 @@ def _build_service_definition(
         name=service.display_name,
         description="",
         version=chosen_version,
-        requires=DefinitionRequires(definition_schema=1, context_api=SERVICE_CONTEXT_API_VERSION),
+        requires=DefinitionRequires(
+            definition_schema=1,
+            # What the definition uses decides it: a data folder or a `forget_user` hook (the
+            # exported version's stored hooks) needs v2; anything else stays readable by an
+            # older CollHive.
+            context_api=(
+                SERVICE_STORAGE_MIN_CONTEXT_API
+                if service.storage_enabled or HOOK_FORGET_USER in hooks
+                else 1
+            ),
+        ),
         runtime=service.runtime,
         entry={
             ServiceRuntime.NODE: SERVICE_SOURCE_FILE_NODE,
