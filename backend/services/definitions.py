@@ -38,6 +38,7 @@ from backend.constants import (
     DEFAULT_DEFINITION_EXPORT_VERSION,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
+    SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
@@ -180,6 +181,13 @@ def _storage_fields(definition: ServiceDefinition) -> dict[str, Any]:
     }
 
 
+def _daemon_fields(definition: ServiceDefinition) -> dict[str, Any]:
+    """The daemons a create takes: only what the definition states (none otherwise)."""
+    if definition.daemons is None:
+        return {}
+    return {"daemons": definition.daemons}
+
+
 def service_create_body(
     definition: ServiceDefinition,
     source: str,
@@ -214,6 +222,7 @@ def service_create_body(
         memory_mib=definition.memory_mib,
         call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
         **_storage_fields(definition),
+        **_daemon_fields(definition),
         idle_timeout_seconds=definition.idle_timeout_seconds,
         max_lifetime_seconds=definition.max_lifetime_seconds,
         lifecycle=definition.lifecycle,
@@ -252,6 +261,7 @@ def _needs(
             call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
             storage_enabled=bool(definition.storage and definition.storage.enabled),
             storage_size_mb=definition.storage.size_mb if definition.storage else None,
+            daemons=[d.name for d in definition.daemons or []],
             cpus=definition.cpus,
             memory_mib=definition.memory_mib,
             auth_type=definition.auth_type,
@@ -635,11 +645,13 @@ def _build_service_definition(
         version=chosen_version,
         requires=DefinitionRequires(
             definition_schema=1,
-            # What the definition uses decides it: a data folder or a `forget_user` hook (the
-            # exported version's stored hooks) needs v2; anything else stays readable by an
-            # older CollHive.
+            # What the definition uses decides it: daemons need v3; a data folder or a
+            # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
+            # stays readable by an older CollHive.
             context_api=(
-                SERVICE_STORAGE_MIN_CONTEXT_API
+                SERVICE_DAEMONS_MIN_CONTEXT_API
+                if service.daemons
+                else SERVICE_STORAGE_MIN_CONTEXT_API
                 if service.storage_enabled or HOOK_FORGET_USER in hooks
                 else 1
             ),
@@ -684,6 +696,7 @@ def _build_service_definition(
             if service.storage_enabled
             else None
         ),
+        daemons=service.daemons or None,
         idle_timeout_seconds=service.idle_timeout_seconds,
         max_lifetime_seconds=service.max_lifetime_seconds,
         lifecycle=service.lifecycle,

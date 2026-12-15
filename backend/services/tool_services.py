@@ -98,6 +98,7 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
+from backend.schemas.service_daemons import daemons_json
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceBuildSummary,
@@ -431,6 +432,7 @@ def _response(
         call_nproc=service.call_nproc,
         storage_enabled=service.storage_enabled,
         storage_size_mb=service.storage_size_mb,
+        daemons=service.daemons or None,
         storage_used_bytes=service.storage_used_bytes,
         storage_locked=service.storage_locked,
         storage_measured_at=service.storage_measured_at,
@@ -870,6 +872,7 @@ async def create_service(
             call_nproc=body.call_nproc,
             storage_enabled=body.storage_enabled,
             storage_size_mb=body.storage_size_mb,
+            daemons=daemons_json(body.daemons),
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -972,11 +975,15 @@ async def update_service(
         # A field sent as null means "unchanged" (every field is optional) - except the runner
         # where null is "follow the default runner".
         changes: dict[str, Any] = {
-            k: v for k, v in sent.items() if v is not None and k not in ("runner_id", "cpus")
+            k: v
+            for k, v in sent.items()
+            if v is not None and k not in ("runner_id", "cpus", "daemons")
         }
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
+        # The daemons too: an explicit null removes them all.
+        daemons_sent = "daemons" in sent
         if "runtime" in sent:
             raise _refusal(
                 ServiceDefinitionError(
@@ -1201,6 +1208,8 @@ async def update_service(
             server.enabled = changes["enabled"]
         if cpus_sent:
             service.cpus = sent["cpus"]
+        if daemons_sent:
+            service.daemons = daemons_json(body.daemons)
 
         # Employee tokens: gone when OAuth is switched off, or its settings changed.
         # Stored tokens (an OAuth token, or an employee's own API key, which lives
@@ -1285,6 +1294,7 @@ async def update_service(
             "service_id": str(service_id),
             **_audit_fields(changes),
             **({"cpus": sent["cpus"]} if cpus_sent else {}),
+            **({"daemons": daemons_json(body.daemons)} if daemons_sent else {}),
         }
         if build_id is not None:
             payload["build_id"] = str(build_id)
@@ -1309,7 +1319,7 @@ async def update_service(
             tables.append("environment_builds")
         if revision_id is not None:
             tables.append("service_revisions")
-        if changes or cpus_sent or runner_audit is None:
+        if changes or cpus_sent or daemons_sent or runner_audit is None:
             write_admin_action(
                 admin_user_id=actor.id,
                 action_type=AdminActionType.SERVICE_UPDATED,

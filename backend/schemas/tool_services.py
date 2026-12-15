@@ -48,6 +48,7 @@ from backend.schemas.execution_environments import (
 )
 from backend.schemas.mcp_servers import _validate_credential_header
 from backend.schemas.sandbox_runners import SandboxRunnerRef
+from backend.schemas.service_daemons import DaemonList, ServiceDaemonDefinition
 
 ServiceRuntimeName = Literal["python", "node", "stdio_mcp"]
 # `per_conversation` is room in the design, not a value yet.
@@ -104,6 +105,9 @@ class ServiceCreate(RefusesNameField):
     # The optional persistent data folder: on/off, and the size (MB) it may grow to.
     storage_enabled: bool = False
     storage_size_mb: int = DEFAULT_SERVICE_STORAGE_MB
+    # Long-running processes kept up in the container (at most 4); None: none. Set by a
+    # definition's import.
+    daemons: DaemonList | None = None
     # The warm container's lease: unused this long it is removed; it never
     # lives past the maximum lifetime (idle <= lifetime).
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS
@@ -165,6 +169,8 @@ class ServicePatch(BaseModel):
     call_nproc: int | None = None
     storage_enabled: bool | None = None
     storage_size_mb: int | None = None
+    # Unlike the other fields, an explicit null removes the daemons (unset leaves them).
+    daemons: DaemonList | None = None
     idle_timeout_seconds: int | None = None
     max_lifetime_seconds: int | None = None
     lifecycle: ServiceLifecycleName | None = None
@@ -378,6 +384,8 @@ class ServiceResponse(BaseModel):
     storage_used_bytes: int | None = None
     storage_locked: bool = False
     storage_measured_at: datetime | None = None
+    # The daemons the service keeps up (None: none).
+    daemons: list[ServiceDaemonDefinition] | None = None
     # Whether the PUBLISHED version declares the `forget_user` hook (CollHive calls it when an
     # employee is deleted, so the service removes their data from its folder). False for a
     # service with no published version and for every stdio MCP service (no SDK there).

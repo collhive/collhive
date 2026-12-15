@@ -29,7 +29,11 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from backend.constants import DEFAULT_SERVICE_CALL_NPROC, EnvironmentGpu
+from backend.constants import (
+    DEFAULT_SERVICE_CALL_NPROC,
+    SERVICE_DAEMONS_MIN_CONTEXT_API,
+    EnvironmentGpu,
+)
 from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
@@ -55,6 +59,7 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentPatch,
     ExecutionEnvironmentResponse,
 )
+from backend.schemas.service_daemons import ServiceDaemonDefinition
 from backend.schemas.tool_services import ServicePatch, ServiceResponse
 from backend.services import definition_sources as sources
 from backend.services import definitions as definitions_service
@@ -83,6 +88,8 @@ SETTING_GROUPS: dict[str, str] = {
     "lifecycle": "Process lifecycle",
     # The persistent data folder: on/off and its size, one group (the size means nothing off).
     "storage": "Persistent data folder",
+    # The daemons kept up in the container, one group (replacing the container).
+    "daemons": "Daemons",
 }
 
 _PACKAGE_FIELDS: dict[str, str] = {
@@ -366,6 +373,12 @@ def _setting_changes(
             _storage_text(current.storage_enabled, current.storage_size_mb),
             _storage_text(*_storage_after(current, definition)),
         ),
+        _change(
+            "daemons",
+            SETTING_GROUPS["daemons"],
+            _daemons_text(current.daemons),
+            _daemons_text(_daemons_after(current, definition)),
+        ),
     ]
     return [c for c in candidates if c is not None]
 
@@ -385,6 +398,38 @@ def _storage_after(current: ServiceResponse, definition: ServiceDefinition) -> t
     if definition.storage is None:
         return current.storage_enabled, current.storage_size_mb
     return definition.storage.enabled, definition.storage.size_mb
+
+
+def _daemons_after(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> list[ServiceDaemonDefinition] | None:
+    """The daemons the group would make of the record. A definition that states none leaves the
+    record's own when it predates daemons (context API below 3, it could not have stated them),
+    and removes them when it is a version that knows them."""
+    if definition.daemons is not None:
+        return definition.daemons
+    declared = definition.requires.context_api
+    if declared is not None and declared >= SERVICE_DAEMONS_MIN_CONTEXT_API:
+        return None
+    return current.daemons
+
+
+def _daemons_text(daemons: list[ServiceDaemonDefinition] | None) -> str:
+    if not daemons:
+        return "none"
+    return "; ".join(
+        f"{d.name}: {' '.join(d.command)}"
+        f" (restart {d.restart}, {d.memory_mib} MiB, {d.max_processes} processes"
+        + (f", ready on {_ready_text(d.ready)}" if d.ready else "")
+        + (f", env {', '.join(f'{k}={v}' for k, v in sorted(d.env.items()))}" if d.env else "")
+        + ")"
+        for d in daemons
+    )
+
+
+def _ready_text(ready: Any) -> str:
+    check = f"port {ready.port}" if ready.port is not None else " ".join(ready.command)
+    return f"{check} within {ready.timeout_seconds}s"
 
 
 def _storage_text(enabled: bool, size_mb: int) -> str:
@@ -461,6 +506,9 @@ def _setting_patch(
         assert current is not None
         enabled, size_mb = _storage_after(current, definition)
         return {"storage_enabled": enabled, "storage_size_mb": size_mb}
+    if group == "daemons":
+        assert current is not None
+        return {"daemons": _daemons_after(current, definition)}
     if group == "network_allowlist":
         return {"network_access": network_access, "network_allowlist": allowlist}
     if group == "call_timeout_seconds":

@@ -183,6 +183,9 @@ class Service(Base):
         default=DEFAULT_SERVICE_STORAGE_MB,
         server_default=sa.text(str(DEFAULT_SERVICE_STORAGE_MB)),
     )
+    # The daemons the service keeps up (migration 0208): the JSON of ServiceDaemonDefinition per
+    # daemon, at most 4; NULL: none.
+    daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
     # What the runner last reported of that folder (migration 0204; written only by the backend's
     # reconcile of the runners' data volumes): a volume exists, the bytes it held when measured
     # (NULL: none or not yet measured), read-only for calls (full), and when the runner was heard.

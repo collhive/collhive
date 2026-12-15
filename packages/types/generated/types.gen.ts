@@ -3940,6 +3940,10 @@ export type DefinitionNeeds = {
      */
     storage_size_mb?: number | null;
     /**
+     * Daemons
+     */
+    daemons?: Array<string>;
+    /**
      * Cpus
      */
     cpus?: number | null;
@@ -11222,6 +11226,10 @@ export type ServiceCreate = {
      */
     storage_size_mb?: number;
     /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds?: number;
@@ -11278,6 +11286,82 @@ export type ServiceCreate = {
      * Oauth Client Secret
      */
     oauth_client_secret?: string | null;
+};
+
+/**
+ * ServiceDaemonDefinition
+ *
+ * One daemon: started with the service's container, as its own user, outside the calls'
+ * pool. It is shared by every employee's calls.
+ */
+export type ServiceDaemonDefinition = {
+    /**
+     * Name
+     *
+     * Unique within the service.
+     */
+    name: string;
+    /**
+     * Command
+     *
+     * The command to run, as an argv list.
+     */
+    command: Array<string>;
+    /**
+     * Absent: the daemon counts as ready once started.
+     */
+    ready?: ServiceDaemonReady | null;
+    /**
+     * Restart
+     */
+    restart?: 'on_failure' | 'never';
+    /**
+     * Memory Mib
+     *
+     * Added on top of the container's memory.
+     */
+    memory_mib?: number;
+    /**
+     * Max Processes
+     *
+     * Added on top of the container's process limit.
+     */
+    max_processes?: number;
+    /**
+     * Env
+     *
+     * Environment variables: plain values, never a secret.
+     */
+    env?: {
+        [key: string]: string;
+    } | null;
+};
+
+/**
+ * ServiceDaemonReady
+ *
+ * How the runner knows a daemon is up: a local port that accepts connections, or a command
+ * that exits 0. Exactly one of the two.
+ */
+export type ServiceDaemonReady = {
+    /**
+     * Port
+     *
+     * A port on 127.0.0.1 that must accept a connection.
+     */
+    port?: number | null;
+    /**
+     * Command
+     *
+     * A command (argv) that must exit 0.
+     */
+    command?: Array<string> | null;
+    /**
+     * Timeout Seconds
+     *
+     * How long the first call waits for the daemon to be ready.
+     */
+    timeout_seconds?: number;
 };
 
 /**
@@ -11412,6 +11496,10 @@ export type ServicePatch = {
      * Storage Size Mb
      */
     storage_size_mb?: number | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
     /**
      * Idle Timeout Seconds
      */
@@ -11645,6 +11733,10 @@ export type ServiceResponse = {
      * Storage Measured At
      */
     storage_measured_at?: string | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
     /**
      * Forget User Hook
      */
