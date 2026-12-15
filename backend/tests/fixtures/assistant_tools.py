@@ -74,6 +74,7 @@ AUDITING_MODULES = (
     "service_secrets",
     "service_try",
     "service_sessions",
+    "service_daemon_status",
     "service_tool_reader",
     "service_revisions",
     "service_tool_settings",

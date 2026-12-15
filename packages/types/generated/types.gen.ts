@@ -11365,6 +11365,87 @@ export type ServiceDaemonReady = {
 };
 
 /**
+ * ServiceDaemonStatus
+ *
+ * One daemon of the published version: what it declares, how it runs now in the service's
+ * live container, and whether CollHive has given up on it.
+ */
+export type ServiceDaemonStatus = {
+    definition: ServiceDaemonDefinition;
+    /**
+     * State
+     */
+    state: 'starting' | 'ready' | 'restarting' | 'exhausted' | 'stopped' | 'not_running' | 'unknown';
+    /**
+     * Restart Count
+     */
+    restart_count?: number;
+    /**
+     * Last Exit Code
+     */
+    last_exit_code?: number | null;
+    /**
+     * Log Tail
+     */
+    log_tail?: string;
+    /**
+     * Failed
+     */
+    failed?: boolean;
+    /**
+     * Failed Until
+     */
+    failed_until?: string | null;
+};
+
+/**
+ * ServiceDaemonsResponse
+ *
+ * ``GET /{id}/daemons``: the daemons of the PUBLISHED version merged with their live state,
+ * and the draft's when they differ.
+ */
+export type ServiceDaemonsResponse = {
+    /**
+     * Service Id
+     */
+    service_id: string;
+    /**
+     * Revision Number
+     */
+    revision_number?: number | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonStatus>;
+    /**
+     * Draft Daemons
+     */
+    draft_daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Container Running
+     */
+    container_running?: boolean;
+    /**
+     * Live Error
+     */
+    live_error?: string | null;
+};
+
+/**
+ * ServiceDaemonsRestartResponse
+ */
+export type ServiceDaemonsRestartResponse = {
+    /**
+     * Service Id
+     */
+    service_id: string;
+    /**
+     * Containers Ended
+     */
+    containers_ended: number;
+};
+
+/**
  * ServiceLaunch
  *
  * A stdio MCP service's launch spec as data: the editor's form reads
@@ -21931,6 +22012,66 @@ export type StopServiceContainerApiAdminToolsServicesContainersContainerIdStopPo
 };
 
 export type StopServiceContainerApiAdminToolsServicesContainersContainerIdStopPostResponse = StopServiceContainerApiAdminToolsServicesContainersContainerIdStopPostResponses[keyof StopServiceContainerApiAdminToolsServicesContainersContainerIdStopPostResponses];
+
+export type GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/daemons';
+};
+
+export type GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetError = GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetErrors[keyof GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetErrors];
+
+export type GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceDaemonsResponse;
+};
+
+export type GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetResponse = GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetResponses[keyof GetServiceDaemonsApiAdminToolsServicesServiceIdDaemonsGetResponses];
+
+export type RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/daemons/restart';
+};
+
+export type RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostError = RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostErrors[keyof RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostErrors];
+
+export type RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceDaemonsRestartResponse;
+};
+
+export type RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostResponse = RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostResponses[keyof RestartServiceDaemonsApiAdminToolsServicesServiceIdDaemonsRestartPostResponses];
 
 export type ListServiceSessionsApiAdminToolsServicesServiceIdSessionsGetData = {
     body?: never;

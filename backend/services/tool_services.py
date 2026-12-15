@@ -106,6 +106,8 @@ from backend.schemas.tool_services import (
     ServiceContainerStopResponse,
     ServiceContainerSummary,
     ServiceCreate,
+    ServiceDaemonsResponse,
+    ServiceDaemonsRestartResponse,
     ServiceLaunch,
     ServiceLaunchConfigFile,
     ServicePatch,
@@ -125,6 +127,7 @@ from backend.services import (
     sandbox_runners,
     sandbox_sizes,
     service_containers,
+    service_daemon_status,
     service_forget,
     service_revisions,
     service_secrets,
@@ -1895,6 +1898,23 @@ async def end_service_session(actor: Actor, service_id: UUID, session_id: str) -
     async with session() as db:
         await _load_or_404(db, service_id)
     return await service_sessions.end_one(actor, service_id, session_id)
+
+
+async def get_service_daemons(service_id: UUID) -> ServiceDaemonsResponse:
+    """The published version's daemons with their live state, what CollHive gave up on, and the
+    draft's when they differ (``service_daemon_status``). ``NotFoundError`` (404)."""
+    found = await service_daemon_status.daemons_status(service_id)
+    if found is None:
+        raise NotFoundError(_NOT_FOUND)
+    return found
+
+
+async def restart_service_daemons(actor: Actor, service_id: UUID) -> ServiceDaemonsRestartResponse:
+    """An admin restarts the daemons: what was given up on is forgotten and the live containers
+    end, so the next call starts a fresh one (audited ``service_daemons_restarted``).
+    ``NotFoundError`` (404)."""
+    ended = await service_daemon_status.restart_daemons(actor, service_id)
+    return ServiceDaemonsRestartResponse(service_id=service_id, containers_ended=ended)
 
 
 async def list_live_containers(service_id: UUID | None = None) -> list[ServiceContainerSummary]:

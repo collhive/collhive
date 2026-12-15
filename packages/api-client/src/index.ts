@@ -155,6 +155,8 @@ import type {
   ServiceContainerStopResponse,
   ServiceContainerSummary,
   ServiceCreate,
+  ServiceDaemonsResponse,
+  ServiceDaemonsRestartResponse,
   ServicePatch,
   ServiceReadToolsResponse,
   ServiceResponse,
@@ -959,6 +961,17 @@ export function createClient(config: ClientConfig) {
         sessionId: string
       ): Promise<ServiceSessionEndResponse> =>
         http("DELETE", `/api/admin/tools/services/${serviceId}/sessions/${sessionId}`),
+
+      // The published version's daemons with their live state (state, restarts, last exit code,
+      // the end of their output, scrubbed) and what CollHive gave up on; the draft's when they
+      // differ. A runner that cannot be asked is a partial answer (`live_error`), not an error.
+      getServiceDaemons: (serviceId: string): Promise<ServiceDaemonsResponse> =>
+        http("GET", `/api/admin/tools/services/${serviceId}/daemons`),
+
+      // Forgets what CollHive gave up on and ends the live containers (a call running in one is
+      // lost): the next call starts a fresh one with every daemon.
+      restartServiceDaemons: (serviceId: string): Promise<ServiceDaemonsRestartResponse> =>
+        http("POST", `/api/admin/tools/services/${serviceId}/daemons/restart`),
 
       // Definitions: an importable workspace or service, a zip of
       // definition.yaml, a service's entry file and an optional README (a workspace

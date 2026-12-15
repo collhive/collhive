@@ -121,6 +121,16 @@ def pruned(state: dict[str, Any], published: UUID | None, now: datetime) -> dict
     return out
 
 
+def failed_until(state: Any, revision_id: UUID | str | None, now: datetime) -> dict[str, datetime]:
+    """The daemons *state* gives up on for *revision_id* at *now*, each with when that ends."""
+    out: dict[str, datetime] = {}
+    for name, entry in _of_revision(state, revision_id).items():
+        failed = _current(entry, now)[1]
+        if failed is not None:
+            out[name] = failed + _COOLDOWN
+    return out
+
+
 @dataclass(frozen=True)
 class ExhaustedOutcome:
     """What recording exhausted daemons decided: the container is to be removed (*replace*),
@@ -139,6 +149,17 @@ async def failed_daemons(
             await db.execute(select(Service.daemon_state).where(Service.id == service_id))
         ).scalar_one_or_none()
     return failed_in(state, revision_id, now or datetime.now(UTC))
+
+
+async def failed_marks(
+    service_id: UUID, revision_id: UUID | None, now: datetime | None = None
+) -> dict[str, datetime]:
+    """What ``failed_daemons`` names, each with the time its give-up ends (the admin's page)."""
+    async with session() as db:
+        state = (
+            await db.execute(select(Service.daemon_state).where(Service.id == service_id))
+        ).scalar_one_or_none()
+    return failed_until(state, revision_id, now or datetime.now(UTC))
 
 
 async def record_exhausted(

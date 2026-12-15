@@ -34,6 +34,7 @@ from backend.services.actor import Actor
 from backend.services.tool_services import get_build as _get_build_service
 from backend.services.tool_services import get_revision as _get_revision_service
 from backend.services.tool_services import get_service as _get_service
+from backend.services.tool_services import get_service_daemons as _get_daemons_service
 from backend.services.tool_services import get_service_status as _get_status_service
 from backend.services.tool_services import list_builds as _list_builds_service
 from backend.services.tool_services import list_live_containers as _list_containers_service
@@ -331,6 +332,30 @@ async def list_service_sessions(
     args: ListServiceSessionsInput, *, actor: Actor
 ) -> list[ServiceSessionSummary]:
     return await _list_sessions_service(args.service_id)
+
+
+class GetServiceDaemonsInput(BaseModel):
+    service_id: UUID
+
+
+@admin_tool(
+    name="get_service_daemons",
+    mutating=False,
+    input_model=GetServiceDaemonsInput,
+    description=(
+        "(Tools page, Services tab, Status.) "
+        "A service's daemons (long-running processes its container keeps up, such as a search "
+        "engine): for the PUBLISHED version, each daemon's definition, its live state "
+        "(starting, ready, restarting, exhausted, stopped; not_running when no container is "
+        "live; unknown when the runner could not be asked - live_error says why), restart "
+        "count, last exit code and the end of its output (secrets scrubbed), and whether "
+        "CollHive gave up on it (failed, failed_until). draft_daemons lists the draft's when "
+        "they differ: they run once that version is published. restart_service_daemons clears "
+        "a failed daemon. Read-only."
+    ),
+)
+async def get_service_daemons(args: GetServiceDaemonsInput, *, actor: Actor):
+    return await _get_daemons_service(args.service_id)
 
 
 @admin_tool(

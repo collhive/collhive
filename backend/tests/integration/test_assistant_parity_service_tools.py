@@ -154,6 +154,33 @@ async def test_a_per_user_services_kept_processes_are_listed_and_can_be_ended(db
 
 
 @pytest.mark.asyncio
+async def test_the_assistant_reads_a_services_daemons_and_restarts_them_after_a_confirm(
+    db, runner, audit
+):
+    web = {"name": "web", "command": ["run.sh"], "ready": {"port": 8888}}
+    world = await make_service_world(db, runner, daemons=[web])
+    await drive(world, db, {"q": "x"})
+
+    read = await run_tool("get_service_daemons", {"service_id": _sid(world)}, world.admin)
+    assert read.status == "success"
+    assert [d["definition"]["name"] for d in read.data["daemons"]] == ["web"]
+
+    args = {"service_id": _sid(world)}
+    declined = Asked(False)
+    assert (
+        await run_tool("restart_service_daemons", args, world.admin, confirm_cb=declined)
+    ).status == "declined"
+    assert not audit.of(AdminActionType.SERVICE_DAEMONS_RESTARTED), "a decline restarts nothing"
+
+    asked = Asked()
+    done = await run_tool("restart_service_daemons", args, world.admin, confirm_cb=asked)
+    assert done.status == "success" and done.data["containers_ended"] == 1
+    assert done.data["route"].endswith("?tab=status")
+    assert "web" in json.dumps(asked.cards[0].rows)
+    assert audit.of(AdminActionType.SERVICE_DAEMONS_RESTARTED)
+
+
+@pytest.mark.asyncio
 async def test_the_session_tools_refuse_an_unknown_service(db, runner):
     world = await make_service_world(db, runner)
     missing = {"service_id": str(uuid.uuid4())}
