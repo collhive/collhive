@@ -119,11 +119,10 @@ REV = uuid.uuid4()
 
 def test_the_first_exhaustion_replaces_the_container_and_remembers_it():
     action, entry = service_daemon_state.decide(
-        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+        None, container_started_at=NOW - timedelta(hours=3), now=NOW
     )
     assert action == "replace"
     assert entry == {
-        "revision_id": str(REV),
         "replaced_at": NOW.isoformat(),
         "failed_at": None,
     }
@@ -131,27 +130,24 @@ def test_the_first_exhaustion_replaces_the_container_and_remembers_it():
 
 def test_exhausting_again_in_the_fresh_container_marks_it_failed_and_a_third_time_stays_failed():
     _action, entry = service_daemon_state.decide(
-        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+        None, container_started_at=NOW - timedelta(hours=3), now=NOW
     )
     later = NOW + timedelta(minutes=2)
     fresh_started = NOW + timedelta(seconds=5)  # the container the replacement made
     action, failed = service_daemon_state.decide(
-        entry, revision_id=REV, container_started_at=fresh_started, now=later
+        entry, container_started_at=fresh_started, now=later
     )
     assert action == "failed" and failed["failed_at"] == later.isoformat()
-    again, kept = service_daemon_state.decide(
-        failed, revision_id=REV, container_started_at=fresh_started, now=later
-    )
+    again, kept = service_daemon_state.decide(failed, container_started_at=fresh_started, now=later)
     assert again == "already_failed" and kept == failed
 
 
 def test_the_old_container_reporting_again_does_not_count_as_the_fresh_one():
     _action, entry = service_daemon_state.decide(
-        None, revision_id=REV, container_started_at=NOW - timedelta(hours=3), now=NOW
+        None, container_started_at=NOW - timedelta(hours=3), now=NOW
     )
     action, _kept = service_daemon_state.decide(
         entry,
-        revision_id=REV,
         container_started_at=NOW - timedelta(hours=3),  # the one already replaced
         now=NOW + timedelta(seconds=1),
     )
@@ -160,11 +156,10 @@ def test_the_old_container_reporting_again_does_not_count_as_the_fresh_one():
 
 def test_failed_clears_after_the_cooldown_and_for_a_new_revision():
     failed = {
-        "revision_id": str(REV),
         "replaced_at": NOW.isoformat(),
         "failed_at": NOW.isoformat(),
     }
-    state = {"web": failed}
+    state = {str(REV): {"web": failed}}
     inside = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS - 1)
     after = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS)
     assert service_daemon_state.failed_in(state, REV, inside) == {"web"}
@@ -172,24 +167,14 @@ def test_failed_clears_after_the_cooldown_and_for_a_new_revision():
     assert service_daemon_state.failed_in(state, uuid.uuid4(), inside) == frozenset()
     assert service_daemon_state.failed_in(None, REV, inside) == frozenset()
     # After the cool-down it starts over: a new exhaustion is a first one again.
-    action, _ = service_daemon_state.decide(
-        failed, revision_id=REV, container_started_at=after, now=after
-    )
+    action, _ = service_daemon_state.decide(failed, container_started_at=after, now=after)
     assert action == "replace"
 
 
-def test_a_replacement_of_another_revision_or_long_ago_does_not_count():
-    entry = {"revision_id": str(REV), "replaced_at": NOW.isoformat(), "failed_at": None}
-    fresh = NOW + timedelta(seconds=5)
-    other = service_daemon_state.decide(
-        entry, revision_id=uuid.uuid4(), container_started_at=fresh, now=NOW + timedelta(minutes=1)
-    )
-    assert other[0] == "replace"
+def test_a_replacement_long_ago_does_not_count():
+    entry = {"replaced_at": NOW.isoformat(), "failed_at": None}
     old = NOW + timedelta(seconds=SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS + 60)
-    assert (
-        service_daemon_state.decide(entry, revision_id=REV, container_started_at=old, now=old)[0]
-        == "replace"
-    )
+    assert service_daemon_state.decide(entry, container_started_at=old, now=old)[0] == "replace"
 
 
 def test_a_stale_report_from_the_replaced_container_does_not_move_the_replacement():
@@ -199,25 +184,25 @@ def test_a_stale_report_from_the_replaced_container_does_not_move_the_replacemen
     t = NOW
     old = t - timedelta(hours=3)
     action, entry = service_daemon_state.decide(
-        None, revision_id=REV, container_started_at=old, now=t + timedelta(seconds=100)
+        None, container_started_at=old, now=t + timedelta(seconds=100)
     )
     assert action == "replace"
     fresh = t + timedelta(seconds=101)
     stale, kept = service_daemon_state.decide(
-        entry, revision_id=REV, container_started_at=old, now=t + timedelta(seconds=105)
+        entry, container_started_at=old, now=t + timedelta(seconds=105)
     )
     assert stale == "replace" and kept == entry, "the stored entry stays as it was"
     final, failed = service_daemon_state.decide(
-        kept, revision_id=REV, container_started_at=fresh, now=t + timedelta(seconds=200)
+        kept, container_started_at=fresh, now=t + timedelta(seconds=200)
     )
     assert final == "failed" and failed["failed_at"] == (t + timedelta(seconds=200)).isoformat()
     assert failed["replaced_at"] == entry["replaced_at"]
 
 
 def test_a_container_started_exactly_at_the_replacement_is_the_fresh_one():
-    entry = {"revision_id": str(REV), "replaced_at": NOW.isoformat(), "failed_at": None}
+    entry = {"replaced_at": NOW.isoformat(), "failed_at": None}
     action, _ = service_daemon_state.decide(
-        entry, revision_id=REV, container_started_at=NOW, now=NOW + timedelta(seconds=30)
+        entry, container_started_at=NOW, now=NOW + timedelta(seconds=30)
     )
     assert action == "failed"
 
@@ -245,7 +230,10 @@ async def test_a_call_that_finds_a_daemon_exhausted_replaces_the_container_and_r
     assert [r.ended_reason for r in rows] == [ServiceContainerEndReason.REPLACED.value, None]
     assert len(runner.created) == 2 and len(runner.removed) == 1
     state = await _state(db, world.service.id)
-    assert state["web"]["failed_at"] is None and state["web"]["replaced_at"] is not None
+    assert (
+        state[str(world.revision.id)]["web"]["failed_at"] is None
+        and state[str(world.revision.id)]["web"]["replaced_at"] is not None
+    )
 
 
 @pytest.mark.asyncio
@@ -270,7 +258,7 @@ async def test_a_second_exhaustion_in_the_fresh_container_gives_up_and_the_call_
     rows = await _containers(db, world.service.id)
     assert [r.ended_reason for r in rows] == [ServiceContainerEndReason.REPLACED.value, None]
     state = await _state(db, world.service.id)
-    assert state["web"]["failed_at"] is not None
+    assert state[str(world.revision.id)]["web"]["failed_at"] is not None
 
     # The next calls skip it from the start, in the same container, and it is never replaced again
     # even though the runner still reports it exhausted.
@@ -421,7 +409,7 @@ async def test_given_up_daemons_are_per_revision_a_draft_edit_keeps_them_a_publi
         world.service.id,
         ServicePatch(daemons=fixed),  # type: ignore[arg-type]
     )
-    assert (await _state(db, world.service.id))["web"]["failed_at"] is not None
+    assert (await _state(db, world.service.id))[str(revision)]["web"]["failed_at"] is not None
     assert await service_daemon_state.failed_daemons(world.service.id, revision, later) == {"web"}
     # The revision carrying the fix, once published, has no failed daemon (the state names the
     # revision it was recorded for).
@@ -544,3 +532,80 @@ async def test_the_memory_a_new_runner_must_hold_counts_the_largest_services_dae
     heavy = [{**DAEMONS[0], "memory_mib": 4000}, {**DAEMONS[1], "memory_mib": 4000}]
     await make_service_world(db, runner, daemons=heavy, memory_mib=2048, max_concurrent_calls=1)
     assert await sandbox_runners.largest_service_memory(db) == max(plain, 2048 + 8000)
+
+
+# --- the state is per revision ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_try_it_revision_running_out_does_not_move_the_published_revisions_entry(
+    db, runner
+):
+    """P (published) replaces; D (a draft being tried) exhausts the same daemon name; P's fresh
+    container exhausts again: P is `failed`, not replaced a second time."""
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    sid, p, d = world.service.id, world.revision.id, uuid.uuid4()
+    record = service_daemon_state.record_exhausted
+    first = await record(sid, p, ["web"], container_started_at=NOW - timedelta(hours=1), now=NOW)
+    assert first.replace
+    other = await record(
+        sid,
+        d,
+        ["web"],
+        container_started_at=NOW - timedelta(hours=1),
+        now=NOW + timedelta(seconds=10),
+    )
+    assert other.replace and other.failed == frozenset()
+    again = await record(
+        sid,
+        p,
+        ["web"],
+        container_started_at=NOW + timedelta(seconds=1),  # P's fresh container
+        now=NOW + timedelta(seconds=30),
+    )
+    assert not again.replace and again.failed == {"web"}
+    later = NOW + timedelta(minutes=1)
+    assert await service_daemon_state.failed_daemons(sid, p, later) == {"web"}
+    assert await service_daemon_state.failed_daemons(sid, d, later) == frozenset()
+    # And D going on to failed leaves P's entry as it was.
+    await record(
+        sid,
+        d,
+        ["web"],
+        container_started_at=NOW + timedelta(seconds=20),
+        now=NOW + timedelta(seconds=40),
+    )
+    assert await service_daemon_state.failed_daemons(sid, d, later) == {"web"}
+    state = await _state(db, sid)
+    assert set(state) == {str(p), str(d)}
+    assert state[str(p)]["web"]["failed_at"] == (NOW + timedelta(seconds=30)).isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_write_drops_the_state_of_revisions_that_are_not_published_and_went_quiet(
+    db, runner
+):
+    from backend.constants import SERVICE_DAEMON_STATE_KEEP_SECONDS
+
+    world = await make_service_world(db, runner, daemons=DAEMONS)
+    sid, p = world.service.id, world.revision.id
+    old_draft, recent_draft = uuid.uuid4(), uuid.uuid4()
+    record = service_daemon_state.record_exhausted
+    long_ago = NOW - timedelta(seconds=SERVICE_DAEMON_STATE_KEEP_SECONDS + 60)
+    await record(sid, old_draft, ["web"], container_started_at=long_ago, now=long_ago)
+    await record(
+        sid, p, ["web"], container_started_at=long_ago, now=long_ago + timedelta(seconds=1)
+    )
+    await record(
+        sid,
+        recent_draft,
+        ["web"],
+        container_started_at=NOW - timedelta(hours=1),
+        now=NOW - timedelta(hours=1),
+    )
+    # The write at NOW: the old draft goes (its last event is older than the keep window), the
+    # published one stays however old, the recent draft stays.
+    await record(sid, uuid.uuid4(), ["idx"], container_started_at=NOW, now=NOW)
+    state = await _state(db, sid)
+    assert str(old_draft) not in state
+    assert str(p) in state and str(recent_draft) in state

@@ -3230,6 +3230,9 @@ SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS = 2000
 # (calls run without it) for this long, until a new revision or an admin's restart; the same
 # window is how long the one replacement counts.
 SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS = 30 * 60
+# What is remembered of a revision's daemons (services.daemon_state) is dropped, once the revision
+# is not the published one, when nothing was recorded for it for this long.
+SERVICE_DAEMON_STATE_KEEP_SECONDS = 24 * 3600
 # Where the folder is mounted, and the env var that tells the service's code.
 SERVICE_DATA_DIR = "/data"
 SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"

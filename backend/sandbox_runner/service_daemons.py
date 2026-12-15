@@ -413,6 +413,9 @@ class DaemonManager:
         self._sleep = sleep
         self._by_sandbox: dict[str, list[DaemonRunner]] = {}
         self._hosts: dict[str, DaemonHost] = {}
+        # The uids of daemons that were stopped but whose container is not known to be gone:
+        # they stay taken (a process of one may still run) until `drop`.
+        self._pending: dict[str, list[int]] = {}
 
     def has(self, sandbox_id: str) -> bool:
         return sandbox_id in self._by_sandbox
@@ -428,7 +431,8 @@ class DaemonManager:
         data_readonly: bool = False,
     ) -> None:
         """Start every daemon of a new sandbox, each as a uid of its own from the runner's pool
-        (released when the sandbox's daemons stop or are dropped). `DaemonUidsExhaustedError`,
+        (released when the sandbox is dropped, i.e. once its container is gone).
+        `DaemonUidsExhaustedError`,
         with nothing started, when the pool has too few free."""
         uids: list[int] = []
         for _ in daemons:
@@ -492,17 +496,25 @@ class DaemonManager:
         return self._clock() - started
 
     def drop(self, sandbox_id: str) -> None:
-        """The sandbox is gone: end the supervision, signal nothing."""
+        """The sandbox is gone (its container removed): end the supervision, signal nothing, and
+        only now hand its daemons' uids back - no process of them can be left."""
         self._hosts.pop(sandbox_id, None)
         for runner in self._by_sandbox.pop(sandbox_id, []):
             runner.cancel()
             self.uids.release(runner.uid)
+        for uid in self._pending.pop(sandbox_id, []):
+            self.uids.release(uid)
 
     async def stop(self, sandbox_id: str) -> None:
         """Stop the sandbox's daemons: no more restarts, SIGTERM, a short grace, then SIGKILL.
-        Best effort and bounded; the container's removal follows."""
+        Best effort and bounded; the container's removal follows. Their uids are NOT released
+        here: a daemon that could not be signalled may still run, and the container may fail to
+        go too, so the uids stay taken until `drop` (the removal succeeded), like the call
+        pool's quarantine."""
         runners = self._by_sandbox.pop(sandbox_id, [])
         host = self._hosts.pop(sandbox_id, None)
+        if runners:
+            self._pending.setdefault(sandbox_id, []).extend(r.uid for r in runners)
         for runner in runners:
             runner.cancel()
         if host is not None:
@@ -514,10 +526,6 @@ class DaemonManager:
                 if isinstance(result, Exception):
                     logger.info("could not signal daemon %s: %r", runner.name, result)
         await asyncio.gather(*(r.join() for r in runners), return_exceptions=True)
-        # Only now: no process of the uid is left for the next holder to inherit (a uid whose
-        # signalling failed is still handed back - the container's removal follows).
-        for runner in runners:
-            self.uids.release(runner.uid)
 
     async def stop_all(self) -> None:
         await asyncio.gather(

@@ -583,3 +583,96 @@ async def test_a_runner_out_of_daemon_uids_refuses_the_create_and_leaves_no_sand
     detail = response.json()["detail"]
     assert detail["code"] == "daemon_uids_exhausted" and "no free uid" in detail["message"]
     assert len(await world.service.list()) == 1  # the refused one was removed
+
+
+# --- uids are held until the container is gone, and until adoption has run -----------------
+
+
+@pytest.mark.asyncio
+async def test_a_container_that_cannot_be_removed_keeps_its_daemon_uids_taken(world, monkeypatch):
+    from aiodocker.exceptions import DockerError
+
+    from backend.tests.fixtures.subprocess_docker import EmulatedContainer
+
+    sandbox_id = await world.create([_daemon("web")])
+    await _until(lambda: world.script.starts)
+    real_delete = EmulatedContainer.delete
+
+    async def failing_delete(self, **kwargs):
+        raise DockerError(500, "removal failed")
+
+    monkeypatch.setattr(EmulatedContainer, "delete", failing_delete)
+    with pytest.raises(DockerError):
+        await world.service.remove(sandbox_id)
+    assert len(world.service.daemons.uids.in_use) == 1, "the daemon may still run: uid stays taken"
+    # Nothing new can be handed that uid meanwhile.
+    other = await world.create([_daemon("web")])
+    await _until(lambda: len(world.script.starts) == 2)
+    assert world.script.starts[-1]["uid"] != world.script.starts[0]["uid"]
+    monkeypatch.setattr(EmulatedContainer, "delete", real_delete)
+    await world.service.remove(sandbox_id)
+    assert len(world.service.daemons.uids.in_use) == 1  # only the second sandbox's
+    assert other in world.service.daemons._by_sandbox  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_no_daemon_sandbox_is_created_while_adoption_could_not_run(world, monkeypatch):
+    """Docker unreachable at startup: the fresh pool knows nothing of an older sandbox's daemons'
+    uids, so a create with daemons is refused (a sandbox without daemons is not)."""
+    fresh = world.make_service()
+    app = create_runner_app(token=TOKEN, service=fresh)
+    real_list = type(fresh._docker().containers).list  # noqa: SLF001
+    down = {"on": True}
+
+    async def list_(self, **params):
+        if down["on"]:
+            raise OSError("docker unreachable")
+        return await real_list(self, **params)
+
+    monkeypatch.setattr(type(fresh._docker().containers), "list", list_)  # noqa: SLF001
+    await fresh.adopt_service_sandboxes()
+    assert fresh._adopted is False  # noqa: SLF001
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://sandbox-runner",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    ) as http:
+        refused = await http.post(
+            "/sandboxes",
+            json={**CREATE, "service": {"max_concurrent_calls": 2, "daemons": [_daemon("a")]}},
+        )
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["code"] == "daemon_uids_exhausted"
+        assert len(fresh.daemons.uids.in_use) == 0
+        down["on"] = False
+        allowed = await http.post(
+            "/sandboxes",
+            json={**CREATE, "service": {"max_concurrent_calls": 2, "daemons": [_daemon("a")]}},
+        )
+        assert allowed.status_code == 201, allowed.text
+    await fresh.daemons.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_daemon_sandbox_that_cannot_be_removed_keeps_daemon_creates_refused(
+    world, monkeypatch
+):
+    from aiodocker.exceptions import DockerError
+
+    from backend.tests.fixtures.subprocess_docker import EmulatedContainer
+
+    old = await world.create([_daemon("web")])
+    await _until(lambda: world.script.starts)
+    fresh = world.make_service()
+    real_delete = EmulatedContainer.delete
+
+    async def failing_delete(self, **kwargs):
+        raise DockerError(500, "removal failed")
+
+    monkeypatch.setattr(EmulatedContainer, "delete", failing_delete)
+    await fresh.adopt_service_sandboxes()
+    assert fresh._adopted is False  # noqa: SLF001
+    assert not world.docker.by_id[old].removed
+    monkeypatch.setattr(EmulatedContainer, "delete", real_delete)
+    await fresh.adopt_service_sandboxes()
+    assert fresh._adopted is True and world.docker.by_id[old].removed  # noqa: SLF001

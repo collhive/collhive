@@ -808,6 +808,8 @@ async def test_two_sandboxes_never_share_a_daemon_uid_and_a_stop_hands_the_uids_
     assert all(SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX for uid in uids)
     assert len(manager.uids.in_use) == 3
     await manager.stop("one")
+    assert len(manager.uids.in_use) == 3, "stopped is not gone: the uids wait for the removal"
+    manager.drop("one")
     assert len(manager.uids.in_use) == 1
     manager.drop("two")
     assert manager.uids.in_use == frozenset() and manager.uids.invariant_holds()
@@ -827,7 +829,29 @@ async def test_a_stopped_sandboxes_uid_is_not_handed_out_before_its_processes_ar
 
     host.stop_daemon_uid = stop_daemon_uid  # type: ignore[method-assign]
     await manager.stop("one")
-    assert in_use_while_stopping == [True] and uid not in manager.uids.in_use
+    assert in_use_while_stopping == [True] and uid in manager.uids.in_use
+    manager.drop("one")  # the container is gone
+    assert uid not in manager.uids.in_use
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_could_not_be_signalled_keeps_its_uid_until_the_container_is_gone():
+    host = FakeHost()
+    manager = _manager(host)
+    manager.start("one", [_daemon("a")], host, proxychains=False, data_dir=False)
+    await _settle()
+    (uid,) = manager.uids.in_use
+
+    async def stop_daemon_uid(uid, grace):
+        raise OSError("docker is down")
+
+    host.stop_daemon_uid = stop_daemon_uid  # type: ignore[method-assign]
+    await manager.stop("one")
+    assert uid in manager.uids.in_use, "its removal may fail too: a process may still run"
+    await manager.stop("one")  # a retried removal stops nothing more and releases nothing
+    assert uid in manager.uids.in_use
+    manager.drop("one")
+    assert manager.uids.in_use == frozenset() and manager.uids.invariant_holds()
 
 
 @pytest.mark.asyncio

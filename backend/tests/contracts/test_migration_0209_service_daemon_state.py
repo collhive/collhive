@@ -40,7 +40,7 @@ def test_up_down_up_leaves_existing_services_with_no_state(migrated_db):
             assert value is None
             conn.execute(
                 T("UPDATE services SET daemon_state = CAST(:s AS jsonb) WHERE id = :i"),
-                {"i": existing, "s": '{"web": {"revision_id": "r", "failed_at": null}}'},
+                {"i": existing, "s": '{"r": {"web": {"failed_at": null}}}'},
             )
 
         command.downgrade(db.cfg, "0208")

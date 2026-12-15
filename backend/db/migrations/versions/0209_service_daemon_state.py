@@ -4,7 +4,7 @@ Revision ID: 0209
 Revises: 0208
 Create Date: 2026-12-15
 
-``services.daemon_state`` JSONB NULL: per daemon name, ``{"revision_id", "replaced_at",
+``services.daemon_state`` JSONB NULL: per revision id, per daemon name, ``{"replaced_at",
 "failed_at"}`` (ISO times). A daemon whose restarts ran out (``exhausted``) gets its container
 replaced once (``replaced_at``); one that runs out again in the fresh container is ``failed``
 (``failed_at``): calls run without it until a cool-down passes, a new revision is published or

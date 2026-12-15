@@ -690,6 +690,19 @@ class SandboxService:
         gpu: GpuDevice | None = None,
     ) -> SandboxInfo:
         daemons = (request.service.daemons or []) if request.service is not None else []
+        if daemons and not self._adopted:
+            # Daemon uids come from a pool that knows nothing of an older runner's sandboxes
+            # until the adoption has removed them: run it now, and refuse while it cannot.
+            await self.adopt_service_sandboxes()
+            if not self._adopted:
+                raise SandboxRequestError(
+                    409,
+                    {
+                        "code": DAEMON_UIDS_EXHAUSTED_CODE,
+                        "message": "the runner has not finished removing the sandboxes a "
+                        "previous run left with daemons; try again shortly",
+                    },
+                )
         spec = ContainerSpec(
             image=sandbox_image_tag(request.environment_id, request.definition_hash),
             environment_id=request.environment_id,
@@ -1308,8 +1321,11 @@ class SandboxService:
 
         This runs in the lifespan BEFORE the runner serves, so its worst case
         is `SERVICE_CALL_CLEANUP_TOTAL_SECONDS` per leftover uid. Docker being
-        unreachable is not fatal: it is logged, `_adopted` stays False and the
-        sweep retries it; the first-use cleanup of every uid covers
+        unreachable (or a sandbox whose daemons were lost not removable) is not fatal: it is
+        logged, `_adopted` stays False and the sweep retries it, and no sandbox with daemons is
+        created meanwhile - the uids a surviving older sandbox's daemons run as are unknown, so
+        a fresh pool could hand one out (two daemons of one uid share its host-wide process
+        limit and could signal each other); the first-use cleanup of every uid covers
         correctness meanwhile. Sandboxes with a call in flight, and uids a
         live call holds, are left alone (a retry can run while serving)."""
         try:
@@ -1319,6 +1335,7 @@ class SandboxService:
                 "could not list sandboxes to clean call leftovers; will retry", exc_info=True
             )
             return
+        lost_daemons_left = False
         for container in containers:
             summary = container_data(container)
             sandbox_id = container.id
@@ -1338,6 +1355,9 @@ class SandboxService:
                 try:
                     await self._remove(sandbox_id, reason="its daemons were lost", summary=summary)
                 except Exception:  # noqa: BLE001 - the sweep and the next call retry
+                    # Its daemons may still run as uids this runner's fresh pool would hand out:
+                    # no sandbox with daemons is created until it is gone (see `create`).
+                    lost_daemons_left = True
                     logger.warning(
                         "could not remove sandbox %s with lost daemons",
                         sandbox_id[:12],
@@ -1368,7 +1388,7 @@ class SandboxService:
                 logger.warning(
                     "could not clean leftovers of sandbox %s", sandbox_id[:12], exc_info=True
                 )
-        self._adopted = True
+        self._adopted = not lost_daemons_left
 
     async def _work_path(self, backend: DockerWorkspaceBackend, path: str) -> str:
         """*path* (relative to `/work`, or absolute inside it), confined to
