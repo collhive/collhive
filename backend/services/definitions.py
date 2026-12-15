@@ -85,6 +85,7 @@ from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.definition_imports import ImportOrigin, ImportRecord
 from backend.services.errors import NotFoundError, ValidationError
+from backend.services.service_forget import HOOK_FORGET_USER
 from backend.telemetry.writer import write_admin_action
 
 _DEFINITION_ID_RE = re.compile(DEFINITION_ID_PATTERN)
@@ -507,14 +508,17 @@ async def export_environment(
     return _packaged(definition, None)
 
 
-async def _export_source(service: ServiceResponse, revision_id: UUID | None) -> str:
-    """The code to export: the chosen version's, else the published version's, else the draft."""
+async def _export_source(
+    service: ServiceResponse, revision_id: UUID | None
+) -> tuple[str, list[str]]:
+    """The code to export (the chosen version's, else the published version's, else the draft)
+    and the hooks that version declares (the draft has none: hooks are read at publish)."""
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
             wanted = service.published_revision.id
         if wanted is None:
-            return service.source
+            return service.source, []
         revision = (
             await db.execute(
                 select(ServiceRevision).where(
@@ -524,7 +528,7 @@ async def _export_source(service: ServiceResponse, revision_id: UUID | None) -> 
         ).scalar_one_or_none()
         if revision is None:
             raise NotFoundError("Revision not found")
-        return revision.source
+        return revision.source, list(revision.hooks or [])
 
 
 async def export_service(
@@ -539,7 +543,7 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source = await _export_source(service, revision_id)
+    source, hooks = await _export_source(service, revision_id)
     chosen_id, chosen_version = _export_identity(
         service.display_name,
         "service",
@@ -554,14 +558,18 @@ async def export_service(
         {s.name for s in overview.secrets}
         | set(service_secrets.referenced_names(source, service.runtime))
     )
-    return _packaged(_service_definition(service, chosen_id, chosen_version, names), source)
+    return _packaged(_service_definition(service, chosen_id, chosen_version, names, hooks), source)
 
 
 def _service_definition(
-    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+    service: ServiceResponse,
+    chosen_id: str,
+    chosen_version: str,
+    names: list[str],
+    hooks: list[str],
 ) -> ServiceDefinition:
     try:
-        return _build_service_definition(service, chosen_id, chosen_version, names)
+        return _build_service_definition(service, chosen_id, chosen_version, names, hooks)
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
 
@@ -579,7 +587,11 @@ def _export_invalid(exc: PydanticValidationError) -> ValidationError:
 
 
 def _build_service_definition(
-    service: ServiceResponse, chosen_id: str, chosen_version: str, names: list[str]
+    service: ServiceResponse,
+    chosen_id: str,
+    chosen_version: str,
+    names: list[str],
+    hooks: list[str],
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -589,9 +601,14 @@ def _build_service_definition(
         version=chosen_version,
         requires=DefinitionRequires(
             definition_schema=1,
-            # What the definition uses decides it: an export without a data folder stays
-            # readable by an older CollHive.
-            context_api=(SERVICE_STORAGE_MIN_CONTEXT_API if service.storage_enabled else 1),
+            # What the definition uses decides it: a data folder or a `forget_user` hook (the
+            # exported version's stored hooks) needs v2; anything else stays readable by an
+            # older CollHive.
+            context_api=(
+                SERVICE_STORAGE_MIN_CONTEXT_API
+                if service.storage_enabled or HOOK_FORGET_USER in hooks
+                else 1
+            ),
         ),
         runtime=service.runtime,
         entry={

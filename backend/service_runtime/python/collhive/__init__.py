@@ -1,4 +1,4 @@
-"""CollHive's service runtime for Python (context API v1).
+"""CollHive's service runtime for Python (context API v2).
 
 from collhive import tool, ToolError
 

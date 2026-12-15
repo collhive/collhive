@@ -1,4 +1,4 @@
-"""The ``context`` object a tool receives in run mode (context API v1).
+"""The ``context`` object a tool receives in run mode (context API v2).
 
 context.call_id        this call's id
 context.user           .id, .email, .display_name

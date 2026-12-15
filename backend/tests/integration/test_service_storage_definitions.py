@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +18,7 @@ import yaml
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_URL_ASYNC
+from backend.db.models.services import Service, ServiceRevision
 from backend.tests.integration.conftest import _current_test_session
 from backend.tests.integration.test_definitions_api import (
     _DEFS,
@@ -124,7 +127,9 @@ async def test_export_writes_the_block_only_when_the_folder_is_on_and_round_trip
             assert imported.status_code == 201, imported.text
             exported = await client.get(f"{_SERVICES}/{imported.json()['server_id']}/export")
             document = yaml.safe_load(_unzip(exported.content)["definition.yaml"])
-            # Omitted while off, so an export still imports into a CollHive that predates it.
+            # Omitted while off, so an export still imports into a CollHive that predates it;
+            # a data folder needs context API 2, a plain service stays readable by 1.
+            assert document["requires"]["context_api"] == (2 if enabled else 1)
             if enabled:
                 assert document["storage"] == {"enabled": True, "size_mb": 64}
             else:
@@ -194,3 +199,37 @@ def test_the_published_schema_names_the_block():
     # Additive: nothing became required, and the workspace definition does not have it.
     assert "storage" not in schema["$defs"]["ServiceDefinition"].get("required", [])
     assert "storage" not in schema["$defs"]["WorkspaceDefinition"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_export_declares_context_api_2_for_a_forget_hook_even_with_the_folder_off(db, admin):
+    async with _client(_app(admin)) as client:
+        imported = await client.post(
+            f"{_DEFS}/import",
+            files=_upload(_service_zip(_document())),
+            data={"display_name": "Hooked"},
+        )
+        assert imported.status_code == 201, imported.text
+        service_id = imported.json()["server_id"]
+        service = await db.get(Service, uuid.UUID(service_id))
+        assert service is not None and service.storage_enabled is False
+        revision = ServiceRevision(
+            service_id=service.id,
+            source=service.source,
+            source_hash="a" * 64,
+            image_hash="b" * 64,
+            runtime=service.runtime,
+            status="succeeded",
+            hooks=["forget_user"],
+            finished_at=datetime.now(UTC),
+            published_at=datetime.now(UTC),
+        )
+        db.add(revision)
+        await db.flush()
+        service.published_revision_id = revision.id
+        service.published_at = datetime.now(UTC)
+        await db.flush()
+        exported = await client.get(f"{_SERVICES}/{service_id}/export")
+        document = yaml.safe_load(_unzip(exported.content)["definition.yaml"])
+        assert "storage" not in document
+        assert document["requires"]["context_api"] == 2

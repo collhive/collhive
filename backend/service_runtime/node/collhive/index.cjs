@@ -1,5 +1,5 @@
 "use strict";
-// CollHive's service runtime for Node.js (context API v1).
+// CollHive's service runtime for Node.js (context API v2).
 //
 //   import { tool, ToolError, attachment, forgetUser } from "collhive";
 //   export const searchFiles = tool(

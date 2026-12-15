@@ -24,9 +24,9 @@ at the end.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import uuid
+import warnings
 from collections.abc import AsyncIterator
 from unittest.mock import MagicMock
 
@@ -106,20 +106,38 @@ async def stack(docker, cleanup) -> AsyncIterator[tuple[SandboxRunnerClient, San
     finally:
         # The named data volume of every service this test made (`cleanup` holds their ids): its
         # sandboxes first (a volume that is mounted is not removed), then the volume, even when an
-        # assertion failed mid-test. Runs before `cleanup` removes the images.
-        for service_id in cleanup:
-            containers = await docker.containers.list(
-                all=True,
-                filters={"label": [f"{ENVIRONMENT_LABEL_ENVIRONMENT_ID}={service_id}"]},
-            )
-            for container in containers:
-                with contextlib.suppress(Exception):
-                    await service.remove(container.id)
-                with contextlib.suppress(DockerError):
-                    await container.delete(force=True)
-            with contextlib.suppress(Exception):
-                await service.remove_service_data(service_id)
-        await service.aclose()
+        # assertion failed mid-test. Runs before `cleanup` removes the images. Every step is
+        # attempted and each failure is reported as a warning (never raised: it must not mask the
+        # test's own failure), so a volume that could not be removed is not leaked silently.
+        failures: list[str] = []
+        try:
+            for service_id in cleanup:
+                try:
+                    containers = await docker.containers.list(
+                        all=True,
+                        filters={"label": [f"{ENVIRONMENT_LABEL_ENVIRONMENT_ID}={service_id}"]},
+                    )
+                except Exception as exc:
+                    failures.append(f"listing the containers of {service_id}: {exc!r}")
+                    containers = []
+                for container in containers:
+                    try:
+                        await service.remove(container.id)
+                    except Exception as exc:
+                        failures.append(f"removing sandbox {container.id}: {exc!r}")
+                    try:
+                        await container.delete(force=True)
+                    except DockerError as exc:
+                        if exc.status != 404:
+                            failures.append(f"deleting container {container.id}: {exc!r}")
+                try:
+                    await service.remove_service_data(service_id)
+                except Exception as exc:
+                    failures.append(f"removing the data volume of {service_id}: {exc!r}")
+        finally:
+            await service.aclose()
+        for failure in failures:
+            warnings.warn(f"store e2e teardown leaked a resource: {failure}", stacklevel=1)
 
 
 @pytest.fixture
