@@ -632,3 +632,62 @@ async def test_the_delete_route_deletes_and_answers_404_and_409(db, two, audit):
         assert done.json()["deleted"] is True
         got = (await client.get(f"{_BASE}/{world.service.id}")).json()
     assert got["storage_used_bytes"] is None and got["storage_locked"] is False
+
+
+# --- the review's fixes: the size judged again, the volume's runner, the default runner ---------
+
+
+@pytest.mark.asyncio
+async def test_a_raised_size_unlocks_a_folder_no_sandbox_mounts_but_a_mounted_one_keeps_its_mode(
+    db, two
+):
+    world = await _world(db, two, two.beta)  # size 100 MB
+    # The runner remembers the old 50 MB limit and says "locked"; nothing mounts the folder now.
+    two.b.volumes = [
+        _volume(world.service.id, used_bytes=60 * MB, limit_mb=50, locked=True, mounted=False)
+    ]
+    await service_storage.reconcile_runner(two.beta)
+    assert (await _reload(db, world.service.id)).storage_locked is False
+
+    # A running sandbox's own mode is what calls get.
+    two.b.volumes = [
+        _volume(world.service.id, used_bytes=60 * MB, limit_mb=50, locked=True, mounted=True)
+    ]
+    await service_storage.reconcile_runner(two.beta)
+    assert (await _reload(db, world.service.id)).storage_locked is True
+
+
+@pytest.mark.asyncio
+async def test_the_runner_a_volume_was_seen_on_is_remembered_and_forgotten_on_delete(db, two):
+    world = await _world(db, two, two.beta)
+    two.b.volumes = [_volume(world.service.id)]
+    await service_storage.reconcile_runner(two.beta)
+    assert (await _reload(db, world.service.id)).storage_volume_runner_id == two.beta
+
+    await service_storage.store_deleted(world.service.id)
+    assert (await _reload(db, world.service.id)).storage_volume_runner_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_runner_cannot_become_the_default_while_a_follower_holds_data_on_the_old_one(
+    db, two
+):
+    world = await _world(db, two, None)  # follows the default (Alpha)
+    await _store(
+        db,
+        world.service.id,
+        storage_volume_exists=True,
+        storage_used_bytes=5 * MB,
+        storage_measured_at=datetime.now(UTC),
+    )
+    from backend.services import sandbox_runners
+
+    detail = await _refused(sandbox_runners.set_default(await _admin(db), two.beta))
+    assert detail["code"] == "service_storage_data_present"
+    assert "cannot be the default runner" in detail["message"]
+    assert (await _reload(db, world.service.id)).runner_id is None
+
+    # With the data deleted the default can move.
+    await _store(db, world.service.id, storage_volume_exists=False, storage_used_bytes=0)
+    result = await sandbox_runners.set_default(await _admin(db), two.beta)
+    assert result.is_default is True

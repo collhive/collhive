@@ -128,6 +128,22 @@ describe("Storage card", () => {
     );
   });
 
+  it("says parked deletions cannot run when the published version lost the hook", async () => {
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () =>
+        service({
+          storage_enabled: true,
+          forget_user_hook: false,
+          forget_jobs_without_hook: 2,
+        }),
+    });
+    renderPage();
+    expect(await screen.findByTestId("service-storage-forget-parked")).toHaveTextContent(
+      "The published version has no forget_user hook: 2 deletions of removed employees' data cannot run. Publish a version with the hook, or delete the stored data."
+    );
+    expect(screen.queryByTestId("service-storage-no-forget-hook")).not.toBeInTheDocument();
+  });
+
   it("warns that a deleted employee's data stays when the service has no forget_user hook", async () => {
     routeFetch(fetchStub, {
       [`GET ${SVC}`]: () => service({ storage_enabled: true, forget_user_hook: false }),

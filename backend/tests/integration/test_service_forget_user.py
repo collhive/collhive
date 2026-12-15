@@ -439,10 +439,15 @@ async def test_a_locked_folder_is_mounted_writable_for_the_hook_and_the_pending_
 
     await service_forget.call_hook(world.service.id, uuid.uuid4())
 
-    # The old sandbox was replaced by one the runner creates with the folder unlocked.
+    # The read-only container was replaced by one the runner creates with the folder unlocked.
     assert len(runner.created) == created_before + 1
     assert runner.created[-1].service.storage.unlock is True
-    assert first_sandbox not in runner.sandbox_ids
+    assert first_sandbox is not None
+
+    # The rest of a batch reuses that container: one recycle per batch, not one per job.
+    await service_forget.call_hook(world.service.id, uuid.uuid4())
+    await service_forget.call_hook(world.service.id, uuid.uuid4())
+    assert len(runner.created) == created_before + 1
 
 
 # --- what the admin sees ------------------------------------------------------------------------
@@ -464,10 +469,113 @@ async def test_the_service_response_reports_the_hook_and_the_failing_jobs(db, ru
     hook.fail = RuntimeError("boom")
     clock = [datetime.now(UTC)]
     for _ in range(SERVICE_FORGET_SURFACE_AFTER_ATTEMPTS):
-        assert await service_forget.run_due(hook=hook, now=lambda: clock[0]) == 3
+        # One job per service per pass: three passes take the three jobs of one service.
+        taken = [await service_forget.run_due(hook=hook, now=lambda: clock[0]) for _ in range(4)]
+        assert taken == [1, 1, 1, 0]
         clock[0] += timedelta(hours=2)
     got = await services_svc.get_service(world.service.id)
     assert (got.pending_forget_jobs, got.forget_user_last_error) == (3, "boom")
     listed = {s.id: s for s in await services_svc.list_services()}
     assert listed[world.service.id].pending_forget_jobs == 3
     assert listed[plain.service.id].pending_forget_jobs == 0
+
+
+# --- the review's fixes: storage off, parked jobs, one job per service, the volume's runner -----
+
+
+@pytest.mark.asyncio
+async def test_a_job_is_written_while_storage_is_off_if_the_volume_exists_and_runs_once_it_is_on(
+    db, runner, audit
+):
+    world = await _world(db, runner, storage_enabled=False)
+    service = await db.get(Service, world.service.id)
+    service.storage_volume_exists = True  # kept when storage was turned off
+    await db.flush()
+    gone = await make_user(db)
+    await admin_users.delete_user(await _admin(db), gone.id)
+    assert len(await _jobs(db, world.service.id)) == 1
+
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 0  # parked while off
+
+    service.storage_enabled = True
+    await db.flush()
+    assert await service_forget.run_due(hook=hook) == 1
+    assert hook.calls == [(world.service.id, gone.id)]
+    assert not await _jobs(db, world.service.id)
+
+
+@pytest.mark.asyncio
+async def test_a_service_with_no_volume_and_storage_off_gets_no_job(db, runner, audit):
+    world = await _world(db, runner, storage_enabled=False)
+    await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
+    assert not await _jobs(db, world.service.id)
+
+
+@pytest.mark.asyncio
+async def test_jobs_of_a_version_without_the_hook_are_parked_shown_and_run_after_a_new_one(
+    db, runner, audit
+):
+    world = await _world(db, runner)
+    for _ in range(2):
+        await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
+    service = await db.get(Service, world.service.id)
+    saved = service.published_revision_id
+    service.published_revision_id = None  # unpublished / a version without the hook
+    await db.flush()
+
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 0 and not hook.calls
+    jobs = await _jobs(db, world.service.id)
+    assert len(jobs) == 2 and all(j.attempts == 0 for j in jobs)  # parked, not retried or dropped
+    got = await services_svc.get_service(world.service.id)
+    assert got.forget_jobs_without_hook == 2 and got.pending_forget_jobs == 0
+
+    service.published_revision_id = saved  # a version with the hook is published again
+    await db.flush()
+    assert await service_forget.run_due(hook=hook) == 1
+    assert await service_forget.run_due(hook=hook) == 1
+    assert (await services_svc.get_service(world.service.id)).forget_jobs_without_hook == 0
+    assert not await _jobs(db, world.service.id)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_takes_one_job_per_service_and_services_run_in_parallel(db, runner, audit):
+    first = await _world(db, runner)
+    second = await _world(db, runner)
+    for _ in range(3):
+        await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
+
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 2  # one per service
+    assert sorted(s for s, _ in hook.calls) == sorted([first.service.id, second.service.id])
+    assert len(await _jobs(db, first.service.id)) == 2
+    assert await service_forget.run_due(hook=hook) == 2
+    assert await service_forget.run_due(hook=hook) == 2
+    assert await service_forget.run_due(hook=hook) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_job_fails_instead_of_succeeding_when_the_volume_is_on_another_runner(
+    db, runner, audit
+):
+    world = await _world(db, runner)
+    await admin_users.delete_user(await _admin(db), (await make_user(db)).id)
+    service = await db.get(Service, world.service.id)
+    # The data was last seen on a runner that is not the service's effective one.
+    from backend.schemas.sandbox_runners import SandboxRunnerCreate
+    from backend.services import sandbox_runners
+
+    elsewhere = await sandbox_runners.create_runner(
+        await _admin(db),
+        SandboxRunnerCreate(display_name="Elsewhere", base_url="http://localhost:8101"),
+    )
+    other_runner = elsewhere.id
+    service.storage_volume_runner_id = other_runner
+    await db.flush()
+
+    hook = Recorder()
+    assert await service_forget.run_due(hook=hook) == 1
+    assert not hook.calls  # never run on the wrong runner
+    (job,) = await _jobs(db, world.service.id)
+    assert job.attempts == 1 and "another runner" in (job.last_error or "")

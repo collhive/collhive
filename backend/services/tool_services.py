@@ -595,6 +595,7 @@ def _set_pending_forgets(
     if found is not None:
         response.pending_forget_jobs = found.count
         response.forget_user_last_error = found.last_error
+        response.forget_jobs_without_hook = found.parked_no_hook
 
 
 async def list_services() -> list[ServiceResponse]:
@@ -1175,6 +1176,7 @@ async def update_service(
                 service.storage_used_bytes = None
                 service.storage_locked = False
                 service.storage_measured_at = None
+                service.storage_volume_runner_id = None
             runner_audit = {
                 "from": await sandbox_runners.runner_label(db, old_effective),
                 "to": await sandbox_runners.runner_label(db, new_effective),

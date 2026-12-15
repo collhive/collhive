@@ -113,7 +113,8 @@ async def list_services(args: ListServicesInput, *, actor: Actor) -> list[dict[s
         "and what the runner last reported: storage_used_bytes, storage_locked when it is full "
         "and read-only for calls, storage_measured_at; forget_user_hook: whether the published "
         "version removes a deleted employee's data from the folder itself, and "
-        "pending_forget_jobs / forget_user_last_error: removals that keep failing), "
+        "pending_forget_jobs / forget_user_last_error: removals that keep failing, and "
+        "forget_jobs_without_hook: removals waiting for a version with the hook), "
         "image status and the latest build. "
         "Read-only."
     ),

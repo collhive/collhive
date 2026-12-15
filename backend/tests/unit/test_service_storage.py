@@ -361,14 +361,15 @@ def test_the_init_container_is_narrow():
     assert body["Entrypoint"] == ["/bin/sh", "-c", sd.INIT_SCRIPT]
     assert body["User"] == f"0:{SERVICE_DATA_GID}"
     assert host["NetworkMode"] == "none"
-    assert host["CapDrop"] == ["ALL"] and sorted(host["CapAdd"]) == ["CHOWN", "FOWNER"]
+    assert host["CapDrop"] == ["ALL"] and host["CapAdd"] == ["CHOWN"]
     assert host["SecurityOpt"] == ["no-new-privileges"] and host["ReadonlyRootfs"] is True
     assert host["Mounts"] == [sd.service_data_mount(SERVICE_ID, "default")]
     assert "Binds" not in host and "Privileged" not in host and "Devices" not in host
     assert host["Memory"] <= 64 * 1024 * 1024 and host["PidsLimit"] <= 64
     # Only the volume's root, never recursive; setgid + group rwx + nothing for others.
     assert sd.INIT_SCRIPT == (
-        f"chown {ENVIRONMENT_CONTAINER_UID}:{SERVICE_DATA_GID} /data && chmod 2770 /data"
+        f"chown 0:{SERVICE_DATA_GID} /data && chmod 2770 /data "
+        f"&& chown {ENVIRONMENT_CONTAINER_UID} /data"
     )
     assert "-R" not in sd.INIT_SCRIPT
 

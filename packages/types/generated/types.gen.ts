@@ -11658,6 +11658,10 @@ export type ServiceResponse = {
      */
     forget_user_last_error?: string | null;
     /**
+     * Forget Jobs Without Hook
+     */
+    forget_jobs_without_hook?: number;
+    /**
      * Idle Timeout Seconds
      */
     idle_timeout_seconds: number;

@@ -194,6 +194,12 @@ class Service(Base):
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
     storage_measured_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # The runner a listing last showed the volume on (migration 0207); NULL: never seen.
+    storage_volume_runner_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("sandbox_runners.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # The warm container's lease: unused this long it is removed,
     # and it never lives past the maximum lifetime (idle <= lifetime, CHECK).
     idle_timeout_seconds = sa.Column(

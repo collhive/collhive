@@ -3169,6 +3169,9 @@ SERVICE_DATA_LABEL_SERVICE_ID = "collhive.service_id"
 # `1` when the folder is mounted read-only because it was full at creation (see `service_data`).
 SERVICE_DATA_LABEL_SIZE_MB = "collhive.service_data_size_mb"
 SERVICE_DATA_LABEL_READONLY = "collhive.service_data_readonly"
+# `1` on a sandbox created with the folder writable although it may be full (a `forget_user` hook
+# call's): the sweep re-locks it only once it has no call in flight.
+SERVICE_DATA_LABEL_UNLOCKED = "collhive.service_data_unlocked"
 # The env var that tells the service's code its folder is full and mounted read-only.
 SERVICE_DATA_READONLY_ENV = "COLLHIVE_DATA_READONLY"
 # The runner measures its data volumes on its sweep (Docker's `GET /system/df?type=volume`),
@@ -3191,6 +3194,7 @@ SERVICE_DATA_ORPHAN_GRACE_SECONDS = 900
 SERVICE_FORGET_WORKER_INTERVAL_SECONDS = 30
 SERVICE_FORGET_BATCH_SIZE = 50
 SERVICE_FORGET_HOOK_TIMEOUT_SECONDS = 300
+SERVICE_FORGET_PARALLELISM = 8
 SERVICE_FORGET_BACKOFF_BASE_SECONDS = 60
 SERVICE_FORGET_BACKOFF_CAP_SECONDS = 3600
 SERVICE_FORGET_SURFACE_AFTER_ATTEMPTS = 3

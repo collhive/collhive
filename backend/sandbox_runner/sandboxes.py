@@ -162,8 +162,10 @@ from backend.sandbox_runner.service_calls import (
 from backend.sandbox_runner.service_data import (
     ServiceDataError,
     ServiceDataUsage,
+    check_data_folder_engine,
     data_limit_mb,
     data_readonly_mounted,
+    data_unlocked,
     ensure_service_data_volume,
     has_service_data,
     list_service_data,
@@ -352,6 +354,10 @@ class SandboxService:
         self._call_tasks: set[asyncio.Task] = set()
         # What the sweep last measured of the service-data volumes (`service_data`).
         self.data_usage = ServiceDataUsage(clock)
+        # One lock per service id around (ensure volume + init + sandbox create) and the
+        # removal of its volume, so a DELETE cannot land between the two (Docker would make
+        # the volume again, root:root 0755).
+        self._data_locks: dict[str, asyncio.Lock] = {}
         # Whether the startup adoption (leftovers of a previous runner) has
         # run once; retried from the sweep until it has.
         self._adopted = False
@@ -654,6 +660,19 @@ class SandboxService:
         egress: SandboxEgress | None,
         gpu: GpuDevice | None = None,
     ) -> SandboxInfo:
+        storage = request.service.storage if request.service is not None else None
+        if storage is None:
+            return await self._create_unlocked(request, egress=egress, gpu=gpu)
+        async with self._data_locks.setdefault(storage.service_id, asyncio.Lock()):
+            return await self._create_unlocked(request, egress=egress, gpu=gpu)
+
+    async def _create_unlocked(
+        self,
+        request: CreateSandboxRequest,
+        *,
+        egress: SandboxEgress | None,
+        gpu: GpuDevice | None = None,
+    ) -> SandboxInfo:
         spec = ContainerSpec(
             image=sandbox_image_tag(request.environment_id, request.definition_hash),
             environment_id=request.environment_id,
@@ -699,6 +718,7 @@ class SandboxService:
             # The service's volume, created if missing and its root made shareable between
             # the calls' uids, BEFORE the sandbox that mounts it. Nothing is left to clean.
             try:
+                await check_data_folder_engine(self._docker())
                 await ensure_service_data_volume(
                     self._docker(),
                     image=spec.image,
@@ -1365,9 +1385,10 @@ class SandboxService:
         runner's and labelled for that service. A volume a container still has mounted is
         refused by Docker (409): the service's sandboxes go first. No sweep calls this."""
         try:
-            removed = await remove_service_data(
-                self._docker(), service_id=service_id, runner_id=self.runner_id
-            )
+            async with self._data_locks.setdefault(service_id, asyncio.Lock()):
+                removed = await remove_service_data(
+                    self._docker(), service_id=service_id, runner_id=self.runner_id
+                )
         except ServiceDataError as exc:
             raise SandboxRequestError(exc.status, str(exc)) from exc
         self.data_usage.forget(service_id)
@@ -1418,6 +1439,10 @@ class SandboxService:
             if over_limit(used, limit) == data_readonly_mounted(summary):
                 continue
             locking = not data_readonly_mounted(summary)
+            if locking and data_unlocked(summary) and self.calls.in_flight(summary["Id"]) > 0:
+                # A hook call's writable sandbox of a full folder is locked again only once it
+                # is idle: removing it now would end the call that is deleting the data.
+                continue
             try:
                 if await self._remove(
                     summary["Id"],

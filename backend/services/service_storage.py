@@ -131,15 +131,17 @@ async def reconcile_runner(
             volume = volumes.get(str(service.id))
             used = volume.used_bytes if volume is not None else None
             limit_mb = volume.limit_mb if volume is not None else None
-            locked = bool(volume is not None and volume.locked)
-            if (
-                volume is not None
-                and not volume.locked
-                and limit_mb is None
-                and used is not None
-                and used > service.storage_size_mb * MIB
-            ):
-                locked = True
+            # A running sandbox's own mode is what calls get; with none, the runner only knows
+            # the limit it last remembered (maybe the size before the admin raised it), so it is
+            # judged again against the service's size now.
+            if volume is not None and volume.mounted:
+                locked = bool(volume.locked)
+            else:
+                locked = bool(
+                    volume is not None and used is not None and used > service.storage_size_mb * MIB
+                )
+            if volume is not None and runner_id is not None:
+                service.storage_volume_runner_id = runner_id
             service.storage_volume_exists = volume is not None
             service.storage_used_bytes = used
             service.storage_locked = locked
@@ -278,6 +280,7 @@ async def store_deleted(service_id: UUID) -> None:
                 storage_used_bytes=None,
                 storage_locked=False,
                 storage_measured_at=datetime.now(UTC),
+                storage_volume_runner_id=None,
             )
         )
         await db.commit()

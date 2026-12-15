@@ -21,6 +21,7 @@ from backend.constants import (
     SERVICE_DATA_LABEL_READONLY,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_DATA_LABEL_SIZE_MB,
+    SERVICE_DATA_LABEL_UNLOCKED,
     SERVICE_DATA_MEASURE_MAX_AGE_SECONDS,
     SERVICE_DATA_READONLY_ENV,
 )
@@ -243,7 +244,15 @@ class _Cont:
         self.id = summary["Id"]
 
 
-def _sandbox(sandbox_id: str, service_id: str, *, limit: int, readonly: bool, running=True) -> dict:
+def _sandbox(
+    sandbox_id: str,
+    service_id: str,
+    *,
+    limit: int,
+    readonly: bool,
+    running=True,
+    unlocked: bool = False,
+) -> dict:
     labels = {
         "collhive.managed": "true",
         "collhive.runner_id": "default",
@@ -252,6 +261,8 @@ def _sandbox(sandbox_id: str, service_id: str, *, limit: int, readonly: bool, ru
     }
     if readonly:
         labels[SERVICE_DATA_LABEL_READONLY] = "1"
+    if unlocked:
+        labels[SERVICE_DATA_LABEL_UNLOCKED] = "1"
     return {"Id": sandbox_id, "Labels": labels, "State": "running" if running else "exited"}
 
 
@@ -262,6 +273,9 @@ class _World(_Df):
         self.listed = listed if listed is not None else [_vol(sid, 0) for sid in (volumes or {})]
         self.containers = SimpleNamespace(list=self._list_containers)
         self.volumes_api = SimpleNamespace(list=self._list_volumes)
+
+    async def _info(self):
+        return {"Driver": "overlay2", "DriverStatus": []}
 
     async def _list_containers(self, **_kw):
         return [_Cont(s) for s in self.sandboxes]
@@ -275,6 +289,11 @@ def _service(world: _World, clock: _Clock | None = None):
         containers = world.containers
         volumes = world.volumes_api
         _query_json = world._query_json
+        system = SimpleNamespace(info=world._info)
+
+        @staticmethod
+        async def version():
+            return {"Version": "27.0.0"}
 
     handle = SimpleNamespace(client=lambda: Docker())
     service = SandboxService(handle, runtime="runc", max_output_bytes=1024, clock=clock or _Clock())
@@ -462,6 +481,7 @@ async def test_the_listing_route_and_its_schema():
                 "limit_mb": None,
                 "locked": False,
                 "measured_at": service.data_usage.measured[SERVICE_ID].measured_at,
+                "mounted": False,
             }
         ]
     }
@@ -540,3 +560,127 @@ def test_the_audit_events_of_a_save():
         "storage_size_changed",
     ]
     assert events(was_enabled=True, was_size_mb=512, enabled=True, size_mb=512) == []
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_never_recycles_an_unlocked_sandbox_with_a_call_in_flight():
+    world = _World(
+        [_sandbox("s1", SERVICE_ID, limit=64, readonly=False, unlocked=True)],
+        {SERVICE_ID: 65 * MB},
+    )
+    service, removed = _service(world)
+    assert service.calls.reserve("s1", 4)  # a hook call is running in it
+    assert await service.sweep_service_data(world.sandboxes) == []
+    assert removed == []
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_locks_an_unlocked_sandbox_again_once_it_is_idle():
+    world = _World(
+        [_sandbox("s1", SERVICE_ID, limit=64, readonly=False, unlocked=True)],
+        {SERVICE_ID: 65 * MB},
+    )
+    service, removed = _service(world)
+    service.calls.reserve("s1", 4)
+    assert await service.sweep_service_data(world.sandboxes) == []
+    service.calls.finish("s1")
+    assert await service.sweep_service_data(world.sandboxes) == ["s1"]
+    assert removed == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_a_sandbox_in_flight_that_is_not_unlocked_is_still_recycled_when_over_the_limit():
+    world = _World([_sandbox("s1", SERVICE_ID, limit=64, readonly=False)], {SERVICE_ID: 65 * MB})
+    service, _ = _service(world)
+    service.calls.reserve("s1", 4)
+    assert await service.sweep_service_data(world.sandboxes) == ["s1"]
+
+
+def test_an_unlock_gets_the_unlocked_label_and_a_writable_mount():
+    body = build_container_create_body(
+        _service_spec(service_data_id=SERVICE_ID, service_data_unlock=True)
+    )
+    assert body["Labels"][SERVICE_DATA_LABEL_UNLOCKED] == "1"
+    assert SERVICE_DATA_LABEL_READONLY not in body["Labels"]
+    plain = build_container_create_body(_service_spec())
+    assert SERVICE_DATA_LABEL_UNLOCKED not in plain["Labels"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "info", "refused"),
+    [
+        (
+            "24.0.7",
+            {
+                "Driver": "overlayfs",
+                "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]],
+            },
+            True,
+        ),
+        ("24.0.7", {"Driver": "overlay2", "DriverStatus": []}, False),
+        (
+            "25.0.0",
+            {
+                "Driver": "overlayfs",
+                "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]],
+            },
+            False,
+        ),
+        ("27.1.1", {"Driver": "overlayfs", "DriverStatus": []}, False),
+    ],
+)
+async def test_the_data_folder_is_refused_on_old_docker_with_the_containerd_image_store(
+    version, info, refused
+):
+    async def get_info():
+        return info
+
+    async def get_version():
+        return {"Version": version}
+
+    docker = SimpleNamespace(system=SimpleNamespace(info=get_info), version=get_version)
+    if refused:
+        with pytest.raises(sd.ServiceDataError) as exc_info:
+            await sd.check_data_folder_engine(docker)
+        assert exc_info.value.status == 409 and "Docker Engine 25" in str(exc_info.value)
+    else:
+        await sd.check_data_folder_engine(docker)
+
+
+@pytest.mark.asyncio
+async def test_a_create_and_a_removal_of_one_service_never_interleave():
+    world = _World([], {SERVICE_ID: 0})
+    service, _ = _service(world)
+    order: list[str] = []
+    gate = asyncio.Event()
+
+    async def slow_remove(*_a, **_k):
+        order.append("remove-start")
+        await gate.wait()
+        order.append("remove-end")
+        return False
+
+    async def fast_create(self_, request, **_k):
+        order.append("create")
+        return "info"
+
+    import backend.sandbox_runner.sandboxes as sandboxes_module
+
+    original = sandboxes_module.remove_service_data
+    sandboxes_module.remove_service_data = slow_remove
+    service._create_unlocked = lambda request, **kw: fast_create(service, request, **kw)  # type: ignore[method-assign]
+    request = SimpleNamespace(
+        service=SimpleNamespace(storage=SimpleNamespace(service_id=SERVICE_ID))
+    )
+    try:
+        removing = asyncio.create_task(service.remove_service_data(SERVICE_ID))
+        await asyncio.sleep(0.01)
+        creating = asyncio.create_task(service._create(request, egress=None))
+        await asyncio.sleep(0.01)
+        assert order == ["remove-start"]  # the create waits for the removal
+        gate.set()
+        await asyncio.gather(removing, creating)
+    finally:
+        sandboxes_module.remove_service_data = original
+    assert order == ["remove-start", "remove-end", "create"]

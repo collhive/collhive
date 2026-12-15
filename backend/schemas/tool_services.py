@@ -386,6 +386,9 @@ class ServiceResponse(BaseModel):
     # ever) and the last error of the oldest of them; 0 and null when none is failing.
     pending_forget_jobs: int = 0
     forget_user_last_error: str | None = None
+    # Deletions of removed employees' data that wait because the published version no longer
+    # declares the hook (they run again once a version with it is published).
+    forget_jobs_without_hook: int = 0
     idle_timeout_seconds: int
     max_lifetime_seconds: int
     # The process lifecycle: `per_call` (a fresh process for every call) or `per_user`

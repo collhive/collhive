@@ -333,7 +333,8 @@ async def prepare_hook_call(
 
     The folder is mounted WRITABLE for the call even when it is full (read-only for tool calls):
     deleting data is how a full folder gets room again. A service whose folder was last reported
-    full has its sandbox replaced first, since a mount cannot change under a running one."""
+    full runs the call in a container of its own (the unlock joins the config hash), since a
+    mount cannot change under a running one."""
     info = await containers.load_call_info(service_id)
     if info is None:
         raise ModelRetry("This service is no longer available.")
@@ -349,12 +350,10 @@ async def prepare_hook_call(
     if info.runtime == ServiceRuntime.STDIO_MCP:
         raise ModelRetry("A stdio MCP service has no hooks.")
     if info.storage_enabled and info.storage_locked:
+        # The unlock is part of the container's config hash: the reservation replaces the
+        # read-only container (a call in flight in it finishes there) and every job of a batch
+        # then reuses the one unlocked container.
         info = replace(info, unlock_data=True)
-        ended = await containers.end_service_containers(
-            info.service_id, ServiceContainerEndReason.REPLACED
-        )
-        if ended:
-            await containers.remove_sandboxes(ended)
     return PreparedServiceCall(info=info, tool=hook, arguments={"user_id": str(user_id)}, hook=hook)
 
 

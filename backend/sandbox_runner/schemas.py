@@ -556,6 +556,10 @@ class ServiceDataVolume(BaseModel):
     limit_mb: int | None = None
     locked: bool = False
     measured_at: float | None = None
+    # A running sandbox mounts it, so `limit_mb` and `locked` are that sandbox's own; false (or
+    # absent, from an older runner) they are the last remembered limit's, which the backend
+    # judges again against the service's current size.
+    mounted: bool = False
 
 
 class ServiceDataList(BaseModel):

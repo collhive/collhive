@@ -246,7 +246,8 @@ def test_the_sweep_measured_the_volume_and_removed_the_sandbox_that_mounted_it_r
     assert seen["first_removed_by_sweep"] is True
     (volume,) = seen["listing_locked"]["volumes"]
     assert volume["used_bytes"] >= 20 * 1024 * 1024
-    assert volume["limit_mb"] == 16 and volume["locked"] is False  # no sandbox mounts it now
+    # No sandbox mounts it now: the lock is computed from the measurement and the remembered limit.
+    assert volume["limit_mb"] == 16 and volume["locked"] is True
 
 
 def test_the_next_call_gets_the_folder_read_only_and_can_read_but_not_write(seen):

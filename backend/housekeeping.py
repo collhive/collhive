@@ -26,7 +26,6 @@ from backend.constants import (
     SANDBOX_RUNNER_CHECK_SECONDS,
     SERVICE_DATA_RECONCILE_INTERVAL_SECONDS,
     SERVICE_DATA_RECONCILE_START_DELAY_SECONDS,
-    SERVICE_FORGET_BATCH_SIZE,
     SERVICE_FORGET_WORKER_INTERVAL_SECONDS,
 )
 from backend.conversations.reaper import run_conversation_reaper_loop
@@ -278,7 +277,8 @@ async def _service_data_reconcile_loop() -> None:
 async def _service_forget_loop() -> None:
     """Every ``SERVICE_FORGET_WORKER_INTERVAL_SECONDS``: call the ``forget_user`` hook of the
     services that were told an employee is deleted (``services.service_forget``), retrying a
-    failed one with backoff for ever. A full batch is followed at once by the next. The loop
+    failed one with backoff for ever. A pass that took any job is followed at once by the
+    next (a pass takes one job per service). The loop
     never dies of a failed pass. The first pass waits one interval, so a process that starts
     (and stops) does not open a transaction in its first moments."""
     await asyncio.sleep(SERVICE_FORGET_WORKER_INTERVAL_SECONDS)
@@ -288,7 +288,7 @@ async def _service_forget_loop() -> None:
             taken = await service_forget.run_due()
         except Exception:
             logger.exception("Service forget_user worker error")
-        if taken < SERVICE_FORGET_BATCH_SIZE:
+        if taken == 0:
             await asyncio.sleep(SERVICE_FORGET_WORKER_INTERVAL_SECONDS)
 
 

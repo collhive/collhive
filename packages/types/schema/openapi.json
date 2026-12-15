@@ -35343,6 +35343,11 @@
             ],
             "title": "Forget User Last Error"
           },
+          "forget_jobs_without_hook": {
+            "type": "integer",
+            "title": "Forget Jobs Without Hook",
+            "default": 0
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds"

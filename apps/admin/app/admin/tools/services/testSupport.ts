@@ -86,6 +86,7 @@ export function service(over: Record<string, unknown> = {}) {
     forget_user_hook: false,
     pending_forget_jobs: 0,
     forget_user_last_error: null,
+    forget_jobs_without_hook: 0,
     max_concurrent_calls_allowed: 5,
     call_memory_mib: 377,
     idle_timeout_seconds: 900,

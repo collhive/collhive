@@ -195,6 +195,7 @@ class ServiceCallInfo:
             call_nproc=self.call_nproc,
             cpus=self.cpus,
             storage=self.storage_enabled,
+            unlock_data=self.unlock_data,
         )
 
     @property
@@ -342,6 +343,7 @@ def config_hash(
     call_nproc: int = DEFAULT_SERVICE_CALL_NPROC,
     cpus: int = DEFAULT_SANDBOX_CPUS,
     storage: bool = False,
+    unlock_data: bool = False,
 ) -> str:
     """The hash of the settings a sandbox is created with and cannot change:
     the network allowlist (as a set: order does not matter), the cap, the
@@ -387,6 +389,11 @@ def config_hash(
         settings["cpus"] = cpus
     if storage:
         settings["storage"] = True
+        if unlock_data:
+            # A hook call's sandbox mounts a full folder writable: a different container from
+            # the read-only one (replaced, never killed), and one that every job of a batch
+            # shares.
+            settings["unlock_data"] = True
     if lifecycle == ServiceLifecycle.PER_USER:
         settings["lifecycle"] = lifecycle
         settings["max_warm_sessions"] = max_warm_sessions

@@ -136,6 +136,7 @@ from backend.constants import (
     SERVICE_DATA_LABEL_READONLY,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_DATA_LABEL_SIZE_MB,
+    SERVICE_DATA_LABEL_UNLOCKED,
     SERVICE_DATA_READONLY_ENV,
     SERVICE_DATA_VOLUME_PREFIX,
     SERVICE_SANDBOX_PIDS_BASE,
@@ -828,6 +829,8 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
             body["Labels"][SERVICE_DATA_LABEL_SIZE_MB] = str(spec.service_data_size_mb)
         if spec.service_data_readonly:
             body["Labels"][SERVICE_DATA_LABEL_READONLY] = "1"
+        if spec.service_data_unlock:
+            body["Labels"][SERVICE_DATA_LABEL_UNLOCKED] = "1"
         body["HostConfig"]["GroupAdd"] = [str(SERVICE_DATA_GID)]
     if spec.gpu is not None:
         # The vendor's mechanism for ONE GPU, a label naming it, and nothing else

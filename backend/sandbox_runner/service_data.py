@@ -22,7 +22,7 @@ and mode, i.e. a change of every service image already built, and it silently le
 `root:root 0755` (unusable by the calls) for an image without it. The init container is the
 narrowest thing that works with any image: it runs a fixed command (nothing of the service's),
 from the service's own image (already on the host, no second image to pull), as root with ONLY the
-capabilities that command needs (`CHOWN`, `FOWNER`), no network, a read-only root filesystem, a
+capability that command needs (`CHOWN`), no network, a read-only root filesystem, a
 tiny memory and pids limit, and the volume as the only mount; it changes the ROOT of the volume
 only (never recursive) and is removed when it ends. It runs each time a service sandbox is
 created, so a volume left half set up by a crash heals itself.
@@ -75,6 +75,7 @@ from backend.constants import (
     SERVICE_DATA_LABEL_READONLY,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_DATA_LABEL_SIZE_MB,
+    SERVICE_DATA_LABEL_UNLOCKED,
     SERVICE_DATA_MEASURE_MAX_AGE_SECONDS,
     SERVICE_DATA_MEASURE_TIMEOUT_SECONDS,
 )
@@ -94,11 +95,14 @@ logger = logging.getLogger(__name__)
 _INIT_SECONDS = 60.0
 _INIT_MEMORY_BYTES = 64 * 1024 * 1024
 _INIT_PIDS = 32
-# `chown` sets the owner and group of the volume's root, `chmod` the setgid + group mode. The
-# group is the exec's own gid (`User: 0:<gid>`), so the setgid bit survives without CAP_FSETID.
+# Three steps, all with CAP_CHOWN alone: (1) group the root to the service group (the process is
+# in it); it is root's own directory, so (2) `chmod` needs no CAP_FOWNER, and the setgid bit
+# survives without CAP_FSETID because the group is the exec's own gid (`User: 0:<gid>`); (3) give
+# the sandbox user the owner (chown does not clear setgid on a directory).
 INIT_SCRIPT = (
-    f"chown {ENVIRONMENT_CONTAINER_UID}:{SERVICE_DATA_GID} {SERVICE_DATA_DIR} "
-    f"&& chmod 2770 {SERVICE_DATA_DIR}"
+    f"chown 0:{SERVICE_DATA_GID} {SERVICE_DATA_DIR} "
+    f"&& chmod 2770 {SERVICE_DATA_DIR} "
+    f"&& chown {ENVIRONMENT_CONTAINER_UID} {SERVICE_DATA_DIR}"
 )
 
 
@@ -124,6 +128,12 @@ def _labels_of(summary: Mapping[str, Any]) -> Mapping[str, str]:
 def data_readonly_mounted(summary: Mapping[str, Any]) -> bool:
     """Whether the sandbox was created with its data folder mounted READ-ONLY (it was full)."""
     return _labels_of(summary).get(SERVICE_DATA_LABEL_READONLY) == "1"
+
+
+def data_unlocked(summary: Mapping[str, Any]) -> bool:
+    """Whether the sandbox was created with its folder writable although it may be full (a
+    `forget_user` hook call's sandbox)."""
+    return _labels_of(summary).get(SERVICE_DATA_LABEL_UNLOCKED) == "1"
 
 
 def data_limit_mb(summary: Mapping[str, Any]) -> int | None:
@@ -260,7 +270,7 @@ async def list_service_data(
         measured = usage.measured.get(service_id)
         sandbox = by_sandbox.get(service_id)
         limit = data_limit_mb(sandbox) if sandbox is not None else usage.limits.get(service_id)
-        if sandbox is not None:
+        if sandbox is not None and not data_unlocked(sandbox):
             locked = data_readonly_mounted(sandbox)
         else:
             locked = (
@@ -275,10 +285,57 @@ async def list_service_data(
                 limit_mb=limit,
                 locked=locked,
                 measured_at=measured.measured_at if measured is not None else None,
+                mounted=sandbox is not None,
             )
         )
     volumes.sort(key=lambda v: v.service_id)
     return ServiceDataList(volumes=volumes)
+
+
+#: Docker Engine releases before this lose `HostConfig.GroupAdd` on an exec when the containerd
+#: image store is used (moby v24 `getUserFromContainerd`), so the calls would not hold the data
+#: folder's group.
+DATA_MIN_CONTAINERD_ENGINE_VERSION = (25, 0, 0)
+
+
+def containerd_image_store(info: Mapping[str, Any]) -> bool:
+    """Whether `docker info` says the daemon uses the containerd image store."""
+    for entry in info.get("DriverStatus") or []:
+        if (
+            isinstance(entry, (list, tuple))
+            and len(entry) == 2
+            and entry[0] == "driver-type"
+            and entry[1] == "io.containerd.snapshotter.v1"
+        ):
+            return True
+    return str(info.get("Driver") or "") == "overlayfs"
+
+
+async def check_data_folder_engine(docker: Any) -> None:
+    """Refuse a data folder on a Docker Engine older than 25 that uses the containerd image
+    store: its exec drops `GroupAdd`, so the calls would not share the folder (raises
+    `ServiceDataError` 409 saying so). Read on every create of a sandbox with a folder; a daemon
+    that does not say is trusted."""
+    from backend.sandbox_runner.egress import engine_version
+
+    try:
+        info = await docker.system.info()
+        engine = str((await docker.version()).get("Version") or "")
+    except DockerError:
+        return
+    version = engine_version(engine)
+    if (
+        isinstance(info, Mapping)
+        and version is not None
+        and version < DATA_MIN_CONTAINERD_ENGINE_VERSION
+        and containerd_image_store(info)
+    ):
+        raise ServiceDataError(
+            409,
+            f"A persistent data folder needs Docker Engine 25 or newer when the daemon uses the "
+            f"containerd image store (older engines drop the folder's group on every call); "
+            f"this daemon reports {engine!r}. Upgrade Docker or switch the image store off.",
+        )
 
 
 def build_init_body(*, image: str, service_id: str, runner_id: str, runtime: str) -> dict[str, Any]:
@@ -301,7 +358,7 @@ def build_init_body(*, image: str, service_id: str, runner_id: str, runtime: str
         "HostConfig": {
             "NetworkMode": "none",
             "CapDrop": ["ALL"],
-            "CapAdd": ["CHOWN", "FOWNER"],
+            "CapAdd": ["CHOWN"],
             "SecurityOpt": ["no-new-privileges"],
             "ReadonlyRootfs": True,
             "Mounts": [service_data_mount(service_id, runner_id)],
