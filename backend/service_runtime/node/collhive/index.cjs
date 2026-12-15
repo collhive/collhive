@@ -9,7 +9,7 @@
 //
 // This runs inside a sandbox: it must not require anything from CollHive's backend.
 
-const CONTEXT_API = 1;
+const CONTEXT_API = 2;
 const ATTACHMENT_KEYWORD = "x-collhive-attachment";
 const ATTACHMENT_HINT =
   "A file from the conversation: pass its <attachment:N> token exactly as listed with the message.";

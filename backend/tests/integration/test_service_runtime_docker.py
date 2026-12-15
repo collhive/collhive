@@ -175,7 +175,7 @@ async def test_a_python_service_image_lists_its_tools(docker, work):
             assert "author output at import" in done.stderr
             assert json.loads(done.stdout) == {
                 "runtime": "python",
-                "context_api": 1,
+                "context_api": 2,
                 "hooks": [],
                 "tools": [
                     {
@@ -228,7 +228,7 @@ async def test_a_node_service_image_lists_its_tools(docker, work):
         assert "author output at import" in done.stderr
         assert json.loads(done.stdout) == {
             "runtime": "node",
-            "context_api": 1,
+            "context_api": 2,
             "hooks": [],
             "tools": [
                 {

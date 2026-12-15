@@ -3,8 +3,8 @@
 // Imports the service file, collects its exported tools in definition order
 // (the order their tool() calls ran: a module namespace is sorted by name, so
 // export order is not available) and prints ONE JSON document on stdout:
-//   {"runtime":"node","context_api":1,"tools":[...],"hooks":["forget_user"]}
-//   {"runtime":"node","context_api":1,"error":"<one line>"}      (exit 1)
+//   {"runtime":"node","context_api":2,"tools":[...],"hooks":["forget_user"]}
+//   {"runtime":"node","context_api":2,"error":"<one line>"}      (exit 1)
 // The author's top-level code runs here. Node cannot dup2, so the file
 // descriptor itself is isolated by running the listing in a CHILD node whose
 // fd 1 IS this process's stderr and whose fd 3 is the report channel: a
@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { loadHooks, loadTools } from "./tools.mjs";
 
 const RUNTIME = "node";
-const CONTEXT_API = 1;
+const CONTEXT_API = 2;
 
 const CHILD_FLAG = "--collhive-list-child";
 const REPORT_FD = 3;

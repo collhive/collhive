@@ -73,6 +73,9 @@ def _document(**changes) -> dict:
     )
     document.pop("secrets", None)
     document.update(changes)
+    if "storage" in changes:
+        # A data folder needs context API 2 (older CollHives then say "needs a newer CollHive").
+        document["requires"] = {**document["requires"], "context_api": 2}
     return document
 
 

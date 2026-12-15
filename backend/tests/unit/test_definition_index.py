@@ -236,3 +236,13 @@ def test_sorting_and_what_counts_as_an_update():
     assert not newer_than("2.0.0-rc.1", "1.0.0")
     # ...but is over another pre-release.
     assert newer_than("1.0.0-rc.2", "1.0.0-rc.1")
+
+
+def test_an_older_collhive_marks_a_context_api_2_definition_as_needing_a_newer_one(monkeypatch):
+    v = parse(index()).definitions[0].versions[0]
+    v.requires.context_api = 2
+    assert compatibility(v) is None  # this CollHive provides 2
+    monkeypatch.setattr("backend.definitions.index.SERVICE_CONTEXT_API_VERSION", 1)
+    assert compatibility(v) == "context_api_unsupported"
+    v.requires.context_api = 1
+    assert compatibility(v) is None

@@ -3086,8 +3086,20 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 
 # --- service tool extraction ---------------------------------
 #
-# The `collhive` list mode's document version this backend reads.
-SERVICE_CONTEXT_API_VERSION = 1
+# The context API version this backend provides, and the one it writes into the listing.
+# 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
+# COLLHIVE_DATA_DIR) and the `forget_user` hook. Rule: a definition field or a runtime feature that
+# an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
+# that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
+SERVICE_CONTEXT_API_VERSION = 2
+# The first context API with the data folder: a service definition with a `storage` block must
+# require at least this (refused at import otherwise).
+SERVICE_STORAGE_MIN_CONTEXT_API = 2
+# The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
+# stored image hash without re-checking it against the service's current hashes, so one queued
+# before an upgrade (or by a not yet upgraded instance) can run an image already built with the
+# previous shim, which reports 1. Both are valid listings (2 adds nothing a listing carries).
+SERVICE_LISTING_CONTEXT_APIS = (1, 2)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"

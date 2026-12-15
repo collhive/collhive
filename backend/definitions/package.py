@@ -46,6 +46,7 @@ from backend.constants import (
     DEFINITION_ZIP_RATIO_FLOOR_BYTES,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_SOURCE_MAX_BYTES,
+    SERVICE_STORAGE_MIN_CONTEXT_API,
 )
 from backend.definitions.errors import DefinitionError
 from backend.schemas.definitions import (
@@ -192,7 +193,7 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
             "part of a definition.",
         )
     try:
-        return DEFINITION_ADAPTER.validate_python(raw)
+        definition = DEFINITION_ADAPTER.validate_python(raw)
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_url=False, include_context=False)[0]
         loc = tuple(error["loc"])
@@ -212,6 +213,24 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
         raise DefinitionError(
             "definition_invalid", field, f"{field or 'The definition'}: {message}"
         ) from exc
+    _check_storage_context_api(definition)
+    return definition
+
+
+def _check_storage_context_api(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """A service with a ``storage`` block needs context API 2 or more: an older CollHive then
+    says "needs a newer CollHive" (``context_api_unsupported``), not a failure on the unknown
+    field."""
+    if not isinstance(definition, ServiceDefinition) or definition.storage is None:
+        return
+    declared = definition.requires.context_api
+    if declared is not None and declared < SERVICE_STORAGE_MIN_CONTEXT_API:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.context_api",
+            f"requires.context_api must be {SERVICE_STORAGE_MIN_CONTEXT_API} or more for a "
+            f"service with storage (it declares {declared}).",
+        )
 
 
 def _compatibility(definition: WorkspaceDefinition | ServiceDefinition) -> DefinitionError | None:

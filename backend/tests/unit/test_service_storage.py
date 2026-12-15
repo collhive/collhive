@@ -103,7 +103,10 @@ def test_the_storage_block_refuses_an_unknown_field():
 
 
 def test_the_definition_parser_reads_the_block_from_a_package():
-    text = SERVICE_YAML + "storage:\n  enabled: true\n  size_mb: 64\n"
+    text = (
+        SERVICE_YAML.replace("context_api: 1", "context_api: 2")
+        + "storage:\n  enabled: true\n  size_mb: 64\n"
+    )
     parsed = parse_definition_upload(make_zip({"definition.yaml": text, "service.py": "x = 1\n"}))
     assert parsed.definition.storage.enabled and parsed.definition.storage.size_mb == 64
 

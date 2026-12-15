@@ -38,10 +38,10 @@ from backend.constants import (
     DEFAULT_DEFINITION_EXPORT_VERSION,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
-    SERVICE_CONTEXT_API_VERSION,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
+    SERVICE_STORAGE_MIN_CONTEXT_API,
 )
 from backend.db.constants import (
     AdminActionStatus,
@@ -587,7 +587,12 @@ def _build_service_definition(
         name=service.display_name,
         description="",
         version=chosen_version,
-        requires=DefinitionRequires(definition_schema=1, context_api=SERVICE_CONTEXT_API_VERSION),
+        requires=DefinitionRequires(
+            definition_schema=1,
+            # What the definition uses decides it: an export without a data folder stays
+            # readable by an older CollHive.
+            context_api=(SERVICE_STORAGE_MIN_CONTEXT_API if service.storage_enabled else 1),
+        ),
         runtime=service.runtime,
         entry={
             ServiceRuntime.NODE: SERVICE_SOURCE_FILE_NODE,

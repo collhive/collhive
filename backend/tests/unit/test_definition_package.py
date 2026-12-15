@@ -329,3 +329,34 @@ def test_dates_are_plain_strings_and_an_invalid_one_is_not_a_crash():
             WORKSPACE_YAML.replace("description: Runs python.", f"description: {value}").encode()
         )
         assert parsed.definition.description == value
+
+
+# --- a data folder needs context API 2 -------------------------------------------------------
+
+STORAGE_BLOCK = "storage:\n  enabled: true\n  size_mb: 64\n"
+
+
+def _with_storage(context_api: int, block: str = STORAGE_BLOCK) -> bytes:
+    text = SERVICE_YAML.replace("context_api: 1", f"context_api: {context_api}") + block
+    return make_zip({"definition.yaml": text, "service.py": SERVICE_CODE})
+
+
+@pytest.mark.parametrize("block", [STORAGE_BLOCK, "storage:\n  enabled: false\n"])
+def test_a_service_with_storage_that_requires_context_api_1_is_refused(block):
+    with pytest.raises(DefinitionError) as refused_error:
+        parse_definition_upload(_with_storage(1, block))
+    error = refused_error.value
+    assert (error.code, error.field) == ("definition_invalid", "requires.context_api")
+    assert "must be 2 or more for a service with storage" in error.message
+
+
+def test_a_service_with_storage_that_requires_context_api_2_is_accepted():
+    parsed = parse_definition_upload(_with_storage(2))
+    assert parsed.compatible and parsed.definition.storage.enabled is True
+
+
+def test_a_service_without_storage_may_still_require_context_api_1():
+    parsed = parse_definition_upload(
+        make_zip({"definition.yaml": SERVICE_YAML, "service.py": SERVICE_CODE})
+    )
+    assert parsed.compatible and parsed.definition.storage is None

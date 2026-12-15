@@ -521,7 +521,7 @@ def test_list_mode_reads_all_pages_and_maps_annotations(tmp_path):
     out = run_bridge(tmp_path, mode="list", fake_mode="paginate", raw="")
     assert out.code == 0
     doc = out.document
-    assert doc["runtime"] == "stdio_mcp" and doc["context_api"] == 1
+    assert doc["runtime"] == "stdio_mcp" and doc["context_api"] == 2
     names = [t["name"] for t in doc["tools"]]
     assert names[:3] == ["echo", "add", "printenv"] and "deleter" in names
     by_name = {t["name"]: t for t in doc["tools"]}
@@ -556,7 +556,7 @@ def test_list_mode_reports_a_server_that_will_not_start_with_its_own_message(tmp
     out = run_bridge(tmp_path, mode="list", fake_mode="require_token", raw="")
     assert out.code == 1
     assert "TOKEN is required" in out.document["error"]
-    assert out.document["runtime"] == "stdio_mcp" and out.document["context_api"] == 1
+    assert out.document["runtime"] == "stdio_mcp" and out.document["context_api"] == 2
 
 
 def test_list_mode_as_the_admin_runs_through_run_mode_with_real_values(tmp_path):
