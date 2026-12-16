@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from backend.constants import (
     SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS,
     SERVICE_DAEMON_LOG_BUFFER_BYTES,
+    SERVICE_DAEMON_STATUS_LOG_CHARS,
 )
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
@@ -182,13 +183,17 @@ async def test_a_runner_that_cannot_be_asked_gives_a_partial_answer_not_an_error
 
 
 @pytest.mark.asyncio
-async def test_a_full_log_buffer_drops_its_partial_first_line(db, runner):
+async def test_a_full_log_buffer_is_cut_to_its_end(db, runner):
     world, sandbox_id, admin = await _world_with_container(db, runner)
-    full = "ret2-secret-cut\n" + "x" * (SERVICE_DAEMON_LOG_BUFFER_BYTES - 20) + "\nlast\n"
+    full = "cut-first-line\n" + "x" * (SERVICE_DAEMON_LOG_BUFFER_BYTES - 20) + "\nlast\n"
     runner.daemon_infos[sandbox_id] = [_info("web", log_tail=full), _info("idx")]
     async with _client(_app(admin)) as client:
         web = (await client.get(f"{_BASE}/{world.service.id}/daemons")).json()["daemons"][0]
-    assert "ret2-secret-cut" not in web["log_tail"] and web["log_tail"].endswith("last\n")
+    assert (
+        "cut-first-line" not in web["log_tail"]
+        and web["log_tail"].endswith("last\n")
+        and len(web["log_tail"]) <= SERVICE_DAEMON_STATUS_LOG_CHARS
+    )
 
 
 @pytest.mark.asyncio

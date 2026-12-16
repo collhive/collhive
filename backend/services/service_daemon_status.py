@@ -16,7 +16,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from backend.constants import SERVICE_DAEMON_LOG_BUFFER_BYTES, SERVICE_DAEMON_STATUS_LOG_CHARS
+from backend.constants import SERVICE_DAEMON_STATUS_LOG_CHARS
 from backend.db.constants import AdminActionStatus, AdminActionType, ServiceContainerEndReason
 from backend.db.models.services import Service, ServiceRevision
 from backend.environments.service_scrub import scrub_forms, scrub_text
@@ -47,11 +47,8 @@ def _definitions(stored: object) -> list[ServiceDaemonDefinition]:
 
 
 def _clean_log(log: str, secrets: list[str]) -> str:
-    """The end of a daemon's output, scrubbed. The runner keeps the last
-    ``SERVICE_DAEMON_LOG_BUFFER_BYTES`` bytes, so a full buffer starts mid-line: that partial line
-    is dropped, so scrubbing never misses a secret cut in two."""
-    if len(log.encode()) >= SERVICE_DAEMON_LOG_BUFFER_BYTES - 4:
-        log = log.partition("\n")[2]
+    """The end of a daemon's output, scrubbed. The runner buffer is far larger than the part shown,
+    so a line cut at the buffer's start (and any secret cut with it) never reaches the answer."""
     return scrub_text(log, secrets)[-SERVICE_DAEMON_STATUS_LOG_CHARS:]
 
 
