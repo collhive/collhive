@@ -24,6 +24,7 @@ runtime, never an argv.
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Mapping
 
 from backend.constants import (
@@ -49,6 +50,21 @@ _MAKE_TMPDIR = 'mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
 # it makes anywhere is readable by another uid. Only then, so a service without a folder
 # runs exactly as before.
 _MAKE_TMPDIR_DATA = "umask 007 && " + _MAKE_TMPDIR
+# Loopback is never proxied: a call reaches a daemon of its service on 127.0.0.1 directly.
+PROXY_BYPASS = "localhost,127.0.0.1,::1"
+# A sandbox with network access: the egress proxy as the standard proxy variables, for the
+# clients that resolve names themselves (libcurl with c-ares, Go) and so bypass the proxychains
+# hook. The address is read from the sandbox's own proxychains config (an IP literal: the proxy's
+# alias cannot be resolved here), and exported by the wrapper, after the exec's environment, so
+# nothing a service or a daemon declares can replace them.
+_PROXY_ENV = (
+    "u=; while read -r k h p; do "
+    '[ "$k" = http ] && { u="http://$h:$p"; break; }; '
+    f"done < {SERVICE_PROXYCHAINS_CONF_PATH}; "
+    '[ -n "$u" ] || exit 1; '
+    'export HTTP_PROXY="$u" HTTPS_PROXY="$u" http_proxy="$u" https_proxy="$u" '
+    f'NO_PROXY="{PROXY_BYPASS}" no_proxy="{PROXY_BYPASS}"; '
+)
 
 
 def build_call_argv(
@@ -80,7 +96,7 @@ def build_call_argv(
         "--",
         SH,
         "-c",
-        _MAKE_TMPDIR_DATA if data_dir else _MAKE_TMPDIR,
+        (_PROXY_ENV if proxychains else "") + (_MAKE_TMPDIR_DATA if data_dir else _MAKE_TMPDIR),
         "sh",
     ]
     if proxychains:
@@ -136,7 +152,8 @@ def build_daemon_argv(
         "--",
         SH,
         "-c",
-        _MAKE_DAEMON_TMPDIR_DATA if data_dir else _MAKE_DAEMON_TMPDIR,
+        (_PROXY_ENV if proxychains else "")
+        + (_MAKE_DAEMON_TMPDIR_DATA if data_dir else _MAKE_DAEMON_TMPDIR),
         "sh",
     ]
     if proxychains:
@@ -163,7 +180,14 @@ def proxychains_conf(host: str, port: int) -> bytes:
     access: the egress proxy as an IP literal (proxychains cannot use the
     proxy's network alias), names resolved remotely by the proxy
     (`proxy_dns`, fake `224.x` addresses in the sandbox), one strict hop.
-    Nothing in it comes from the service."""
+    Nothing in it comes from the service. *host* must be an IPv4 literal
+    (the sandbox network's proxy address is IPv4); anything else is refused."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if not isinstance(address, ipaddress.IPv4Address):
+        raise ValueError("the egress proxy host of a service sandbox must be an IPv4 literal")
     return (
         "strict_chain\n"
         "proxy_dns\n"
@@ -173,6 +197,9 @@ def proxychains_conf(host: str, port: int) -> bytes:
         # Loopback never goes through the proxy: a call reaches a daemon of its service, and a
         # daemon reaches itself, directly (names and everything else still go to the proxy).
         "localnet 127.0.0.0/255.0.0.0\n"
+        # The proxy itself: a client that talks to it directly (the proxy variables) is not
+        # tunnelled through it a second time.
+        f"localnet {host}/255.255.255.255\n"
         "[ProxyList]\n"
         f"http {host} {port}\n"
     ).encode()

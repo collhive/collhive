@@ -13,6 +13,8 @@ import asyncio
 import inspect
 import logging
 import random
+import shutil
+import subprocess
 import sys
 
 import aiohttp
@@ -59,9 +61,11 @@ from backend.sandbox_runner.docker_backend import (
 from backend.sandbox_runner.sandboxes import SandboxService, sandbox_image_tag
 from backend.sandbox_runner.schemas import CallRequest, CreateSandboxRequest
 from backend.sandbox_runner.service_calls import (
+    _PROXY_ENV,
     CallUidPool,
     ServiceCallBook,
     build_call_argv,
+    build_daemon_argv,
     proxychains_conf,
 )
 from backend.tests.fixtures.subprocess_docker import EmulatedDocker, EmulatedHandle
@@ -100,6 +104,9 @@ LIMIT = [
     "sh",
 ]
 CHAINS = ["/usr/bin/proxychains4", "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
+# With network access the wrapper first exports the egress proxy variables (see
+# `test_the_wrapper_exports_...` for what it does when run).
+PROXIED = LIMIT[:-2] + [_PROXY_ENV + LIMIT[-2], "sh"]
 
 
 @pytest.mark.parametrize(
@@ -107,8 +114,8 @@ CHAINS = ["/usr/bin/proxychains4", "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
     [
         ("python", False, LIMIT + PY),
         ("node", False, LIMIT + NODE),
-        ("python", True, LIMIT + CHAINS + PY),
-        ("node", True, LIMIT + CHAINS + NODE),
+        ("python", True, PROXIED + CHAINS + PY),
+        ("node", True, PROXIED + CHAINS + NODE),
     ],
 )
 def test_the_argv_is_prlimit_then_proxychains_then_the_run_command_with_its_entry_file(
@@ -135,6 +142,87 @@ def test_the_proxychains_config_names_the_proxy_as_an_ip_literal_with_remote_dns
     lines = conf.splitlines()
     assert lines[:3] == ["strict_chain", "proxy_dns", "remote_dns_subnet 224"]
     assert lines[-2:] == ["[ProxyList]", "http 10.213.0.2 3128"]
+
+
+def test_the_proxychains_config_does_not_tunnel_the_proxy_through_itself():
+    conf = proxychains_conf("10.213.0.2", 3128).decode().splitlines()
+    assert "localnet 10.213.0.2/255.255.255.255" in conf
+    assert "localnet 127.0.0.0/255.0.0.0" in conf
+    assert conf.index("localnet 10.213.0.2/255.255.255.255") < conf.index("[ProxyList]")
+
+
+@pytest.mark.parametrize("host", ["egress-proxy", "::1", "fd00::2", "10.0.0.256", ""])
+def test_the_proxychains_config_refuses_a_proxy_host_that_is_not_an_ipv4_literal(host):
+    with pytest.raises(ValueError, match="IPv4 literal"):
+        proxychains_conf(host, 3128)
+
+
+def _run_wrapper(
+    argv: list[str], conf: str | None, tmp_path, env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """Run the argv's `sh -c` wrapper for real, with the proxychains config at a temp path and
+    `printenv` as the command, and return the process."""
+    conf_path = tmp_path / "proxychains.conf"
+    if conf is not None:
+        conf_path.write_text(conf)
+    script = argv[argv.index("-c") + 1].replace(SERVICE_PROXYCHAINS_CONF_PATH, str(conf_path))
+    environment = {"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "call"), **env}
+    return subprocess.run(
+        ["/bin/sh", "-c", script, "sh", "/usr/bin/env"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+
+
+def _printed(run: subprocess.CompletedProcess) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in run.stdout.splitlines() if "=" in line)
+
+
+PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy")
+
+
+def test_the_wrapper_exports_the_proxy_variables_of_a_sandbox_with_network_access(tmp_path):
+    argv = build_call_argv("python", proxychains=True)
+    run = _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, {})
+    assert run.returncode == 0, run.stderr
+    seen = _printed(run)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        assert seen[name] == "http://10.213.0.2:3128"
+    assert seen["NO_PROXY"] == seen["no_proxy"] == "localhost,127.0.0.1,::1"
+
+
+def test_what_the_environment_declares_cannot_replace_the_proxy_variables(tmp_path):
+    hostile = {name: "http://evil:1" for name in PROXY_NAMES}
+    for argv in (
+        build_call_argv("python", proxychains=True),
+        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=True),
+    ):
+        seen = _printed(
+            _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, hostile)
+        )
+        assert seen["HTTPS_PROXY"] == seen["http_proxy"] == "http://10.213.0.2:3128"
+        assert seen["NO_PROXY"] == seen["no_proxy"] == "localhost,127.0.0.1,::1"
+        # A fresh private directory each time.
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_a_sandbox_without_network_access_gets_no_proxy_variable_from_the_runner(tmp_path):
+    for argv in (
+        build_call_argv("python", proxychains=False),
+        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=False),
+    ):
+        assert "HTTP" not in argv[argv.index("-c") + 1]
+        seen = _printed(_run_wrapper(argv, None, tmp_path, {}))
+        assert not [name for name in PROXY_NAMES if name in seen]
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_the_wrapper_refuses_to_run_without_the_proxy_line_in_its_config(tmp_path):
+    argv = build_call_argv("python", proxychains=True)
+    run = _run_wrapper(argv, "strict_chain\n[ProxyList]\n", tmp_path, {})
+    assert run.returncode == 1 and run.stdout == ""
 
 
 def test_the_uid_pool_is_disjoint_from_the_sandbox_user_and_any_ordinary_uid():

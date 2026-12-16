@@ -3092,7 +3092,8 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 # listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
 # COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and
-# service build-time files (`files`).
+# service build-time files (`files`), and, for a service with network access, the egress proxy
+# variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) in every call and daemon.
 # Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.

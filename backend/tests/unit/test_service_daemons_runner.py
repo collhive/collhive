@@ -40,6 +40,7 @@ from backend.sandbox_runner.docker_backend import (
 )
 from backend.sandbox_runner.schemas import ServiceDaemon
 from backend.sandbox_runner.service_calls import (
+    _PROXY_ENV,
     PORT_READY_SCRIPT,
     build_daemon_argv,
     build_ready_argv,
@@ -177,7 +178,7 @@ def test_a_daemon_with_network_access_goes_through_proxychains_and_with_storage_
     argv = build_daemon_argv(
         ["run"], max_processes=5, memory_mib=64, proxychains=True, data_dir=True
     )
-    assert argv[argv.index("-c") + 1] == "umask 007 && " + TMPDIR
+    assert argv[argv.index("-c") + 1] == _PROXY_ENV + "umask 007 && " + TMPDIR
     assert argv[-5:] == [
         "/usr/bin/proxychains4",
         "-q",
@@ -247,6 +248,7 @@ def test_the_environment_is_service_wide_only_and_the_runners_names_win():
 def test_the_proxychains_config_sends_loopback_straight_and_keeps_the_rest():
     conf = proxychains_conf("10.213.0.2", 3128).decode().splitlines()
     assert "localnet 127.0.0.0/255.0.0.0" in conf
+    assert "localnet 10.213.0.2/255.255.255.255" in conf
     # Before the proxy list, where proxychains reads its directives.
     assert conf.index("localnet 127.0.0.0/255.0.0.0") < conf.index("[ProxyList]")
     assert conf[:3] == ["strict_chain", "proxy_dns", "remote_dns_subnet 224"]
