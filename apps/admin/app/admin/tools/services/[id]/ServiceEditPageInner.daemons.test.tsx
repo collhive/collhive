@@ -312,7 +312,9 @@ describe("Daemons section", () => {
     await screen.findByTestId("service-daemons");
     const reads = () => calls(fetchStub, "GET", `${SVC}/daemons`).length;
     const first = reads();
-    await vi.advanceTimersByTimeAsync(10_100);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(reads()).toBe(first);
+    await vi.advanceTimersByTimeAsync(5_200);
     expect(reads()).toBeGreaterThan(first);
     await user.click(screen.getByRole("tab", { name: "Code" }));
     const afterLeaving = reads();

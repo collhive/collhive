@@ -17,7 +17,10 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from backend.constants import SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS
+from backend.constants import (
+    SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS,
+    SERVICE_DAEMON_LOG_BUFFER_BYTES,
+)
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
     ENV_TEST_DATABASE_URL_ASYNC,
@@ -176,6 +179,16 @@ async def test_a_runner_that_cannot_be_asked_gives_a_partial_answer_not_an_error
     assert "could not be reached" in got["live_error"]
     assert [d["state"] for d in got["daemons"]] == ["unknown", "unknown"]
     assert [d["definition"]["name"] for d in got["daemons"]] == ["web", "idx"]
+
+
+@pytest.mark.asyncio
+async def test_a_full_log_buffer_drops_its_partial_first_line(db, runner):
+    world, sandbox_id, admin = await _world_with_container(db, runner)
+    full = "ret2-secret-cut\n" + "x" * (SERVICE_DAEMON_LOG_BUFFER_BYTES - 20) + "\nlast\n"
+    runner.daemon_infos[sandbox_id] = [_info("web", log_tail=full), _info("idx")]
+    async with _client(_app(admin)) as client:
+        web = (await client.get(f"{_BASE}/{world.service.id}/daemons")).json()["daemons"][0]
+    assert "ret2-secret-cut" not in web["log_tail"] and web["log_tail"].endswith("last\n")
 
 
 @pytest.mark.asyncio
