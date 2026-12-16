@@ -2897,6 +2897,16 @@ Services (ARCHITECTURE §Services) are written and published here. The list says
 
 **Audit.** An automatic publish (a runtime image update) shows "CollHive (automatic)" as its actor.
 
+### Admin Portal — Tools, a service's daemons (decisions 2026-12-15)
+
+- **Status tab, a "Daemons" section**, between the containers and the kept processes, shown only when the published or the draft version declares daemons. It always says: "Daemons are shared by every employee of the service: each runs once in the container, whoever calls."
+- **One row per daemon** of the published version: name, command, ready check, memory and process limits, a **state pill** (Starting, Ready, Restarting, Exhausted, Stopped, Not running, Unknown), restart count and last exit code. A daemon CollHive gave up on gets a separate **Failed** pill and a notice saying when it clears on its own. With the runner unreachable, the states are Unknown with one error line; the declared daemons still show.
+- **Log tail:** collapsed by default, monospace, the last lines of the daemon's output with a **Refresh** button; never refreshed on its own. The section itself re-reads every 10 s only while the Status tab is open and the browser tab visible.
+- **Restart daemons** (button in the section header): a plain yes/no ConfirmModal (confirm label "Restart"), no typed input. It clears the failed marks and ends the service's live containers; the next call starts fresh ones.
+- **Draft:** when the draft's daemons differ from the published ones, a "Draft daemons" block says "The draft declares different daemons. They run once the draft is published." With nothing published: "Nothing is published yet. These daemons run once a version is published." The **Publish** confirm lists the "Daemon changes".
+- **Definition update preview:** daemons have their own "Daemons" change list, separate from "Packages".
+- **The Assistant** can read a service's daemon status and restart its daemons (confirm-gated, then it opens the Status tab).
+
 ### Admin Portal — Tools, import and export a definition (decisions 2026-10-28 and 2026-11-02)
 
 A definition is a workspace or service packaged as a file (ARCHITECTURE §Services, "Definitions"). It is shared through the same components on the Environments and Services tabs (`tools/_components/`).

@@ -3913,7 +3913,7 @@ A service may ask for a folder that **outlives its containers**: container remov
 - **Audit.** `service_storage_changed` (enabled, disabled, size changed, with before/after), `service_storage_deleted`, `service_user_data_forgotten`.
 - **Out of scope** (decided 2026-12-14): encryption at rest is the host disk's job; CollHive does not back up or restore volumes; there is no employee-facing "Delete my data" button.
 
-### Service daemons (decisions 2026-12-15, migrations `0208`–`0209`)
+### Service daemons (decisions 2026-12-15, migrations `0208`–`0210`)
 
 A service may declare up to 4 **daemons**: long-running processes started with its container and kept up between calls, which its calls reach on `localhost` (a SearXNG server, a local index, a kept-open browser). The software comes from the ordinary image build. The definition fields (`name`, `command`, `ready`, `restart`, `memory_mib`, `max_processes`, plain-string `env`) are in `backend/schemas/service_daemons.py`; a definition with `daemons` requires context API 3.
 
@@ -3927,6 +3927,7 @@ A service may declare up to 4 **daemons**: long-running processes started with i
 - **Logs and status.** The runner keeps the last 64 KiB of each daemon's stdout and stderr in memory, with restart markers, lost with the container; nothing is stored. `GET /sandboxes/{id}/daemons` (client `list_daemons`) returns each daemon's state (`starting`, `ready`, `restarting`, `exhausted`, `stopped`), restart count, last exit code and log tail, and does not renew the lease.
 - **Stop.** Daemons stop with the sandbox (idle removal, a new version, runner shutdown): `kill -TERM -1` as the daemon's uid, 3 s grace, then `kill -9 -1`. Daemon activity never refreshes the idle lease; after idle removal the first call pays the start-up time.
 - **Runner restart.** Supervision lives only in the runner's memory, so adoption removes a `collhive.service_daemons` sandbox it does not supervise, and a call to one gets 410; the backend creates a fresh one.
+- **Admin API** (admin only). `GET /api/admin/tools/services/{id}/daemons` returns the published version's daemons merged with the live state from the service's newest live container (`list_daemons`): state, or `not_running` without a container, or `unknown` with `live_error` when the runner cannot be reached (a partial answer, never a 500); restart count, last exit code, the log tail scrubbed of the service's secrets (one scrubber, `backend/environments/service_scrub.py`, shared with call stderr tails), the failed mark and when it clears, and the draft's daemons when they differ. `POST …/daemons/restart` clears every failed mark, ends all the service's live containers (`admin_stopped`) and removes their sandboxes, and writes the audit row `service_daemons_restarted` (migration `0210`). The Assistant has `get_service_daemons` and the confirm-gated `restart_service_daemons`. The admin page is in UX.md.
 - **Audit.** A save that changes the draft's daemons writes `daemons` and `previous_daemons`; `source_hash` in service audit rows is the revision's hash of code and daemons.
 - **Out of scope** (decided 2026-12-15): secret references in `env`; stored daemon logs; keeping a container warm.
 
