@@ -38,6 +38,7 @@ describe("what a daemon declares", () => {
     expect(readyText({ command: ["check", "-x"], timeout_seconds: 10 })).toBe(
       "command check -x, up to 10 s"
     );
+    expect(readyText({ port: 80 })).toBe("port 80");
     expect(readyText(undefined)).toBe("none (ready once started)");
     expect(limitsText(WEB)).toBe("256 MiB memory, 64 processes, restarted on failure");
     expect(limitsText({ ...WEB, restart: "never" })).toContain("never restarted");
@@ -45,8 +46,12 @@ describe("what a daemon declares", () => {
 
   it("says when the give-up ends", () => {
     const now = Date.parse("2026-12-16T10:00:00Z");
-    expect(failedNotice("2026-12-16T10:25:00Z", now)).toContain("until in 25 minutes");
-    expect(failedNotice(null, now)).toContain("Calls run without it, a new published version");
+    expect(failedNotice("2026-12-16T10:25:00Z", now)).toContain(
+      "Calls run without it. It is retried in 25 minutes, or sooner"
+    );
+    expect(failedNotice("2026-12-16T10:00:10Z", now)).toContain("It is retried shortly, or sooner");
+    expect(failedNotice(null, now)).toContain("It is retried shortly");
+    expect(failedNotice(null, now)).not.toMatch(/until|any moment/);
   });
 });
 

@@ -19,6 +19,7 @@ from backend.db.constants import (
     ENV_TEST_DATABASE_URL_ASYNC,
     AdminActionType,
 )
+from backend.schemas.tool_services import ServicePatch
 from backend.services import me as me_service
 from backend.services import service_secrets
 from backend.services import tool_services as svc
@@ -178,6 +179,23 @@ async def test_the_assistant_reads_a_services_daemons_and_restarts_them_after_a_
     assert done.data["route"].endswith("?tab=status")
     assert "web" in json.dumps(asked.cards[0].rows)
     assert audit.of(AdminActionType.SERVICE_DAEMONS_RESTARTED)
+
+
+@pytest.mark.asyncio
+async def test_the_restart_card_lists_the_published_daemons_not_the_drafts(db, runner):
+    web = {"name": "web", "command": ["run.sh"], "ready": {"port": 8888}}
+    world = await make_service_world(db, runner, daemons=[web])
+    await svc.update_service(
+        world.admin,
+        world.service.id,
+        ServicePatch(daemons=[{"name": "draftonly", "command": ["d.sh"]}]),
+    )
+    asked = Asked()
+    await run_tool(
+        "restart_service_daemons", {"service_id": _sid(world)}, world.admin, confirm_cb=asked
+    )
+    rows = json.dumps(asked.cards[0].rows)
+    assert "web" in rows and "draftonly" not in rows
 
 
 @pytest.mark.asyncio

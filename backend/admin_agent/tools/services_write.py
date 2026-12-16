@@ -1148,11 +1148,12 @@ async def end_service_session(args: EndServiceSessionInput, *, actor: Actor) -> 
 async def _restart_daemons_confirm_details(args: ServiceIdInput, *, actor: Actor) -> ConfirmDetails:
     service = await services.get_service(args.service_id)
     live = await services.list_live_containers(args.service_id)
+    status = await services.get_service_daemons(args.service_id)  # the published version's
     return ConfirmDetails(
         columns=["", "Value"],
         rows=[
             ["Service", service.display_name],
-            ["Daemons", ", ".join(d.name for d in service.daemons or []) or "(none)"],
+            ["Daemons", ", ".join(d.definition.name for d in status.daemons) or "(none)"],
             ["Live containers", str(len(live))],
         ],
         notes=[

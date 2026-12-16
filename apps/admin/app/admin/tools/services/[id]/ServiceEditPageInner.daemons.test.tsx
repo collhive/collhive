@@ -169,7 +169,8 @@ describe("Daemons section", () => {
     renderPage();
     const notice = await screen.findByTestId("service-daemon-failed-web");
     expect(notice).toHaveTextContent("gave up on this daemon");
-    expect(notice).toHaveTextContent("in 25 minutes");
+    expect(notice).toHaveTextContent("It is retried in 25 minutes");
+    expect(notice).not.toHaveTextContent("until");
     expect(
       within(screen.getByTestId("service-daemon-web")).getByText("Out of restarts")
     ).toBeInTheDocument();
@@ -197,6 +198,9 @@ describe("Daemons section", () => {
     await user.click(toggle);
     const log = await screen.findByTestId("service-daemon-log-web");
     expect(log).toHaveTextContent("listening on 8888");
+    expect(screen.getByTestId("service-daemon-log-note-web")).toHaveTextContent(
+      "Every admin sees this log"
+    );
     expect(log.tagName).toBe("PRE");
     expect(log.className).toContain("font-mono");
     expect(web.getByRole("button", { name: "Hide log" })).toHaveAttribute("aria-expanded", "true");

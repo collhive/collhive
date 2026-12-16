@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend.constants import (
@@ -180,6 +181,63 @@ async def test_a_runner_that_cannot_be_asked_gives_a_partial_answer_not_an_error
     assert "could not be reached" in got["live_error"]
     assert [d["state"] for d in got["daemons"]] == ["unknown", "unknown"]
     assert [d["definition"]["name"] for d in got["daemons"]] == ["web", "idx"]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_draft_container_does_not_hide_the_published_ones_daemons(db, runner):
+    from backend.db.models.services import ServiceContainer
+    from backend.tests.fixtures.service_calls import finish_revision
+
+    world, sandbox_id, admin = await _world_with_container(db, runner)
+    runner.daemon_infos[sandbox_id] = [_info("web", "ready"), _info("idx")]
+    draft = await finish_revision(
+        db,
+        world.service.id,
+        source=world.revision.source,
+        image_hash=world.service.image_hash,
+        tools=world.revision.tools,
+        minutes=30,
+        daemons=[{"name": "other", "command": ["o.sh"]}],
+    )
+    row = ServiceContainer(
+        service_id=world.service.id,
+        revision_id=draft.id,
+        image_hash=world.service.image_hash,
+        source_hash=draft.source_hash,
+        config_hash="d" * 64,
+        status="running",
+        sandbox_id="draft-sandbox",
+    )
+    db.add(row)
+    await db.flush()
+    await db.execute(
+        sa.text(
+            "UPDATE service_containers SET started_at = now() + interval '1 minute' WHERE id = :i"
+        ),
+        {"i": row.id},
+    )
+    await db.commit()
+    runner.daemon_infos["draft-sandbox"] = [_info("other", "exhausted", restart_count=9)]
+    async with _client(_app(admin)) as client:
+        got = (await client.get(f"{_BASE}/{world.service.id}/daemons")).json()
+    assert [(d["definition"]["name"], d["state"]) for d in got["daemons"]] == [
+        ("web", "ready"),
+        ("idx", "ready"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_secret_cut_by_the_start_of_the_window_leaves_no_fragment(db, runner):
+    world, sandbox_id, admin = await _world_with_container(db, runner)
+    await service_secrets.set_secret(world.admin, world.service.id, "API_KEY", "hunter2-secret")
+    keep = SERVICE_DAEMON_STATUS_LOG_CHARS
+    # the secret straddles the start of the shown window: its last 4 characters are inside it
+    log = "a" * 100 + "hunter2-secret" + "b" * (keep - 4)
+    assert log[-keep:].startswith("cret")
+    runner.daemon_infos[sandbox_id] = [_info("web", log_tail=log), _info("idx")]
+    async with _client(_app(admin)) as client:
+        web = (await client.get(f"{_BASE}/{world.service.id}/daemons")).json()["daemons"][0]
+    assert "cret" not in web["log_tail"] and "hunter" not in web["log_tail"]
 
 
 @pytest.mark.asyncio

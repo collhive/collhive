@@ -97,6 +97,16 @@ export function ServiceDaemonRow({
           {daemon.log_tail ? lastLines(daemon.log_tail) : "No output yet."}
         </pre>
       )}
+      {open && (
+        <p
+          data-testid={`service-daemon-log-note-${name}`}
+          className="mt-1 text-xs"
+          style={{ color: "var(--color-text-muted)" }}
+        >
+          Every admin sees this log. Only the service's secrets are hidden from it, not employees'
+          data.
+        </p>
+      )}
     </li>
   );
 }

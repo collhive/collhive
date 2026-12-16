@@ -39,12 +39,13 @@ export function daemonStateVariant(state: DaemonState): PillVariant {
   }
 }
 
-/** "port 8888, up to 30 s" or "command /srv/check, up to 30 s"; "none" without a check. */
+/** "port 8888, up to 60 s" or "command /srv/check, up to 60 s"; "none" without a check. The wait
+ * is the API's (it always fills the default in); it is left out if absent rather than guessed. */
 export function readyText(ready: ServiceDaemonDefinition["ready"]): string {
   if (!ready) return "none (ready once started)";
   const what =
     ready.port != null ? `port ${ready.port}` : `command ${(ready.command ?? []).join(" ")}`;
-  return `${what}, up to ${ready.timeout_seconds ?? 30} s`;
+  return ready.timeout_seconds != null ? `${what}, up to ${ready.timeout_seconds} s` : what;
 }
 
 /** The daemon's limits: memory and processes added on top of the container's, and its restart rule. */
@@ -53,13 +54,14 @@ export function limitsText(d: ServiceDaemonDefinition): string {
   return `${d.memory_mib} MiB memory, ${d.max_processes} processes, ${restart}`;
 }
 
-/** "Calls run without it until in 25 minutes, a new published version or a restart." */
+/** "... Calls run without it. It is retried in 25 minutes, or sooner after a new version or a restart." */
 export function failedNotice(
   failedUntil: string | null | undefined,
   now: number = Date.now()
 ): string {
-  const when = failedUntil ? ` until ${untilLabel(failedUntil, now)}` : "";
-  return `CollHive gave up on this daemon: it ran out of restarts again in a fresh container. Calls run without it${when}, a new published version or a restart.`;
+  const label = failedUntil ? untilLabel(failedUntil, now) : "any moment";
+  const retry = label === "any moment" ? "shortly" : label;
+  return `CollHive gave up on this daemon: it ran out of restarts again in a fresh container. Calls run without it. It is retried ${retry}, or sooner after a new published version or a restart.`;
 }
 
 export interface DaemonChanges {
