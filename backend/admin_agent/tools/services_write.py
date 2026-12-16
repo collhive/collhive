@@ -477,12 +477,41 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
 # --- the tools ----------------------------------------------------------------------------
 
 
+async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> ConfirmDetails:
+    """What the create will make, with the build-time files as the update's card shows them
+    (name, host, path, the first 12 sha256 characters), never the raw arguments or the code."""
+    runs_on = await runner_name("default" if args.runner_id is None else args.runner_id)
+    packages = [
+        ("System packages", args.packages),
+        ("pip packages", args.pip_packages),
+        ("npm packages", args.npm_packages),
+    ]
+    return ConfirmDetails(
+        columns=["", "Value"],
+        rows=[
+            ["Name", args.display_name],
+            ["Runtime", args.runtime],
+            ["Runs on", runs_on],
+            *[[label, _show(value)] for label, value in packages if value],
+            *([["Build-time files", _files_text(args.files)]] if args.files else []),
+            ["Network access", _show(args.network_access or "from the allowlist")],
+            ["Auth type", _show(args.auth_type or "none")],
+        ],
+        notes=[
+            "It is created as an unpublished draft: nobody can call it until a version is "
+            "published.",
+            *(["Its image downloads the files above when it is built."] if args.files else []),
+        ],
+    )
+
+
 @admin_tool(
     name="create_service",
     mutating=True,
     redact_args=("source",),
     secret_args=("oauth_client_secret",),
     input_model=CreateServiceInput,
+    confirm_details=_create_confirm_details,
     on_success_ui=_PAGE_BY_ID,
     description=(
         "(Tools page, Services tab.) "

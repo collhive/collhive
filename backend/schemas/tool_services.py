@@ -373,7 +373,7 @@ class ServiceResponse(BaseModel):
     packages: list[str]
     pip_packages: list[str]
     npm_packages: list[str]
-    files: list[EnvironmentFile] = []
+    files: list[EnvironmentFile]
     allow_install_scripts: bool
     network_allowlist: list[str]
     network_access: ServiceNetworkAccessName

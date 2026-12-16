@@ -681,13 +681,21 @@ async def test_the_assistant_sets_build_time_files_shows_them_and_refuses_a_bad_
     )
     assert bad.status == "error" and "Put files under /opt/" in bad.error
     # create_service takes them too.
+    created_asked = Asked()
     created = await tool(
         "create_service",
         {"display_name": f"F {uuid.uuid4().hex[:6]}", "runtime": "python", "files": [archive]},
         world.admin,
-        confirm_cb=Asked(),
+        confirm_cb=created_asked,
     )
     assert created.status == "success", created.error
+    # The create card renders the files like the update card, not as raw arguments.
+    create_rows = [row for card in created_asked.cards for row in card.rows]
+    assert [
+        "Build-time files",
+        "searxng-1.0.tar.gz · example.com · /opt/searxng · " + "a" * 12,
+    ] in create_rows
+    assert "a" * 64 not in str(create_rows)
     assert [f["path"] for f in created.payload["files"]] == ["/opt/searxng"]
 
 

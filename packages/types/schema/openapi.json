@@ -35699,8 +35699,7 @@
               "$ref": "#/components/schemas/EnvironmentFile"
             },
             "type": "array",
-            "title": "Files",
-            "default": []
+            "title": "Files"
           },
           "allow_install_scripts": {
             "type": "boolean",
@@ -36132,6 +36131,7 @@
           "packages",
           "pip_packages",
           "npm_packages",
+          "files",
           "allow_install_scripts",
           "network_allowlist",
           "network_access",

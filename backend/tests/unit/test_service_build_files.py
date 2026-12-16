@@ -1,4 +1,4 @@
-"""A service's pinned build-time files (issue 11, part 1): the image hash (unchanged without
+"""A service's pinned build-time files: the image hash (unchanged without
 files), the Dockerfile (the fetch stage first, the guard and copies last, after the shim), the
 runner's request, the shared validation and the definition field. Pure."""
 
@@ -105,29 +105,31 @@ def test_files_change_a_service_hash_and_their_order_matters():
 
 
 def test_a_service_dockerfile_fetches_first_and_lands_the_files_after_the_shim():
+    entries = [f(), f(path="/usr/local/share/models/m.bin", unpack=False, strip_components=0)]
     text = build_dockerfile(
         BASE,
         ["jq"],
         python_enabled=True,
         pip_packages=["requests==2.32.3"],
         service=True,
-        files=[f()],
+        files=entries,
         listing_token="a" * 32,
     )
     lines = text.splitlines()
     assert lines[0].startswith("FROM ") and lines[0].endswith(" AS collhive-files")
     assert lines[4] == f"FROM {BASE}"
-    # the guard and the one copy are the last two lines: nothing runs after the files land
-    assert lines[-2].startswith('RUN ["/bin/sh", "-c", ')
-    assert lines[-1] == 'COPY --from=collhive-files ["/out/root/opt/searxng/", "/opt/searxng/"]'
-    guard_at = len(lines) - 2
-    shim = service_shim_lines(python_enabled=True, node_enabled=False)
-    assert shim
+    # the guard, then one copy per top-level entry, are the last lines: nothing runs after them
+    copies = [i for i, line in enumerate(lines) if line.startswith("COPY --from=collhive-files")]
+    assert len(copies) == len(entries)
+    assert copies == list(range(len(lines) - len(entries), len(lines)))
+    guard_at = copies[0] - 1
+    assert lines[guard_at].startswith('RUN ["/bin/sh", "-c", ')
+    assert service_shim_lines(python_enabled=True, node_enabled=False)
     for marker in ("venv", "pip", "COPY collhive-runtime", "chmod", "ENV PATH"):
         positions = [i for i, line in enumerate(lines[5:], 5) if marker in line]
         assert positions, marker
         assert max(positions) < guard_at, marker
-    # nothing of the fetch reaches the final image, and no other COPY follows the shim
+    # nothing of the fetch reaches the final image
     final = "\n".join(lines[4:])
     for leftover in ("fetch.py", "files.json", "curl", "wget"):
         assert leftover not in final
@@ -318,3 +320,30 @@ def test_files_need_context_api_3():
         assert caught.value.field == "requires.context_api"
     _check_files_context_api(_definition(3, files=[f()]))
     _check_files_context_api(_definition(1))
+
+
+# --- an older runner -----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "Value error, image_hash is not the hash of this definition",
+        "Value error, a service image has no build-time files",
+    ],
+)
+async def test_an_older_runners_refusal_of_service_files_names_the_version_mismatch(refusal):
+    from types import SimpleNamespace
+
+    from backend import orchestrator
+    from backend.sandbox_runner.client import SandboxRunnerRequestError
+
+    claimed = SimpleNamespace(files=(f(),), runner_id=None)
+    text = await orchestrator._runner_error_text(claimed, SandboxRunnerRequestError(422, refusal))
+    assert "runs a different CollHive version" in text
+    # a build without files keeps the runner's own words
+    plain = SimpleNamespace(files=(), runner_id=None)
+    assert "different CollHive" not in await orchestrator._runner_error_text(
+        plain, SandboxRunnerRequestError(422, refusal)
+    )

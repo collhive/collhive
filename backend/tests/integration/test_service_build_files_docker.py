@@ -158,10 +158,19 @@ async def test_a_service_image_with_a_pinned_file_runs_a_call_that_reads_it(dock
     assert modes[f"/opt/ripgrep/{RG_DIR}/rg"] == "755"
     assert modes[f"/opt/ripgrep/{RG_DIR}/README.md"] == "644"
     # Nothing of the fetch stage is in the image.
+    # (the service image has Python for the shim, so only the fetch's own leftovers are checked)
     leftovers = await _run(
-        docker, tag, "/bin/sh", "-c", "ls /collhive-files /out 2>&1; which curl wget 2>&1"
+        docker,
+        tag,
+        "sh",
+        "-c",
+        "ls -d /out /collhive-files /tmp/collhive-* 2>&1; "
+        "find / -xdev \\( -name fetch.py -o -name files.json \\) 2>/dev/null; "
+        "for t in curl wget; do command -v $t; done; true",
     )
-    assert "fetch.py" not in leftovers
+    assert "No such file" in leftovers
+    assert "fetch.py" not in leftovers and "files.json" not in leftovers
+    assert "curl" not in leftovers.replace("No such file", "") and "wget" not in leftovers
 
     # A real sandbox of that image, and a call (as a throwaway call uid) that reads the file.
     service = SandboxService(

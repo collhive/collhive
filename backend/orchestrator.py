@@ -238,7 +238,8 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
         claimed.files
         and isinstance(exc, SandboxRunnerRequestError)
         and exc.status_code == 422
-        and "image_hash" in str(exc)
+        # An older runner refuses a service image with files before it checks the hash.
+        and ("image_hash" in str(exc) or "a service image has no build-time files" in str(exc))
     ):
         name = "?"
         try:

@@ -11771,7 +11771,7 @@ export type ServiceResponse = {
     /**
      * Files
      */
-    files?: Array<EnvironmentFile>;
+    files: Array<EnvironmentFile>;
     /**
      * Allow Install Scripts
      */

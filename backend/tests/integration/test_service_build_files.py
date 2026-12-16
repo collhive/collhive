@@ -428,3 +428,89 @@ async def test_export_of_an_unpublished_service_writes_the_drafts_files(db, runn
     )
     document = _exported((await definitions.export_service(created.id)).content)
     assert document["files"] == [ARCHIVE] and document["requires"]["context_api"] == 3
+
+
+# --- the published version's files survive a rebuild and a runner move ----------------------------
+
+SECOND = {**MODEL, "unpack": False, "strip_components": 0}
+TWO = [ARCHIVE, SECOND]
+
+
+@pytest.fixture
+def shim_bump(monkeypatch):
+    """Call it to ship a new shim version: every service image hash changes, nothing else."""
+    from backend.constants import SERVICE_RUNTIME_VERSION
+
+    def bump() -> None:
+        for module in ("backend.db.models.services", "backend.services.service_revisions"):
+            monkeypatch.setattr(f"{module}.SERVICE_RUNTIME_VERSION", SERVICE_RUNTIME_VERSION + 100)
+
+    return bump
+
+
+async def _build_of(db, service_id, image_hash) -> EnvironmentBuild:
+    return (
+        await db.execute(
+            select(EnvironmentBuild).where(
+                EnvironmentBuild.environment_id == service_id,
+                EnvironmentBuild.image_hash == image_hash,
+            )
+        )
+    ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_a_shim_bump_rebuilds_a_published_version_with_files_and_publishes_it_itself(
+    db, runner, shim_bump
+):
+    world = await make_service_world(db, runner, files=[EnvironmentFile(**f) for f in TWO])
+    sid = world.service.id
+    assert world.revision.files == TWO
+
+    shim_bump()
+    queued = await revisions.reconcile_revisions()
+    assert len(queued) == 1
+    rebuild = await db.get(ServiceRevision, queued[0], populate_existing=True)
+    # The rebuild carries the published version's files (revision, build row and the claim).
+    assert rebuild.rebuild_of == world.revision.id
+    assert rebuild.files == TWO
+    assert rebuild.image_hash != world.revision.image_hash
+    build = await _build_of(db, sid, rebuild.image_hash)
+    assert build.files == TWO
+    assert rebuild.image_hash == image_hash(
+        build.base_image,
+        build.packages,
+        python_enabled=True,
+        service_runtime_version=build.service_runtime_version,
+        files=TWO,
+    )
+    claimed = await revisions.claim_next_revision()
+    assert claimed is not None and claimed.id == rebuild.id
+    assert [dict(f) for f in claimed.files] == TWO
+
+    # Finishing it publishes it by itself: the frozen definitions (two files) compare equal.
+    assert await revisions.finish_revision(claimed.id, tools=[SEARCH_TOOL], error=None)
+    current = await svc.get_service(sid)
+    assert current.published_revision.id == rebuild.id
+    assert current.published_by is None
+    # The export of the published version still carries the files, under context API 3.
+    document = _exported((await definitions.export_service(sid)).content)
+    assert document["files"] == TWO and document["requires"]["context_api"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_published_image_queued_after_a_runner_move_is_built_with_its_own_files(db, runner):
+    world = await make_service_world(db, runner, files=[EnvironmentFile(**f) for f in TWO])
+    sid = world.service.id
+    published_image = world.revision.image_hash
+    # The draft moves on (other files), so the published image is not the current definition's.
+    await svc.update_service(world.admin, sid, ServicePatch(files=[EnvironmentFile(**ARCHIVE)]))
+    service = await db.get(Service, sid, populate_existing=True)
+    assert revisions.current_hashes(service)[1] != published_image
+
+    build_id = await revisions.queue_published_image(db, service)
+    assert build_id is not None
+    queued = await db.get(EnvironmentBuild, build_id)
+    # It is the published image's own build: the same hash, from the frozen two files.
+    assert queued.image_hash == published_image
+    assert queued.files == TWO
