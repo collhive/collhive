@@ -1,4 +1,4 @@
-"""Migration 0210 - build-time files for services. ``services.files`` (the draft's) and
+"""Migration 0211 - build-time files for services. ``services.files`` (the draft's) and
 ``service_revisions.files`` (frozen on a revision), both JSONB NOT NULL default ``[]``: every
 existing service and revision keeps none. The shape CHECK of ``services.files`` is the
 environments'. The downgrade refuses while either holds files."""
@@ -53,30 +53,30 @@ def _new_revision(engine, service_id, files: str | None = None) -> None:
 
 
 def test_up_down_up_gives_existing_services_and_revisions_no_files(migrated_db):
-    db = migrated_db("0209")
+    db = migrated_db("0210")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         assert "files" not in _columns(engine)
         existing = _new_service(engine, "Before")
         _new_revision(engine, existing)
 
-        command.upgrade(db.cfg, "0210")
+        command.upgrade(db.cfg, "0211")
         assert "files" in _columns(engine) and "files" in _columns(engine, "service_revisions")
         with engine.begin() as conn:
             assert conn.execute(T("SELECT files FROM services")).scalar_one() == []
             assert conn.execute(T("SELECT files FROM service_revisions")).scalar_one() == []
 
-        command.downgrade(db.cfg, "0209")
+        command.downgrade(db.cfg, "0210")
         assert "files" not in _columns(engine)
         assert "files" not in _columns(engine, "service_revisions")
-        command.upgrade(db.cfg, "0210")
+        command.upgrade(db.cfg, "0211")
         assert "files" in _columns(engine)
     finally:
         engine.dispose()
 
 
 def test_the_services_check_is_the_environments_shape_check(migrated_db):
-    db = migrated_db("0210")
+    db = migrated_db("0211")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         _new_service(engine, "Good", files=json.dumps([_FILE]))
@@ -96,31 +96,31 @@ def test_the_services_check_is_the_environments_shape_check(migrated_db):
 
 
 def test_downgrade_refuses_while_a_service_has_files(migrated_db):
-    db = migrated_db("0210")
+    db = migrated_db("0211")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         _new_service(engine, "Has files", files=json.dumps([_FILE]))
         with pytest.raises(RuntimeError, match="build-time files"):
-            command.downgrade(db.cfg, "0209")
+            command.downgrade(db.cfg, "0210")
         with engine.begin() as conn:
             conn.execute(T("UPDATE services SET files = '[]'"))
-        command.downgrade(db.cfg, "0209")
+        command.downgrade(db.cfg, "0210")
         assert "files" not in _columns(engine)
     finally:
         engine.dispose()
 
 
 def test_downgrade_refuses_while_a_revision_has_files(migrated_db):
-    db = migrated_db("0210")
+    db = migrated_db("0211")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         sid = _new_service(engine, "Revision files")
         _new_revision(engine, sid, json.dumps([_FILE]))
         with pytest.raises(RuntimeError, match="build-time files"):
-            command.downgrade(db.cfg, "0209")
+            command.downgrade(db.cfg, "0210")
         with engine.begin() as conn:
             conn.execute(T("UPDATE service_revisions SET files = '[]'"))
-        command.downgrade(db.cfg, "0209")
+        command.downgrade(db.cfg, "0210")
         assert "files" not in _columns(engine, "service_revisions")
     finally:
         engine.dispose()

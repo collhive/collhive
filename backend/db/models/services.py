@@ -129,7 +129,7 @@ class Service(Base):
     npm_packages = sa.Column(
         ARRAY(sa.Text), nullable=False, default=list, server_default=sa.text("'{}'::text[]")
     )
-    # Pinned build-time files (migration 0210), the same list and rules as an environment's
+    # Pinned build-time files (migration 0211), the same list and rules as an environment's
     # ``files``: fetched, verified and placed when the image is built. The DRAFT's; a build
     # freezes it (``environment_builds.files``) with the rest of the image definition.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
@@ -511,7 +511,7 @@ class ServiceRevision(Base):
     # revision keeps up. Part of the revision's ``source_hash`` (see
     # ``service_revisions.source_hash``), so a draft that differs only in daemons is a new revision.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The draft's pinned build-time files when this revision was queued (migration 0210): what its
+    # The draft's pinned build-time files when this revision was queued (migration 0211): what its
     # image was built from, and what an export of this version carries. They are part of the
     # image hash, so ``image_hash`` already tells two revisions with different files apart.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))

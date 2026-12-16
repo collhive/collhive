@@ -1,7 +1,7 @@
 """Pinned build-time files for services.
 
-Revision ID: 0210
-Revises: 0209
+Revision ID: 0211
+Revises: 0210
 Create Date: 2026-12-16
 
 ``services.files`` (jsonb NOT NULL, default ``[]``): the files the service's DRAFT image build
@@ -24,8 +24,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0210"
-down_revision = "0209"
+revision = "0211"
+down_revision = "0210"
 branch_labels = None
 depends_on = None
 
@@ -83,7 +83,7 @@ def downgrade() -> None:
             sa.text(f"SELECT 1 FROM {table} WHERE jsonb_array_length(files) > 0 LIMIT 1")
         ).first():
             raise RuntimeError(
-                "Cannot downgrade 0210 while a service or one of its versions has pinned "
+                "Cannot downgrade 0211 while a service or one of its versions has pinned "
                 "build-time files: remove the files first."
             )
     op.drop_constraint("ck_service_revisions_files", "service_revisions", type_="check")
