@@ -593,6 +593,8 @@ class AdminActionType(StrEnum):
     SERVICE_TOOLS_READ = "service_tools_read"
     # An admin ended an employee's kept-open process.
     SERVICE_SESSION_ENDED = "service_session_ended"
+    # An admin restarted a service's daemons (cleared what was given up on, ended its containers).
+    SERVICE_DAEMONS_RESTARTED = "service_daemons_restarted"
     # Sandbox runners, and a record moved to another one.
     SANDBOX_RUNNER_CREATED = "sandbox_runner_created"
     SANDBOX_RUNNER_UPDATED = "sandbox_runner_updated"

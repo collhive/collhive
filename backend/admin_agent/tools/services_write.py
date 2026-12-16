@@ -1145,6 +1145,48 @@ async def end_service_session(args: EndServiceSessionInput, *, actor: Actor) -> 
     }
 
 
+async def _restart_daemons_confirm_details(args: ServiceIdInput, *, actor: Actor) -> ConfirmDetails:
+    service = await services.get_service(args.service_id)
+    live = await services.list_live_containers(args.service_id)
+    status = await services.get_service_daemons(args.service_id)  # the published version's
+    return ConfirmDetails(
+        columns=["", "Value"],
+        rows=[
+            ["Service", service.display_name],
+            ["Daemons", ", ".join(d.definition.name for d in status.daemons) or "(none)"],
+            ["Live containers", str(len(live))],
+        ],
+        notes=[
+            "Forgets every daemon CollHive gave up on and ends the service's live containers, "
+            "so a call running in one is lost; the next call starts a fresh container with "
+            "every daemon."
+        ],
+    )
+
+
+@admin_tool(
+    name="restart_service_daemons",
+    mutating=True,
+    input_model=ServiceIdInput,
+    confirm_details=_restart_daemons_confirm_details,
+    on_success_ui=UiEffect(navigate=Ref("result.route")),
+    description=(
+        "(Tools page, Services tab, Status.) "
+        "Restart a service's daemons: forget every daemon CollHive gave up on (failed) and end "
+        "the service's live containers, so a call running in one is lost; the next call starts "
+        "a fresh container with all its daemons. Audited. Use it after fixing why a daemon kept "
+        "failing. MUTATING - blocked until the admin explicitly confirms it in the panel; if "
+        "declined, nothing is restarted."
+    ),
+)
+async def restart_service_daemons(args: ServiceIdInput, *, actor: Actor) -> dict[str, Any]:
+    restarted = await services.restart_service_daemons(actor, args.service_id)
+    return {
+        **restarted.model_dump(mode="json"),
+        "route": service_route(args.service_id, "status"),
+    }
+
+
 # --- a secret's value ------------------------------------------------------------------------
 
 

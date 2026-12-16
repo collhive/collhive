@@ -98,7 +98,11 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
-from backend.schemas.service_daemons import daemons_json, daemons_memory_mib
+from backend.schemas.service_daemons import (
+    ServiceDaemonDefinition,
+    daemons_json,
+    daemons_memory_mib,
+)
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceBuildSummary,
@@ -106,6 +110,8 @@ from backend.schemas.tool_services import (
     ServiceContainerStopResponse,
     ServiceContainerSummary,
     ServiceCreate,
+    ServiceDaemonsResponse,
+    ServiceDaemonsRestartResponse,
     ServiceLaunch,
     ServiceLaunchConfigFile,
     ServicePatch,
@@ -125,6 +131,7 @@ from backend.services import (
     sandbox_runners,
     sandbox_sizes,
     service_containers,
+    service_daemon_status,
     service_forget,
     service_revisions,
     service_secrets,
@@ -1649,6 +1656,8 @@ async def get_revision(service_id: UUID, revision_id: UUID) -> ServiceRevisionRe
             **summary.model_dump(),
             source=revision.source,
             tools=(_tool_responses(revision.tools) if isinstance(revision.tools, list) else None),
+            daemons=[ServiceDaemonDefinition.model_validate(d) for d in revision.daemons or []]
+            or None,
             previous_number=previous.number if previous is not None else None,
             diff_from_previous=diff.text if diff is not None else None,
             diff_truncated=diff.truncated if diff is not None else False,
@@ -1895,6 +1904,23 @@ async def end_service_session(actor: Actor, service_id: UUID, session_id: str) -
     async with session() as db:
         await _load_or_404(db, service_id)
     return await service_sessions.end_one(actor, service_id, session_id)
+
+
+async def get_service_daemons(service_id: UUID) -> ServiceDaemonsResponse:
+    """The published version's daemons with their live state, what CollHive gave up on, and the
+    draft's when they differ (``service_daemon_status``). ``NotFoundError`` (404)."""
+    found = await service_daemon_status.daemons_status(service_id)
+    if found is None:
+        raise NotFoundError(_NOT_FOUND)
+    return found
+
+
+async def restart_service_daemons(actor: Actor, service_id: UUID) -> ServiceDaemonsRestartResponse:
+    """An admin restarts the daemons: what was given up on is forgotten and the live containers
+    end, so the next call starts a fresh one (audited ``service_daemons_restarted``).
+    ``NotFoundError`` (404)."""
+    ended = await service_daemon_status.restart_daemons(actor, service_id)
+    return ServiceDaemonsRestartResponse(service_id=service_id, containers_ended=ended)
 
 
 async def list_live_containers(service_id: UUID | None = None) -> list[ServiceContainerSummary]:

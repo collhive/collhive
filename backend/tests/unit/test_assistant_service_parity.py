@@ -36,6 +36,8 @@ MAPPED: dict[tuple[str, str], tuple[str, bool]] = {
     ("POST", f"{S}/containers/{{container_id}}/stop"): ("stop_service_container", True),
     ("GET", f"{S}/{{service_id}}/sessions"): ("list_service_sessions", False),
     ("DELETE", f"{S}/{{service_id}}/sessions/{{session_id}}"): ("end_service_session", True),
+    ("GET", f"{S}/{{service_id}}/daemons"): ("get_service_daemons", False),
+    ("POST", f"{S}/{{service_id}}/daemons/restart"): ("restart_service_daemons", True),
     ("POST", S): ("create_service", True),
     ("GET", f"{S}/{{service_id}}"): ("get_service", False),
     ("PATCH", f"{S}/{{service_id}}"): ("update_service", True),

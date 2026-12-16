@@ -8209,6 +8209,104 @@
         }
       }
     },
+    "/api/admin/tools/services/{service_id}/daemons": {
+      "get": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Get Service Daemons",
+        "description": "The published version's daemons with their live state (state, restarts, last exit code,\nthe end of their output scrubbed of the service's secrets) and what CollHive gave up on, plus\nthe draft's when they differ. A runner that cannot be asked gives a partial answer\n(``live_error``), never an error.",
+        "operationId": "get_service_daemons_api_admin_tools_services__service_id__daemons_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDaemonsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/services/{service_id}/daemons/restart": {
+      "post": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Restart Service Daemons",
+        "description": "Restart the service's daemons: forget what was given up on and end its live containers\n(a call running in one is lost); the next call starts a fresh one with every daemon.\nAudited as ``service_daemons_restarted``.",
+        "operationId": "restart_service_daemons_api_admin_tools_services__service_id__daemons_restart_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDaemonsRestartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/services/{service_id}/sessions": {
       "get": {
         "tags": [
@@ -34606,6 +34704,154 @@
         "title": "ServiceDaemonReady",
         "description": "How the runner knows a daemon is up: a local port that accepts connections, or a command\nthat exits 0. Exactly one of the two."
       },
+      "ServiceDaemonStatus": {
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/ServiceDaemonDefinition"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "ready",
+              "restarting",
+              "exhausted",
+              "stopped",
+              "not_running",
+              "unknown"
+            ],
+            "title": "State"
+          },
+          "restart_count": {
+            "type": "integer",
+            "title": "Restart Count",
+            "default": 0
+          },
+          "last_exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Exit Code"
+          },
+          "log_tail": {
+            "type": "string",
+            "title": "Log Tail",
+            "default": ""
+          },
+          "failed": {
+            "type": "boolean",
+            "title": "Failed",
+            "default": false
+          },
+          "failed_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "definition",
+          "state"
+        ],
+        "title": "ServiceDaemonStatus",
+        "description": "One daemon of the published version: what it declares, how it runs now in the service's\nlive container, and whether CollHive has given up on it."
+      },
+      "ServiceDaemonsResponse": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Service Id"
+          },
+          "revision_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Number"
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceDaemonStatus"
+            },
+            "type": "array",
+            "title": "Daemons",
+            "default": []
+          },
+          "draft_daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Daemons"
+          },
+          "container_running": {
+            "type": "boolean",
+            "title": "Container Running",
+            "default": false
+          },
+          "live_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id"
+        ],
+        "title": "ServiceDaemonsResponse",
+        "description": "``GET /{id}/daemons``: the daemons of the PUBLISHED version merged with their live state,\nand the draft's when they differ."
+      },
+      "ServiceDaemonsRestartResponse": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Service Id"
+          },
+          "containers_ended": {
+            "type": "integer",
+            "title": "Containers Ended"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id",
+          "containers_ended"
+        ],
+        "title": "ServiceDaemonsRestartResponse"
+      },
       "ServiceLaunch": {
         "properties": {
           "package": {
@@ -36005,6 +36251,20 @@
               }
             ],
             "title": "Tools"
+          },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
           },
           "previous_number": {
             "anyOf": [

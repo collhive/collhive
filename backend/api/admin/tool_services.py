@@ -31,7 +31,8 @@ the draft) as the calling admin - always 200, a failed run is an ``outcome``.
 ``GET /{id}/secrets`` lists secret names (never values) and which referenced ones
 are missing; ``PUT`` / ``DELETE /{id}/secrets/{name}`` set (write-only) and clear
 one, effective on the next call. ``POST /containers/{id}/stop`` stops a warm
-container.
+container. ``GET /{id}/daemons`` is the published version's daemons with their live state, and
+``POST /{id}/daemons/restart`` clears what CollHive gave up on and ends the live containers.
 ``GET /{id}/builds`` lists the image builds
 (newest first, no logs) and ``GET /{id}/builds/{build_id}`` reads one with its
 ``log_tail``, ``error`` and timestamps - where a failed image build is read.
@@ -50,6 +51,8 @@ from backend.schemas.tool_services import (
     ServiceContainerStopResponse,
     ServiceContainerSummary,
     ServiceCreate,
+    ServiceDaemonsResponse,
+    ServiceDaemonsRestartResponse,
     ServicePatch,
     ServiceReadToolsResponse,
     ServiceResponse,
@@ -88,6 +91,7 @@ from backend.services.tool_services import (
     get_revision as _get_revision_service,
 )
 from backend.services.tool_services import get_service as _get_service
+from backend.services.tool_services import get_service_daemons as _get_daemons_service
 from backend.services.tool_services import (
     list_builds as _list_builds_service,
 )
@@ -108,6 +112,7 @@ from backend.services.tool_services import (
 from backend.services.tool_services import (
     request_service_build as _request_build_service,
 )
+from backend.services.tool_services import restart_service_daemons as _restart_daemons_service
 from backend.services.tool_services import stop_container as _stop_container_service
 from backend.services.tool_services import (
     update_service as _update_service,
@@ -151,6 +156,31 @@ async def stop_service_container(
     call starts a fresh one). ``stopped: false`` when it had already ended."""
     try:
         return await _stop_container_service(admin, container_id)
+    except NotFoundError as exc:
+        raise _not_found(exc) from exc
+
+
+@router.get("/{service_id}/daemons", response_model=ServiceDaemonsResponse)
+async def get_service_daemons(service_id: UUID, admin: AdminActor) -> ServiceDaemonsResponse:
+    """The published version's daemons with their live state (state, restarts, last exit code,
+    the end of their output scrubbed of the service's secrets) and what CollHive gave up on, plus
+    the draft's when they differ. A runner that cannot be asked gives a partial answer
+    (``live_error``), never an error."""
+    try:
+        return await _get_daemons_service(service_id)
+    except NotFoundError as exc:
+        raise _not_found(exc) from exc
+
+
+@router.post("/{service_id}/daemons/restart", response_model=ServiceDaemonsRestartResponse)
+async def restart_service_daemons(
+    service_id: UUID, admin: AdminActor
+) -> ServiceDaemonsRestartResponse:
+    """Restart the service's daemons: forget what was given up on and end its live containers
+    (a call running in one is lost); the next call starts a fresh one with every daemon.
+    Audited as ``service_daemons_restarted``."""
+    try:
+        return await _restart_daemons_service(admin, service_id)
     except NotFoundError as exc:
         raise _not_found(exc) from exc
 

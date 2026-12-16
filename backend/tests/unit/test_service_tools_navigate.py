@@ -77,6 +77,10 @@ CASES = {
         {"route": f"{PAGE}?tab=status"},
         [NavigateTo(route=f"{PAGE}?tab=status")],
     ),
+    "restart_service_daemons": (
+        {"route": f"{PAGE}?tab=status"},
+        [NavigateTo(route=f"{PAGE}?tab=status")],
+    ),
     "update_service_from_definition": (
         {"route": f"{PAGE}?tab=versions"},
         [NavigateTo(route=f"{PAGE}?tab=versions")],

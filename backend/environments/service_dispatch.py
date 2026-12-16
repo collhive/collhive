@@ -77,14 +77,12 @@ the employee's credential first.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
-from urllib.parse import quote
 
 from pydantic_ai import ModelRetry
 
@@ -112,7 +110,6 @@ from backend.constants import (
     SERVICE_NAME_IN_ERROR_MAX_CHARS,
     SERVICE_OUT_OF_MEMORY_MESSAGE,
     SERVICE_SANDBOX_LOST_MESSAGE,
-    SERVICE_SECRET_SCRUB_MIN_CHARS,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_TOOL_ERROR_MESSAGE_MAX_CHARS,
@@ -129,6 +126,7 @@ from backend.db.constants import (
 from backend.environments import service_files
 from backend.environments.context import DeliveredFile, turn_output_collector
 from backend.environments.dispatch import _check_arguments, _refuse_unknown
+from backend.environments.service_scrub import scrub_forms, scrub_text
 from backend.environments.stdio_mcp_spec import launch_json_bytes
 from backend.mcp_client.client import McpCallError
 from backend.sandbox_runner.client import (
@@ -373,33 +371,16 @@ def _secrets(identity: ServiceIdentity) -> list[str]:
             plain.append(value.partition(":")[2])
     if identity.oauth_token:
         plain.append(identity.oauth_token)
-    forms: set[str] = set()
-    for secret in plain:
-        if len(secret) < SERVICE_SECRET_SCRUB_MIN_CHARS:
-            continue
-        forms.add(secret)
-        forms.add(quote(secret, safe=""))
-        forms.add(base64.b64encode(secret.encode()).decode())
-        forms.add(base64.urlsafe_b64encode(secret.encode()).decode())
-        forms.add(json.dumps(secret)[1:-1])
-    return sorted(forms, key=len, reverse=True)
+    return scrub_forms(plain)
 
 
-def _scrub(text: str, secrets: list[str]) -> str:
-    for secret in secrets:
-        text = text.replace(secret, "[redacted]")
-    return text
+_scrub = scrub_text
 
 
 def identity_secrets(identity: ServiceIdentity) -> list[str]:
     """The strings of *identity* that must never reach a row, the model or an admin's screen
     (``_secrets``), for callers outside a call: "Read tools as me"."""
     return _secrets(identity)
-
-
-def scrub_text(text: str, secrets: list[str]) -> str:
-    """*text* with every one of *secrets* replaced by ``[redacted]``."""
-    return _scrub(text, secrets)
 
 
 def _clip(text: str, limit: int) -> str:

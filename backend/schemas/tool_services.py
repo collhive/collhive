@@ -268,6 +268,8 @@ class ServiceRevisionResponse(ServiceRevisionSummary):
 
     source: str
     tools: list[ServiceToolResponse] | None = None
+    # The daemons the version froze (None: none): what a container of it keeps up.
+    daemons: list[ServiceDaemonDefinition] | None = None
     # A unified diff of the source against the newest earlier version with a
     # different source; null when there is none. Bounded: ``diff_truncated`` says it was cut.
     previous_number: int | None = None
@@ -651,6 +653,53 @@ class ServiceReadToolsResponse(BaseModel):
     revision_id: UUID | None = None
     revision_number: int | None = None
     tools: list[ServiceToolResponse] = []
+
+
+DaemonLiveState = Literal[
+    "starting", "ready", "restarting", "exhausted", "stopped", "not_running", "unknown"
+]
+
+
+class ServiceDaemonStatus(BaseModel):
+    """One daemon of the published version: what it declares, how it runs now in the service's
+    live container, and whether CollHive has given up on it."""
+
+    definition: ServiceDaemonDefinition
+    # `not_running`: no live container of the published version. `unknown`: there is one but its
+    # runner could not be asked (see ``ServiceDaemonsResponse.live_error``).
+    state: DaemonLiveState
+    restart_count: int = 0
+    last_exit_code: int | None = None
+    # The end of the daemon's output, scrubbed of the service's secrets like a call's stderr tail.
+    log_tail: str = ""
+    # Given up on (it ran out of restarts again in the container CollHive replaced): calls run
+    # without it until `failed_until`, a new published version or a restart.
+    failed: bool = False
+    failed_until: datetime | None = None
+
+
+class ServiceDaemonsResponse(BaseModel):
+    """``GET /{id}/daemons``: the daemons of the PUBLISHED version merged with their live state,
+    and the draft's when they differ."""
+
+    service_id: UUID
+    # The published version the daemons belong to; None when nothing is published (then
+    # ``daemons`` is empty and only ``draft_daemons`` may be set).
+    revision_number: int | None = None
+    daemons: list[ServiceDaemonStatus] = []
+    # The draft's daemons when they differ from the published version's (or nothing is published
+    # and the draft has some): they run once that version is published.
+    draft_daemons: list[ServiceDaemonDefinition] | None = None
+    # Whether a live container of the published version exists.
+    container_running: bool = False
+    # Why the live state could not be read (runner down, no runner configured); None when it was.
+    live_error: str | None = None
+
+
+class ServiceDaemonsRestartResponse(BaseModel):
+    service_id: UUID
+    # How many live containers were ended (the next call starts a fresh one).
+    containers_ended: int
 
 
 class ServiceContainerStopResponse(BaseModel):

@@ -32,7 +32,7 @@ from backend import orchestrator
 from backend.agents.groups.base import PersonaSubagent
 from backend.db.models.services import Service, ServiceRevision
 from backend.sandbox_runner.client import SandboxBusyClientError
-from backend.sandbox_runner.schemas import CallRequest, CallResponse, SessionInfo
+from backend.sandbox_runner.schemas import CallRequest, CallResponse, DaemonInfo, SessionInfo
 from backend.schemas.tool_services import ServiceCreate, ServiceResponse
 from backend.services import service_revisions
 from backend.services import tool_services as svc
@@ -149,6 +149,9 @@ class ServiceRunner(SessionRunner):
         # labels and times), and the ends asked for, as (sandbox_id, key).
         self.live_sessions: dict[str, dict[str, dict[str, Any]]] = {}
         self.ended_sessions: list[tuple[str, str]] = []
+        # What the runner says of each sandbox's daemons, and an error it raises instead.
+        self.daemon_infos: dict[str, list[DaemonInfo]] = {}
+        self.daemons_error: Exception | None = None
 
     async def call(self, sandbox_id: str, request: CallRequest) -> CallResponse:
         await self._seen("call")
@@ -179,6 +182,13 @@ class ServiceRunner(SessionRunner):
             state["last_used"] = datetime.now(UTC)
             answer = answer.model_copy(update={"session_reused": reused, "session_ended": False})
         return answer
+
+    async def list_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        await self._seen("list_daemons")
+        if self.daemons_error is not None:
+            raise self.daemons_error
+        self._alive(sandbox_id)
+        return list(self.daemon_infos.get(sandbox_id, []))
 
     async def list_sessions(self, sandbox_id: str) -> list[SessionInfo]:
         await self._seen("list_sessions")

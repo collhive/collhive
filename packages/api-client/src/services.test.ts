@@ -182,6 +182,21 @@ describe("service wrappers", () => {
     });
   });
 
+  it("reads a service's daemons and restarts them", async () => {
+    const got = setup(200, { service_id: "s1", daemons: [] });
+    await got.client.admin.getServiceDaemons("s1");
+    expect(got.call()).toEqual({ url: `${BASE}/s1/daemons`, method: "GET", body: undefined });
+
+    const restart = setup(200, { service_id: "s1", containers_ended: 1 });
+    const result = await restart.client.admin.restartServiceDaemons("s1");
+    expect(restart.call()).toEqual({
+      url: `${BASE}/s1/daemons/restart`,
+      method: "POST",
+      body: undefined,
+    });
+    expect(result.containers_ended).toBe(1);
+  });
+
   it("keeps a 422's object detail intact", async () => {
     const detail = {
       code: "network_allowlist_invalid",

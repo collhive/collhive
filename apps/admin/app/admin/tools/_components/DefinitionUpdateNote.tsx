@@ -162,7 +162,19 @@ export function DefinitionUpdateNote({
               The code is the same as your draft.
             </p>
           )}
-          <DefinitionChangeList title="Packages" changes={preview.package_changes} />
+          <DefinitionChangeList
+            title="Packages"
+            changes={preview.package_changes.filter((c) => c.field !== "daemons")}
+          />
+          <DefinitionChangeList
+            title="Daemons"
+            changes={preview.package_changes.filter((c) => c.field === "daemons")}
+          />
+          {preview.package_changes.some((c) => c.field === "daemons") && (
+            <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              Daemons are saved in the draft with the code and run once it is published.
+            </p>
+          )}
           <DefinitionChangeList title="Workspace" changes={preview.workspace_changes} />
           <DefinitionChangeList
             title="Settings (applied only when you ask)"

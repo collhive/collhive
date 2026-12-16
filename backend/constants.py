@@ -3233,6 +3233,8 @@ SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS = 30 * 60
 # What is remembered of a revision's daemons (services.daemon_state) is dropped, once the revision
 # is not the published one, when nothing was recorded for it for this long.
 SERVICE_DAEMON_STATE_KEEP_SECONDS = 24 * 3600
+# How much of a daemon's output the admin's status page shows (the end of it).
+SERVICE_DAEMON_STATUS_LOG_CHARS = 8000
 # Where the folder is mounted, and the env var that tells the service's code.
 SERVICE_DATA_DIR = "/data"
 SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"
