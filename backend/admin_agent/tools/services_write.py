@@ -478,25 +478,39 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
 
 
 async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> ConfirmDetails:
-    """What the create will make, with the build-time files as the update's card shows them
-    (name, host, path, the first 12 sha256 characters), never the raw arguments or the code."""
-    runs_on = await runner_name("default" if args.runner_id is None else args.runner_id)
-    packages = [
-        ("System packages", args.packages),
-        ("pip packages", args.pip_packages),
-        ("npm packages", args.npm_packages),
-    ]
+    """What the create will make: every argument the Assistant sent (limits, lifecycle, OAuth URLs,
+    packages, ...), as the update card names them, with the code as its size and hash, the client
+    secret never shown, and the build-time files as name, host, path and the first 12 sha256
+    characters."""
+    rows: list[list[str]] = [["Name", args.display_name]]
+    for field in sorted(args.model_fields_set - {"display_name"}):
+        value = getattr(args, field)
+        if value is None:
+            continue
+        if field == "runner_id":
+            rows.append(["Runs on", await runner_name(value)])
+        elif field == "oauth_client_secret":
+            rows.append(["OAuth client secret", f"set ({len(value)} characters)"])
+        elif field == "source":
+            rows.append(
+                [
+                    "Code",
+                    f"{len(value.splitlines())} lines, hash "
+                    f"{hashlib.sha256(value.encode()).hexdigest()[:12]}",
+                ]
+            )
+        elif field == "files":
+            if value:
+                rows.append(["Build-time files", _files_text(value)])
+        elif field == "daemons":
+            rows.append(["Daemons", _daemon_names(daemons_json(value))])
+        else:
+            rows.append([_LABELS.get(field, field), _short(_show(value))])
+    if "runner_id" not in args.model_fields_set:
+        rows.insert(1, ["Runs on", await runner_name("default")])
     return ConfirmDetails(
-        columns=["", "Value"],
-        rows=[
-            ["Name", args.display_name],
-            ["Runtime", args.runtime],
-            ["Runs on", runs_on],
-            *[[label, _show(value)] for label, value in packages if value],
-            *([["Build-time files", _files_text(args.files)]] if args.files else []),
-            ["Network access", _show(args.network_access or "from the allowlist")],
-            ["Auth type", _show(args.auth_type or "none")],
-        ],
+        columns=["Setting", "Value"],
+        rows=rows,
         notes=[
             "It is created as an unpublished draft: nobody can call it until a version is "
             "published.",

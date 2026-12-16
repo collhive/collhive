@@ -684,7 +684,17 @@ async def test_the_assistant_sets_build_time_files_shows_them_and_refuses_a_bad_
     created_asked = Asked()
     created = await tool(
         "create_service",
-        {"display_name": f"F {uuid.uuid4().hex[:6]}", "runtime": "python", "files": [archive]},
+        {
+            "display_name": f"F {uuid.uuid4().hex[:6]}",
+            "runtime": "python",
+            "files": [archive],
+            "call_timeout_seconds": 45,
+            "auth_type": "oauth",
+            "oauth_authorize_url": "https://idp.example.com/authorize",
+            "oauth_token_url": "https://idp.example.com/token",
+            "oauth_client_id": "client-1",
+            "oauth_client_secret": "s3cret-value",
+        },
         world.admin,
         confirm_cb=created_asked,
     )
@@ -696,6 +706,13 @@ async def test_the_assistant_sets_build_time_files_shows_them_and_refuses_a_bad_
         "searxng-1.0.tar.gz · example.com · /opt/searxng · " + "a" * 12,
     ] in create_rows
     assert "a" * 64 not in str(create_rows)
+    # Nothing the default card showed is lost: limits and the OAuth settings are still there,
+    # and the client secret never is.
+    assert ["Call timeout (seconds)", "45"] in create_rows
+    assert ["OAuth authorize URL", "https://idp.example.com/authorize"] in create_rows
+    assert ["OAuth token URL", "https://idp.example.com/token"] in create_rows
+    assert ["OAuth client ID", "client-1"] in create_rows
+    assert "s3cret-value" not in str(create_rows)
     assert [f["path"] for f in created.payload["files"]] == ["/opt/searxng"]
 
 
