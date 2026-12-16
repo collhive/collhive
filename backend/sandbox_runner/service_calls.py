@@ -58,11 +58,17 @@ PROXY_BYPASS = "localhost,127.0.0.1,::1"
 # alias cannot be resolved here), and exported by the wrapper, after the exec's environment, so
 # nothing a service or a daemon declares can replace them.
 _PROXY_ENV = (
-    "u=; while read -r k h p; do "
+    "u=; l=; while read -r k h p; do "
     '[ "$k" = http ] && { u="http://$h:$p"; break; }; '
     f"done < {SERVICE_PROXYCHAINS_CONF_PATH}; "
     '[ -n "$u" ] || exit 1; '
-    'export HTTP_PROXY="$u" HTTPS_PROXY="$u" http_proxy="$u" https_proxy="$u" '
+    # Only when the config also exempts the proxy's own address (`localnet`): a sandbox made by an
+    # older runner has a config without it, and a client talking to the proxy would be tunnelled
+    # through the proxy a second time and refused. There the call runs as it always did.
+    "while read -r k n; do "
+    '[ "$k" = localnet ] && [ "$n" = "$h/255.255.255.255" ] && { l=1; break; }; '
+    f"done < {SERVICE_PROXYCHAINS_CONF_PATH}; "
+    '[ -z "$l" ] || export HTTP_PROXY="$u" HTTPS_PROXY="$u" http_proxy="$u" https_proxy="$u" '
     f'NO_PROXY="{PROXY_BYPASS}" no_proxy="{PROXY_BYPASS}"; '
 )
 

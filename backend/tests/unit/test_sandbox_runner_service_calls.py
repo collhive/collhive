@@ -219,6 +219,23 @@ def test_a_sandbox_without_network_access_gets_no_proxy_variable_from_the_runner
         shutil.rmtree(tmp_path / "call", ignore_errors=True)
 
 
+def test_a_config_from_an_older_runner_without_the_proxy_localnet_line_gets_no_variables(tmp_path):
+    old = (
+        proxychains_conf("10.213.0.2", 3128)
+        .decode()
+        .replace("localnet 10.213.0.2/255.255.255.255\n", "")
+    )
+    assert "255.255.255.255" not in old
+    for argv in (
+        build_call_argv("python", proxychains=True),
+        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=True),
+    ):
+        run = _run_wrapper(argv, old, tmp_path, {})
+        assert run.returncode == 0, run.stderr  # the command still runs
+        assert not [name for name in PROXY_NAMES if name in _printed(run)]
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
 def test_the_wrapper_refuses_to_run_without_the_proxy_line_in_its_config(tmp_path):
     argv = build_call_argv("python", proxychains=True)
     run = _run_wrapper(argv, "strict_chain\n[ProxyList]\n", tmp_path, {})
