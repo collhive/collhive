@@ -268,6 +268,8 @@ class ServiceRevisionResponse(ServiceRevisionSummary):
 
     source: str
     tools: list[ServiceToolResponse] | None = None
+    # The daemons the version froze (None: none): what a container of it keeps up.
+    daemons: list[ServiceDaemonDefinition] | None = None
     # A unified diff of the source against the newest earlier version with a
     # different source; null when there is none. Bounded: ``diff_truncated`` says it was cut.
     previous_number: int | None = None

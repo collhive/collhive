@@ -8,6 +8,7 @@ import { useClient } from "@/lib/client";
 import { isRevisionActive, lineOf, serviceErrorText, versionLabel } from "@/lib/services";
 import { GoToLineButton } from "./GoToLineButton";
 import { ServiceContainersSection } from "./ServiceContainersSection";
+import { ServiceDaemonsSection } from "./ServiceDaemonsSection";
 import { ServiceImageStatus } from "./ServiceImageStatus";
 import { ServiceSessionsSection } from "./ServiceSessionsSection";
 
@@ -17,7 +18,7 @@ import { ServiceSessionsSection } from "./ServiceSessionsSection";
  * when the error names one, and Extract tools again), the secrets the code
  * reads that have no value, and the service's live containers (re-read every
  * 10 s, only while this tab is open) with Stop, and the kept-open processes of a service that
- * keeps one per employee with End.
+ * keeps one per employee with End. A service with daemons also lists them (state, log, Restart).
  */
 export function ServiceStatusTab({
   service,
@@ -132,6 +133,8 @@ export function ServiceStatusTab({
         headingLevel={3}
         description="Warm containers of this service. A container ends on its own when it has been idle too long or reaches its maximum lifetime; Stop ends it at once."
       />
+
+      <ServiceDaemonsSection serviceId={service.id} serviceName={service.display_name} />
 
       <ServiceSessionsSection service={service} />
     </div>

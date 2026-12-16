@@ -98,7 +98,11 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse
-from backend.schemas.service_daemons import daemons_json, daemons_memory_mib
+from backend.schemas.service_daemons import (
+    ServiceDaemonDefinition,
+    daemons_json,
+    daemons_memory_mib,
+)
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceBuildSummary,
@@ -1652,6 +1656,8 @@ async def get_revision(service_id: UUID, revision_id: UUID) -> ServiceRevisionRe
             **summary.model_dump(),
             source=revision.source,
             tools=(_tool_responses(revision.tools) if isinstance(revision.tools, list) else None),
+            daemons=[ServiceDaemonDefinition.model_validate(d) for d in revision.daemons or []]
+            or None,
             previous_number=previous.number if previous is not None else None,
             diff_from_previous=diff.text if diff is not None else None,
             diff_truncated=diff.truncated if diff is not None else False,

@@ -36252,6 +36252,20 @@
             ],
             "title": "Tools"
           },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ServiceDaemonDefinition"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
+          },
           "previous_number": {
             "anyOf": [
               {

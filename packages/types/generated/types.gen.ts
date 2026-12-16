@@ -12043,6 +12043,10 @@ export type ServiceRevisionResponse = {
      */
     tools?: Array<ServiceToolResponse> | null;
     /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
      * Previous Number
      */
     previous_number?: number | null;

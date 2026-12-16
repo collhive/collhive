@@ -25,7 +25,7 @@ changes the image hash (`service_shim_digest`), so every service image rebuilds.
 
 > The Admin Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
 
-Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook; the shims report `context_api: 2`, and the extraction still accepts a listing of 1 from an image built before the upgrade. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
+Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
 
 | Python | Node | What |
 |---|---|---|
@@ -158,6 +158,40 @@ export const forget = forgetUser(async (context, userId) => {
 - **A full folder.** The folder of a service that is full is read-only for its calls (above), but a hook call gets it **writable**: deleting data is how a full folder gets room again. CollHive runs the hook in a short-lived sandbox of its own, removed right after the call, so the service's running containers (and any call in flight in them) are never touched; the folder is locked again for tool calls as above.
 - **Turning storage off** keeps the pending jobs (and the data); they run once storage is on again, and an employee deleted meanwhile still gets a job. A job also waits, failing and retrying, if the service was moved to another runner than the one holding its folder. **Deleting the service**, or an admin deleting its stored data, removes them.
 - Each success writes one audit row (`service_user_data_forgotten`: the service and the employee's id), so the erasure can be shown.
+
+## Daemons
+
+A service may keep **long-running processes** up in its container beside the calls: a search engine, a headless browser, a local database or cache. The tool code then talks to them on `127.0.0.1`. They need `requires.context_api: 3` in the definition (an older CollHive says "needs a newer CollHive" instead of failing on the unknown block) and are off unless the definition declares them (up to 4 per service):
+
+```yaml
+requires:
+  context_api: 3
+daemons:
+  - name: searxng            # lower-case letters, digits and "-", at most 32 characters, unique
+    command: ["/usr/local/searxng/run.sh"]   # an argv list, not a shell line
+    ready:                    # optional; without it the daemon counts as ready once started
+      port: 8888              # a port on 127.0.0.1 that must accept a connection ...
+      # command: ["/srv/check.sh"]   # ... or a command that must exit 0 (exactly one of the two)
+      timeout_seconds: 30     # 1 to 600, default 60: how long a call waits for it
+    restart: on_failure       # on_failure (default) or never
+    memory_mib: 256           # 16 to 8192, default 256: added on top of the container's memory
+    max_processes: 64         # 1 to 1024, default 64: added on top of the container's limit
+    env:                      # optional plain environment variables (up to 32)
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+```
+
+The daemon's files come from the service's image (the definition's `packages` and base image); a daemon cannot be started from the tool code.
+
+- **Reaching it.** The daemon and the calls share the container's network namespace, so a daemon that listens on `127.0.0.1:8888` is reached at `http://127.0.0.1:8888` from a tool. Listen on the loopback only. Loopback traffic never goes through the egress proxy; everything else from a daemon goes through the same allowlist as a call (a service with no network access cannot reach out from a daemon either).
+- **Daemons ride with the version.** Like the code and the packages, the daemons are saved into the draft and **run once that version is published**; a rollback brings the older version's back. A draft that differs only in its daemons is a new version.
+- **Shared by every employee.** There is one of each daemon per container, whoever calls: it serves every employee's calls and runs with no employee's credential or identity. Never keep one employee's data in a daemon's memory or files where another employee's call could read it.
+- **No employee data outside `/data`.** Keep what a daemon stores in the [data folder](#persistent-data-folder) (`COLLHIVE_DATA_DIR`, if the service has one) and key it by `context.user.id`. The `forget_user` hook runs in its own short-lived sandbox **without any daemon**, so it can only erase what is in `/data`: anything a daemon keeps elsewhere (its own memory, `/tmp`, a database inside the container) is not reachable by the hook and is not erased when an employee is deleted.
+- **No secrets in `command` or `env`.** A process's argv and environment are visible to every other process of the container, and the definition (with its `command` and `env`) is exported and shown to admins. Read a secret from the call (`context.secrets`) and pass it to the daemon in each request, never put it in the daemon's definition.
+- **Ready checks.** The first call into a container waits until every daemon with a `ready` check is ready, for at most that daemon's `timeout_seconds` and never longer than the call's own timeout; a daemon that is not ready in time fails the call with the daemon's name, its state and the end of its output. A port check passes when a socket of the daemon's own user listens on that port (another process on the same port does not count). A command check runs as the daemon's user and passes on exit code 0. A daemon without a check is ready once started, and a call does not wait for it.
+- **Restarts.** With `restart: on_failure` a daemon that exits is started again in place after 1 s, 2 s, 4 s ... up to 60 s; the count of failures in a row resets after a run that stays up for 60 s. After 5 failures in a row it is **out of restarts** (`exhausted`). `restart: never` runs it once. A call that finds an exhausted daemon makes CollHive replace the container once (so the next call starts a fresh one); if the daemon runs out of restarts again in the fresh container, it is **failed**: calls then run **without** it (a tool that needs it must handle that) until 30 minutes pass, a new version is published, or an admin presses **Restart daemons** on the service's Status tab. The Status tab shows each daemon's state, restart count, last exit code, the end of its log and when a failed daemon will be tried again.
+- **Limits.** Each daemon runs as its own user (never one a call uses) with its own `max_processes` (a limit on processes and threads of that user, host-wide) and `memory_mib`. The memory limit is a limit on the daemon's **data segment per process** (`RLIMIT_DATA`: the process's heap and other private writable memory), **not** on the whole daemon: a daemon with several processes can use that much in each, and the container as a whole is capped by its memory (the service's memory plus every daemon's `memory_mib`, which the runner checks fits). A runtime that reserves memory up front must be told to stay inside it: for **Java** set `-Xmx` (and `-XX:MaxMetaspaceSize`) below `memory_mib`, because the JVM sizes its default heap from the machine, not from this limit, and is killed (or fails to start) when it goes over. The same goes for Node (`--max-old-space-size`) and similar.
+- **Logs.** A daemon's stdout and stderr are kept (the last 64 KiB, in the runner's memory only, so a restart of the runner or the container forgets them) and shown to admins on the Status tab, scrubbed of the service's secrets, and the end of them goes into the error of a call that failed because of the daemon. They are never shown to employees. Log what an administrator needs to diagnose a start; do not log employees' data.
+- **What a daemon cannot do.** It has no `context`, no credential and no way to call a tool; it runs in the container's filesystem like a call (the data folder, if any, is mounted at `/data`, writable unless full), and it ends with the container (SIGTERM, 3 s, then SIGKILL). A container idles out like any other and starts again, daemons included, on the next call.
 
 ## `mcp/` - the bridge to an existing stdio MCP server
 

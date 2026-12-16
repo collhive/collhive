@@ -125,6 +125,27 @@ describe("Update available", () => {
     expect(screen.getByRole("button", { name: "Create draft from v1.1.0" })).toBeInTheDocument();
   });
 
+  it("lists a daemons change under its own heading, not under Packages", async () => {
+    routes["GET /api/admin/tools/services/s1/update-preview?version=1.1.0"] = () =>
+      json({
+        ...SERVICE_PREVIEW,
+        package_changes: [
+          ...SERVICE_PREVIEW.package_changes,
+          { field: "daemons", label: "Daemons", before: "none", after: "web: run.sh" },
+        ],
+      });
+    const user = userEvent.setup();
+    renderNote("service");
+    await user.click(screen.getByRole("button", { name: "Review update" }));
+    const review = await screen.findByTestId("definition-update-review");
+    const packages = within(review).getByTestId("changes-Packages");
+    expect(packages).toHaveTextContent("pyspnego");
+    expect(packages).not.toHaveTextContent("web: run.sh");
+    const daemons = within(review).getByTestId("changes-Daemons");
+    expect(daemons).toHaveTextContent("web: run.sh");
+    expect(review).toHaveTextContent("Daemons are saved in the draft with the code");
+  });
+
   it("creates the draft, says it is unpublished, and applies each remaining setting on its own", async () => {
     routes["GET /api/admin/tools/services/s1/update-preview?version=1.1.0"] = () =>
       json(SERVICE_PREVIEW);

@@ -293,3 +293,19 @@ async def test_export_of_an_unpublished_service_with_a_built_revision_writes_the
     )
     doc = _exported(await definitions.export_service(created.id))
     assert [d["name"] for d in doc["daemons"]] == ["web"]
+
+
+@pytest.mark.asyncio
+async def test_a_version_read_carries_the_daemons_it_froze(db, runner):
+    world = await make_service_world(db, runner, daemons=[WEB])
+    plain = await finish_revision(
+        db,
+        world.service.id,
+        source=world.revision.source,
+        image_hash=world.revision.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=-5,
+    )
+    with_daemons = await svc.get_revision(world.service.id, world.revision.id)
+    assert [d.name for d in with_daemons.daemons] == ["web"]
+    assert (await svc.get_revision(world.service.id, plain.id)).daemons is None
