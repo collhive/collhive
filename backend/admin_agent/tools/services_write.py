@@ -44,6 +44,10 @@ from backend.admin_agent.tools._runner_choice import (
     sizes_for_create,
     sizes_for_patch,
 )
+from backend.admin_agent.tools.execution_environments_write import (
+    _FILES_RULES,
+    _files_text,
+)
 from backend.admin_agent.tools.navigation import (
     ADMIN_PAGE_ROUTES,
     AdminPage,
@@ -123,6 +127,11 @@ _CODE_RULES = (
     "(be idempotent) and must delete every record of that user; context.user has only the id "
     "there. "
     "Never put a password, key or token in the source. "
+)
+
+_SERVICE_FILES_RULES = (
+    "A python or node service (not stdio_mcp) may also carry the build-time files below, for "
+    "something apt, pip and npm cannot provide (a source archive, a model): " + _FILES_RULES
 )
 
 _STDIO_RULES = (
@@ -243,6 +252,7 @@ _LABELS = {
     "packages": "System packages",
     "pip_packages": "pip packages",
     "npm_packages": "npm packages",
+    "files": "Build-time files",
     "allow_install_scripts": "Install scripts",
     "network_access": "Network access",
     "network_allowlist": "Network allowlist",
@@ -276,6 +286,7 @@ _VERSIONED = frozenset(
         "packages",
         "pip_packages",
         "npm_packages",
+        "files",
         "allow_install_scripts",
     }
 )
@@ -368,6 +379,15 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
                 ]
             )
             notes.extend(diff)
+            continue
+        if field == "files":
+            # Compared as canonical JSON, in order (a later file may nest in an earlier one);
+            # shown as name, host, path and the first characters of each pinned sha256.
+            if _canonical([f.model_dump() for f in new]) != _canonical(
+                [f.model_dump() for f in current.files]
+            ):
+                rows.append(["Build-time files", _files_text(current.files), _files_text(new)])
+                versioned = True
             continue
         if field == "daemons":
             # Compared as canonical JSON (a list of dicts cannot be sorted), shown by name.
@@ -487,7 +507,7 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
         "client secret is oauth_client_secret, a secret value the admin gave you: it is kept out "
         "of the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn) or none. "
-        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}"
+        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
         "The first version is created as an unpublished draft: nobody can call the service "
         "until it succeeds extraction and publish_service_version publishes it. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
@@ -534,7 +554,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn; never repeat it). Changing the auth type or OAuth settings removes the "
         f"credentials employees stored. {_RUNNER_RULES}{_SAVE_RULES}{_CODE_RULES}{_STDIO_RULES}"
-        f"{_STORAGE_RULES}"
+        f"{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
         "The admin's confirm card shows what changes, including the code diff. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
         "declined, nothing changes."

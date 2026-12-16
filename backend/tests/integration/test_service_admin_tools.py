@@ -637,6 +637,61 @@ async def test_the_assistant_sets_daemons_shows_them_and_never_removes_them_all(
 
 
 @pytest.mark.asyncio
+async def test_the_assistant_sets_build_time_files_shows_them_and_refuses_a_bad_one(db, runner):
+    archive = {
+        "url": "https://example.com/searxng-1.0.tar.gz",
+        "sha256": "a" * 64,
+        "path": "/opt/searxng",
+        "unpack": True,
+        "strip_components": 1,
+    }
+    world = await make_service_world(db, runner)
+    sid = _sid(world)
+    description = get_admin_tool("update_service").description
+    assert "pinned build-time files" in description
+    assert "pinned build-time files" in get_admin_tool("create_service").description
+    # A card row naming each file (name, host, path, the first 12 characters of the sha256) before
+    # and after, and a written change, as a new unpublished version.
+    asked = Asked()
+    changed = await tool(
+        "update_service", {"service_id": sid, "files": [archive]}, world.admin, confirm_cb=asked
+    )
+    assert changed.status == "success", changed.error
+    rows = [row for card in asked.cards for row in card.rows]
+    assert [
+        "Build-time files",
+        "none",
+        "searxng-1.0.tar.gz · example.com · /opt/searxng · " + "a" * 12,
+    ] in rows
+    notes = [note for card in asked.cards for note in card.notes]
+    assert any("unpublished draft" in note for note in notes)
+    assert [f["path"] for f in changed.payload["files"]] == ["/opt/searxng"]
+    # The same files again: nothing differs, no row.
+    same = Asked()
+    await tool(
+        "update_service", {"service_id": sid, "files": [archive]}, world.admin, confirm_cb=same
+    )
+    assert not any(row[0] == "Build-time files" for card in same.cards for row in card.rows)
+    # A bad one is the service's own refusal, naming the entry.
+    bad = await tool(
+        "update_service",
+        {"service_id": sid, "files": [{**archive, "path": "/etc/x"}]},
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert bad.status == "error" and "Put files under /opt/" in bad.error
+    # create_service takes them too.
+    created = await tool(
+        "create_service",
+        {"display_name": f"F {uuid.uuid4().hex[:6]}", "runtime": "python", "files": [archive]},
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert created.status == "success", created.error
+    assert [f["path"] for f in created.payload["files"]] == ["/opt/searxng"]
+
+
+@pytest.mark.asyncio
 async def test_the_assistant_reads_and_sets_the_persistent_data_folder(db, runner):
     world = await make_service_world(db, runner)
     created = await tool(
