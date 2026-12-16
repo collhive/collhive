@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 from backend.constants import (
     DEFAULT_SERVICE_CALL_NPROC,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
+    SERVICE_FILES_MIN_CONTEXT_API,
     EnvironmentGpu,
 )
 from backend.db.constants import (
@@ -430,6 +432,28 @@ def _daemon_changes(
     return [change] if change is not None else []
 
 
+def _files_stated(definition: ServiceDefinition) -> bool:
+    """Whether the definition speaks for the build-time files: it lists some, or is of a version
+    that knows them (context API 3 or more; then no list means none)."""
+    declared = definition.requires.context_api
+    return bool(definition.files) or (
+        declared is not None and declared >= SERVICE_FILES_MIN_CONTEXT_API
+    )
+
+
+def _files_after(current: ServiceResponse, definition: ServiceDefinition) -> list[Any]:
+    """The files the update would make of the draft: the definition's when it speaks for them,
+    else the record's own (an older definition could not have stated them)."""
+    return list(definition.files) if _files_stated(definition) else list(current.files)
+
+
+def _service_file_changes(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> list[DefinitionChange]:
+    """The build-time files difference, a change of the DRAFT like the packages."""
+    return _file_changes(current, SimpleNamespace(files=_files_after(current, definition)))
+
+
 def _daemons_text(daemons: list[ServiceDaemonDefinition] | None) -> str:
     if not daemons:
         return "none"
@@ -629,6 +653,7 @@ async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
             current,
             definition,
         )
+        + _service_file_changes(current, definition)
         + _daemon_changes(current, definition),
         setting_changes=_setting_changes(
             current, definition, view.allowlist, view.auth_type, view.network_access
@@ -685,6 +710,8 @@ async def apply_service_update(
         pip_packages=definition.pip_packages,
         npm_packages=definition.npm_packages,
         allow_install_scripts=definition.allow_install_scripts,
+        # The files likewise (the draft's own when the definition predates them).
+        files=_files_after(view.current, definition),
         # The daemons go into the draft with the code, whichever way they change (a definition
         # of a version that knows daemons and states none removes them); one that predates them
         # leaves the draft's own.

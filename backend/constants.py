@@ -3091,7 +3091,8 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 # runner from outside, so raising the shims' number would rebuild every image for nothing. The
 # listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
-# COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`).
+# COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and
+# service build-time files (`files`).
 # Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
@@ -3102,6 +3103,10 @@ SERVICE_STORAGE_MIN_CONTEXT_API = 2
 # The first context API with daemons: a service definition with a `daemons` list must require at
 # least this (refused at import otherwise).
 SERVICE_DAEMONS_MIN_CONTEXT_API = 3
+# The first context API with build-time files: a service definition with a `files` list must
+# require at least this (refused at import otherwise). Daemons and files both arrive in 3, which
+# has not shipped in a release yet, so no new number is needed.
+SERVICE_FILES_MIN_CONTEXT_API = 3
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the

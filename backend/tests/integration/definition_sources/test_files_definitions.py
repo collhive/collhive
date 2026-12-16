@@ -87,21 +87,34 @@ async def test_a_definition_without_files_exports_no_files_key_and_the_schema_na
         "unpack",
         "strip_components",
     }
-    # A service has no files.
-    assert "files" not in schema["$defs"]["ServiceDefinition"]["properties"]
+    # A service has them too (context API 3), with the same entry shape and cap.
+    service = schema["$defs"]["ServiceDefinition"]["properties"]["files"]
+    assert service["default"] == [] and service["maxItems"] == 32
 
 
-async def test_a_service_definition_with_files_is_refused(db, admin):
+async def test_a_service_definition_with_files_needs_context_api_3(db, admin):
     document = yaml.safe_load(fixture_files("smb_share_py")["definition.yaml"])
-    data = zip_files(
-        {
-            **fixture_files("smb_share_py"),
-            "definition.yaml": yaml.safe_dump({**document, "files": [BLENDER]}).encode(),
-        }
-    )
+
+    def zipped(context_api: int) -> bytes:
+        return zip_files(
+            {
+                **fixture_files("smb_share_py"),
+                "definition.yaml": yaml.safe_dump(
+                    {
+                        **document,
+                        "requires": {**document["requires"], "context_api": context_api},
+                        "files": [BLENDER],
+                    }
+                ).encode(),
+            }
+        )
+
     async with client_for(make_app(admin)) as client:
-        refused = await _post(client, "preview", data)
-    assert refused.status_code == 422, refused.text
+        refused = await _post(client, "preview", zipped(2))
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["field"] == "requires.context_api"
+        accepted = await _post(client, "preview", zipped(3))
+        assert accepted.status_code == 200, accepted.text
 
 
 @pytest.mark.parametrize(

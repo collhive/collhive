@@ -82,3 +82,78 @@ async def test_a_daemons_change_goes_into_the_draft_with_the_code_and_is_removed
         assert change["after"] == "none"
         await client.post(f"{SERVICES}/{server_id}/update", json={})
         assert (await client.get(f"{SERVICES}/{server_id}")).json()["daemons"] is None
+
+
+FILE = {
+    "url": "https://example.com/searxng-1.0.tar.gz",
+    "sha256": "a" * 64,
+    "path": "/opt/searxng",
+    "unpack": True,
+    "strip_components": 1,
+}
+
+
+async def test_a_files_change_goes_into_the_draft_with_the_code_and_is_removed_by_absence(
+    db, admin, audit, source_fixture
+):
+    """Build-time files ride with the draft like the packages: listed with the draft's changes,
+    saved into the new unpublished revision (a files-only change is publishable), removed by a
+    context API 3 definition that states none, and left alone by an older definition."""
+    async with client_for(make_app(admin)) as client:
+        sid = await _source(client)
+        server_id = await _import_service(client, sid)
+
+        source_fixture.add_version(_v11(files=[FILE]))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        preview = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        shown = next(c for c in preview["package_changes"] if c["field"] == "files./opt/searxng")
+        assert shown["before"] == "(none)"
+        assert "searxng-1.0.tar.gz · example.com · /opt/searxng" in shown["after"]
+        assert "files./opt/searxng" not in [c["field"] for c in preview["setting_changes"]]
+
+        out = await client.post(f"{SERVICES}/{server_id}/update", json={})
+        assert out.status_code == 200, out.text
+        assert out.json()["revision_id"] is not None  # a new unpublished revision
+        got = (await client.get(f"{SERVICES}/{server_id}")).json()
+        assert [f["path"] for f in got["files"]] == ["/opt/searxng"]
+        assert got["has_unpublished_changes"] is True
+
+        # A new hash for the same file reads "new version".
+        moved = {**FILE, "sha256": "c" * 64}
+        source_fixture.add_version(bump(_v11(files=[moved]), "1.2.0", files=[moved]))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        shown = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        change = next(c for c in shown["package_changes"] if c["field"] == "files./opt/searxng")
+        assert "new version" in change["after"]
+
+        # A definition of context API 3 that states none removes them from the draft.
+        source_fixture.add_version(bump(_v11(), "1.3.0"))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        gone = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        change = next(c for c in gone["package_changes"] if c["field"] == "files./opt/searxng")
+        assert change["after"] == "(none)"
+        await client.post(f"{SERVICES}/{server_id}/update", json={})
+        assert (await client.get(f"{SERVICES}/{server_id}")).json()["files"] == []
+
+
+async def test_a_definition_older_than_files_leaves_the_drafts_files_alone(
+    db, admin, audit, source_fixture
+):
+    async with client_for(make_app(admin)) as client:
+        sid = await _source(client)
+        server_id = await _import_service(client, sid)
+        source_fixture.add_version(_v11(files=[FILE]))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        await client.post(f"{SERVICES}/{server_id}/update", json={})
+
+        older = bump(
+            smb_v11(requires={"definition_schema": 1, "context_api": 2}, call_timeout_seconds=60),
+            "1.4.0",
+        )
+        source_fixture.add_version(older)
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        preview = (await client.get(f"{SERVICES}/{server_id}/update-preview")).json()
+        assert not [c for c in preview["package_changes"] if c["field"].startswith("files.")]
+        await client.post(f"{SERVICES}/{server_id}/update", json={})
+        got = (await client.get(f"{SERVICES}/{server_id}")).json()
+        assert [f["path"] for f in got["files"]] == ["/opt/searxng"]
