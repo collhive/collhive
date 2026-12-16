@@ -429,6 +429,7 @@ class DaemonManager:
         proxychains: bool,
         data_dir: bool,
         data_readonly: bool = False,
+        proxy_env: bool = False,
     ) -> None:
         """Start every daemon of a new sandbox, each as a uid of its own from the runner's pool
         (released when the sandbox is dropped, i.e. once its container is gone).
@@ -456,6 +457,7 @@ class DaemonManager:
                         daemon.command,
                         max_processes=daemon.max_processes,
                         proxychains=proxychains,
+                        proxy_env=proxy_env,
                         data_dir=data_dir,
                         memory_mib=daemon.memory_mib,
                     ),

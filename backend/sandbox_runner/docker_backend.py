@@ -111,6 +111,7 @@ from backend.constants import (
     ENVIRONMENT_LABEL_SERVICE_DAEMONS,
     ENVIRONMENT_LABEL_SERVICE_MAX_CALLS,
     ENVIRONMENT_LABEL_SERVICE_MEMORY_MIB,
+    ENVIRONMENT_LABEL_SERVICE_PROXY_ENV,
     ENVIRONMENT_LABEL_SESSION_ID,
     ENVIRONMENT_RUNTIMES,
     ENVIRONMENT_SANDBOX_NETWORK_NAME_PREFIX,
@@ -662,6 +663,8 @@ class ContainerSpec:
     service_daemon_count: int = 0
     service_daemon_memory_mib: int = 0
     service_daemon_processes: int = 0
+    # The calls and daemons get the egress proxy's HTTPS_PROXY (a label, read back on adoption).
+    service_proxy_env: bool = False
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------
@@ -817,6 +820,8 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
         call_nproc = spec.service_call_nproc or DEFAULT_SERVICE_CALL_NPROC
         body["Labels"][ENVIRONMENT_LABEL_SERVICE_CALL_NPROC] = str(call_nproc)
         body["HostConfig"]["PidsLimit"] = SERVICE_SANDBOX_PIDS_BASE + service * call_nproc
+        if spec.service_proxy_env:
+            body["Labels"][ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] = "1"
         if spec.service_daemon_count:
             # The daemons' own memory and processes, added on top: the label the calls' memory
             # share is read from keeps the service's own number.

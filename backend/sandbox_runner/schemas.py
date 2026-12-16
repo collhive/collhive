@@ -278,6 +278,11 @@ class ServiceSandbox(_Request):
         default=None, min_length=1, max_length=SERVICE_DAEMONS_MAX
     )
 
+    # The service is of context API 3: with network access its calls and daemons also get the
+    # egress proxy as HTTPS_PROXY. CollHive sends it only when true, so a runner that predates it
+    # still serves the rest (and one that has it treats an absent field as false).
+    proxy_env: bool = False
+
     @field_validator("daemons")
     @classmethod
     def _daemon_names_unique(cls, v: list[ServiceDaemon] | None) -> list[ServiceDaemon] | None:

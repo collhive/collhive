@@ -3092,8 +3092,11 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 # listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
 # COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and
-# service build-time files (`files`), and, for a service with network access, the egress proxy
-# variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) in every call and daemon.
+# service build-time files (`files`), and, for a service of this version with network access, the
+# egress proxy variables in every call and daemon: HTTPS_PROXY / https_proxy and NO_PROXY /
+# no_proxy (never HTTP_PROXY: plain http stays on proxychains). A service is of this version when
+# its published revision has daemons or build-time files (the stored revision does not keep the
+# `requires.context_api` it was imported with).
 # Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
@@ -3213,6 +3216,10 @@ SERVICE_DAEMON_UID_MAX = SERVICE_DAEMON_UID_MIN + SERVICE_DAEMON_UID_POOL_SIZE -
 # Set on a sandbox that has daemons (its value: how many); a sandbox without it is built and
 # behaves exactly as before.
 ENVIRONMENT_LABEL_SERVICE_DAEMONS = "collhive.service_daemons"
+# Set (value "1") on a sandbox whose calls and daemons get the egress proxy's HTTPS_PROXY (its
+# service is of context API 3 and it has network access). Read back on adoption; a sandbox made
+# by an older runner has none, so it reads as false and behaves exactly as before.
+ENVIRONMENT_LABEL_SERVICE_PROXY_ENV = "collhive.service_proxy_env"
 # The last bytes of a daemon's combined stdout and stderr the runner keeps, in memory only.
 SERVICE_DAEMON_LOG_BUFFER_BYTES = 64 * 1024
 # A daemon that exits is restarted in place after BASE * 2**(failures-1) seconds, at most CAP;

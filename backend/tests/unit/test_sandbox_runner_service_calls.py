@@ -30,6 +30,7 @@ from backend.constants import (
     ENVIRONMENT_CONTAINER_PIDS_LIMIT,
     ENVIRONMENT_CONTAINER_UID,
     ENVIRONMENT_LABEL_SERVICE_MAX_CALLS,
+    ENVIRONMENT_LABEL_SERVICE_PROXY_ENV,
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
     SERVICE_CALL_CLEANUP_TOTAL_SECONDS,
     SERVICE_CALL_CLIENT_MARGIN_SECONDS,
@@ -66,6 +67,7 @@ from backend.sandbox_runner.service_calls import (
     ServiceCallBook,
     build_call_argv,
     build_daemon_argv,
+    proxy_env_of,
     proxychains_conf,
 )
 from backend.tests.fixtures.subprocess_docker import EmulatedDocker, EmulatedHandle
@@ -114,8 +116,8 @@ PROXIED = LIMIT[:-2] + [_PROXY_ENV + LIMIT[-2], "sh"]
     [
         ("python", False, LIMIT + PY),
         ("node", False, LIMIT + NODE),
-        ("python", True, PROXIED + CHAINS + PY),
-        ("node", True, PROXIED + CHAINS + NODE),
+        ("python", True, LIMIT + CHAINS + PY),
+        ("node", True, LIMIT + CHAINS + NODE),
     ],
 )
 def test_the_argv_is_prlimit_then_proxychains_then_the_run_command_with_its_entry_file(
@@ -181,42 +183,78 @@ def _printed(run: subprocess.CompletedProcess) -> dict[str, str]:
 
 
 PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy")
+BYPASS = "localhost,127.0.0.1,::1,127.0.0.0/8"
 
 
-def test_the_wrapper_exports_the_proxy_variables_of_a_sandbox_with_network_access(tmp_path):
-    argv = build_call_argv("python", proxychains=True)
-    run = _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, {})
-    assert run.returncode == 0, run.stderr
-    seen = _printed(run)
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-        assert seen[name] == "http://10.213.0.2:3128"
-    assert seen["NO_PROXY"] == seen["no_proxy"] == "localhost,127.0.0.1,::1"
+def _argvs(*, proxychains: bool, proxy_env: bool) -> list[list[str]]:
+    return [
+        build_call_argv("python", proxychains=proxychains, proxy_env=proxy_env),
+        build_daemon_argv(
+            ["x"], max_processes=5, memory_mib=64, proxychains=proxychains, proxy_env=proxy_env
+        ),
+    ]
+
+
+def test_proxychains_alone_leaves_the_wrapper_as_it_was_and_the_flag_adds_the_export():
+    assert build_call_argv("python", proxychains=True) == LIMIT + CHAINS + PY
+    assert build_call_argv("python", proxychains=True, proxy_env=True) == PROXIED + CHAINS + PY
+    # The flag without network access exports nothing: there is no proxy to name.
+    assert build_call_argv("python", proxychains=False, proxy_env=True) == LIMIT + PY
+
+
+def test_the_wrapper_exports_only_the_https_proxy_variables_and_the_loopback_bypass(tmp_path):
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        run = _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, {})
+        assert run.returncode == 0, run.stderr
+        seen = _printed(run)
+        assert seen["HTTPS_PROXY"] == seen["https_proxy"] == "http://10.213.0.2:3128"
+        assert seen["NO_PROXY"] == seen["no_proxy"] == BYPASS
+        # Plain http stays on proxychains: an absolute-form request through the proxy would lose
+        # `Upgrade` and keep-alive.
+        assert "HTTP_PROXY" not in seen and "http_proxy" not in seen
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
 
 
 def test_what_the_environment_declares_cannot_replace_the_proxy_variables(tmp_path):
-    hostile = {name: "http://evil:1" for name in PROXY_NAMES}
-    for argv in (
-        build_call_argv("python", proxychains=True),
-        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=True),
-    ):
+    hostile = {
+        name: "http://evil:1" for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
+    }
+    for argv in _argvs(proxychains=True, proxy_env=True):
         seen = _printed(
             _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, hostile)
         )
-        assert seen["HTTPS_PROXY"] == seen["http_proxy"] == "http://10.213.0.2:3128"
-        assert seen["NO_PROXY"] == seen["no_proxy"] == "localhost,127.0.0.1,::1"
-        # A fresh private directory each time.
+        assert seen["HTTPS_PROXY"] == seen["https_proxy"] == "http://10.213.0.2:3128"
+        assert seen["NO_PROXY"] == seen["no_proxy"] == BYPASS
         shutil.rmtree(tmp_path / "call", ignore_errors=True)
 
 
-def test_a_sandbox_without_network_access_gets_no_proxy_variable_from_the_runner(tmp_path):
-    for argv in (
-        build_call_argv("python", proxychains=False),
-        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=False),
-    ):
-        assert "HTTP" not in argv[argv.index("-c") + 1]
-        seen = _printed(_run_wrapper(argv, None, tmp_path, {}))
-        assert not [name for name in PROXY_NAMES if name in seen]
+def test_the_wrappers_own_shell_variables_neither_collide_with_nor_leak_into_the_environment(
+    tmp_path,
+):
+    plain = ("u", "l", "k", "h", "p", "n")
+    # Names a daemon's own `env` may well define, and (should one exist as an exported variable)
+    # the wrapper's own: the wrapper must neither change the first nor leave a value in the second.
+    declared = {**{name: f"mine-{name}" for name in plain}, "_collhive_h": "x", "_collhive_u": "x"}
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        seen = _printed(
+            _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, declared)
+        )
+        assert {name: seen.get(name) for name in plain} == {n: declared[n] for n in plain}
+        assert not [name for name in seen if name.startswith("_collhive_")]
+        assert seen["HTTPS_PROXY"] == "http://10.213.0.2:3128"
         shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_a_sandbox_without_the_flag_gets_no_proxy_variable_from_the_runner(tmp_path):
+    # With network access but a service of an older context API, and with no network access.
+    for proxychains in (True, False):
+        for argv in _argvs(proxychains=proxychains, proxy_env=False):
+            script = argv[argv.index("-c") + 1]
+            assert "PROXY" not in script
+            conf = proxychains_conf("10.213.0.2", 3128).decode() if proxychains else None
+            seen = _printed(_run_wrapper(argv, conf, tmp_path, {}))
+            assert not [name for name in PROXY_NAMES if name in seen]
+            shutil.rmtree(tmp_path / "call", ignore_errors=True)
 
 
 def test_a_config_from_an_older_runner_without_the_proxy_localnet_line_gets_no_variables(tmp_path):
@@ -226,10 +264,7 @@ def test_a_config_from_an_older_runner_without_the_proxy_localnet_line_gets_no_v
         .replace("localnet 10.213.0.2/255.255.255.255\n", "")
     )
     assert "255.255.255.255" not in old
-    for argv in (
-        build_call_argv("python", proxychains=True),
-        build_daemon_argv(["x"], max_processes=5, memory_mib=64, proxychains=True),
-    ):
+    for argv in _argvs(proxychains=True, proxy_env=True):
         run = _run_wrapper(argv, old, tmp_path, {})
         assert run.returncode == 0, run.stderr  # the command still runs
         assert not [name for name in PROXY_NAMES if name in _printed(run)]
@@ -237,9 +272,18 @@ def test_a_config_from_an_older_runner_without_the_proxy_localnet_line_gets_no_v
 
 
 def test_the_wrapper_refuses_to_run_without_the_proxy_line_in_its_config(tmp_path):
-    argv = build_call_argv("python", proxychains=True)
+    argv = build_call_argv("python", proxychains=True, proxy_env=True)
     run = _run_wrapper(argv, "strict_chain\n[ProxyList]\n", tmp_path, {})
     assert run.returncode == 1 and run.stdout == ""
+
+
+def test_the_flag_is_read_from_the_sandbox_label_and_a_sandbox_without_it_reads_false():
+    label = ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+    assert proxy_env_of({"Labels": {label: "1"}}) is True
+    assert proxy_env_of({"Config": {"Labels": {label: "1"}}}) is True
+    assert proxy_env_of({"Labels": {"collhive.service_max_concurrent_calls": "2"}}) is False
+    assert proxy_env_of({"Labels": {label: "0"}}) is False
+    assert proxy_env_of({}) is False
 
 
 def test_the_uid_pool_is_disjoint_from_the_sandbox_user_and_any_ordinary_uid():

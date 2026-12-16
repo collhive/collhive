@@ -509,3 +509,22 @@ async def test_the_real_runner_answers_image_missing_with_its_code(tmp_path):
 def test_an_endpoints_repr_never_shows_its_token():
     endpoint = RunnerEndpoint(None, "Remote", "https://runner.example.com", "s3cret-token")
     assert "s3cret-token" not in repr(endpoint) and "s3cret-token" not in str(endpoint)
+
+
+def test_the_proxy_env_flag_is_sent_only_when_true_so_an_older_runner_still_serves_the_rest():
+    from backend.sandbox_runner.client import _create_body
+    from backend.sandbox_runner.schemas import CreateSandboxRequest
+
+    base = {
+        "environment_id": "3f0c6a7e-1b2c-4d5e-8f90-123456789abc",
+        "definition_hash": "deadbeefcafe0123",
+        "session_id": "svc-1",
+        "idle_ttl": 600,
+        "max_lifetime": 1200,
+        "service": {"max_concurrent_calls": 1},
+    }
+    assert "proxy_env" not in _create_body(CreateSandboxRequest.model_validate(base))["service"]
+    flagged = {**base, "service": {"max_concurrent_calls": 1, "proxy_env": True}}
+    assert (
+        _create_body(CreateSandboxRequest.model_validate(flagged))["service"]["proxy_env"] is True
+    )

@@ -38,7 +38,8 @@ port = int(sys.argv[1])
 print('allowed:', reach('{_HOST_NAME}', port), flush=True)
 print('refused:', reach('elsewhere.test', port), flush=True)
 import os
-print('proxy env:', os.environ.get('HTTPS_PROXY'), os.environ.get('NO_PROXY'), flush=True)
+print('proxy env:', os.environ.get('HTTPS_PROXY'), os.environ.get('NO_PROXY'),
+      'http=' + str(os.environ.get('HTTP_PROXY')), flush=True)
 http.server.HTTPServer(('127.0.0.1', {PORT}), http.server.SimpleHTTPRequestHandler).serve_forever()
 """
 
@@ -69,6 +70,7 @@ async def test_a_call_reaches_the_daemon_on_loopback_and_the_daemon_egresses_thr
                     "egress": {"kind": "allowlist", "entries": [f"{_HOST_NAME}:{port}"]},
                     "service": {
                         "max_concurrent_calls": 1,
+                        "proxy_env": True,
                         "daemons": [
                             {
                                 "name": "web",
@@ -108,6 +110,7 @@ async def test_a_call_reaches_the_daemon_on_loopback_and_the_daemon_egresses_thr
         # The daemon sees the egress proxy variables (an address on its sandbox network, port
         # 3128) and the loopback exemption.
         assert re.search(
-            r"proxy env: http://\d+\.\d+\.\d+\.\d+:3128 localhost,127\.0\.0\.1,::1",
+            r"proxy env: http://\d+\.\d+\.\d+\.\d+:3128 "
+            r"localhost,127\.0\.0\.1,::1,127\.0\.0\.0/8 http=None",
             status.log_tail,
         ), status.log_tail

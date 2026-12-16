@@ -951,3 +951,11 @@ async def test_a_code_service_never_gets_open_schemas_through_prepare_service_ca
         with patch.object(sd.containers, "load_call_info", AsyncMock(return_value=mcp)):
             ok = await sd.prepare_service_call(SERVICE_ID, "t", {"a": "x", "extra": 1})
             assert ok.arguments == {"a": "x", "extra": 1}
+
+
+def test_a_service_is_of_context_api_3_when_its_revision_has_daemons_or_build_files():
+    from backend.environments.service_dispatch import is_context_api_3
+
+    assert is_context_api_3([{"name": "web"}], ()) is True
+    assert is_context_api_3((), [{"path": "a"}]) is True
+    assert is_context_api_3((), ()) is False

@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import ipaddress
 from collections.abc import Mapping
+from typing import Any
 
 from backend.constants import (
+    ENVIRONMENT_LABEL_SERVICE_PROXY_ENV,
     SERVICE_CALL_FSIZE_BYTES,
     SERVICE_CALL_NPROC,
     SERVICE_CALL_UID_MAX,
@@ -50,27 +52,40 @@ _MAKE_TMPDIR = 'mkdir -m 0700 -- "$TMPDIR" && exec "$@"'
 # it makes anywhere is readable by another uid. Only then, so a service without a folder
 # runs exactly as before.
 _MAKE_TMPDIR_DATA = "umask 007 && " + _MAKE_TMPDIR
-# Loopback is never proxied: a call reaches a daemon of its service on 127.0.0.1 directly.
-PROXY_BYPASS = "localhost,127.0.0.1,::1"
-# A sandbox with network access: the egress proxy as the standard proxy variables, for the
-# clients that resolve names themselves (libcurl with c-ares, Go) and so bypass the proxychains
-# hook. The address is read from the sandbox's own proxychains config (an IP literal: the proxy's
-# alias cannot be resolved here), and exported by the wrapper, after the exec's environment, so
-# nothing a service or a daemon declares can replace them.
+# Loopback is never proxied: a call reaches a daemon of its service on 127.0.0.1 directly. The
+# CIDR is for the clients that honour one (requests, curl, Go); urllib ignores it.
+PROXY_BYPASS = "localhost,127.0.0.1,::1,127.0.0.0/8"
+# A sandbox of a context API 3 service with network access: the egress proxy as HTTPS_PROXY (never
+# HTTP_PROXY: plain http stays on proxychains, which tunnels it unchanged, where an absolute-form
+# request through the proxy would lose `Upgrade` and keep-alive), for the clients that resolve
+# names themselves (libcurl with c-ares, Go) and so bypass the proxychains hook. The address is
+# read from the sandbox's own proxychains config (an IP literal: the proxy's alias cannot be
+# resolved here), and exported by the wrapper, after the exec's environment, so nothing a service
+# or a daemon declares can replace them. The wrapper's own shell variables are `_collhive_`
+# prefixed and unset again, so none collides with a name of the daemon's own `env`.
 _PROXY_ENV = (
-    "u=; l=; while read -r k h p; do "
-    '[ "$k" = http ] && { u="http://$h:$p"; break; }; '
+    "_collhive_u=; _collhive_l=; while read -r _collhive_k _collhive_h _collhive_p; do "
+    '[ "$_collhive_k" = http ] && { _collhive_u="http://$_collhive_h:$_collhive_p"; break; }; '
     f"done < {SERVICE_PROXYCHAINS_CONF_PATH}; "
-    '[ -n "$u" ] || exit 1; '
-    # Only when the config also exempts the proxy's own address (`localnet`): a sandbox made by an
-    # older runner has a config without it, and a client talking to the proxy would be tunnelled
-    # through the proxy a second time and refused. There the call runs as it always did.
-    "while read -r k n; do "
-    '[ "$k" = localnet ] && [ "$n" = "$h/255.255.255.255" ] && { l=1; break; }; '
+    '[ -n "$_collhive_u" ] || exit 1; '
+    # Only when the config also exempts the proxy's own address (`localnet`): a client talking to
+    # the proxy would otherwise be tunnelled through it a second time and refused.
+    "while read -r _collhive_k _collhive_n; do "
+    '[ "$_collhive_k" = localnet ] && [ "$_collhive_n" = "$_collhive_h/255.255.255.255" ] '
+    "&& { _collhive_l=1; break; }; "
     f"done < {SERVICE_PROXYCHAINS_CONF_PATH}; "
-    '[ -z "$l" ] || export HTTP_PROXY="$u" HTTPS_PROXY="$u" http_proxy="$u" https_proxy="$u" '
+    '[ -z "$_collhive_l" ] || export HTTPS_PROXY="$_collhive_u" https_proxy="$_collhive_u" '
     f'NO_PROXY="{PROXY_BYPASS}" no_proxy="{PROXY_BYPASS}"; '
+    "unset _collhive_u _collhive_l _collhive_k _collhive_h _collhive_p _collhive_n; "
 )
+
+
+def proxy_env_of(summary: Mapping[str, Any]) -> bool:
+    """Whether a sandbox's calls and daemons get the egress proxy variables: its create-time
+    label (a container list summary or an inspect). A sandbox an older runner made has none, so
+    it reads as false and behaves as it always did."""
+    labels = summary.get("Labels") or (summary.get("Config") or {}).get("Labels") or {}
+    return labels.get(ENVIRONMENT_LABEL_SERVICE_PROXY_ENV) == "1"
 
 
 def build_call_argv(
@@ -82,6 +97,7 @@ def build_call_argv(
     data_bytes: int | None = None,
     fsize_bytes: int = SERVICE_CALL_FSIZE_BYTES,
     data_dir: bool = False,
+    proxy_env: bool = False,
 ) -> list[str]:
     """`prlimit --nproc=N:N [--data=D:D] --fsize=F:F -- sh -c '<make $TMPDIR>;
     exec "$@"' sh [proxychains4 -q -f <conf>] <run command>`.
@@ -91,7 +107,8 @@ def build_call_argv(
     space it does not commit, so an address-space limit kills Node.
     *data_bytes* is the call's share of the container's memory
     (`service_call_memory_bytes`); None leaves it unlimited (tests only). *data_dir*: the
-    sandbox has a persistent data folder, so the call runs with umask 007."""
+    sandbox has a persistent data folder, so the call runs with umask 007. *proxy_env* (with
+    *proxychains*): the wrapper also exports the egress proxy variables (`_PROXY_ENV`)."""
     if runtime not in run_commands:
         raise ValueError(f"unknown service runtime {runtime!r}")
     argv = [PRLIMIT, f"--nproc={nproc}:{nproc}"]
@@ -102,7 +119,8 @@ def build_call_argv(
         "--",
         SH,
         "-c",
-        (_PROXY_ENV if proxychains else "") + (_MAKE_TMPDIR_DATA if data_dir else _MAKE_TMPDIR),
+        (_PROXY_ENV if proxychains and proxy_env else "")
+        + (_MAKE_TMPDIR_DATA if data_dir else _MAKE_TMPDIR),
         "sh",
     ]
     if proxychains:
@@ -143,6 +161,7 @@ def build_daemon_argv(
     memory_mib: int,
     proxychains: bool,
     data_dir: bool = False,
+    proxy_env: bool = False,
 ) -> list[str]:
     """What a daemon runs: the same wrapper a call gets (prlimit with the daemon's own process
     limit and its own `--data` memory limit, its private `$TMPDIR`, proxychains4 when the
@@ -158,7 +177,7 @@ def build_daemon_argv(
         "--",
         SH,
         "-c",
-        (_PROXY_ENV if proxychains else "")
+        (_PROXY_ENV if proxychains and proxy_env else "")
         + (_MAKE_DAEMON_TMPDIR_DATA if data_dir else _MAKE_DAEMON_TMPDIR),
         "sh",
     ]

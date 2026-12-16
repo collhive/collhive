@@ -470,6 +470,8 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # The daemons likewise: absent, never null, when the service declares none.
     if service is not None and service.get("daemons") is None:
         service.pop("daemons", None)
+    if service is not None and not service.get("proxy_env"):
+        service.pop("proxy_env", None)
     if service is not None and service.get("call_nproc") == DEFAULT_SERVICE_CALL_NPROC:
         del service["call_nproc"]
     # The sandbox size is sent only where it differs from today's, so a

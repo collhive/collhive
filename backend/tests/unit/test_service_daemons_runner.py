@@ -176,7 +176,12 @@ def test_a_daemon_runs_in_the_call_wrapper_with_its_own_process_and_data_limits(
 
 def test_a_daemon_with_network_access_goes_through_proxychains_and_with_storage_gets_umask_007():
     argv = build_daemon_argv(
-        ["run"], max_processes=5, memory_mib=64, proxychains=True, data_dir=True
+        ["run"],
+        max_processes=5,
+        memory_mib=64,
+        proxychains=True,
+        data_dir=True,
+        proxy_env=True,
     )
     assert argv[argv.index("-c") + 1] == _PROXY_ENV + "umask 007 && " + TMPDIR
     assert argv[-5:] == [
@@ -309,6 +314,14 @@ def test_a_sandbox_without_daemons_is_built_exactly_as_before():
         ContainerSpec(**{**_spec().__dict__, "service_memory_mib": None})
     )
     assert default["HostConfig"]["Memory"] == DEFAULT_SERVICE_MEMORY_MIB * 1024 * 1024
+
+
+def test_the_proxy_env_flag_is_a_label_only_when_set():
+    from backend.constants import ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+
+    assert ENVIRONMENT_LABEL_SERVICE_PROXY_ENV not in build_container_create_body(_spec())["Labels"]
+    flagged = build_container_create_body(_spec(service_proxy_env=True))
+    assert flagged["Labels"][ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] == "1"
 
 
 def test_only_a_service_sandbox_can_have_daemons():
