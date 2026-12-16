@@ -274,6 +274,7 @@ async def queue_revision(
                 service_id=service.id,
                 source=service.source,
                 daemons=service.daemons,
+                files=list(service.files or []),
                 source_hash=source_hash_,
                 image_hash=image_hash,
                 runtime=service.runtime,
@@ -385,6 +386,8 @@ class ClaimedRevision:
     npm_packages: tuple[str, ...]
     allow_install_scripts: bool
     service_runtime_version: int
+    # The pinned build-time files of the image (part of its hash), in their order.
+    files: tuple[dict[str, Any], ...] = ()
     # A stdio MCP service's program (None for a code service).
     mcp_program: str | None = None
     # The runner the extraction runs on - the service's current one (its own choice,
@@ -451,6 +454,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                     pip_packages=tuple(build.pip_packages or ()),
                     npm_packages=tuple(build.npm_packages or ()),
                     allow_install_scripts=build.allow_install_scripts,
+                    files=tuple(build.files or ()),
                     service_runtime_version=build.service_runtime_version
                     or SERVICE_RUNTIME_VERSION,
                     mcp_program=build.mcp_program,
@@ -487,6 +491,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                 pip_packages=tuple(service.pip_packages or ()),
                 npm_packages=tuple(service.npm_packages or ()),
                 allow_install_scripts=service.allow_install_scripts,
+                files=tuple(service.files or ()),
                 service_runtime_version=service.service_runtime_version,
                 mcp_program=service.mcp_program,
                 runner_id=await sandbox_runners.effective_runner_id(db, service.runner_id),
@@ -545,6 +550,7 @@ _DEFINITION_FIELDS = (
     "pip_packages",
     "npm_packages",
     "allow_install_scripts",
+    "files",
     "mcp_program",
 )
 
@@ -552,8 +558,9 @@ _DEFINITION_FIELDS = (
 def _same_definition(a: EnvironmentBuild, b: EnvironmentBuild) -> bool:
     """Two frozen build definitions equal in everything but the shim's version."""
     return all(
+        # The files keep their order (a later one may nest in an earlier one): never sorted.
         sorted(getattr(a, f)) == sorted(getattr(b, f))
-        if isinstance(getattr(a, f), list)
+        if isinstance(getattr(a, f), list) and f != "files"
         else getattr(a, f) == getattr(b, f)
         for f in _DEFINITION_FIELDS
     )
@@ -650,6 +657,7 @@ async def queue_published_image(db: AsyncSession, service: Service) -> UUID | No
         pip_packages=list(build.pip_packages or []),
         npm_packages=list(build.npm_packages or []),
         allow_install_scripts=build.allow_install_scripts,
+        files=list(build.files or []),
         service_runtime_version=build.service_runtime_version,
         mcp_program=build.mcp_program,
         runner_id=service.runner_id,
@@ -686,6 +694,7 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
         pip_packages=list(build.pip_packages or []),
         npm_packages=list(build.npm_packages or []),
         allow_install_scripts=build.allow_install_scripts,
+        files=list(build.files or []),
         service_runtime_version=SERVICE_RUNTIME_VERSION,
         mcp_program=build.mcp_program,
         runner_id=service.runner_id,
@@ -709,6 +718,7 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
         service_id=service.id,
         source=published.source,
         daemons=published.daemons,
+        files=list(published.files or []),
         source_hash=published.source_hash,
         image_hash=new_hash,
         runtime=published.runtime,

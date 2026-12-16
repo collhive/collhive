@@ -95,6 +95,7 @@ from backend.db.constants import (
 )
 from backend.db.models.environments import (
     DEBIAN_PACKAGE_NAME_PATTERN,
+    FILES_CHECK,
     _spec_list_check,
 )
 from backend.environments.image import NPM_SPEC_PATTERN, PIP_SPEC_PATTERN
@@ -128,6 +129,10 @@ class Service(Base):
     npm_packages = sa.Column(
         ARRAY(sa.Text), nullable=False, default=list, server_default=sa.text("'{}'::text[]")
     )
+    # Pinned build-time files (migration 0210), the same list and rules as an environment's
+    # ``files``: fetched, verified and placed when the image is built. The DRAFT's; a build
+    # freezes it (``environment_builds.files``) with the rest of the image definition.
+    files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     allow_install_scripts = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
@@ -332,6 +337,7 @@ class Service(Base):
             f"'^{DEBIAN_PACKAGE_NAME_PATTERN}(,{DEBIAN_PACKAGE_NAME_PATTERN})*$')",
             name="ck_services_packages",
         ),
+        sa.CheckConstraint(FILES_CHECK, name="ck_services_files"),
         sa.CheckConstraint(
             _spec_list_check(
                 "pip_packages",
@@ -505,6 +511,10 @@ class ServiceRevision(Base):
     # revision keeps up. Part of the revision's ``source_hash`` (see
     # ``service_revisions.source_hash``), so a draft that differs only in daemons is a new revision.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The draft's pinned build-time files when this revision was queued (migration 0210): what its
+    # image was built from, and what an export of this version carries. They are part of the
+    # image hash, so ``image_hash`` already tells two revisions with different files apart.
+    files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
     requested_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -541,6 +551,7 @@ class ServiceRevision(Base):
             sql_in("status", ServiceRevisionStatus), name="ck_service_revisions_status"
         ),
         sa.CheckConstraint(sql_in("runtime", ServiceRuntime), name="ck_service_revisions_runtime"),
+        sa.CheckConstraint("jsonb_typeof(files) = 'array'", name="ck_service_revisions_files"),
         sa.CheckConstraint(
             "source_hash ~ '^[a-f0-9]{64}$' AND image_hash ~ '^[a-f0-9]{64}$'",
             name="ck_service_revisions_hashes",

@@ -43,6 +43,7 @@ from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
 from backend.schemas.execution_environments import (
     EnvironmentBuildStatusName,
+    EnvironmentFile,
     ImageStatus,
     InstalledPackagesResponse,
 )
@@ -78,6 +79,14 @@ class ServiceCreate(RefusesNameField):
     packages: list[str] = []
     pip_packages: list[str] = []
     npm_packages: list[str] = []
+    files: list[EnvironmentFile] = Field(
+        default=[],
+        description=(
+            "Pinned build-time files, as an execution environment's: each an https:// url "
+            "pinned by sha256, placed or unpacked under /opt/ or /usr/local/share/ when the "
+            "image is built (needs context API 3). Nothing from them runs at build time."
+        ),
+    )
     allow_install_scripts: bool = False
     network_allowlist: list[str] = Field(
         default=[],
@@ -160,6 +169,7 @@ class ServicePatch(BaseModel):
     packages: list[str] | None = None
     pip_packages: list[str] | None = None
     npm_packages: list[str] | None = None
+    files: list[EnvironmentFile] | None = None
     allow_install_scripts: bool | None = None
     network_allowlist: list[str] | None = None
     network_access: ServiceNetworkAccessName | None = None
@@ -363,6 +373,7 @@ class ServiceResponse(BaseModel):
     packages: list[str]
     pip_packages: list[str]
     npm_packages: list[str]
+    files: list[EnvironmentFile] = []
     allow_install_scripts: bool
     network_allowlist: list[str]
     network_access: ServiceNetworkAccessName

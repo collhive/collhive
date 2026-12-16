@@ -771,17 +771,19 @@ def test_the_runner_refuses_too_many_files_duplicates_and_extra_fields():
         )
 
 
-def test_a_service_image_request_cannot_carry_files():
+def test_a_stdio_mcp_service_image_request_cannot_carry_files():
     import pydantic
 
-    with pytest.raises(pydantic.ValidationError, match="service"):
+    with pytest.raises(pydantic.ValidationError, match="stdio MCP"):
         BuildImageRequest(
             environment_id=ENV_ID,
             image_hash="0" * 64,
             base_image=BASE,
             packages=[],
             python_enabled=True,
+            pip_packages=["x==1"],
             service_runtime_version=1,
+            mcp_program="x",
             files=[_FILE],
         )
 
