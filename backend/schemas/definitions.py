@@ -227,6 +227,16 @@ class ServiceDefinition(_DefinitionBase):
     packages: list[str] = Field(default=[], description="Debian packages.")
     pip_packages: list[str] = []
     npm_packages: list[str] = []
+    files: list[EnvironmentFile] = Field(
+        default=[],
+        max_length=ENVIRONMENT_MAX_FILES,
+        description=(
+            "Files fetched when the image is built: each an https:// url pinned by its "
+            "sha256, placed read-only at path, or unpacked into the folder path with unpack "
+            "(.zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2). Nothing from them runs at "
+            "build time. Needs requires.context_api 3. Absent: none."
+        ),
+    )
     allow_install_scripts: bool = False
     network_allowlist: list[str] = Field(
         default=[],
@@ -323,6 +333,8 @@ class ServiceDefinition(_DefinitionBase):
         # A service that runs an existing stdio MCP server: its entry
         # file is the launch spec, which names the one pinned package, so the pip / npm
         # lists would only repeat (and could contradict) it.
+        if self.runtime == "stdio_mcp" and self.files:
+            raise ValueError("a stdio_mcp service cannot have build-time files")
         if self.runtime == "stdio_mcp" and (self.pip_packages or self.npm_packages):
             raise ValueError(
                 "a stdio_mcp service names its package in the launch spec (the entry file): "

@@ -119,7 +119,7 @@ _FILES_ENTRY = (
     '&& !(@.path like_regex "//|/$") '
     '&& !(@.path like_regex "^/opt/collhive(/|$)")'
 )
-_FILES_CHECK = (
+FILES_CHECK = (
     f"jsonb_typeof(files) = 'array' AND jsonb_array_length(files) <= {ENVIRONMENT_MAX_FILES} "
     "AND jsonb_array_length(files) = jsonb_array_length("
     f"jsonb_path_query_array(files, '$[*] ? ({_FILES_ENTRY})'))"
@@ -405,7 +405,7 @@ class ExecutionEnvironment(Base):
 
     __table_args__ = (
         sa.CheckConstraint(sql_in("gpu", EnvironmentGpu), name="ck_execution_environments_gpu"),
-        sa.CheckConstraint(_FILES_CHECK, name="ck_execution_environments_files"),
+        sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
         *sandbox_size_checks("execution_environments", ("cpus", "memory_mib", "work_mib")),
         sa.CheckConstraint(
             f"helper_max_count BETWEEN {ENVIRONMENT_HELPER_MAX_COUNT_MIN} "

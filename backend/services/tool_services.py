@@ -97,7 +97,7 @@ from backend.environments.stdio_mcp_spec import LaunchSpecError, parse_launch_sp
 from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
-from backend.schemas.execution_environments import EnvironmentBuildResponse
+from backend.schemas.execution_environments import EnvironmentBuildResponse, EnvironmentFile
 from backend.schemas.service_daemons import (
     ServiceDaemonDefinition,
     daemons_json,
@@ -429,6 +429,7 @@ def _response(
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
         npm_packages=list(service.npm_packages or []),
+        files=[EnvironmentFile(**f) for f in service.files or []],
         allow_install_scripts=service.allow_install_scripts,
         network_allowlist=list(service.network_allowlist or []),
         network_access=service.network_access,
@@ -738,6 +739,7 @@ def validate_create(
             packages=body.packages,
             pip_packages=pip_packages,
             npm_packages=npm_packages,
+            files=[f.model_dump() for f in body.files],
             network_allowlist=body.network_allowlist,
             network_access=body.network_access,
             call_timeout_seconds=body.call_timeout_seconds,
@@ -871,6 +873,7 @@ async def create_service(
             packages=list(body.packages),
             pip_packages=list(stored_pip),
             npm_packages=list(stored_npm),
+            files=[f.model_dump() for f in body.files],
             allow_install_scripts=body.allow_install_scripts,
             network_allowlist=allowlist,
             network_access=network_access,
@@ -1037,6 +1040,7 @@ async def update_service(
                 packages=effective("packages", list(service.packages or [])),
                 pip_packages=effective("pip_packages", list(service.pip_packages or [])),
                 npm_packages=effective("npm_packages", list(service.npm_packages or [])),
+                files=effective("files", list(service.files or [])),
                 network_allowlist=effective(
                     "network_allowlist", list(service.network_allowlist or [])
                 ),
@@ -1255,6 +1259,7 @@ async def update_service(
             "packages",
             "pip_packages",
             "npm_packages",
+            "files",
             "allow_install_scripts",
             "call_timeout_seconds",
             "max_concurrent_calls",

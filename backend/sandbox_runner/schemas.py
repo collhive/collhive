@@ -556,7 +556,7 @@ class BuildImageRequest(_Request):
     # whose Node is on for an npm package only, and it joins the hash.
     mcp_program: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
     # Pinned build-time files. Re-checked here (the runner trusts nothing from its
-    # caller), part of the hash, and never on a service image.
+    # caller), part of the hash, and never on a stdio MCP service image.
     files: list[BuildFile] = Field(default=[], max_length=ENVIRONMENT_MAX_FILES)
 
     @model_validator(mode="after")
@@ -588,8 +588,8 @@ class BuildImageRequest(_Request):
             check_npm_specs(self.npm_packages)
         except SpecError as exc:
             raise ValueError(str(exc)) from exc
-        if self.files and self.service_runtime_version is not None:
-            raise ValueError("a service image has no build-time files")
+        if self.files and self.mcp_program is not None:
+            raise ValueError("a stdio MCP service image has no build-time files")
         try:
             check_files([f.model_dump() for f in self.files], max_files=ENVIRONMENT_MAX_FILES)
         except FileError as exc:

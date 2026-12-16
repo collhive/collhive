@@ -22382,6 +22382,15 @@
                   "too_many_npm_packages",
                   "pip_packages_need_python",
                   "npm_packages_need_node",
+                  "file_url_invalid",
+                  "file_url_duplicate",
+                  "file_unpack_invalid",
+                  "file_strip_invalid",
+                  "file_sha256_invalid",
+                  "file_path_invalid",
+                  "file_path_duplicate",
+                  "too_many_files",
+                  "files_need_code_service",
                   "network_allowlist_invalid",
                   "too_many_network_allowlist_entries",
                   "call_timeout_out_of_range",
@@ -34351,6 +34360,15 @@
             "title": "Npm Packages",
             "default": []
           },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentFile"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "Pinned build-time files, as an execution environment's: each an https:// url pinned by sha256, placed or unpacked under /opt/ or /usr/local/share/ when the image is built (needs context API 3). Nothing from them runs at build time.",
+            "default": []
+          },
           "allow_install_scripts": {
             "type": "boolean",
             "title": "Allow Install Scripts",
@@ -35049,6 +35067,20 @@
             ],
             "title": "Npm Packages"
           },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EnvironmentFile"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
           "allow_install_scripts": {
             "anyOf": [
               {
@@ -35453,6 +35485,15 @@
               "too_many_npm_packages",
               "pip_packages_need_python",
               "npm_packages_need_node",
+              "file_url_invalid",
+              "file_url_duplicate",
+              "file_unpack_invalid",
+              "file_strip_invalid",
+              "file_sha256_invalid",
+              "file_path_invalid",
+              "file_path_duplicate",
+              "too_many_files",
+              "files_need_code_service",
               "network_allowlist_invalid",
               "too_many_network_allowlist_entries",
               "call_timeout_out_of_range",
@@ -35652,6 +35693,13 @@
             },
             "type": "array",
             "title": "Npm Packages"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentFile"
+            },
+            "type": "array",
+            "title": "Files"
           },
           "allow_install_scripts": {
             "type": "boolean",
@@ -36083,6 +36131,7 @@
           "packages",
           "pip_packages",
           "npm_packages",
+          "files",
           "allow_install_scripts",
           "network_allowlist",
           "network_access",

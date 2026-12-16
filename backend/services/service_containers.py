@@ -242,6 +242,8 @@ class ServiceImageDefinition:
     allow_install_scripts: bool
     service_runtime_version: int | None
     requested_by: UUID | None = None
+    # The pinned build-time files (part of the image hash), in their order.
+    files: tuple[dict[str, Any], ...] = ()
     # A stdio MCP service's program (None for a code service).
     mcp_program: str | None = None
 
@@ -600,6 +602,7 @@ async def image_definition(service_id: UUID, image_hash: str) -> ServiceImageDef
                 npm_packages=tuple(build.npm_packages or ()),
                 allow_install_scripts=build.allow_install_scripts,
                 service_runtime_version=build.service_runtime_version,
+                files=tuple(build.files or ()),
                 mcp_program=build.mcp_program,
             )
         service = await db.get(Service, service_id)
@@ -616,6 +619,7 @@ async def image_definition(service_id: UUID, image_hash: str) -> ServiceImageDef
             npm_packages=tuple(service.npm_packages or ()),
             allow_install_scripts=service.allow_install_scripts,
             service_runtime_version=service.service_runtime_version,
+            files=tuple(service.files or ()),
             mcp_program=service.mcp_program,
         )
 

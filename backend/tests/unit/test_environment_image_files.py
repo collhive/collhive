@@ -278,10 +278,16 @@ def test_a_refused_entry_never_reaches_the_dockerfile():
         )
 
 
-def test_a_service_image_has_no_files():
-    with pytest.raises(ValueError, match="service"):
+def test_a_stdio_mcp_service_image_has_no_files():
+    with pytest.raises(ValueError, match="stdio MCP"):
         img.build_dockerfile(
-            "debian:trixie-slim", [], python_enabled=True, service=True, files=[f()]
+            "debian:trixie-slim",
+            [],
+            python_enabled=True,
+            pip_packages=["x==1"],
+            service=True,
+            mcp_program="x",
+            files=[f()],
         )
 
 

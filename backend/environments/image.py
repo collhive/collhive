@@ -684,15 +684,16 @@ def build_dockerfile(
     fetches, verifies and unpacks them with CollHive's own script, and the final image takes
     only the results with ``COPY --from`` (``files_copy_lines``), so no fetching tool or
     leftover is in it. The build context must carry ``build_context_files``. A service image
-    has none.
+    may have them (a stdio MCP service's, whose one package is its whole image, may not); they
+    land after the shim and everything else, so nothing runs after them.
 
     The caller validated every value (``IMAGE_REFERENCE_RE``,
     ``PACKAGE_NAME_RE``, ``PIP_SPEC_RE``, ``NPM_SPEC_RE``); this re-checks
     them, since a value reaching the Dockerfile unchecked would be a shell
     injection inside the build.
     """
-    if files and (service or mcp_program is not None):
-        raise ValueError("a service image has no build-time files")
+    if files and mcp_program is not None:
+        raise ValueError("a stdio MCP service image has no build-time files")
     try:
         build_files.check_files(files, max_files=ENVIRONMENT_MAX_FILES)
     except build_files.FileError as exc:

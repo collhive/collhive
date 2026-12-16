@@ -44,6 +44,10 @@ from backend.admin_agent.tools._runner_choice import (
     sizes_for_create,
     sizes_for_patch,
 )
+from backend.admin_agent.tools.execution_environments_write import (
+    _FILES_RULES,
+    _files_text,
+)
 from backend.admin_agent.tools.navigation import (
     ADMIN_PAGE_ROUTES,
     AdminPage,
@@ -123,6 +127,11 @@ _CODE_RULES = (
     "(be idempotent) and must delete every record of that user; context.user has only the id "
     "there. "
     "Never put a password, key or token in the source. "
+)
+
+_SERVICE_FILES_RULES = (
+    "A python or node service (not stdio_mcp) may also carry the build-time files below, for "
+    "something apt, pip and npm cannot provide (a source archive, a model): " + _FILES_RULES
 )
 
 _STDIO_RULES = (
@@ -243,6 +252,7 @@ _LABELS = {
     "packages": "System packages",
     "pip_packages": "pip packages",
     "npm_packages": "npm packages",
+    "files": "Build-time files",
     "allow_install_scripts": "Install scripts",
     "network_access": "Network access",
     "network_allowlist": "Network allowlist",
@@ -276,6 +286,7 @@ _VERSIONED = frozenset(
         "packages",
         "pip_packages",
         "npm_packages",
+        "files",
         "allow_install_scripts",
     }
 )
@@ -369,6 +380,15 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
             )
             notes.extend(diff)
             continue
+        if field == "files":
+            # Compared as canonical JSON, in order (a later file may nest in an earlier one);
+            # shown as name, host, path and the first characters of each pinned sha256.
+            if _canonical([f.model_dump() for f in new]) != _canonical(
+                [f.model_dump() for f in current.files]
+            ):
+                rows.append(["Build-time files", _files_text(current.files), _files_text(new)])
+                versioned = True
+            continue
         if field == "daemons":
             # Compared as canonical JSON (a list of dicts cannot be sorted), shown by name.
             before_daemons = daemons_json(current.daemons)
@@ -457,12 +477,55 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
 # --- the tools ----------------------------------------------------------------------------
 
 
+async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> ConfirmDetails:
+    """What the create will make: every argument the Assistant sent (limits, lifecycle, OAuth URLs,
+    packages, ...), as the update card names them, with the code as its size and hash, the client
+    secret never shown, and the build-time files as name, host, path and the first 12 sha256
+    characters."""
+    rows: list[list[str]] = [["Name", args.display_name]]
+    for field in sorted(args.model_fields_set - {"display_name"}):
+        value = getattr(args, field)
+        if value is None:
+            continue
+        if field == "runner_id":
+            rows.append(["Runs on", await runner_name(value)])
+        elif field == "oauth_client_secret":
+            rows.append(["OAuth client secret", f"set ({len(value)} characters)"])
+        elif field == "source":
+            rows.append(
+                [
+                    "Code",
+                    f"{len(value.splitlines())} lines, hash "
+                    f"{hashlib.sha256(value.encode()).hexdigest()[:12]}",
+                ]
+            )
+        elif field == "files":
+            if value:
+                rows.append(["Build-time files", _files_text(value)])
+        elif field == "daemons":
+            rows.append(["Daemons", _daemon_names(daemons_json(value))])
+        else:
+            rows.append([_LABELS.get(field, field), _short(_show(value))])
+    if "runner_id" not in args.model_fields_set:
+        rows.insert(1, ["Runs on", await runner_name("default")])
+    return ConfirmDetails(
+        columns=["Setting", "Value"],
+        rows=rows,
+        notes=[
+            "It is created as an unpublished draft: nobody can call it until a version is "
+            "published.",
+            *(["Its image downloads the files above when it is built."] if args.files else []),
+        ],
+    )
+
+
 @admin_tool(
     name="create_service",
     mutating=True,
     redact_args=("source",),
     secret_args=("oauth_client_secret",),
     input_model=CreateServiceInput,
+    confirm_details=_create_confirm_details,
     on_success_ui=_PAGE_BY_ID,
     description=(
         "(Tools page, Services tab.) "
@@ -487,7 +550,7 @@ async def _rollback_confirm_details(args: ServiceVersionInput, *, actor: Actor) 
         "client secret is oauth_client_secret, a secret value the admin gave you: it is kept out "
         "of the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn) or none. "
-        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}"
+        f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
         "The first version is created as an unpublished draft: nobody can call the service "
         "until it succeeds extraction and publish_service_version publishes it. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
@@ -534,7 +597,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn; never repeat it). Changing the auth type or OAuth settings removes the "
         f"credentials employees stored. {_RUNNER_RULES}{_SAVE_RULES}{_CODE_RULES}{_STDIO_RULES}"
-        f"{_STORAGE_RULES}"
+        f"{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
         "The admin's confirm card shows what changes, including the code diff. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
         "declined, nothing changes."

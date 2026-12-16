@@ -637,6 +637,86 @@ async def test_the_assistant_sets_daemons_shows_them_and_never_removes_them_all(
 
 
 @pytest.mark.asyncio
+async def test_the_assistant_sets_build_time_files_shows_them_and_refuses_a_bad_one(db, runner):
+    archive = {
+        "url": "https://example.com/searxng-1.0.tar.gz",
+        "sha256": "a" * 64,
+        "path": "/opt/searxng",
+        "unpack": True,
+        "strip_components": 1,
+    }
+    world = await make_service_world(db, runner)
+    sid = _sid(world)
+    description = get_admin_tool("update_service").description
+    assert "pinned build-time files" in description
+    assert "pinned build-time files" in get_admin_tool("create_service").description
+    # A card row naming each file (name, host, path, the first 12 characters of the sha256) before
+    # and after, and a written change, as a new unpublished version.
+    asked = Asked()
+    changed = await tool(
+        "update_service", {"service_id": sid, "files": [archive]}, world.admin, confirm_cb=asked
+    )
+    assert changed.status == "success", changed.error
+    rows = [row for card in asked.cards for row in card.rows]
+    assert [
+        "Build-time files",
+        "none",
+        "searxng-1.0.tar.gz · example.com · /opt/searxng · " + "a" * 12,
+    ] in rows
+    notes = [note for card in asked.cards for note in card.notes]
+    assert any("unpublished draft" in note for note in notes)
+    assert [f["path"] for f in changed.payload["files"]] == ["/opt/searxng"]
+    # The same files again: nothing differs, no row.
+    same = Asked()
+    await tool(
+        "update_service", {"service_id": sid, "files": [archive]}, world.admin, confirm_cb=same
+    )
+    assert not any(row[0] == "Build-time files" for card in same.cards for row in card.rows)
+    # A bad one is the service's own refusal, naming the entry.
+    bad = await tool(
+        "update_service",
+        {"service_id": sid, "files": [{**archive, "path": "/etc/x"}]},
+        world.admin,
+        confirm_cb=Asked(),
+    )
+    assert bad.status == "error" and "Put files under /opt/" in bad.error
+    # create_service takes them too.
+    created_asked = Asked()
+    created = await tool(
+        "create_service",
+        {
+            "display_name": f"F {uuid.uuid4().hex[:6]}",
+            "runtime": "python",
+            "files": [archive],
+            "call_timeout_seconds": 45,
+            "auth_type": "oauth",
+            "oauth_authorize_url": "https://idp.example.com/authorize",
+            "oauth_token_url": "https://idp.example.com/token",
+            "oauth_client_id": "client-1",
+            "oauth_client_secret": "s3cret-value",
+        },
+        world.admin,
+        confirm_cb=created_asked,
+    )
+    assert created.status == "success", created.error
+    # The create card renders the files like the update card, not as raw arguments.
+    create_rows = [row for card in created_asked.cards for row in card.rows]
+    assert [
+        "Build-time files",
+        "searxng-1.0.tar.gz · example.com · /opt/searxng · " + "a" * 12,
+    ] in create_rows
+    assert "a" * 64 not in str(create_rows)
+    # Nothing the default card showed is lost: limits and the OAuth settings are still there,
+    # and the client secret never is.
+    assert ["Call timeout (seconds)", "45"] in create_rows
+    assert ["OAuth authorize URL", "https://idp.example.com/authorize"] in create_rows
+    assert ["OAuth token URL", "https://idp.example.com/token"] in create_rows
+    assert ["OAuth client ID", "client-1"] in create_rows
+    assert "s3cret-value" not in str(create_rows)
+    assert [f["path"] for f in created.payload["files"]] == ["/opt/searxng"]
+
+
+@pytest.mark.asyncio
 async def test_the_assistant_reads_and_sets_the_persistent_data_folder(db, runner):
     world = await make_service_world(db, runner)
     created = await tool(

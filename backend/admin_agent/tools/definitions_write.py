@@ -76,17 +76,16 @@ def _needs_rows(needs: DefinitionNeeds) -> list[list[str]]:
     else:
         rows.append(["Internet access", "yes" if needs.internet_access else "no"])
         rows.append(["Tools", _listed(needs.tools)])
-        if needs.files:
-            # What the image build downloads, pinned by SHA-256.
-            rows.append(
-                [
-                    f"Downloads {len(needs.files)} file(s) when the image is built",
-                    "; ".join(
-                        f"{file_name(f.url)} from {file_host(f.url)} to {f.path}"
-                        for f in needs.files
-                    ),
-                ]
-            )
+    if needs.files:
+        # What the image build downloads, pinned by SHA-256 (a workspace's or a service's).
+        rows.append(
+            [
+                f"Downloads {len(needs.files)} file(s) when the image is built",
+                "; ".join(
+                    f"{file_name(f.url)} from {file_host(f.url)} to {f.path}" for f in needs.files
+                ),
+            ]
+        )
     asks = _asks(needs)
     if asks:
         rows.append(["Asks for", asks])

@@ -39,6 +39,7 @@ from backend.constants import (
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
+    SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
@@ -214,6 +215,7 @@ def service_create_body(
         packages=definition.packages,
         pip_packages=definition.pip_packages,
         npm_packages=definition.npm_packages,
+        files=list(definition.files),
         allow_install_scripts=definition.allow_install_scripts,
         network_allowlist=definition.network_allowlist,
         network_access=definition.network_access,
@@ -254,6 +256,7 @@ def _needs(
             npm_packages=npm_packages,
             packages=definition.packages,
             allow_install_scripts=definition.allow_install_scripts,
+            files=list(definition.files),
             network_allowlist=definition.network_allowlist,
             network_access=resolve_network_access(
                 definition.network_access, definition.network_allowlist
@@ -529,10 +532,10 @@ def _scan_hooks(source: str) -> list[str]:
 
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
-) -> tuple[str, list[str], list[Any] | None]:
+) -> tuple[str, list[str], list[Any] | None, list[Any]]:
     """The code to export (the chosen version's, else the published version's, else the draft),
-    the hooks that version declares and its daemons (a version's are frozen on it, like its code;
-    the draft's are the service's own).
+    the hooks that version declares, its daemons and its build-time files (a version's are
+    frozen on it, like its code; the draft's are the service's own).
 
     A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
     so with nothing published and no *revision_id* they come from the newest succeeded revision
@@ -541,6 +544,7 @@ async def _export_source(
     cannot be known from storage, so the draft source is scanned for the shims' public hook
     names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
     worst declares ``context_api`` 2 for a service that does not register it."""
+    draft_files = [f.model_dump() for f in service.files]
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
@@ -559,11 +563,21 @@ async def _export_source(
                 )
             ).scalar_one_or_none()
             if built is not None:
-                return service.source, list(built.hooks or []), service.daemons or None
+                return (
+                    service.source,
+                    list(built.hooks or []),
+                    service.daemons or None,
+                    draft_files,
+                )
             if service.runtime == ServiceRuntime.STDIO_MCP:
                 # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
-                return service.source, [], service.daemons or None
-            return service.source, _scan_hooks(service.source), service.daemons or None
+                return service.source, [], service.daemons or None, draft_files
+            return (
+                service.source,
+                _scan_hooks(service.source),
+                service.daemons or None,
+                draft_files,
+            )
         revision = (
             await db.execute(
                 select(ServiceRevision).where(
@@ -573,7 +587,12 @@ async def _export_source(
         ).scalar_one_or_none()
         if revision is None:
             raise NotFoundError("Revision not found")
-        return revision.source, list(revision.hooks or []), revision.daemons or None
+        return (
+            revision.source,
+            list(revision.hooks or []),
+            revision.daemons or None,
+            list(revision.files or []),
+        )
 
 
 async def export_service(
@@ -588,7 +607,7 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source, hooks, daemons = await _export_source(service, revision_id)
+    source, hooks, daemons, files = await _export_source(service, revision_id)
     chosen_id, chosen_version = _export_identity(
         service.display_name,
         "service",
@@ -604,7 +623,8 @@ async def export_service(
         | set(service_secrets.referenced_names(source, service.runtime))
     )
     return _packaged(
-        _service_definition(service, chosen_id, chosen_version, names, hooks, daemons), source
+        _service_definition(service, chosen_id, chosen_version, names, hooks, daemons, files),
+        source,
     )
 
 
@@ -615,9 +635,12 @@ def _service_definition(
     names: list[str],
     hooks: list[str],
     daemons: list[Any] | None,
+    files: list[Any],
 ) -> ServiceDefinition:
     try:
-        return _build_service_definition(service, chosen_id, chosen_version, names, hooks, daemons)
+        return _build_service_definition(
+            service, chosen_id, chosen_version, names, hooks, daemons, files
+        )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
 
@@ -641,6 +664,7 @@ def _build_service_definition(
     names: list[str],
     hooks: list[str],
     daemons: list[Any] | None,
+    files: list[Any],
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -650,12 +674,15 @@ def _build_service_definition(
         version=chosen_version,
         requires=DefinitionRequires(
             definition_schema=1,
-            # What the definition uses decides it: daemons need v3; a data folder or a
+            # What the definition uses decides it: daemons and build-time files need v3; a data
+            # folder or a
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
                 SERVICE_DAEMONS_MIN_CONTEXT_API
                 if daemons
+                else SERVICE_FILES_MIN_CONTEXT_API
+                if files
                 else SERVICE_STORAGE_MIN_CONTEXT_API
                 if service.storage_enabled or HOOK_FORGET_USER in hooks
                 else 1
@@ -671,6 +698,7 @@ def _build_service_definition(
         # A stdio MCP service names its package in the launch spec, not in the lists.
         pip_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.pip_packages,
         npm_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.npm_packages,
+        files=files,
         allow_install_scripts=service.allow_install_scripts,
         network_allowlist=service.network_allowlist,
         # Only when the allowlist does not already say it (in practice `public_web`): a none or

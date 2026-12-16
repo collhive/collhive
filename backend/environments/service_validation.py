@@ -17,7 +17,7 @@ and the runner use - and stored in the canonical form of ``str(entry)``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from backend.constants import (
     DEFAULT_SERVICE_CALL_NPROC,
@@ -29,6 +29,7 @@ from backend.constants import (
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_STORAGE_MB,
     EGRESS_RULE_MAX_ENTRIES,
+    ENVIRONMENT_MAX_FILES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
     ENVIRONMENT_MAX_PIP_PACKAGES,
@@ -61,6 +62,7 @@ from backend.constants import (
 )
 from backend.db.constants import McpAuthType, ServiceLifecycle, ServiceNetworkAccess, ServiceRuntime
 from backend.egress_proxy.sandbox_rules import RuleError, parse_entry
+from backend.environments.build_files import FileError, check_files
 from backend.environments.image import (
     IMAGE_REFERENCE_RE,
     PACKAGE_NAME_RE,
@@ -101,6 +103,16 @@ ServiceRefusalCode = Literal[
     "too_many_npm_packages",
     "pip_packages_need_python",
     "npm_packages_need_node",
+    # Pinned build-time files: the codes of ``build_files.check_files`` (the environments').
+    "file_url_invalid",
+    "file_url_duplicate",
+    "file_unpack_invalid",
+    "file_strip_invalid",
+    "file_sha256_invalid",
+    "file_path_invalid",
+    "file_path_duplicate",
+    "too_many_files",
+    "files_need_code_service",
     "network_allowlist_invalid",
     "too_many_network_allowlist_entries",
     "call_timeout_out_of_range",
@@ -427,6 +439,25 @@ def check_credential_guard(
         )
 
 
+def _validate_files(files: list[dict[str, Any]], *, stdio: bool) -> None:
+    """The pinned build-time files, by the very rules of an environment's (``check_files``):
+    at most ``ENVIRONMENT_MAX_FILES``, each entry well formed, no path twice or inside a later
+    one. The refusal names the entry and the field (``files[2].path``). A stdio MCP service's
+    image is its one package and takes none."""
+    if files and stdio:
+        raise ServiceDefinitionError(
+            "files_need_code_service",
+            "files",
+            "A stdio MCP service installs the one package its launch spec names; it has no "
+            "build-time files.",
+        )
+    try:
+        check_files(files, max_files=ENVIRONMENT_MAX_FILES)
+    except FileError as exc:
+        field = f"files[{exc.index}].{exc.subfield}" if exc.subfield else "files"
+        raise ServiceDefinitionError(exc.code, field, str(exc)) from exc  # type: ignore[arg-type]
+
+
 def validate_service(
     *,
     display_name: str,
@@ -440,6 +471,7 @@ def validate_service(
     call_timeout_seconds: int,
     max_concurrent_calls: int,
     network_access: str | None = None,
+    files: list[dict[str, Any]] | None = None,
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS,
     max_lifetime_seconds: int = DEFAULT_SERVICE_MAX_LIFETIME_SECONDS,
     memory_mib: int = DEFAULT_SERVICE_MEMORY_MIB,
@@ -545,6 +577,7 @@ def validate_service(
         check=check_npm_specs,
         box="Python",
     )
+    _validate_files(files or [], stdio=stdio)
     allowlist = canonical_allowlist(network_allowlist)
     check_network_pairing(resolve_network_access(network_access, allowlist), allowlist)
     if not (
