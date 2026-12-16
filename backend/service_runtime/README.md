@@ -159,6 +159,14 @@ export const forget = forgetUser(async (context, userId) => {
 - **Turning storage off** keeps the pending jobs (and the data); they run once storage is on again, and an employee deleted meanwhile still gets a job. A job also waits, failing and retrying, if the service was moved to another runner than the one holding its folder. **Deleting the service**, or an admin deleting its stored data, removes them.
 - Each success writes one audit row (`service_user_data_forgotten`: the service and the employee's id), so the erasure can be shown.
 
+## Network
+
+A service has network access only when its definition lists hosts; every connection then goes through CollHive's egress proxy and that allowlist, and the sandbox has no DNS of its own. Calls and daemons run under `proxychains4`, which hooks the C library's resolver and `connect`, so most clients need nothing.
+
+**Proxy variables (`context` API 3).** A service with network access also gets `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and `https_proxy` (`http://<proxy address>:<port>`), and `NO_PROXY` / `no_proxy` = `localhost,127.0.0.1,::1`, in every call and every daemon. The runner sets them last, so a daemon's `env` cannot replace them. A service with no network access gets none of them. The proxy enforces the same allowlist for a client that connects to it directly as for one under `proxychains4`.
+
+A client with its **own resolver** (libcurl built with c-ares, as in `curl_cffi`; Go programs; anything that does not use the C library's `getaddrinfo`) bypasses the proxychains hook and fails with "could not resolve host". Such a client must use the proxy variables: most HTTP libraries read them by default, otherwise pass `os.environ["HTTPS_PROXY"]` as the proxy explicitly. Loopback (a call reaching a daemon on `127.0.0.1`) is listed in `NO_PROXY` and never goes through the proxy.
+
 ## Daemons
 
 A service may keep **long-running processes** up in its container beside the calls: a search engine, a headless browser, a local database or cache. The tool code then talks to them on `127.0.0.1`. They need `requires.context_api: 3` in the definition (an older CollHive says "needs a newer CollHive" instead of failing on the unknown block) and are off unless the definition declares them (up to 4 per service):

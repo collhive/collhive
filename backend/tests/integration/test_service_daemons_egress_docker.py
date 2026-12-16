@@ -10,6 +10,7 @@ same proxy and allowlist as a call's: the allowlisted destination answers, any o
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -36,6 +37,8 @@ def reach(host, port):
 port = int(sys.argv[1])
 print('allowed:', reach('{_HOST_NAME}', port), flush=True)
 print('refused:', reach('elsewhere.test', port), flush=True)
+import os
+print('proxy env:', os.environ.get('HTTPS_PROXY'), os.environ.get('NO_PROXY'), flush=True)
 http.server.HTTPServer(('127.0.0.1', {PORT}), http.server.SimpleHTTPRequestHandler).serve_forever()
 """
 
@@ -44,6 +47,8 @@ CALL = (
     f"|| true; python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:{PORT}/'"
     ').status)"'
 )
+# urllib honours HTTP_PROXY: the call still reaches the daemon on loopback because NO_PROXY
+# lists it.
 
 
 @pytest.mark.asyncio
@@ -100,3 +105,9 @@ async def test_a_call_reaches_the_daemon_on_loopback_and_the_daemon_egresses_thr
             pytest.skip(f"this host does not let a container reach its own address: {status}")
         assert "allowed: ECHO:hi" in status.log_tail, status.log_tail
         assert "refused: FAILED" in status.log_tail, status.log_tail
+        # The daemon sees the egress proxy variables (an address on its sandbox network, port
+        # 3128) and the loopback exemption.
+        assert re.search(
+            r"proxy env: http://\d+\.\d+\.\d+\.\d+:3128 localhost,127\.0\.0\.1,::1",
+            status.log_tail,
+        ), status.log_tail
