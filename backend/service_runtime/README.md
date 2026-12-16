@@ -180,7 +180,7 @@ daemons:
       SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
 ```
 
-The daemon's files come from the service's image (the definition's `packages` and base image); a daemon cannot be started from the tool code.
+The daemon's files come from the service's image (the definition's `packages`, its [build-time files](#build-time-files) and the base image); a daemon cannot be started from the tool code.
 
 - **Reaching it.** The daemon and the calls share the container's network namespace, so a daemon that listens on `127.0.0.1:8888` is reached at `http://127.0.0.1:8888` from a tool. Listen on the loopback only. Loopback traffic never goes through the egress proxy; everything else from a daemon goes through the same allowlist as a call (a service with no network access cannot reach out from a daemon either).
 - **Daemons ride with the version.** Like the code and the packages, the daemons are saved into the draft and **run once that version is published**; a rollback brings the older version's back. A draft that differs only in its daemons is a new version.
@@ -192,6 +192,27 @@ The daemon's files come from the service's image (the definition's `packages` an
 - **Limits.** Each daemon runs as its own user (never one a call uses) with its own `max_processes` (a limit on processes and threads of that user, host-wide) and `memory_mib`. The memory limit is a limit on the daemon's **data segment per process** (`RLIMIT_DATA`: the process's heap and other private writable memory), **not** on the whole daemon: a daemon with several processes can use that much in each, and the container as a whole is capped by its memory (the service's memory plus every daemon's `memory_mib`, which the runner checks fits). A runtime that reserves memory up front must be told to stay inside it: for **Java** set `-Xmx` (and `-XX:MaxMetaspaceSize`) below `memory_mib`, because the JVM sizes its default heap from the machine, not from this limit, and is killed (or fails to start) when it goes over. The same goes for Node (`--max-old-space-size`) and similar.
 - **Logs.** A daemon's stdout and stderr are kept (the last 64 KiB, in the runner's memory only, so a restart of the runner or the container forgets them) and shown to admins on the Status tab, scrubbed of the service's secrets, and the end of them goes into the error of a call that failed because of the daemon. They are never shown to employees. Log what an administrator needs to diagnose a start. Never log credentials, tokens or employees' queries or data: only the service's own secrets are scrubbed, and the log is shown to every admin and to the admin Assistant (as untrusted text).
 - **What a daemon cannot do.** It has no `context`, no credential and no way to call a tool; it runs in the container's filesystem like a call (the data folder, if any, is mounted at `/data`, writable unless full), and it ends with the container (SIGTERM, 3 s, then SIGKILL). A container idles out like any other and starts again, daemons included, on the next call.
+
+## Build-time files
+
+`apt`, `pip` and `npm` cannot provide everything (a source archive that is not on PyPI, a model, a dataset). A `python` or `node` service definition may list **pinned build-time files**, the same field a workspace has:
+
+```yaml
+requires: {definition_schema: 1, context_api: 3}
+files:
+  - url: https://example.com/searxng-1.0.tar.gz
+    sha256: <64 lower-case hex characters>
+    path: /opt/searxng
+    unpack: true
+    strip_components: 1
+```
+
+- **Fields.** `url`: public `https://`, no credentials in it. `sha256`: **required**, 64 lower-case hex characters; the file is pinned by its content and a mismatch fails the build. `path`: absolute, under `/opt/` or `/usr/local/share/`, never under `/opt/collhive/` (which belongs to CollHive). `unpack` (default false): extract an archive (`.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`/`.txz`, `.tar.bz2`, by the URL's suffix) into the folder `path`, by CollHive's own code; without it the file is placed at `path`. `strip_components` (0 to 3, only with `unpack`) drops that many leading folders from every member.
+- **Limits and rules.** At most 32 files; no two share a path, a URL or a sha256. Entries are applied in order: a later one may sit inside an earlier archive's folder but never replaces anything already there. The rules and refusal codes (`file_url_invalid`, `file_sha256_invalid`, `file_path_invalid`, `file_unpack_invalid`, `file_strip_invalid`, ...) are the workspaces'.
+- **Nothing runs at build time.** The files are fetched and checked in a separate first build stage, then copied into the image **after** the shim and every package step, so no step runs after them. Make the code call the program by its absolute path (a definition cannot set `PATH`).
+- **Version.** A definition with `files` needs `requires.context_api: 3`; an import declaring less is refused, and an export declares 3 when the exported version has files. The key is omitted from an export when there are none.
+- **Not for `stdio_mcp`.** Such a service's image is its one package (`files_need_code_service`).
+- **Image hash.** The files join the service's image hash only when present; a service without files keeps its hash, so none is rebuilt by this.
 
 ## `mcp/` - the bridge to an existing stdio MCP server
 
