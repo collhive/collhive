@@ -164,6 +164,7 @@ from backend.sandbox_runner.service_calls import (
     CallUidPool,
     ServiceCallBook,
     build_call_argv,
+    proxy_env_of,
     proxychains_conf,
 )
 from backend.sandbox_runner.service_daemons import (
@@ -739,6 +740,9 @@ class SandboxService:
                 and request.service.storage.unlock
             ),
             service_daemon_count=len(daemons),
+            service_proxy_env=bool(
+                request.service is not None and request.service.proxy_env and egress is not None
+            ),
             service_daemon_memory_mib=sum(d.memory_mib for d in daemons),
             service_daemon_processes=sum(d.max_processes for d in daemons),
             # The size CollHive asked for; a service's CPUs are in `service`.
@@ -815,6 +819,7 @@ class SandboxService:
                     daemons,
                     self._backend(sandbox_id),
                     proxychains=_network_key(summary) is not None,
+                    proxy_env=proxy_env_of(summary),
                     data_dir=has_service_data(summary),
                     data_readonly=data_readonly_mounted(summary),
                 )
@@ -1213,6 +1218,7 @@ class SandboxService:
             argv = build_call_argv(
                 request.runtime,
                 proxychains=proxychains,
+                proxy_env=proxy_env_of(summary),
                 run_commands=self._run_commands,
                 nproc=nproc,
                 data_bytes=data_bytes,

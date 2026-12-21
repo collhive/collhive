@@ -335,6 +335,8 @@ class SandboxNetworks:
             raise EgressUnavailableError(
                 "the proxy has no address on the sandbox network."
             ) from exc
+        if address.version != 4:
+            raise EgressUnavailableError("the proxy has no IPv4 address on the sandbox network.")
         port = urlsplit(self.settings.proxy_url).port
         if port is None:
             raise EgressUnavailableError("the proxy URL has no port.")

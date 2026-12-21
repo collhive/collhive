@@ -6,6 +6,7 @@ a sandbox gone before the call). The database-backed behaviour is in
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -951,3 +952,112 @@ async def test_a_code_service_never_gets_open_schemas_through_prepare_service_ca
         with patch.object(sd.containers, "load_call_info", AsyncMock(return_value=mcp)):
             ok = await sd.prepare_service_call(SERVICE_ID, "t", {"a": "x", "extra": 1})
             assert ok.arguments == {"a": "x", "extra": 1}
+
+
+def test_a_service_is_of_context_api_3_when_its_revision_has_daemons_or_build_files():
+    from backend.environments.service_dispatch import is_context_api_3
+
+    assert is_context_api_3([{"name": "web"}], ()) is True
+    assert is_context_api_3((), [{"path": "a"}]) is True
+    assert is_context_api_3((), ()) is False
+
+
+class _Definition:
+    def __init__(self, files=()):
+        self.files = tuple(files)
+
+
+class _Stop(Exception):
+    pass
+
+
+def _stub_start(monkeypatch, *, files, seen):
+    """Everything `_start` and the hook dispatch read, stubbed; `start_sandbox` records the
+    `ServiceSandbox` it is given and stops there."""
+    import backend.orchestrator as orchestrator
+    from backend.environments.service_dispatch import containers
+
+    async def image_definition(*_a, **_k):
+        return _Definition(files)
+
+    async def revision_source(*_a, **_k):
+        return "source"
+
+    async def install_id():
+        return uuid.uuid4()
+
+    async def runner_of(*_a, **_k):
+        return None
+
+    async def load_values(*_a, **_k):
+        return {}
+
+    async def start_sandbox(*_a, **kwargs):
+        seen.append(kwargs["service"])
+        raise orchestrator.EnvironmentUnavailableError("stop here")
+
+    async def end_container(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(containers, "image_definition", image_definition)
+    monkeypatch.setattr(containers, "revision_source", revision_source)
+    monkeypatch.setattr(containers, "effective_runner_of", runner_of)
+    monkeypatch.setattr(containers, "end_container", end_container)
+    monkeypatch.setattr(sd.service_secrets, "load_values", load_values)
+    monkeypatch.setattr(sd, "install_id", install_id)
+    monkeypatch.setattr(orchestrator, "start_sandbox", start_sandbox)
+
+
+def _daemon_definition():
+    from backend.schemas.service_daemons import ServiceDaemonDefinition
+
+    return ServiceDaemonDefinition(name="web", command=["x"])
+
+
+_START_CASES = [
+    pytest.param((), (), False, id="neither"),
+    pytest.param((_daemon_definition(),), (), True, id="daemons"),
+    pytest.param((), ({"path": "a"},), True, id="files"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("daemons", "files", "expected"), _START_CASES)
+async def test_the_container_start_flags_the_proxy_env_of_a_context_api_3_revision(
+    monkeypatch, daemons, files, expected
+):
+    seen: list = []
+    _stub_start(monkeypatch, files=files, seen=seen)
+    info = _info(daemons=daemons)
+    row = ContainerRow(
+        id=uuid.uuid4(),
+        service_id=SERVICE_ID,
+        revision_id=info.revision_id,
+        image_hash=info.image_hash,
+        source_hash=info.source_hash,
+        config_hash="c",
+        sandbox_id=None,
+        status="starting",
+        ended_reason=None,
+        started_at=None,
+        last_used_at=None,
+        ended_at=None,
+    )
+    with pytest.raises(sd._StartFailed):  # noqa: SLF001
+        await sd._start(info, row, asyncio.get_running_loop().time() + 30)  # noqa: SLF001
+    assert [s.proxy_env for s in seen] == [expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("daemons", "files", "expected"), _START_CASES)
+async def test_the_hook_sandbox_flags_the_proxy_env_of_a_context_api_3_revision(
+    monkeypatch, daemons, files, expected
+):
+    seen: list = []
+    _stub_start(monkeypatch, files=files, seen=seen)
+    prepared = sd.PreparedServiceCall(
+        info=_info(daemons=daemons), tool="forget_user", arguments={}, hook="forget_user"
+    )
+    with pytest.raises(sd.ServiceCallError):
+        await sd.dispatch_hook_call(prepared, _identity())
+    assert [s.proxy_env for s in seen] == [expected]

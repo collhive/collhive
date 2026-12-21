@@ -52,7 +52,7 @@ from backend.sandbox_runner.schemas import (
     CallResponse,
     SessionInfo,
 )
-from backend.sandbox_runner.service_calls import build_call_argv
+from backend.sandbox_runner.service_calls import build_call_argv, proxy_env_of
 from backend.sandbox_runner.service_data import data_readonly_mounted, has_service_data
 
 if TYPE_CHECKING:
@@ -380,6 +380,7 @@ class SessionManager:
             argv = build_call_argv(
                 request.runtime,
                 proxychains=proxychains,
+                proxy_env=proxy_env_of(session.summary),
                 run_commands=self._commands,
                 nproc=nproc,
                 data_bytes=data_bytes,

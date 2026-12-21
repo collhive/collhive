@@ -509,3 +509,70 @@ async def test_the_real_runner_answers_image_missing_with_its_code(tmp_path):
 def test_an_endpoints_repr_never_shows_its_token():
     endpoint = RunnerEndpoint(None, "Remote", "https://runner.example.com", "s3cret-token")
     assert "s3cret-token" not in repr(endpoint) and "s3cret-token" not in str(endpoint)
+
+
+def test_the_proxy_env_flag_is_sent_only_when_true_so_an_older_runner_still_serves_the_rest():
+    from backend.sandbox_runner.client import _create_body
+    from backend.sandbox_runner.schemas import CreateSandboxRequest
+
+    base = {
+        "environment_id": "3f0c6a7e-1b2c-4d5e-8f90-123456789abc",
+        "definition_hash": "deadbeefcafe0123",
+        "session_id": "svc-1",
+        "idle_ttl": 600,
+        "max_lifetime": 1200,
+        "service": {"max_concurrent_calls": 1},
+    }
+    assert "proxy_env" not in _create_body(CreateSandboxRequest.model_validate(base))["service"]
+    flagged = {**base, "service": {"max_concurrent_calls": 1, "proxy_env": True}}
+    assert (
+        _create_body(CreateSandboxRequest.model_validate(flagged))["service"]["proxy_env"] is True
+    )
+
+
+def test_a_runner_that_predates_the_proxy_env_is_named():
+    from backend.sandbox_runner.client import (
+        SandboxRunnerPredatesProxyEnvClientError,
+        _names_proxy_env,
+    )
+
+    body = {"detail": [{"type": "extra_forbidden", "loc": ["body", "service", "proxy_env"]}]}
+    assert _names_proxy_env(body)
+    assert not _names_proxy_env(
+        {"detail": [{"type": "extra_forbidden", "loc": ["body", "service", "daemons"]}]}
+    )
+    assert not _names_proxy_env({"detail": [{"type": "missing", "loc": ["proxy_env"]}]})
+    assert not _names_proxy_env({"detail": "x"})
+    error = SandboxRunnerPredatesProxyEnvClientError("r1", body)
+    assert "«r1» predates the egress proxy variables of services" in str(error)
+    assert error.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_sandbox_maps_a_422_naming_proxy_env_to_the_version_error(monkeypatch):
+    from backend.sandbox_runner.client import (
+        SandboxRunnerClient,
+        SandboxRunnerPredatesProxyEnvClientError,
+        SandboxRunnerRequestError,
+    )
+    from backend.sandbox_runner.schemas import CreateSandboxRequest
+
+    body = {"detail": [{"type": "extra_forbidden", "loc": ["body", "service", "proxy_env"]}]}
+
+    async def refuse(self, *_a, **_k):
+        raise SandboxRunnerRequestError(422, "bad", body)
+
+    monkeypatch.setattr(SandboxRunnerClient, "_model", refuse)
+    client = SandboxRunnerClient("http://runner", "t", name="r1")
+    request = CreateSandboxRequest.model_validate(
+        {
+            "environment_id": "3f0c6a7e-1b2c-4d5e-8f90-123456789abc",
+            "definition_hash": "deadbeefcafe0123",
+            "session_id": "svc-1",
+            "idle_ttl": 600,
+            "max_lifetime": 1200,
+            "service": {"max_concurrent_calls": 1, "proxy_env": True},
+        }
+    )
+    with pytest.raises(SandboxRunnerPredatesProxyEnvClientError):
+        await client.create_sandbox(request)

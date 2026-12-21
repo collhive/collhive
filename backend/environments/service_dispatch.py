@@ -80,7 +80,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -202,6 +202,15 @@ _JSON_TYPES: dict[str, tuple[type, ...]] = {
 
 
 # --- the arguments ------------------------------------------------------------------------
+
+
+def is_context_api_3(daemons: Sequence[Any], files: Sequence[Any]) -> bool:
+    """Whether the service the container runs is of context API 3, which gets the egress proxy's
+    HTTPS_PROXY (with network access). The revision's stored form does not keep the context API it
+    was imported with, so it is read as the export does: daemons or build-time files make it 3.
+    Both are frozen on the revision the container runs (a new revision has a new container), so
+    the answer cannot go stale."""
+    return bool(daemons or files)
 
 
 def _type_ok(kind: Any, value: Any) -> bool:
@@ -861,6 +870,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     cpus=info.cpus,
                     storage=info.storage,
                     daemons=info.daemons_request,
+                    proxy_env=is_context_api_3(info.daemons, definition.files),
                 ),
             )
             sandbox_id = sandbox.sandbox_id
@@ -1311,6 +1321,7 @@ async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIde
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
+                    proxy_env=is_context_api_3(info.daemons, definition.files),
                 ),
             )
             sandbox_id = sandbox.sandbox_id

@@ -13,6 +13,8 @@ import asyncio
 import inspect
 import logging
 import random
+import shutil
+import subprocess
 import sys
 
 import aiohttp
@@ -28,6 +30,7 @@ from backend.constants import (
     ENVIRONMENT_CONTAINER_PIDS_LIMIT,
     ENVIRONMENT_CONTAINER_UID,
     ENVIRONMENT_LABEL_SERVICE_MAX_CALLS,
+    ENVIRONMENT_LABEL_SERVICE_PROXY_ENV,
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
     SERVICE_CALL_CLEANUP_TOTAL_SECONDS,
     SERVICE_CALL_CLIENT_MARGIN_SECONDS,
@@ -59,9 +62,12 @@ from backend.sandbox_runner.docker_backend import (
 from backend.sandbox_runner.sandboxes import SandboxService, sandbox_image_tag
 from backend.sandbox_runner.schemas import CallRequest, CreateSandboxRequest
 from backend.sandbox_runner.service_calls import (
+    _PROXY_ENV,
     CallUidPool,
     ServiceCallBook,
     build_call_argv,
+    build_daemon_argv,
+    proxy_env_of,
     proxychains_conf,
 )
 from backend.tests.fixtures.subprocess_docker import EmulatedDocker, EmulatedHandle
@@ -100,6 +106,9 @@ LIMIT = [
     "sh",
 ]
 CHAINS = ["/usr/bin/proxychains4", "-q", "-f", SERVICE_PROXYCHAINS_CONF_PATH]
+# With network access the wrapper first exports the egress proxy variables (see
+# `test_the_wrapper_exports_...` for what it does when run).
+PROXIED = LIMIT[:-2] + [_PROXY_ENV + LIMIT[-2], "sh"]
 
 
 @pytest.mark.parametrize(
@@ -135,6 +144,146 @@ def test_the_proxychains_config_names_the_proxy_as_an_ip_literal_with_remote_dns
     lines = conf.splitlines()
     assert lines[:3] == ["strict_chain", "proxy_dns", "remote_dns_subnet 224"]
     assert lines[-2:] == ["[ProxyList]", "http 10.213.0.2 3128"]
+
+
+def test_the_proxychains_config_does_not_tunnel_the_proxy_through_itself():
+    conf = proxychains_conf("10.213.0.2", 3128).decode().splitlines()
+    assert "localnet 10.213.0.2/255.255.255.255" in conf
+    assert "localnet 127.0.0.0/255.0.0.0" in conf
+    assert conf.index("localnet 10.213.0.2/255.255.255.255") < conf.index("[ProxyList]")
+
+
+@pytest.mark.parametrize("host", ["egress-proxy", "::1", "fd00::2", "10.0.0.256", ""])
+def test_the_proxychains_config_refuses_a_proxy_host_that_is_not_an_ipv4_literal(host):
+    with pytest.raises(ValueError, match="IPv4 literal"):
+        proxychains_conf(host, 3128)
+
+
+def _run_wrapper(
+    argv: list[str], conf: str | None, tmp_path, env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    """Run the argv's `sh -c` wrapper for real, with the proxychains config at a temp path and
+    `printenv` as the command, and return the process."""
+    conf_path = tmp_path / "proxychains.conf"
+    if conf is not None:
+        conf_path.write_text(conf)
+    script = argv[argv.index("-c") + 1].replace(SERVICE_PROXYCHAINS_CONF_PATH, str(conf_path))
+    environment = {"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "call"), **env}
+    return subprocess.run(
+        ["/bin/sh", "-c", script, "sh", "/usr/bin/env"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+
+
+def _printed(run: subprocess.CompletedProcess) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in run.stdout.splitlines() if "=" in line)
+
+
+PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy")
+BYPASS = "localhost,127.0.0.1,::1,127.0.0.0/8"
+
+
+def _argvs(*, proxychains: bool, proxy_env: bool) -> list[list[str]]:
+    return [
+        build_call_argv("python", proxychains=proxychains, proxy_env=proxy_env),
+        build_daemon_argv(
+            ["x"], max_processes=5, memory_mib=64, proxychains=proxychains, proxy_env=proxy_env
+        ),
+    ]
+
+
+def test_proxychains_alone_leaves_the_wrapper_as_it_was_and_the_flag_adds_the_export():
+    assert build_call_argv("python", proxychains=True) == LIMIT + CHAINS + PY
+    assert build_call_argv("python", proxychains=True, proxy_env=True) == PROXIED + CHAINS + PY
+    # The flag without network access exports nothing: there is no proxy to name.
+    assert build_call_argv("python", proxychains=False, proxy_env=True) == LIMIT + PY
+
+
+def test_the_wrapper_exports_only_the_https_proxy_variables_and_the_loopback_bypass(tmp_path):
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        run = _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, {})
+        assert run.returncode == 0, run.stderr
+        seen = _printed(run)
+        assert seen["HTTPS_PROXY"] == seen["https_proxy"] == "http://10.213.0.2:3128"
+        assert seen["NO_PROXY"] == seen["no_proxy"] == BYPASS
+        # Plain http stays on proxychains: an absolute-form request through the proxy would lose
+        # `Upgrade` and keep-alive.
+        assert "HTTP_PROXY" not in seen and "http_proxy" not in seen
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_what_the_environment_declares_cannot_replace_the_proxy_variables(tmp_path):
+    hostile = {
+        name: "http://evil:1" for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
+    }
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        seen = _printed(
+            _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, hostile)
+        )
+        assert seen["HTTPS_PROXY"] == seen["https_proxy"] == "http://10.213.0.2:3128"
+        assert seen["NO_PROXY"] == seen["no_proxy"] == BYPASS
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_the_wrappers_own_shell_variables_neither_collide_with_nor_leak_into_the_environment(
+    tmp_path,
+):
+    plain = ("u", "l", "k", "h", "p", "n")
+    # Names a daemon's own `env` may well define, and (should one exist as an exported variable)
+    # the wrapper's own: the wrapper must neither change the first nor leave a value in the second.
+    declared = {**{name: f"mine-{name}" for name in plain}, "_collhive_h": "x", "_collhive_u": "x"}
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        seen = _printed(
+            _run_wrapper(argv, proxychains_conf("10.213.0.2", 3128).decode(), tmp_path, declared)
+        )
+        assert {name: seen.get(name) for name in plain} == {n: declared[n] for n in plain}
+        assert not [name for name in seen if name.startswith("_collhive_")]
+        assert seen["HTTPS_PROXY"] == "http://10.213.0.2:3128"
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_a_sandbox_without_the_flag_gets_no_proxy_variable_from_the_runner(tmp_path):
+    # With network access but a service of an older context API, and with no network access.
+    for proxychains in (True, False):
+        for argv in _argvs(proxychains=proxychains, proxy_env=False):
+            script = argv[argv.index("-c") + 1]
+            assert "PROXY" not in script
+            conf = proxychains_conf("10.213.0.2", 3128).decode() if proxychains else None
+            seen = _printed(_run_wrapper(argv, conf, tmp_path, {}))
+            assert not [name for name in PROXY_NAMES if name in seen]
+            shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_a_config_from_an_older_runner_without_the_proxy_localnet_line_gets_no_variables(tmp_path):
+    old = (
+        proxychains_conf("10.213.0.2", 3128)
+        .decode()
+        .replace("localnet 10.213.0.2/255.255.255.255\n", "")
+    )
+    assert "255.255.255.255" not in old
+    for argv in _argvs(proxychains=True, proxy_env=True):
+        run = _run_wrapper(argv, old, tmp_path, {})
+        assert run.returncode == 0, run.stderr  # the command still runs
+        assert not [name for name in PROXY_NAMES if name in _printed(run)]
+        shutil.rmtree(tmp_path / "call", ignore_errors=True)
+
+
+def test_the_wrapper_refuses_to_run_without_the_proxy_line_in_its_config(tmp_path):
+    argv = build_call_argv("python", proxychains=True, proxy_env=True)
+    run = _run_wrapper(argv, "strict_chain\n[ProxyList]\n", tmp_path, {})
+    assert run.returncode == 1 and run.stdout == ""
+
+
+def test_the_flag_is_read_from_the_sandbox_label_and_a_sandbox_without_it_reads_false():
+    label = ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+    assert proxy_env_of({"Labels": {label: "1"}}) is True
+    assert proxy_env_of({"Config": {"Labels": {label: "1"}}}) is True
+    assert proxy_env_of({"Labels": {"collhive.service_max_concurrent_calls": "2"}}) is False
+    assert proxy_env_of({"Labels": {label: "0"}}) is False
+    assert proxy_env_of({}) is False
 
 
 def test_the_uid_pool_is_disjoint_from_the_sandbox_user_and_any_ordinary_uid():
@@ -1395,3 +1544,29 @@ async def test_no_warning_when_nothing_foreign_exists(world, caplog):
     caplog.set_level(logging.WARNING)
     await world.service.sweep()
     assert not [r for r in caplog.records if "does not own" in r.getMessage()]
+
+
+def _label_as_networked(world, sandbox_id: str, *, proxy_env: bool) -> None:
+    """Make the emulated sandbox one with network access (and, with *proxy_env*, a service of
+    context API 3), as its labels say: what a call reads back from the sandbox."""
+    from backend.constants import ENVIRONMENT_LABEL_SANDBOX_NETWORK
+
+    labels = world.docker.by_id[sandbox_id].config["Labels"]
+    labels[ENVIRONMENT_LABEL_SANDBOX_NETWORK] = "k1"
+    if proxy_env:
+        labels[ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] = "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_a_call_runs_with_the_proxy_wrapper_only_when_the_sandbox_is_labelled(
+    world, proxy_env
+):
+    sandbox_id = await world.create()
+    _label_as_networked(world, sandbox_id, proxy_env=proxy_env)
+    response = await world.http.post(f"/sandboxes/{sandbox_id}/calls", json=CALL)
+    assert response.status_code == 200, response.text
+    (call,) = world.script.calls
+    assert CHAINS[0] in call["argv"]  # a networked sandbox always runs under proxychains
+    script = call["argv"][call["argv"].index("-c") + 1]
+    assert (_PROXY_ENV in script) is proxy_env

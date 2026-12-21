@@ -40,6 +40,7 @@ from backend.sandbox_runner.docker_backend import (
 )
 from backend.sandbox_runner.schemas import ServiceDaemon
 from backend.sandbox_runner.service_calls import (
+    _PROXY_ENV,
     PORT_READY_SCRIPT,
     build_daemon_argv,
     build_ready_argv,
@@ -175,9 +176,14 @@ def test_a_daemon_runs_in_the_call_wrapper_with_its_own_process_and_data_limits(
 
 def test_a_daemon_with_network_access_goes_through_proxychains_and_with_storage_gets_umask_007():
     argv = build_daemon_argv(
-        ["run"], max_processes=5, memory_mib=64, proxychains=True, data_dir=True
+        ["run"],
+        max_processes=5,
+        memory_mib=64,
+        proxychains=True,
+        data_dir=True,
+        proxy_env=True,
     )
-    assert argv[argv.index("-c") + 1] == "umask 007 && " + TMPDIR
+    assert argv[argv.index("-c") + 1] == _PROXY_ENV + "umask 007 && " + TMPDIR
     assert argv[-5:] == [
         "/usr/bin/proxychains4",
         "-q",
@@ -247,6 +253,7 @@ def test_the_environment_is_service_wide_only_and_the_runners_names_win():
 def test_the_proxychains_config_sends_loopback_straight_and_keeps_the_rest():
     conf = proxychains_conf("10.213.0.2", 3128).decode().splitlines()
     assert "localnet 127.0.0.0/255.0.0.0" in conf
+    assert "localnet 10.213.0.2/255.255.255.255" in conf
     # Before the proxy list, where proxychains reads its directives.
     assert conf.index("localnet 127.0.0.0/255.0.0.0") < conf.index("[ProxyList]")
     assert conf[:3] == ["strict_chain", "proxy_dns", "remote_dns_subnet 224"]
@@ -307,6 +314,14 @@ def test_a_sandbox_without_daemons_is_built_exactly_as_before():
         ContainerSpec(**{**_spec().__dict__, "service_memory_mib": None})
     )
     assert default["HostConfig"]["Memory"] == DEFAULT_SERVICE_MEMORY_MIB * 1024 * 1024
+
+
+def test_the_proxy_env_flag_is_a_label_only_when_set():
+    from backend.constants import ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+
+    assert ENVIRONMENT_LABEL_SERVICE_PROXY_ENV not in build_container_create_body(_spec())["Labels"]
+    flagged = build_container_create_body(_spec(service_proxy_env=True))
+    assert flagged["Labels"][ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] == "1"
 
 
 def test_only_a_service_sandbox_can_have_daemons():
@@ -909,3 +924,21 @@ async def test_a_host_that_cannot_kill_the_leftovers_does_not_stop_the_restart()
     assert len(host.starts) == 2
     runner.cancel()
     await runner.join()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_the_manager_gives_each_daemon_the_proxy_wrapper_only_when_flagged(proxy_env):
+    host = FakeHost()
+    manager = _manager(host)
+    manager.start(
+        "sb1",
+        [_daemon("a")],
+        host,
+        proxychains=True,
+        proxy_env=proxy_env,
+        data_dir=False,
+    )
+    await _settle()
+    (start,) = host.starts
+    assert (_PROXY_ENV in start["argv"][start["argv"].index("-c") + 1]) is proxy_env

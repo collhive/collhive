@@ -1111,3 +1111,43 @@ async def test_a_network_already_gone_takes_its_rule_out_of_the_file(runner):
     network.removed = True  # gone behind the runner's back: show() answers 404
     assert await runner.service.networks.close(key) is False
     assert _file_rules() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_a_networked_service_sandbox_records_the_proxy_env_flag_and_starts_daemons_with_it(
+    runner, monkeypatch, proxy_env
+):
+    from backend.constants import ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+
+    async def endpoint(_key):
+        return "10.213.0.2", 3128
+
+    started: list[dict] = []
+    monkeypatch.setattr(runner.service.networks, "proxy_endpoint", endpoint)
+    monkeypatch.setattr(
+        runner.service.daemons, "start", lambda *args, **kwargs: started.append(kwargs)
+    )
+    service = {
+        "max_concurrent_calls": 1,
+        "daemons": [{"name": "web", "command": ["/bin/true"]}],
+        **({"proxy_env": True} if proxy_env else {}),
+    }
+    sandbox_id = await runner.created(egress={"kind": "public_web"}, service=service)
+    labels = runner.docker.by_id[sandbox_id].config["Labels"]
+    assert (labels.get(ENVIRONMENT_LABEL_SERVICE_PROXY_ENV) == "1") is proxy_env
+    assert [kw["proxy_env"] for kw in started] == [proxy_env]
+    assert [kw["proxychains"] for kw in started] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_service_sandbox_without_network_access_never_gets_the_proxy_env(
+    runner, monkeypatch
+):
+    from backend.constants import ENVIRONMENT_LABEL_SERVICE_PROXY_ENV
+
+    sandbox_id = await runner.created(
+        internet_access=False, service={"max_concurrent_calls": 1, "proxy_env": True}
+    )
+    labels = runner.docker.by_id[sandbox_id].config["Labels"]
+    assert ENVIRONMENT_LABEL_SERVICE_PROXY_ENV not in labels
