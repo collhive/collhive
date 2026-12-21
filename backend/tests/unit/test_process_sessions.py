@@ -374,6 +374,7 @@ async def world(tmp_path, monkeypatch):
                 "http": http,
                 "service": service,
                 "clock": clock,
+                "docker": docker,
                 "channels": channels,
                 "cleanups": cleanups,
                 "state": state,
@@ -431,6 +432,28 @@ async def test_the_process_is_started_as_a_call_would_be_with_the_session_comman
     assert argv[0] == "/usr/bin/prlimit" and "--nproc=64:64" in argv
     assert argv[-1] == "/bin/true"
     assert any(a.startswith("--data=") for a in argv)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_a_kept_process_runs_with_the_proxy_wrapper_only_when_the_sandbox_is_labelled(
+    world, proxy_env
+):
+    from backend.constants import (
+        ENVIRONMENT_LABEL_SANDBOX_NETWORK,
+        ENVIRONMENT_LABEL_SERVICE_PROXY_ENV,
+    )
+    from backend.sandbox_runner.service_calls import _PROXY_ENV
+
+    sandbox = await world.create()
+    labels = world.docker.by_id[sandbox].config["Labels"]
+    labels[ENVIRONMENT_LABEL_SANDBOX_NETWORK] = "k1"
+    if proxy_env:
+        labels[ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] = "1"
+    await world.call(sandbox)
+    argv = world.channels[0].argv
+    assert "/usr/bin/proxychains4" in argv
+    assert (_PROXY_ENV in argv[argv.index("-c") + 1]) is proxy_env
 
 
 @pytest.mark.asyncio

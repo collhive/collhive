@@ -924,3 +924,21 @@ async def test_a_host_that_cannot_kill_the_leftovers_does_not_stop_the_restart()
     assert len(host.starts) == 2
     runner.cancel()
     await runner.join()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_the_manager_gives_each_daemon_the_proxy_wrapper_only_when_flagged(proxy_env):
+    host = FakeHost()
+    manager = _manager(host)
+    manager.start(
+        "sb1",
+        [_daemon("a")],
+        host,
+        proxychains=True,
+        proxy_env=proxy_env,
+        data_dir=False,
+    )
+    await _settle()
+    (start,) = host.starts
+    assert (_PROXY_ENV in start["argv"][start["argv"].index("-c") + 1]) is proxy_env

@@ -1321,6 +1321,7 @@ async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIde
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
+                    proxy_env=is_context_api_3(info.daemons, definition.files),
                 ),
             )
             sandbox_id = sandbox.sandbox_id

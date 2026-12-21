@@ -297,6 +297,38 @@ class SandboxRunnerPredatesDaemonsClientError(SandboxRunnerRequestError):
         return self.detail
 
 
+class SandboxRunnerPredatesProxyEnvClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes` refused a context API 3 service: the runner predates the egress proxy
+    variables and rejects `proxy_env` as unknown. The sandbox is never started without them (the
+    service would run differently from what it was written for). `str()` says what to do."""
+
+    def __init__(self, runner_name: str | None, body: Any = None) -> None:
+        who = f"The sandbox runner «{runner_name}»" if runner_name else "The sandbox runner"
+        message = (
+            f"{who} predates the egress proxy variables of services; update it to run this service."
+        )
+        super().__init__(422, message, body)
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.detail
+
+
+def _names_proxy_env(body: Any) -> bool:
+    """Whether a 422 body says a service's ``proxy_env`` is an unknown field
+    (``extra_forbidden``): what a runner that predates the proxy variables answers."""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, list):
+        return False
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("loc"), list)
+        and item["loc"][-1:] == ["proxy_env"]
+        and item.get("type") == "extra_forbidden"
+        for item in detail
+    )
+
+
 def _call_exclusions(request: CallRequest) -> set[str] | None:
     """What a call request leaves out of its JSON: the fields it does not use, so a call with no
     session and no skipped daemon is the request it always was, byte for byte."""
@@ -692,6 +724,8 @@ class SandboxRunnerClient:
                 raise SandboxRunnerPredatesStorageClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_daemons(exc.body):
                 raise SandboxRunnerPredatesDaemonsClientError(self._runner_name, exc.body) from exc
+            if exc.status_code == 422 and _names_proxy_env(exc.body):
+                raise SandboxRunnerPredatesProxyEnvClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_size_field(exc.body):
                 raise SandboxRunnerPredatesSizesClientError(self._runner_name, exc.body) from exc
             # Only the runner's own image-missing answer — never a bare 404

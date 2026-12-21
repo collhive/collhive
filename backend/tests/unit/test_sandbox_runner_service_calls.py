@@ -1544,3 +1544,29 @@ async def test_no_warning_when_nothing_foreign_exists(world, caplog):
     caplog.set_level(logging.WARNING)
     await world.service.sweep()
     assert not [r for r in caplog.records if "does not own" in r.getMessage()]
+
+
+def _label_as_networked(world, sandbox_id: str, *, proxy_env: bool) -> None:
+    """Make the emulated sandbox one with network access (and, with *proxy_env*, a service of
+    context API 3), as its labels say: what a call reads back from the sandbox."""
+    from backend.constants import ENVIRONMENT_LABEL_SANDBOX_NETWORK
+
+    labels = world.docker.by_id[sandbox_id].config["Labels"]
+    labels[ENVIRONMENT_LABEL_SANDBOX_NETWORK] = "k1"
+    if proxy_env:
+        labels[ENVIRONMENT_LABEL_SERVICE_PROXY_ENV] = "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy_env", [True, False])
+async def test_a_call_runs_with_the_proxy_wrapper_only_when_the_sandbox_is_labelled(
+    world, proxy_env
+):
+    sandbox_id = await world.create()
+    _label_as_networked(world, sandbox_id, proxy_env=proxy_env)
+    response = await world.http.post(f"/sandboxes/{sandbox_id}/calls", json=CALL)
+    assert response.status_code == 200, response.text
+    (call,) = world.script.calls
+    assert CHAINS[0] in call["argv"]  # a networked sandbox always runs under proxychains
+    script = call["argv"][call["argv"].index("-c") + 1]
+    assert (_PROXY_ENV in script) is proxy_env
