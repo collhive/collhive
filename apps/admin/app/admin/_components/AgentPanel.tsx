@@ -205,9 +205,6 @@ export function AgentPanel({ className }: { className?: string }) {
             </svg>
           </button>
         </div>
-        <p className="mt-1.5 text-center text-[10px]" style={{ color: T.textMuted }}>
-          Enter to send · Shift+Enter for new line
-        </p>
       </div>
     </div>
   );
