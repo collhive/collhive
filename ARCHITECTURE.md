@@ -327,7 +327,7 @@ Rather than a single model handling every employee request, the CollHive Backend
 > - **A turn goes to a persona.** With ONE persona selected the Supervisor's model is not called at all; with two or more it only picks one (`route(persona_id)`) or asks which (`clarify`) — it never answers the employee itself. The persona's own run (`PersonaSubagent`) answers, with every tool the persona attaches (`persona_servers`). Governance applies to both layers equally.
 > - **A skill is something extra the employee asks for** — invoked explicitly (the composer's `/` picker, one turn): it runs under the persona offering it, with the persona's tools ∪ the skill's declared tools and the skill's instructions appended. A skill is never routed to.
 > - The model follows the persona: a persona's run uses its model; an invoked skill uses its own model list when it has one.
-> - **Every agent call passes its per-run prompt as `instructions=`, never `system_prompt=`**. pydantic-ai sends `instructions` on every model request, but adds `system_prompt` parts only when the run's `message_history` is empty, and our stored history carries no system part. With `system_prompt=` the persona prompt, an invoked skill's instructions and the tool rules vanished from a conversation's second turn on. This covers the persona tool loop, the tool-less run, the gathered-results answer and its regeneration, `synthesise_tool_calls`, the Supervisor's routing call, the chat-policy guard, title generation and the Studio Assistant. The chat-policy guard and title generator never receive history, so they were never affected; they changed for consistency only. Adapters send `instructions` as the system prompt (OpenAI-compatible: the same role mapping as `system_prompt`, `system` or `developer` per profile; Anthropic: the `system` field; Gemini: `system_instruction`). `introspect_agent_for_trace` reads `agent._instructions` so the DEBUG payload still shows it. Regression tests: `backend/tests/integration/test_instructions_every_turn.py`.
+> - **Every agent call passes its per-run prompt as `instructions=`, never `system_prompt=`**. pydantic-ai sends `instructions` on every model request, but adds `system_prompt` parts only when the run's `message_history` is empty, and our stored history carries no system part. With `system_prompt=` the persona prompt, an invoked skill's instructions and the tool rules vanished from a conversation's second turn on. This covers the persona tool loop, the tool-less run, the gathered-results answer and its regeneration, `synthesise_tool_calls`, the Supervisor's routing call, the chat-policy guard, title generation and the Studio Assistant. The chat-policy guard and title generator never receive history, so they were never affected; they changed for consistency only. Adapters send `instructions` as the system prompt (OpenAI-compatible: the same role mapping as `system_prompt`, `system` or `developer` per profile; Anthropic: the `system` field; Gemini: `system_instruction`). The DEBUG request payload shows it from the request's own `instructions`. Regression tests: `backend/tests/integration/test_instructions_every_turn.py`.
 > - Access and Identity Proxying are enforced at the infrastructure layer, not the agent layer. No LLM can bypass them. Access is one gate — a connected, usable persona attaches the tool (or the invoked skill it offers declares it), and the user's security profile denies neither its server nor the tool — see [§Access](#access--the-single-gate).
 > - **Chat Policy** (per-role usage guardrails) is likewise enforced as an infrastructure gate — a pre-flight verdict that short-circuits the turn in code, never a system-prompt instruction. Unlike access control it is a *semantic* policy layer (LLM-classified) and **fail-open**: a guard-model outage degrades to "allowed + audit WARN", because the hard access-control boundary is independent of it. See [§Chat Policy](#chat-policy-usage-guardrails).
 
@@ -1858,7 +1858,7 @@ A single configurable Explorer (an Audit tab in the admin portal) for deriving u
 | `llm_step_models`         | LLM agents     | Migration `0128`: the models one agent step and purpose called, written ONCE when the step ends — `{purpose, models: [{display_name, identifier, provider, role, backup_position?, via_chain?, calls, retries, failed, failure_kind?}], usage: [{input_tokens, output_tokens, requests}]}`, `usage` aligned with `models`. Every model the step called is named, in order, a failed one included. A new type rather than a field on an existing row: no existing row is written once per step, and a successful call wrote none. `usage` is stored always (admin audit data) but streamed only to a DEBUG turn and stripped from a reloaded conversation — see [§Model attribution](#model-attribution--llm_step_models). |
 | `llm_stream_regenerated` | LLM agents     | Migration `0122`: a final answer failed **after text reached the client** and was regenerated once, tools-free, after a `stream_reset` frame — see [§The Subagents](#the-subagents-the-specialists). Payload `{reason, model, from_model, from_model_display_name, to_model, to_model_display_name, status_code, error}` (the display names) — `reason` `connection_dropped \| model_error`, `model` `backup \| same`. A separate type, not `llm_fallback` with a flag: the regeneration may run on the same model, and `llm_fallback` drives the `recovery` frame's "switched to the backup model" line. No `recovery` frame — the always-sent `stream_reset` is the client's signal. |
 | `output_validation_retry` | LLM agents     | A structured-output call returned an out-of-set / invalid value and was auto-rejected + re-prompted (the closed-set routing + required-arg mechanisms). Records the self-correction. **Which parts count as a retry:** pydantic-ai 2.60 deprecated `RetryPromptPart` in favour of `RetryFeedbackPart` and `ToolReturnPart(outcome='retried')`. A stored `retry-prompt` part now loads as one of the two new ones. Every reader goes through `backend/agents/llm.py::_retry_feedback_of(part)`, which accepts all three: the emitter of this event and `_messages_to_debug`. The legacy class survives only for parts built in memory, until pydantic-ai v3. **Redaction:** for the Subagent tool loop (`agent_purpose == "tool_loop"`) the required-args validator's `ModelRetry` text names the called tool *before* the chokepoint's `check_access` has run for that call — the loop is only ever offered the persona's attached and the invoked skill's declared non-profile-denied tools, but the caller's access can lapse mid-turn — **both** `feedback` (the `ModelRetry` text) and `rejected` (the rejected call's own arguments, which can independently echo the skill name in a freeform value) are replaced with a fixed marker / `{}` for that `agent_purpose` before the event is written. This redaction applies to the **persisted row for every reader**, admins included — `backend/services/audit.py`'s `list_trace_events` returns the same redacted row to the admin trace-payload API; only the server log (not reachable via any API) carries the full, untruncated text. The routing call's `feedback` can name a persona id of the conversation's own selection (already reachable by the caller); every other `agent_purpose` names no skill. The tool loop's own final `direct_answer` is not redacted and is not an RBAC leak: the loop is offered only tools the caller could reach when the turn started, plus admin-, author- or manifest-written text and tool results (closed) — see `UX.md` §Skill-name Redaction. |
-| `llm_request_payload`     | LLM agents     | **Debug-only, stream-only.** The exact prompt sent to the model (`system_prompt`, `message`, `message_history`, `model_name`, `tools`). Surfaced in the Debug payload view; see note below.                              |
+| `llm_request_payload`     | LLM agents     | **Debug-only, stream-only.** What one model request was sent, built by `TrackedModel` from the messages and tool definitions it passes on: the system prompt, each tool's name, description and parameter schema, the history (the model's tool calls and results labelled as such), this message and sizes. One per request. Surfaced in the readable "Context sent" block; see note below.                              |
 | `llm_response_payload`    | LLM agents     | **Debug-only, stream-only.** The raw output the model returned (`response`, plus `usage` when available), with the same `agent_purpose`/`model_name`/`actor` framing as the request. Surfaced in the Debug payload view.  |
 
 > **Debug payload events are stream-only and debug-gated.** `llm_request_payload` and
@@ -1866,30 +1866,25 @@ A single configurable Explorer (an Audit tab in the admin portal) for deriving u
 > caller holding the per-user debug grant — [§The debug grant](#the-debug-grant)),
 > are streamed to the client but **never persisted** to `audit_trace_events` (dropped in
 > `backend/telemetry/writer.py`), and are **not** rendered in normal Detailed View — the shared
-> `packages/chat-ui/` renders them in a separate collapsible "LLM payload sent / received" debug block
+> `packages/chat-ui/` renders them in separate collapsible debug blocks (the readable "Context sent" block per model request, the raw "LLM response received" JSON)
 > (`TracePanel` keeps them in `HIDDEN_EVENTS`). They contain verbatim prompts/outputs, which is why they
 > stay out of the persisted audit log.
 
-> **Trace introspection is consolidated in one helper.** The `system_prompt`/
-> `tools`/`output_tools` fields on `llm_request_payload` come from reading pydantic-ai `Agent`
-> internals — `backend/agents/llm.py::introspect_agent_for_trace(agent)` is the ONE place that
-> does this, used by both `run_agent_with_retry` and `run_agent_streaming` (previously duplicated
-> between them, which is exactly how a pydantic-ai internals rename — `agent._function_tools` →
-> `agent._function_toolset.tools` in 1.106 — silently produced `tools: null` for months before
-> being noticed). As of pydantic-ai 2.55.0 (covered by a test), `tool_names` reads the PUBLIC `agent.toolsets`
-> property (falling back to the private `agent._function_toolset` only if that's absent);
-> `output_tools` (`agent._output_schema.toolset._tool_defs`) has no public accessor at all —
-> `Agent.toolsets`'s own docstring says output tools are excluded — and stays on the
-> private-attribute path. `system_prompt` (`agent._system_prompts`) DOES have a public
-> counterpart (still true on 2.55.0), `AbstractAgent.system_prompt_parts(...)`, but it's unusable in this
-> sync, must-never-raise helper: it's `async`, it resolves a model/capability, and it can raise
-> `UserError` when no model is resolvable (reading the private tuple directly
-> is the right call). Both fields independently degrade to
-> `None`/empty on any failure — this helper must never raise, since it feeds only a debug
-> payload, never the actual LLM call. A
-> `test_introspect_agent_for_trace_real_agent_full_shape` unit test drives a real `Agent` (with a
-> tool and a strict `ToolOutput`) through the helper so the next pydantic-ai bump fails this test
-> instead of silently reverting a field to null.
+> **The request payload is recorded where the request is made.** `TrackedModel`
+> (`backend/activity/tracked_model.py`) wraps every model the registry builds, so each
+> `request` / `request_stream` already receives the exact messages (`ModelRequest.instructions`
+> and system prompt parts included) and the `ModelRequestParameters` with every tool's name,
+> description and parameter schema. `backend/agents/debug_payload.py::build_request_payload` builds the
+> payload from those, once per model request, streaming included; nothing is read from the
+> agent's private attributes (the old reconstruction, `introspect_agent_for_trace`, is gone). The
+> run helpers (`run_agent_with_retry`, `run_agent_streaming`) open a `RequestCapture` context
+> variable only when the turn is a debug turn, so with debug off nothing is built or emitted.
+> A system prompt that is absent or unreadable is said so in the payload (`system_prompt_missing`),
+> never an empty string. The history uses `messages_to_debug`, the converter the response payload
+> also uses. The payload also carries sizes (characters, estimated tokens, the model's room). The
+> chat client draws it readably (`RequestContextBlock`, formatter in `chat-core`'s
+> `requestContext.ts`); see UX.md. Nothing is persisted. `backend/tests/unit/test_debug_request_payload.py`
+> checks the payload against what a `FunctionModel` received in a real tool loop.
 
 > **Usage serialisation goes through one Decimal-coercing chokepoint.**
 > pydantic-ai 2.x added `RunUsage.cost: Decimal | None`, populated by the provider adapter
