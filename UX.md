@@ -807,7 +807,7 @@ padding: 16px 12px 8px
 
 The Studio Assistant panel — **Admin Portal only**, never on the Electron Chatbox. Drives the prefill / review / confirm flow defined in ARCHITECTURE.md §Review and Confirm Flow.
 
-**Answers are Markdown.** The assistant's answer is drawn as formatted Markdown, the same as in the chat (see "Chat — formatted answers": headings, lists, tables, code with a Copy code button, links only for https/http/mailto with the host shown, no images, no raw HTML), with the chat's `.chat-md*` styles on brand tokens, so both themes follow. In the 320px panel a wide table or code block scrolls sideways inside its own box. The answer arrives whole, in one frame, and is formatted when it lands: the Assistant does not stream its answer, on purpose, because the server scrubs any secret value the admin typed from the final text before sending it. The panel loads only the Markdown rules (`chat-md.css`, a part of `chat.css`), not the rest of the chat styles, so nothing else in the admin portal changes. **Stays plain text:** the admin's own messages, the confirm cards (tool name and arguments), the tool and action chips, the file and download rows, the cut-off note and error text. The assistant is told to format with Markdown (its prompt ends with the shared formatting rule).
+**Answers are Markdown.** The assistant's answer is drawn as formatted Markdown, the same as in the chat (see "Chat — formatted answers": headings, lists, tables, code with a Copy code button, links only for https/http/mailto with the host shown, no images, no raw HTML), with the chat's `.chat-md*` styles on brand tokens, so both themes follow. In the 320px panel a wide table or code block scrolls sideways inside its own box. The answer arrives whole, in one frame, and is formatted when it lands: the Assistant does not stream its answer, on purpose, because the server scrubs any secret value the admin typed from the final text before sending it. The panel loads only the Markdown rules (`chat-md.css`) and the bubble rules (`chat-bubbles.css`), both parts of the chat's styles, not the rest of `chat.css`, so nothing else in the admin portal changes. **Stays plain text:** the admin's own messages, the confirm cards (tool name and arguments), the tool and action chips, the file and download rows, the cut-off note and error text. The assistant is told to format with Markdown (its prompt ends with the shared formatting rule).
 
 **Safety constraints baked into this UI:**
 - The agent emits **navigation, prefill, highlight, and draft-card** AgentActions only — see "AgentAction Types" below for the full union. Save/delete/confirm types **do not exist** in the union.
@@ -833,24 +833,12 @@ Collapse button: right-aligned chevron icon
 Chat Area
 flex: 1, overflow-y auto
 padding: --space-4
+background: --color-ink (the chat thread's ground; the header, toolbar and
+composer stay --color-chrome)
 
-Message — User
-background: rgba(200,171,107,0.10)
-border: 1px solid --color-border-accent
-color: white
-padding: 10px 14px
-radius: --radius-lg --radius-lg --radius-sm --radius-lg
-align: right
-max-width: 85%
-
-Message — Agent
-background: rgba(255,255,255,0.04)
-border: 1px solid --color-border-dark
-color: --color-text-primary
-padding: 10px 14px
-radius: --radius-lg --radius-lg --radius-lg --radius-sm
-align: left
-max-width: 85%
+Messages
+drawn by the chat's MessageBubble: the same square user and assistant bubbles
+and tails as the employee chat (chat-ububble / chat-abubble, chat-bubbles.css)
 
 AgentAction Indicator
 background: rgba(200,171,107,0.06)
@@ -864,15 +852,8 @@ prefix icon: arrow or navigate symbol
 Input Area
 padding: --space-4
 border-top: 1px solid --color-border-dark
-
-Textarea:
-background: rgba(255,255,255,0.04)
-border: 1px solid --color-border-dark
-resize: none, min-height 80px
-radius: --radius-md
-font: --text-sm
-
-Send Button: Primary Button style, full width, "Send" label
+Textarea and send button; Enter sends, Shift+Enter adds a new line. No hint
+line under the composer.
 ```
 
 ### Agent Panel — files and the services tools (decisions 2026-11-03)
@@ -3246,7 +3227,7 @@ The employee chat in the modern style, both themes, designed for dark and light 
 - **Square corners** on every chat surface (bubbles, cards, chips, switches, status dots, avatars, buttons), 4/8/12/16/24/32 spacing; the screens in the next section are square too. The shared `ConfirmModal` takes the admin dialog's look (sharp, outlined danger button) through the `--confirm-modal-*` hooks in `packages/chat-ui/src/chat.css`; yes/no confirms stay modal.
 - **Persona avatars** — one accent colour for all personas (decision 2026-10-08): a square, an accent wash (opaque over `--color-ink`, so a wash behind it never stacks), initials in `--color-accent-text` (JetBrains Mono), or the uploaded icon. The five-colour name-hash rotation and the non-token `--color-debug` are retired; personas are told apart by initials or icon. An unavailable persona is the same avatar at 40% opacity.
 - **Shell.** Sidebar 272px on `--color-chrome`; header 48px (app name in uppercase mono, accent text — it truncates with an ellipsis, down to nothing, so at 390px it never runs into the switches; then the DEBUG and DETAILED switches, the user badge, the ws dot). The DEBUG switch (only with the grant) is the same square switch with `--color-info` as its on colour. The thread, the pinned persona strip and the composer share one centred 880px column.
-- **Bubbles, shape A**: square, an 8px straight tail on the speaker's side. The user bubble is an accent wash with an accent border and a tail hanging from its bottom-right corner; the assistant bubble is a 3% text wash with a hairline border and a tail rising from its top-left toward the persona indicator (`chat-ububble` / `chat-abubble` in `chat.css` — pseudo-elements, so the one place inline styles do not reach; both fills are opaque over `--color-ink`). A reply after a consult has the tail on its first bubble only.
+- **Bubbles, shape A**: square, an 8px straight tail on the speaker's side. The user bubble is an accent wash with an accent border and a tail hanging from its bottom-right corner; the assistant bubble is a 3% text wash with a hairline border and a tail rising from its top-left toward the persona indicator (`chat-ububble` / `chat-abubble` in `chat-bubbles.css`, which `chat.css` imports and the Studio Assistant panel shares — pseudo-elements, so the one place inline styles do not reach; both fills are opaque over `--color-ink`). A reply after a consult has the tail on its first bubble only.
 - **Composer.** Square attach, input and send; the input's focus ring is the accent border plus a 2px accent wash, its placeholder is secondary text (`chat.css`); the send button is the accent fill with `--color-on-accent` ink (disabled: a text wash with secondary ink). Attachment thumbnails and file chips are hairline squares; a thumbnail's ✕ is an opaque `--color-surface-elevated` chip. The `/` picker is an elevated panel with hairline row separators, the active row an accent wash with a 2px accent left border.
 - **Composer height.** The field grows with the draft, line by line, up to 120px of text - about 6 lines at 13px (`maxHeight` 138 with `box-sizing: border-box`, the padding and border on top), then scrolls with the caret kept in view (`useAutoGrowTextarea`). It re-measures on every change of the text, a skill pick, a suggestion accept and a local-file insert included, and on a width change (re-wrap). An empty field is always one line - the ghost suggestion never grows it - and a send or clear returns it to one line. The Attach / Stop / Send buttons stay bottom-aligned, and a thread scrolled to its end stays pinned to the last message while the field grows. Mobile's `InputBar` (`multiline`, `maxHeight: 120`) already grows natively.
 - **Prompt history.** The composer remembers what you sent: your own earlier prompts, across all your conversations, under the persona(s) selected in the composer now (the persona that answered a prompt is the one it belongs to; prompts of an automation run are not listed). Nothing is kept in the browser - the list is read from the server, which only ever returns your own.

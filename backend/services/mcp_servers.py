@@ -309,7 +309,7 @@ def _sidecar_refusal(
 
 #: Where the built-in tools server is managed.
 _BUILTIN_HINT = (
-    "manage it on the Tools page, Built-in tab (API /api/admin/tools/built-in; Admin "
+    "manage it on the Tools page, Built-in tab (API /api/admin/tools/built-in; Studio "
     "Assistant list_builtin_tools/update_builtin_tool_settings). It can be enabled, "
     "disabled and attached to personas, nothing else"
 )

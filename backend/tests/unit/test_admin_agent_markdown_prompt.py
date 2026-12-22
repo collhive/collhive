@@ -1,4 +1,4 @@
-"""The Admin Assistant's answer is drawn as Markdown by its panel, so its
+"""The Studio Assistant's answer is drawn as Markdown by its panel, so its
 system prompt asks for Markdown and closes with the shared formatting rule."""
 
 from __future__ import annotations
@@ -15,3 +15,8 @@ def test_the_admin_prompt_ends_with_the_markdown_rule_once():
 def test_the_admin_prompt_no_longer_asks_for_plain_text():
     assert "plain text" not in _TOOLS_SYSTEM_PROMPT.lower()
     assert "then answer using its result" in _TOOLS_SYSTEM_PROMPT
+
+
+def test_the_admin_prompt_names_the_studio_assistant():
+    assert _TOOLS_SYSTEM_PROMPT.startswith("You are the Studio Assistant")
+    assert "admin assistant" not in _TOOLS_SYSTEM_PROMPT.lower()

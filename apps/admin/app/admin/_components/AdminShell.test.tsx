@@ -2,7 +2,7 @@
  * Sociable tests for the AdminShell route guard.
  *
  * AdminShell is the client-side admin chrome (sidebar nav, auth guard,
- * Admin MCP Assistant panel) split out of app/admin/layout.tsx in issue
+ * Studio Assistant panel) split out of app/admin/layout.tsx in issue
  * that file is now a plain Server Component (no hooks, nothing to
  * test here) that just renders <AdminShell>{children}</AdminShell>; the
  * split itself is what lets a notFound() thrown by a nested Server
@@ -367,6 +367,14 @@ describe("AdminShell top bar (breadcrumb, dev-bypass pill, assistant toggle)", (
     });
 
     expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("names the assistant panel 'Studio Assistant' in its header", async () => {
+    renderLayout("/admin", "my-valid-token");
+    await act(async () => {});
+
+    expect(screen.getByText("Studio Assistant")).toBeInTheDocument();
+    expect(screen.queryByText(/Admin MCP Assistant/)).toBeNull();
   });
 });
 

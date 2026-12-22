@@ -10,8 +10,6 @@
 @import "./chat-md.css";
 @import "./chat-bubbles.css";
 
-/* The bubble rules live in chat-bubbles.css. */
-
 /* Composer input: the focus ring is the accent border plus a 2px accent wash
    (`.cinput.focus`); the placeholder is secondary text, not the browser's grey. */
 .chat-input:focus,

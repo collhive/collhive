@@ -10,7 +10,7 @@
  * Both images are `alt=""`: every one of this component's four call
  * sites (the sidebar brand row, the assistant-panel header, the login
  * card, the setup card) already sits right next to its own visible
- * "COLLHIVE STUDIO" or "Admin MCP Assistant" text — the mark is decorative there,
+ * "COLLHIVE STUDIO" or "Studio Assistant" text — the mark is decorative there,
  * and a non-empty `alt` would have a screen reader announce the name
  * twice. (Standardises three of the four pre-existing call sites, which
  * had `alt="CollHive"` — the fourth already used `alt=""`.)

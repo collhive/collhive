@@ -3,7 +3,7 @@
  * buttons previously used --color-success/--color-text-muted as literal
  * button text on their own wash — but that wash sits on TOP of the
  * prompt's own --color-warm-authority wash (`goldSubtle`), which itself
- * sits on top of the assistant panel's --color-chrome. That two-layer
+ * sits on top of the assistant panel's message list (--color-ink). That two-layer
  * composite measured 3.62-4.19:1 across both themes (below the 4.5
  * floor in every case) — a real regression, not a hypothetical one.
  *
@@ -57,11 +57,11 @@ function mixOver(base: Rgb, fg: Rgb, pct: number): Rgb {
   return [0, 1, 2].map((i) => base[i] * (1 - p) + fg[i] * p) as Rgb;
 }
 
-// --color-chrome (packages/brand/src/tokens.css) — the assistant panel's
-// own background, the surface ConfirmPrompt's outer div paints its own
-// gold wash on top of (AgentPanel.tsx's outer container).
-const CHROME_DARK: Rgb = [0x1a, 0x1f, 0x28];
-const CHROME_LIGHT: Rgb = [0xeb, 0xe7, 0xde];
+// --color-ink (packages/brand/src/tokens.css) — the background of the assistant
+// panel's message list, the surface ConfirmPrompt's outer div paints its own
+// gold wash on top of (AgentPanel.tsx's message list).
+const INK_DARK: Rgb = [0x0d, 0x0f, 0x12];
+const INK_LIGHT: Rgb = [0xf6, 0xf4, 0xef];
 // --color-warm-authority — fixed in BOTH themes by design (tokens.css's
 // own comment: "deliberately left unchanged").
 const WARM_AUTHORITY: Rgb = [0xc8, 0xab, 0x6b];
@@ -96,27 +96,27 @@ describe("ConfirmPrompt Approve/Decline clear 4.5:1 against the real two-layer w
   it.each([
     {
       theme: "dark" as const,
-      chrome: CHROME_DARK,
+      ink: INK_DARK,
       success: SUCCESS_DARK,
       textPrimary: TEXT_PRIMARY_DARK,
     },
     {
       theme: "light" as const,
-      chrome: CHROME_LIGHT,
+      ink: INK_LIGHT,
       success: SUCCESS_LIGHT,
       textPrimary: TEXT_PRIMARY_LIGHT,
     },
-  ])("$theme theme", ({ chrome, success, textPrimary }) => {
-    // Layer 1: the prompt's own goldSubtle wash over the panel's chrome.
-    const goldOverChrome = mixOver(chrome, WARM_AUTHORITY, GOLD_WASH_PCT);
+  ])("$theme theme", ({ ink, success, textPrimary }) => {
+    // Layer 1: the prompt's own goldSubtle wash over the message list's ink.
+    const goldOverInk = mixOver(ink, WARM_AUTHORITY, GOLD_WASH_PCT);
 
     // Approve: successSubtle wash over layer 1.
-    const approveBg = mixOver(goldOverChrome, success, SUCCESS_WASH_PCT);
+    const approveBg = mixOver(goldOverInk, success, SUCCESS_WASH_PCT);
     const approveRatio = contrastRatio(textPrimary, approveBg);
     expect(approveRatio).toBeGreaterThanOrEqual(4.5);
 
     // Decline: surfaceSm (a text-primary-tinted wash) over layer 1.
-    const declineBg = mixOver(goldOverChrome, textPrimary, SURFACE_WASH_PCT);
+    const declineBg = mixOver(goldOverInk, textPrimary, SURFACE_WASH_PCT);
     const declineRatio = contrastRatio(textPrimary, declineBg);
     expect(declineRatio).toBeGreaterThanOrEqual(4.5);
   });

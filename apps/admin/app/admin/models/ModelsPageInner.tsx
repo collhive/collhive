@@ -113,7 +113,7 @@ function settingOfRefusal(field: string | null | undefined): SettingKey | null {
  * Models (migrated onto the shared primitives): which models handle each
  * role, saved through the shared `StickySaveBar`.
  *
- * Five tabs — Supervisor, Admin Assistant, Conversation title, Guard and Conversation summary — each one shared `ModelSetting`: ONE ordered list of models and
+ * Five tabs — Supervisor, Studio Assistant, Conversation title, Guard and Conversation summary — each one shared `ModelSetting`: ONE ordered list of models and
  * chains, the first entry the first choice. **The selected tab is in the URL**
  * (`?tab=guard`), so a reload, a link or the Admin Assistant's navigate lands
  * on it; a missing or unknown value is the first tab. The drafts live on
