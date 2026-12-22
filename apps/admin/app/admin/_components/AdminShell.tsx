@@ -697,7 +697,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 className="flex-1 text-sm font-semibold"
                 style={{ color: "var(--color-text-primary)" }}
               >
-                Admin MCP Assistant
+                Studio Assistant
               </span>
               <button
                 type="button"

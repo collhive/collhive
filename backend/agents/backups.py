@@ -159,14 +159,14 @@ async def resolve_system_models(
 async def require_admin_agent_models(db: AsyncSession, *, resolve: Resolve) -> ResolvedModels:
     """The Admin Assistant's list resolved for a run. Raises ``ValueError``
     (NOT a ``backend.services.errors.ServiceError``) with the exact message
-    "Admin agent model is not configured in system_config" when the list is
+    "Studio Assistant model is not configured in system_config" when the list is
     empty — every caller (``skill_description``, the two wrapper-discovery
     entry points, the agent itself) already catches ``ValueError`` by type
     to translate it into its own 400. ``resolve`` is the caller's own
     ``resolve_model`` (tests patch it where each caller imports it)."""
     resolved = await resolve_system_models(db, SystemModelSetting.ADMIN_AGENT, resolve=resolve)
     if resolved is None:
-        raise ValueError("Admin agent model is not configured in system_config")
+        raise ValueError("Studio Assistant model is not configured in system_config")
     return resolved
 
 

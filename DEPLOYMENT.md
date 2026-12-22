@@ -161,7 +161,7 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
 
 ### Which version is running?
 
-**Admin → Overview** shows it under the platform status: "CollHive 0.0.1 · commit … · built …". The version, commit and build time are baked into the backend image when a release is cut; nothing is configured. An image you built yourself (`docker compose build`) says "unreleased build". Admins can also ask the Admin Assistant, or call `GET /api/admin/system/version`. It is not public: an anonymous caller cannot learn the exact build.
+**Admin → Overview** shows it under the platform status: "CollHive 0.0.1 · commit … · built …". The version, commit and build time are baked into the backend image when a release is cut; nothing is configured. An image you built yourself (`docker compose build`) says "unreleased build". Admins can also ask the Studio Assistant, or call `GET /api/admin/system/version`. It is not public: an anonymous caller cannot learn the exact build.
 
 ### Upgrading a running deployment
 

@@ -109,7 +109,7 @@ export function ConfirmPrompt({
       )}
       {/* --color-text-primary, not --color-success/--color-text-muted
           (kept through a rebase — see below): this div's own gold wash (goldSubtle)
-          sits on TOP of the panel's --color-chrome, and each button's
+          sits on TOP of the panel's message list (--color-ink), and each button's
           own wash sits on top of THAT — a two-layer composite.
           --color-success/--color-text-muted as literal button text
           measured 3.62-4.19:1 across both themes against the real
@@ -118,7 +118,7 @@ export function ConfirmPrompt({
           cases handled elsewhere. Same shape as
           UserAvatar.tsx/PersonaAvatar.tsx: --color-text-primary as the
           literal text colour, the wash stays background-only —
-          verified 11.2-13.6:1 against the real two-layer composite in
+          verified 13.5-15.1:1 against the real two-layer composite in
           both themes (ConfirmPrompt.contrast.test.ts). Sized to the
           design's small button (30px, 0 12px padding, 11px text) — same
           swatch `ConfirmModal.tsx` restyles to, applied here by hand

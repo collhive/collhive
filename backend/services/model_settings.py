@@ -78,7 +78,7 @@ if TYPE_CHECKING:
 #: model delete's blockers).
 SYSTEM_SETTING_LABELS: dict[SystemModelSetting, str] = {
     SystemModelSetting.SUPERVISOR: "Supervisor",
-    SystemModelSetting.ADMIN_AGENT: "Admin Assistant",
+    SystemModelSetting.ADMIN_AGENT: "Studio Assistant",
     SystemModelSetting.TITLE_GENERATOR: "Title generator",
     SystemModelSetting.GUARD: "Chat-policy guard",
     SystemModelSetting.SUMMARY: "Conversation summary",

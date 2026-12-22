@@ -191,7 +191,7 @@ async function renderPage(query = "") {
 
 const TABS = [
   "Supervisor",
-  "Admin Assistant",
+  "Studio Assistant",
   "Conversation title",
   "Guard",
   "Conversation summary",
@@ -265,8 +265,8 @@ describe("Admin → Models — tabs, the selected one in the URL", () => {
     await renderPage();
     tab("Supervisor").focus();
     await user.keyboard("{ArrowRight}");
-    expect(tab("Admin Assistant")).toHaveFocus();
-    expect(tab("Admin Assistant")).toHaveAttribute("aria-selected", "true");
+    expect(tab("Studio Assistant")).toHaveFocus();
+    expect(tab("Studio Assistant")).toHaveAttribute("aria-selected", "true");
     expect(nav.replace).toHaveBeenLastCalledWith("/admin/models?tab=admin_agent");
     await user.keyboard("{End}");
     expect(tab("Conversation summary")).toHaveFocus();
@@ -319,8 +319,10 @@ describe("Admin → Models — one ModelSetting per role", () => {
   it("each tab holds its own role's list; the guard's is empty and says what that means", async () => {
     const user = userEvent.setup();
     await renderPage();
-    await goTo(user, "Admin Assistant");
-    expect(within(listIn("Admin Agent Model")).getByLabelText("Entry 1 model")).toHaveValue("m1");
+    await goTo(user, "Studio Assistant");
+    expect(within(listIn("Studio Assistant Model")).getByLabelText("Entry 1 model")).toHaveValue(
+      "m1"
+    );
     await goTo(user, "Conversation title");
     expect(within(listIn("Conversation Title Model")).getByLabelText("Entry 1 model")).toHaveValue(
       "m2"
@@ -341,9 +343,9 @@ describe("Admin → Models — one ModelSetting per role", () => {
     await user.click(screen.getByRole("button", { name: "Move EU only up" }));
 
     // Admin Assistant: add a chain.
-    await goTo(user, "Admin Assistant");
+    await goTo(user, "Studio Assistant");
     await user.click(screen.getByRole("button", { name: "Add model or chain" }));
-    const added = within(listIn("Admin Agent Model")).getAllByRole("listitem")[1];
+    const added = within(listIn("Studio Assistant Model")).getAllByRole("listitem")[1];
     await user.click(within(added).getByRole("radio", { name: "Chain" }));
     await user.selectOptions(screen.getByLabelText("Entry 2 chain"), "c1");
 
@@ -423,7 +425,7 @@ describe("Admin → Models — one ModelSetting per role", () => {
   const REFUSALS: [string, string, string, string][] = [
     ["duplicate_model", "title_generator", "form-title-generator-model", "Conversation title"],
     ["duplicate_chain", "supervisor", "form-supervisor-model", "Supervisor"],
-    ["unknown_model", "admin_agent", "form-admin-agent-model", "Admin Assistant"],
+    ["unknown_model", "admin_agent", "form-admin-agent-model", "Studio Assistant"],
     ["unknown_chain", "guard", "form-guard-model", "Guard"],
     ["empty_list", "guard", "form-guard-model", "Guard"],
   ];

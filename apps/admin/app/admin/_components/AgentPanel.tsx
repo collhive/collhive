@@ -117,7 +117,10 @@ export function AgentPanel({ className }: { className?: string }) {
       </div>
 
       {/* Message list */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      <div
+        className="flex-1 space-y-4 overflow-y-auto px-4 py-4"
+        style={{ background: "var(--color-ink)" }}
+      >
         {turns.length === 0 && (
           <p className="pt-8 text-center text-xs" style={{ color: T.textMuted }}>
             Ask me to help configure skills, RBAC, MCP servers, or providers.
@@ -202,9 +205,6 @@ export function AgentPanel({ className }: { className?: string }) {
             </svg>
           </button>
         </div>
-        <p className="mt-1.5 text-center text-[10px]" style={{ color: T.textMuted }}>
-          Enter to send · Shift+Enter for new line
-        </p>
       </div>
     </div>
   );

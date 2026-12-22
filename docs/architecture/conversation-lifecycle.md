@@ -105,7 +105,7 @@ every prompt. One prompt runs at a time per connection: a second chat
 frame that arrives while one is running is dropped without a reply.
 
 The frame that carries a prompt has no `type`, or `type: "message"`
-(`"prompt"`, the admin assistant's frame type, is accepted too). This page
+(`"prompt"`, the Studio Assistant's frame type, is accepted too). This page
 calls it the chat frame.
 
 ## One prompt, end to end

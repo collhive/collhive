@@ -25,7 +25,7 @@ In scope: anything that breaks one of the guarantees in [CLAUDE.md § Security I
 - a user calling a tool their personas and security profile do not allow;
 - one user's OAuth token, credentials or messages reaching another user;
 - a way to change or delete audit rows;
-- the Admin Assistant running a mutating tool without the admin's confirmation;
+- the Studio Assistant running a mutating tool without the admin's confirmation;
 - a sandbox, service or environment reaching the host or another tenant's data.
 
 Out of scope: a problem that needs an admin to configure something unsafe on purpose, a self-hosted deployment's own infrastructure (its proxy, its TLS, its host), and the behaviour of a third-party model or MCP server.

@@ -84,7 +84,7 @@ export function connectAdminAgent(
   return {
     sendPrompt(prompt, opts) {
       if (ws.readyState !== WebSocket.OPEN) {
-        throw new Error("Admin agent connection is not open");
+        throw new Error("Studio Assistant connection is not open");
       }
       ws.send(
         JSON.stringify({

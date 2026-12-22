@@ -1,5 +1,5 @@
 /**
- * The Admin Assistant's Debug toggle follows `/api/me`'s `can_debug` — the
+ * The Studio Assistant's Debug toggle follows `/api/me`'s `can_debug` — the
  * caller's per-user debug grant — not the dev-bypass token. A
  * dev-bypass session without the grant gets no toggle and never sends
  * `debug: true`; the server gates the payloads on the same flag.
@@ -92,5 +92,37 @@ describe("AgentPanel — the Debug toggle follows /api/me can_debug", () => {
     expect(screen.queryByRole("button", { name: "Debug" })).toBeNull();
     sendPrompt("hello");
     expect(mockSend).toHaveBeenCalledWith("hello", { detailed: false, debug: false });
+  });
+});
+
+describe("AgentPanel — the composer and the message list", () => {
+  it("has no keyboard hint line under the composer", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    await renderPanel();
+    expect(screen.queryByText(/Enter to send/)).toBeNull();
+    expect(screen.queryByText(/Shift\+Enter/)).toBeNull();
+  });
+
+  it("Enter sends the prompt and Shift+Enter does not", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    await renderPanel();
+    const box = screen.getByPlaceholderText("Ask the assistant…");
+    fireEvent.change(box, { target: { value: "hello" } });
+
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(mockSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(mockSend).toHaveBeenCalledWith("hello", { detailed: false, debug: false });
+  });
+
+  it("paints the message list --color-ink, the header and composer keep --color-chrome", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    const { container } = render(<AgentPanel />);
+    await act(async () => {});
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.style.background).toBe("var(--color-chrome)");
+    const list = screen.getByText(/Ask me to help configure/).parentElement as HTMLElement;
+    expect(list.style.background).toBe("var(--color-ink)");
   });
 });

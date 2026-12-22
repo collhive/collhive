@@ -254,7 +254,7 @@ async def _to_response(db: AsyncSession, server: McpServer) -> McpServerResponse
 #: Where an execution environment is edited and deleted.
 _ENVIRONMENT_ROUTE = "/api/admin/tools/environments/{id}"
 _ENVIRONMENT_HINT = (
-    "manage it on the Tools page, Environments tab (API {route}; Admin Assistant "
+    "manage it on the Tools page, Environments tab (API {route}; Studio Assistant "
     "update_environment/delete_environment)"
 )
 
@@ -309,7 +309,7 @@ def _sidecar_refusal(
 
 #: Where the built-in tools server is managed.
 _BUILTIN_HINT = (
-    "manage it on the Tools page, Built-in tab (API /api/admin/tools/built-in; Admin "
+    "manage it on the Tools page, Built-in tab (API /api/admin/tools/built-in; Studio "
     "Assistant list_builtin_tools/update_builtin_tool_settings). It can be enabled, "
     "disabled and attached to personas, nothing else"
 )

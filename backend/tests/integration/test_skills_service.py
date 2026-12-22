@@ -1286,7 +1286,7 @@ async def test_draft_description_model_unset_valueerror_maps_to_validation_error
 
     with patch(
         "backend.services.skills.draft_skill_description",
-        new=AsyncMock(side_effect=ValueError("Admin agent model is not configured")),
+        new=AsyncMock(side_effect=ValueError("Studio Assistant model is not configured")),
     ):
         with pytest.raises(ValidationError) as excinfo:
             await draft_description(admin, server.id, "t")

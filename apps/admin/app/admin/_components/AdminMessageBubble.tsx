@@ -65,7 +65,7 @@ export function AdminMessageBubble({
         turn={baseTurn}
         detailedView={detailedView}
         debugView={debugView}
-        appDisplayName="Admin Agent"
+        appDisplayName="Studio Assistant"
         popupCount={0}
         onInlineConnect={noopConsent}
       />

@@ -80,7 +80,7 @@ class AdminAgentResponse(BaseModel):
 # demand rather than reading a static inventory — keeping the prompt small
 # (which matters for weaker admin-agent models).
 _TOOLS_SYSTEM_PROMPT = (
-    "You are an expert admin assistant for CollHive, an enterprise AI platform. "
+    "You are the Studio Assistant, an expert assistant for CollHive, an enterprise AI platform. "
     "Help the administrator by answering questions about how the platform is "
     "configured, and by making changes when asked.\n\n"
     "You have read-only Admin Control tools (each described in your tool list) that look "

@@ -32,7 +32,7 @@ export interface EntityDeleteBlockers {
 /** How the Models page names a system setting. */
 const SYSTEM_SETTING_NAMES: Record<string, string> = {
   supervisor: "Supervisor",
-  admin_agent: "Admin Assistant",
+  admin_agent: "Studio Assistant",
   title_generator: "Conversation title",
   guard: "Guard",
   summary: "Conversation summary",

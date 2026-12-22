@@ -42,6 +42,8 @@ async def test_returns_the_resolved_admin_assistant_models():
 async def test_raises_valueerror_with_exact_message_when_the_list_is_empty():
     with (
         patch("backend.agents.backups.resolve_system_models", new=AsyncMock(return_value=None)),
-        pytest.raises(ValueError, match="Admin agent model is not configured in system_config"),
+        pytest.raises(
+            ValueError, match="Studio Assistant model is not configured in system_config"
+        ),
     ):
         await require_admin_agent_models(object(), resolve=AsyncMock())  # type: ignore[arg-type]
