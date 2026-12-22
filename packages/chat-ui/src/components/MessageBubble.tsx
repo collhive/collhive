@@ -1,6 +1,7 @@
 import type { ConsentStatus, FileActions, Turn } from "@collhive/chat-core";
 import {
   describeProgress,
+  finalAnswerCallSequence,
   hasMoreSpecificLine,
   NEEDS_DESKTOP_TEXT,
   regenerationNote,
@@ -22,6 +23,7 @@ import LastSeenAliveLine from "./LastSeenAliveLine";
 import MarkdownBody from "./MarkdownBody";
 import PersonaIndicator from "./PersonaIndicator";
 import RecoveryLine from "./RecoveryLine";
+import RequestContextBlock from "./RequestContextBlock";
 import RetryControl from "./RetryControl";
 import SaveAsChip from "./SaveAsChip";
 import SecretRevealBox from "./SecretRevealBox";
@@ -167,6 +169,7 @@ export default function MessageBubble({
   const payloadEvents = turn.traceEvents.filter(
     (e) => e.event_type === "llm_request_payload" || e.event_type === "llm_response_payload"
   );
+  const finalAnswerSequence = finalAnswerCallSequence(turn.traceEvents);
   // consult_persona handoff: split `responseText` at the
   // consult's recorded snapshot point so `ConsultDivider` can render between
   // the pre-consult and post-consult assistant text — `consultSplitAt` is
@@ -393,6 +396,15 @@ export default function MessageBubble({
           {debugView && payloadEvents.length > 0 && (
             <div style={{ marginBottom: 8 }}>
               {payloadEvents.map((e) => {
+                if (e.event_type === "llm_request_payload") {
+                  return (
+                    <RequestContextBlock
+                      key={e.sequence}
+                      payload={e.payload}
+                      isFinalAnswer={e.sequence === finalAnswerSequence}
+                    />
+                  );
+                }
                 const p = e.payload as Record<string, unknown>;
                 const label = [p.agent_purpose, p.actor].filter(Boolean).join(" · ");
                 return (
@@ -421,12 +433,7 @@ export default function MessageBubble({
                         justifyContent: "space-between",
                       }}
                     >
-                      <span>
-                        {e.event_type === "llm_response_payload"
-                          ? "LLM response received"
-                          : "LLM payload sent"}{" "}
-                        · {label || "unknown"}
-                      </span>
+                      <span>LLM response received · {label || "unknown"}</span>
                       <CopyButton getText={() => JSON.stringify(p, null, 2)} title="Copy payload" />
                     </summary>
                     <pre
