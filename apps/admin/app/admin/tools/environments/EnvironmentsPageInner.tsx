@@ -18,9 +18,12 @@ import { apiErrorText } from "@/lib/apiErrorText";
 import { useClient } from "@/lib/client";
 import { parseStartParam } from "@/lib/definitionSources";
 import { countLabel } from "@/lib/executionEnvironments";
+import { DisableToolModal } from "../_components/DisableToolModal";
 import { ImportDefinitionPanel } from "../_components/ImportDefinitionPanel";
+import { RowToggleRefusal } from "../_components/RowToggleRefusal";
 import { RunnerFilterNote } from "../_components/RunnerFilterNote";
 import { StartFromDefinitionPanel } from "../_components/StartFromDefinitionPanel";
+import { useRowEnabledToggle } from "../_components/useRowEnabledToggle";
 import { DeleteEnvironmentModal } from "./_components/DeleteEnvironmentModal";
 import { EnvironmentStatusBadges } from "./_components/EnvironmentStatusBadges";
 
@@ -68,6 +71,15 @@ export function EnvironmentsPageInner() {
 
   useAgentNavigateReload(load);
 
+  // Enable / Disable save through the same PATCH the edit page's Enabled switch uses.
+  const toggle = useRowEnabledToggle<ExecutionEnvironmentResponse>({
+    apply: (env, enabled) => client.admin.patchExecutionEnvironment(env.id, { enabled }),
+    onChanged: (updated) => {
+      setEnvironments((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+      load();
+    },
+  });
+
   // The panel is an extra row under its environment (`renderBelowRow`), so
   // the row's menu trigger stays in the DOM and takes focus back on close.
   function closeTools() {
@@ -77,14 +89,34 @@ export function EnvironmentsPageInner() {
   }
 
   function renderBelowRow(env: ExecutionEnvironmentResponse) {
-    if (viewingTools?.id !== env.id) return null;
+    const refusal = toggle.refusals[env.id];
     // An environment is an MCP server (same id): its synthesised manifest.
+    const panel =
+      viewingTools?.id === env.id ? (
+        <McpServerToolsPanel
+          key={env.id}
+          server={{ id: env.id, display_name: env.display_name, kind: "environment" }}
+          onClose={closeTools}
+        />
+      ) : null;
+    if (!refusal && !panel) return null;
     return (
-      <McpServerToolsPanel
-        key={env.id}
-        server={{ id: env.id, display_name: env.display_name, kind: "environment" }}
-        onClose={closeTools}
-      />
+      <>
+        {refusal && (
+          <RowToggleRefusal
+            id={env.id}
+            refusal={refusal}
+            // A refusal that names a code is about its definition: the edit page fixes it.
+            link={
+              refusal.code
+                ? { href: `/admin/tools/environments/${env.id}`, label: "Open the environment" }
+                : null
+            }
+            onDismiss={() => toggle.dismissRefusal(env.id)}
+          />
+        )}
+        {panel}
+      </>
     );
   }
 
@@ -170,11 +202,27 @@ export function EnvironmentsPageInner() {
         dataAgentId: `btn-view-tools-${env.id}`,
         onSelect: () => setViewingTools(env),
       },
+      env.enabled
+        ? {
+            label: "Disable",
+            dataAgentId: `btn-disable-environment-${env.id}`,
+            disabled: toggle.busyId === env.id,
+            separatorBefore: true,
+            onSelect: () => toggle.askDisable(env),
+          }
+        : {
+            label: "Enable",
+            dataAgentId: `btn-enable-environment-${env.id}`,
+            disabled: toggle.busyId === env.id,
+            separatorBefore: true,
+            onSelect: () => {
+              toggle.enable(env);
+            },
+          },
       {
         label: "Delete",
         dataAgentId: `btn-delete-environment-${env.id}`,
         danger: true,
-        separatorBefore: true,
         onSelect: () => setDeleting(env),
       },
     ];
@@ -281,6 +329,14 @@ export function EnvironmentsPageInner() {
         emptyMessage="No environments yet. An environment gives a persona tools that run in a sandbox."
         emptyAction={{ label: "New environment", onClick: () => router.push(NEW_ROUTE) }}
       />
+
+      {toggle.disabling && (
+        <DisableToolModal
+          name={toggle.disabling.display_name}
+          onCancel={toggle.cancelDisable}
+          onConfirm={toggle.confirmDisable}
+        />
+      )}
 
       {deleting && (
         <DeleteEnvironmentModal

@@ -17,10 +17,13 @@ import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useClient } from "@/lib/client";
 import { parseStartParam } from "@/lib/definitionSources";
-import { runtimeLabel, versionLabel } from "@/lib/services";
+import { runtimeLabel, serviceTabForRefusal, versionLabel } from "@/lib/services";
+import { DisableToolModal } from "../_components/DisableToolModal";
 import { ImportDefinitionPanel } from "../_components/ImportDefinitionPanel";
+import { RowToggleRefusal } from "../_components/RowToggleRefusal";
 import { RunnerFilterNote } from "../_components/RunnerFilterNote";
 import { StartFromDefinitionPanel } from "../_components/StartFromDefinitionPanel";
+import { useRowEnabledToggle } from "../_components/useRowEnabledToggle";
 import { DeleteServiceModal } from "./_components/DeleteServiceModal";
 import { ServiceStatusBadges } from "./_components/ServiceStatusBadges";
 
@@ -67,6 +70,15 @@ export function ServicesPageInner() {
 
   useAgentNavigateReload(load);
 
+  // Enable / Disable save exactly what the Settings tab's Enabled switch saves.
+  const toggle = useRowEnabledToggle<ServiceResponse>({
+    apply: (s, enabled) => client.admin.patchService(s.id, { enabled }),
+    onChanged: (updated) => {
+      setServices((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      load();
+    },
+  });
+
   function closeTools() {
     const prev = viewingTools;
     setViewingTools(null);
@@ -74,13 +86,33 @@ export function ServicesPageInner() {
   }
 
   function renderBelowRow(service: ServiceResponse) {
-    if (viewingTools?.id !== service.id) return null;
+    const refusal = toggle.refusals[service.id];
+    const tab = refusal ? serviceTabForRefusal(refusal.code, refusal.field) : null;
+    const panel =
+      viewingTools?.id === service.id ? (
+        <McpServerToolsPanel
+          key={service.id}
+          server={{ id: service.id, display_name: service.display_name, kind: "service" }}
+          onClose={closeTools}
+        />
+      ) : null;
+    if (!refusal && !panel) return null;
     return (
-      <McpServerToolsPanel
-        key={service.id}
-        server={{ id: service.id, display_name: service.display_name, kind: "service" }}
-        onClose={closeTools}
-      />
+      <>
+        {refusal && (
+          <RowToggleRefusal
+            id={service.id}
+            refusal={refusal}
+            link={
+              tab
+                ? { href: `/admin/tools/services/${service.id}?tab=${tab.tab}`, label: tab.label }
+                : null
+            }
+            onDismiss={() => toggle.dismissRefusal(service.id)}
+          />
+        )}
+        {panel}
+      </>
     );
   }
 
@@ -155,11 +187,27 @@ export function ServicesPageInner() {
         dataAgentId: `btn-view-tools-${s.id}`,
         onSelect: () => setViewingTools(s),
       },
+      s.enabled
+        ? {
+            label: "Disable",
+            dataAgentId: `btn-disable-service-${s.id}`,
+            disabled: toggle.busyId === s.id,
+            separatorBefore: true,
+            onSelect: () => toggle.askDisable(s),
+          }
+        : {
+            label: "Enable",
+            dataAgentId: `btn-enable-service-${s.id}`,
+            disabled: toggle.busyId === s.id,
+            separatorBefore: true,
+            onSelect: () => {
+              toggle.enable(s);
+            },
+          },
       {
         label: "Delete",
         dataAgentId: `btn-delete-service-${s.id}`,
         danger: true,
-        separatorBefore: true,
         onSelect: () => setDeleting(s),
       },
     ];
@@ -255,6 +303,14 @@ export function ServicesPageInner() {
         emptyMessage="No services yet. A service is a tool you write once and CollHive runs as each employee."
         emptyAction={{ label: "New service", onClick: () => router.push(NEW_ROUTE) }}
       />
+
+      {toggle.disabling && (
+        <DisableToolModal
+          name={toggle.disabling.display_name}
+          onCancel={toggle.cancelDisable}
+          onConfirm={toggle.confirmDisable}
+        />
+      )}
 
       {deleting && (
         <DeleteServiceModal

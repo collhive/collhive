@@ -1204,3 +1204,36 @@ export function canReadToolsAsMe(
   const latest = service.latest_revision;
   return latest !== null && latest !== undefined && latest.id !== service.published_revision?.id;
 }
+
+/**
+ * The service tab that fixes a refusal, by the refusal's code (and field when
+ * the code alone does not say), else null. Used by the Services list to link a
+ * refused Enable to where the admin can act.
+ */
+export function serviceTabForRefusal(
+  code: string | null,
+  field: string | null
+): { tab: string; label: string } | null {
+  if (!code) return null;
+  if (
+    code.startsWith("oauth_") ||
+    code === "auth_type_unsupported" ||
+    code === "shared_credential_unsupported"
+  )
+    return { tab: "auth", label: "Open the Auth tab" };
+  if (code === "revision_not_succeeded") return { tab: "versions", label: "Open the Versions tab" };
+  if (code.includes("secret")) return { tab: "secrets", label: "Open the Secrets tab" };
+  if (code.includes("allowlist") || code.startsWith("public_web"))
+    return { tab: "network", label: "Open the Network tab" };
+  if (
+    code.includes("package") ||
+    code.startsWith("file_") ||
+    code.startsWith("files_") ||
+    code === "base_image_invalid"
+  )
+    return { tab: "packages", label: "Open the Packages tab" };
+  if (code.startsWith("source_") || code === "runtime_invalid" || code.startsWith("launch_"))
+    return { tab: "code", label: "Open the Code tab" };
+  if (field === "enabled" || field === null) return null;
+  return { tab: "settings", label: "Open the Settings tab" };
+}

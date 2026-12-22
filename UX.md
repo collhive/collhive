@@ -2490,6 +2490,8 @@ native row whose manifest has been fetched leads with its tool count
 in the singular; wrapper and local rows, and a native row
 never fetched, are unchanged.
 
+**Row menu:** native: Edit, View tools, Refresh Manifest, Test Connection, then a separator, Disable / Enable and a red Delete. Local: Edit, View tools, a separator, Disable / Enable and a red Remove. Wrapper: Edit wrapper, View tools, Test operation, Refresh spec, then a separator and Disable / Enable (wrappers have no Delete). See "Enable and Disable in a tools list's row menu".
+
 **"View tools" panel:** every kind's row menu has "View
 tools", opening `McpServerToolsPanel` in the same `InlinePanel` slot as
 the other row panels (one open at a time).
@@ -2780,7 +2782,7 @@ Execution environments (ARCHITECTURE §Execution Environments) are defined here,
   - header "Tools", with "Sandboxes that run a persona's tools in a container for the length of a conversation. Attach one to a persona like an MCP server." and the inert note;
   - "New environment" at the top right;
   - `DataTable` columns: Environment (the display name links to edit), Base image (mono), Packages ("N packages"), Tools ("N tools", declared only), Status (an Enabled/Disabled pill plus the image and test badges, reasons as tooltips);
-  - row menu: Edit, **View tools** (the shared View tools panel, with this environment's synthesised manifest, opened under its own row; closing it returns focus to the row's menu, and deleting the environment closes it), then a separator and a red Delete;
+  - row menu: Edit, **View tools** (the shared View tools panel, with this environment's synthesised manifest, opened under its own row; closing it returns focus to the row's menu, and deleting the environment closes it), then a separator, **Disable** (**Enable** on a disabled row; see "Enable and Disable in a tools list's row menu") and a red Delete;
   - empty state: "No environments yet. An environment gives a persona tools that run in a sandbox." with a "New environment" action.
 - **Create and edit** (`/new`, `/[id]`; one form, a centred column with max width 960). The cards are:
   1. **Environment:** Display name; Base image (mono; "Any registry; the image must be apt-based (Debian or Ubuntu)."); an Enabled toggle;
@@ -2845,6 +2847,14 @@ Execution environments (ARCHITECTURE §Execution Environments) are defined here,
 - **After a build:** the "Image and test" card's latest build lists "Files (N)": each file's name, size and path in mono. A failed build names the file and the reason, for example "files[2]: the download's sha256 is 9f…, expected 3a…" or "files[1]: the archive has a member outside its folder (../etc/passwd)", with the usual Show log.
 - **Import / Start from a definition:** the preview's needs list "Downloads N files when the image is built", and each file shows as name · host · path. An update's diff lists files added, removed and changed (a changed hash shows "new version"), and "files reordered".
 - **The Studio Assistant's** confirm card shows the files as a list of name · host · path · sha256 (first 12).
+
+### Enable and Disable in a tools list's row menu
+
+The Services, Environments and MCP servers lists share one row action, **Disable** on an enabled row and **Enable** on a disabled one, placed just above Delete (Remove on a local server), after a separator. `data-agent-id`: `btn-enable-` / `btn-disable-` then `service-<id>`, `environment-<id>` or `mcp-server-<id>`. Built-in tools keep their own page.
+- **Same save as the edit page.** A service sends `PATCH {enabled}` (what its Settings tab's Enabled switch saves), an environment `PATCH {enabled}` (what its form's Enabled switch saves), an MCP server its enable or disable endpoint (the built-in tools page's). Whatever the edit page refuses, the row refuses with the same sentence, and the audit row is the one that save writes.
+- **Enable acts at once.** The row's menu item is inert while it runs. On success the Status pill updates in place and the list reloads.
+- **A refusal shows under that row** as a red `role="alert"` line with the server's sentence, a link and **Dismiss**. The link, when the refusal's code maps to one: a service goes to the tab that fixes it (an OAuth refusal to Auth, an unpublished version to Versions, secrets to Secrets, network to Network, packages and files to Packages, settings values to Settings); an environment or MCP server with a coded refusal links to its edit page ("Open the environment", "Open its settings"). Any other refusal shows the sentence alone. It stays until dismissed or the next try.
+- **Disable asks first**: a confirm dialog, "Disable «name»? Employees lose its tools right away." with Cancel and a red Disable. Cancel changes nothing; Disable saves, and a refusal then shows under the row as above.
 
 ### Admin Portal — Tools, Services tab (decisions 2026-10-30 / 31)
 

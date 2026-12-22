@@ -11,7 +11,7 @@
  *   2. The empty state offers "New environment".
  *   3. The Status column carries each environment's image and test
  *      badges, in text, with a stale badge's reason as its tooltip.
- *   4. The row menu is Edit, View tools, then Delete; View tools opens the
+ *   4. The row menu is Edit, View tools, Disable (Enable when off), then Delete; View tools opens the
  *      shared tools panel with that environment's tools.
  *   5. Delete from the row menu: a ConfirmModal; a 409 keeps it open with
  *      the blockers inline; a success removes the row.
@@ -304,7 +304,7 @@ describe("EnvironmentsPageInner", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Python sandbox" })).toBeNull());
   });
 
-  it("the row menu is Edit, View tools, Delete — and View tools opens that environment's tools", async () => {
+  it("the row menu is Edit, View tools, Disable, Delete — and View tools opens that environment's tools", async () => {
     const user = userEvent.setup();
     routeFetch(() => [env({}), env({ id: "env-2", display_name: "Blender" })]);
     renderPage();
@@ -314,6 +314,7 @@ describe("EnvironmentsPageInner", () => {
     expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
       "Edit",
       "View tools",
+      "Disable",
       "Delete",
     ]);
     await user.click(screen.getByRole("menuitem", { name: "View tools" }));
