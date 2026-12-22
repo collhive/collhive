@@ -25,8 +25,8 @@ stored). This page says what crosses the wire while that happens.
 - **Mobile** (`apps/mobile`). It drives the same chat-core engine with its
   own React Native rendering. See UX.md "Chat — model recovery and ↻ Retry
  ", **Mobile**.
-- **The admin portal and the Admin Assistant socket** (`/ws/admin/agent`,
-  `backend/api/admin/agent_ws.py`). See ARCHITECTURE.md "Admin MCP Assistant".
+- **The admin portal and the Studio Assistant socket** (`/ws/admin/agent`,
+  `backend/api/admin/agent_ws.py`). See ARCHITECTURE.md "Studio Assistant".
 - **The sidebar and the conversation list**: listing, pinning, deleting,
   the Workforce panel (`packages/chat-ui/src/components/ConversationsSidebar.tsx`,
   `packages/chat-core/src/useConversations.ts`).
@@ -218,7 +218,7 @@ It hands each chat frame to the **turn runner**
 connection, so the loop stays free for reply frames and a disconnect cancels
 nothing. A chat frame for a conversation that already has a turn queued or
 running is refused with `error` `turn_in_progress` (nothing stored); during
-shutdown it is refused with `server_restarting`. (The Admin Assistant's socket
+shutdown it is refused with `server_restarting`. (The Studio Assistant's socket
 keeps the old model: one task per connection, a second frame dropped, a
 disconnect cancels it.)
 
@@ -475,7 +475,7 @@ The client (`packages/chat-core/src/environmentStatus.ts::applyEnvironmentStatus
 | `actor` | string (`supervisor`, `subagent`, `chat`, `title_generator`, …) |
 | `payload` | object |
 | `turn_id` | string. The prompt's turn id, as on the other per-turn frames: the client's `client_turn_id` echoed, else the audit id. |
-| `ts` | ISO-8601 datetime, optional. The event's own instant: one `datetime.now(UTC)` taken in `_write_trace` and given both to the stream callback and to the insert, so it equals the stored row's `timestamp` exactly (and a reloaded conversation's `TraceEventOut.ts`). Absent from an older server and on the Admin Assistant socket. The two LLM debug payload rows (`llm_request_payload`, `llm_response_payload`) are stream-only, so their `ts` matches no stored row. |
+| `ts` | ISO-8601 datetime, optional. The event's own instant: one `datetime.now(UTC)` taken in `_write_trace` and given both to the stream callback and to the insert, so it equals the stored row's `timestamp` exactly (and a reloaded conversation's `TraceEventOut.ts`). Absent from an older server and on the Studio Assistant socket. The two LLM debug payload rows (`llm_request_payload`, `llm_response_payload`) are stream-only, so their `ts` matches no stored row. |
 
 `turn_id` matters for a row written after the turn ended: the first turn's
 title (`llm_step_models`, purpose `title_generation`) is generated
@@ -540,7 +540,7 @@ The events a chat turn can write:
 
 `autonomy_denied` applies only under an automation's ceiling, `direct_answer`
 has no writer, and `admin_confirm` and `skill_unavailable`
-belong to the admin agent and to automations. A chat turn writes none of
+belong to the Studio Assistant and to automations. A chat turn writes none of
 them.
 
 ### `text_chunk`

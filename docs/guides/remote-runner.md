@@ -527,7 +527,7 @@ These menu names are a guide only: check your provider's documentation if they h
 
 If CollHive already has a runner (the one on its own host, for example), the new one is **not** the default, and nothing moves to it until you choose it (step 6) or use **Make default**, which moves every environment and service that follows the default. If it is CollHive's first runner, it becomes the default.
 
-**With the Admin Assistant instead:** ask it, for example, "Add a sandbox runner called Render box at https://203.0.113.10:8100", and give it the token and the CA PEM when it asks. It shows a confirm card first; the token never appears in the card, the trace or the audit, and is removed from the conversation after the turn. It can also check a runner ("check the Render box runner") and move an environment or service. The model sees the token, so it reaches your LLM provider; use the page if your policy forbids that.
+**With the Studio Assistant instead:** ask it, for example, "Add a sandbox runner called Render box at https://203.0.113.10:8100", and give it the token and the CA PEM when it asks. It shows a confirm card first; the token never appears in the card, the trace or the audit, and is removed from the conversation after the turn. It can also check a runner ("check the Render box runner") and move an environment or service. The model sees the token, so it reaches your LLM provider; use the page if your policy forbids that.
 
 ## Step 6: Move an environment or a service
 

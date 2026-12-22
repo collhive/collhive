@@ -16,14 +16,14 @@
 **Who it is for**
 
 - **Employees** get one chat in the browser that can act across the company's connected systems — calendars, CRMs, ticketing, internal APIs — as *them*, never as a shared service account.
-- **Admins and platform engineers** get an admin portal (and an admin assistant that drives it) to connect tools, define skills and personas, connect each user to the personas they may use, narrow a user's tools with a security profile, build scheduled or webhook-triggered automations, and read the audit trail.
+- **Admins and platform engineers** get an admin portal (and a Studio Assistant that drives it) to connect tools, define skills and personas, connect each user to the personas they may use, narrow a user's tools with a security profile, build scheduled or webhook-triggered automations, and read the audit trail.
 - **Security teams** get the guarantees enforced in code, not in prompts: one access check before every tool call (a persona the user is connected to must offer the skill, and the user's security profile must not deny the tool), per-user OAuth identity proxying, encrypted credentials, and an append-only audit log.
 
 **What it is made of**
 
 | Surface | What it is |
 |---|---|
-| Admin Portal | Next.js app for configuration, access, automations, audit, and the admin assistant |
+| Admin Portal | Next.js app for configuration, access, automations, audit, and the Studio Assistant |
 | Employee chat | A Next.js web app on a shared chat engine; desktop and mobile apps are planned |
 | Backend | FastAPI + PydanticAI + PostgreSQL: supervisor routing, persona subagents, MCP tool execution, access control, audit |
 
