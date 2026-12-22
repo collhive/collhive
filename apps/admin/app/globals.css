@@ -1,5 +1,6 @@
 @import "@collhive/brand/tokens.css";
 @import "@collhive/chat-ui/src/chat-md.css";
+@import "@collhive/chat-ui/src/chat-bubbles.css";
 @import "tailwindcss";
 
 @source "../../packages/ui/src";

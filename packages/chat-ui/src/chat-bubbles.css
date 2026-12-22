@@ -1,0 +1,59 @@
+/* The chat's message bubbles: backgrounds, borders and tails. Shared by the
+   employee chat (through chat.css) and the admin portal's assistant panel. Tokens
+   only, no raw colours. */
+/* Bubble shape A — tails. The user's hangs from the bottom edge at the right
+   corner, pointing down; the assistant's rises from the top-left, pointing up at
+   the PersonaIndicator. ::before is the tail's border, ::after its fill, 1px
+   smaller on the two outer edges and reaching over the bubble's own border row so
+   the join is open. That only works with an OPAQUE fill, so the bubble
+   backgrounds below are written over --color-ink (the thread's ground) instead of
+   over transparent. Every thread paints --color-ink. */
+.chat-ububble,
+.chat-abubble {
+  position: relative;
+}
+.chat-ububble::before,
+.chat-ububble::after,
+.chat-abubble.chat-tail::before,
+.chat-abubble.chat-tail::after {
+  content: "";
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.chat-ububble {
+  background: color-mix(in srgb, var(--color-warm-authority) 10%, var(--color-ink));
+  border: 1px solid var(--color-border-accent);
+}
+.chat-ububble::before,
+.chat-ububble::after {
+  right: -1px;
+  bottom: -9px;
+}
+.chat-ububble::before {
+  background:
+    linear-gradient(var(--color-border-accent), var(--color-border-accent)), var(--color-ink);
+  clip-path: polygon(0 1px, 10px 1px, 10px 10px);
+}
+.chat-ububble::after {
+  background: color-mix(in srgb, var(--color-warm-authority) 10%, var(--color-ink));
+  clip-path: polygon(0.38px 0, 9px 0, 9px 7.76px);
+}
+.chat-abubble {
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-ink));
+  border: 1px solid var(--color-border-dark);
+}
+.chat-abubble.chat-tail::before,
+.chat-abubble.chat-tail::after {
+  left: -1px;
+  top: -9px;
+}
+.chat-abubble.chat-tail::before {
+  background: linear-gradient(var(--color-border-dark), var(--color-border-dark)), var(--color-ink);
+  clip-path: polygon(0 0, 10px 9px, 0 9px);
+}
+.chat-abubble.chat-tail::after {
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-ink));
+  clip-path: polygon(9.62px 10px, 1px 10px, 1px 2.24px);
+}
