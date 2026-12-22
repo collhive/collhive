@@ -33,7 +33,7 @@ from backend.services.confirm_details import ConfirmDetails
 from backend.services.errors import ServiceError, ValidationError
 
 _PAGE = ADMIN_PAGE_ROUTES[AdminPage.SYSTEM]
-_ON_SYSTEM = UiEffect(navigate=_PAGE)
+_ON_SYSTEM = UiEffect(navigate=f"{_PAGE}?tab=definition-sources")
 
 
 def _out(source: DefinitionSourceResponse) -> dict[str, Any]:

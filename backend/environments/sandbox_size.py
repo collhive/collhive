@@ -228,7 +228,15 @@ def fit_refusal(
         return Refusal(
             "size_exceeds_runner",
             over[0],
-            too_large_message(sizes.name, record_name, size, sizes.maximum, over, advice=advice),
+            too_large_message(
+                sizes.name,
+                record_name,
+                size,
+                sizes.maximum,
+                over,
+                # The in-process dev runner has no settings page to raise anything on.
+                advice=advice and sizes.runner_id is not None,
+            ),
             sizes.runner_id,
         )
     if "work_mib" in check:

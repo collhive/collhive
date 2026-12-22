@@ -169,9 +169,10 @@ export function SystemPageInner() {
     tabFromParam(searchParams.get("tab")) === "sandbox-runners" ? searchParams.get("runner") : null
   );
   const tabParam = tabFromParam(searchParams.get("tab"));
-  // The Studio Assistant navigates here with `?tab=`: follow the address when it names another tab.
+  // Follow the address both ways: the Studio Assistant's navigation names a tab, and the sidebar's
+  // plain System link (no `?tab=`) shows the first tab again.
   useEffect(() => {
-    if (tabParam) setTab(tabParam);
+    setTab(tabParam ?? "platform");
   }, [tabParam]);
   // Written with the browser's own `history.replaceState`, which the App Router follows
   // (`useSearchParams`) and which adds no history entry: after a hard load of an address that

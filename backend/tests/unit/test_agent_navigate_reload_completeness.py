@@ -136,7 +136,9 @@ def _navigate_destinations() -> set[str]:
             continue
         nav = tool.on_success_ui.navigate
         if isinstance(nav, str):
-            routes.add(nav)
+            # A tab is a query on the same route (``/admin/system?tab=...``): the page's hook
+            # matches the pathname part.
+            routes.add(nav.split("?", 1)[0])
         elif isinstance(nav, Ref) and nav.template is not None:
             # An id-bearing destination: keyed by its template.
             routes.add(nav.template)

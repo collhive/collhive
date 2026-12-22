@@ -47,6 +47,9 @@ export function isDisplayNameTaken(e: unknown): boolean {
  * else the server's string `detail`, else the fallback. */
 export function definitionErrorText(e: unknown, fallback: string): string {
   const refusal = definitionRefusalOf(e);
+  // A size refusal names the record and the runner in its own words; a field prefix would
+  // put "memory_mib:" in front of «Name».
+  if (refusal?.code === "size_exceeds_runner") return refusal.message;
   if (refusal) return refusal.field ? `${refusal.field}: ${refusal.message}` : refusal.message;
   if (e && typeof e === "object" && "detail" in e) {
     const detail = (e as { detail?: unknown }).detail;

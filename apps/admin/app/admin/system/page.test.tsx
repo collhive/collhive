@@ -1198,6 +1198,20 @@ describe("SystemPage — the tab lives in the address", () => {
     });
   });
 
+  it("shows the first tab again when the address loses its ?tab=", async () => {
+    nav.query = "tab=chat-data";
+    config();
+    const view = renderPage();
+    await screen.findByRole("button", { name: /Chat & Data/ });
+    nav.query = "";
+    view.rerender(
+      <Wrapper>
+        <SystemPage />
+      </Wrapper>
+    );
+    expect(await screen.findByLabelText(/Update Channel/i)).toBeInTheDocument();
+  });
+
   it("ignores a runner in the address on another tab", async () => {
     nav.query = "tab=platform&runner=r9";
     config();

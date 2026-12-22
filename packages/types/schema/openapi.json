@@ -32748,7 +32748,7 @@
           "message"
         ],
         "title": "SandboxRunnerRefusal",
-        "description": "A refused runner request - the 422 ``detail``: ``{code, field, message, runner_id}``.\n``runner_id`` is set on a ``size_exceeds_runner`` refusal: the runner whose maximum refused\n(absent for the in-process dev runner, which has no settings page)."
+        "description": "A refused runner request - the 422 ``detail``: ``{code, field, message, runner_id}``.\n``runner_id`` is set on a ``size_exceeds_runner`` refusal: the runner whose maximum refused\n(null for the in-process dev runner, which has no settings page)."
       },
       "SandboxRunnerRefusalResponse": {
         "properties": {

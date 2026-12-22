@@ -578,7 +578,8 @@ async def test_the_dev_runner_keeps_a_service_above_two_gib_working(db, dev_runn
         "«Development (in-process)» sandbox runner allows at most 4 GiB of memory"
         in over["message"]
     )
-    assert over.get("runner_id") is None
+    assert "runner_id" in over and over["runner_id"] is None
+    assert "Raise the runner's maximum" not in over["message"]
     cpus = await _refusal(_env(db, "Wide", cpus=2))
     assert cpus["field"] == "cpus"
 

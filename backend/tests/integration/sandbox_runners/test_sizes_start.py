@@ -137,6 +137,9 @@ async def test_a_session_is_not_started_smaller_when_the_runner_was_lowered_afte
         "the «Big box» sandbox runner allows at most 4 CPUs per sandbox." in message
     )
     assert "Render env" in message and "cannot start" in message
+    # The employee is told to ask an administrator, once: no admin advice in their chat.
+    assert "Raise the runner's maximum" not in message
+    assert "choose a larger runner" not in message
     assert runner.created == [] and await _sessions(db, env.id) == []
 
 
@@ -173,6 +176,8 @@ async def test_the_environment_test_run_is_refused_not_started_smaller_when_the_
         "«Render env» asks for 8 CPUs; "
         "the «Big box» sandbox runner allows at most 4 CPUs per sandbox." in (result.error or "")
     )
+    # The admin's test run says where to raise the maximum.
+    assert "Raise the runner's maximum in System → Sandbox runners" in (result.error or "")
     assert runner.created == []
 
 
@@ -276,6 +281,7 @@ async def test_a_service_call_is_refused_not_run_smaller_when_the_runner_was_low
     with pytest.raises(ModelRetry) as refused:
         await drive(svc, db, {"q": "x"})
     assert "asks for 8 CPUs" in str(refused.value) and "«Big box»" in str(refused.value)
+    assert "Raise the runner's maximum" not in str(refused.value)
     assert runner.created == []
 
 

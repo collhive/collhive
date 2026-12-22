@@ -342,6 +342,7 @@ describe("Start from a definition with a size", () => {
     const { user } = await openPreview(SIZED);
     await user.click(screen.getByRole("button", { name: "Use this definition" }));
     const alert = await screen.findByRole("alert");
+    expect(alert.textContent?.startsWith("«Web search»")).toBe(true);
     expect(alert).toHaveTextContent("«Web search» asks for 2.5 GiB of memory");
     expect(alert).toHaveTextContent("Raise the runner's maximum in System → Sandbox runners");
     expect(within(alert).getByTestId("sandbox-refusal-link")).toHaveAttribute(

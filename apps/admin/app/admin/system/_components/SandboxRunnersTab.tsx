@@ -237,7 +237,17 @@ export function SandboxRunnersTab({ openRunnerId = null }: { openRunnerId?: stri
         <SandboxRunnerPanel
           key={editing === "new" ? "new" : editing.id}
           runner={editing === "new" ? null : editing}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setEditing(null);
+            // A deep link's `&runner=` would reopen the panel on a reload: drop it.
+            if (window.location.search.includes("runner=")) {
+              window.history.replaceState(
+                null,
+                "",
+                `${window.location.pathname}?tab=sandbox-runners`
+              );
+            }
+          }}
           onSaved={(saved) => {
             replace(saved);
             setImplicit(null);

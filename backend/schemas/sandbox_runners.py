@@ -187,7 +187,7 @@ class SandboxRunnerRef(BaseModel):
 class SandboxRunnerRefusal(BaseModel):
     """A refused runner request - the 422 ``detail``: ``{code, field, message, runner_id}``.
     ``runner_id`` is set on a ``size_exceeds_runner`` refusal: the runner whose maximum refused
-    (absent for the in-process dev runner, which has no settings page)."""
+    (null for the in-process dev runner, which has no settings page)."""
 
     code: str
     field: str | None = None

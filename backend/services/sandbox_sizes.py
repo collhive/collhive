@@ -324,7 +324,9 @@ async def environment_start_size(
     if sizes is None:
         return None, None
     size = _resolved(sizes, asked)
-    found = fit_refusal(sizes, name, size)
+    # No advice: the caller words what happens next (an employee is told to ask an
+    # administrator; an admin's test run adds where to raise the maximum).
+    found = fit_refusal(sizes, name, size, advice=False)
     if found is not None:
         return None, found.message
     return size, None
@@ -343,6 +345,7 @@ async def service_start_cpus(
         name,
         SandboxSize(now, memory_mib, sizes.default.work_mib),
         check=("cpus", "memory_mib"),
+        advice=False,
     )
     if found is not None:
         return None, found.message

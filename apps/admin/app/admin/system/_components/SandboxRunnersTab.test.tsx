@@ -154,6 +154,16 @@ describe("Sandbox runners tab", () => {
     expect(screen.queryByText("Edit Berlin")).toBeNull();
   });
 
+  it("drops &runner= from the address when the deep-linked panel is closed", async () => {
+    window.history.replaceState(null, "", "/admin/system?tab=sandbox-runners&runner=r2");
+    listRoute([runner(), second()]);
+    renderTab("r2");
+    await screen.findByText("Edit Paris");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("Edit Paris")).toBeNull();
+    expect(window.location.search).toBe("?tab=sandbox-runners");
+  });
+
   it("shows just the list when the address names no runner", async () => {
     listRoute([runner(), second()]);
     renderTab("gone");

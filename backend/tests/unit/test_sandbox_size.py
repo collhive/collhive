@@ -132,6 +132,13 @@ def test_a_size_above_the_maximum_is_refused_naming_the_numbers():
     assert plain is not None and plain.message.endswith("per sandbox.")
 
 
+def test_the_dev_runner_has_no_settings_to_raise_so_its_refusal_carries_no_advice():
+    dev = RunnerSizes("Dev", default=TODAY, maximum=TODAY)
+    found = fit_refusal(dev, "R", SandboxSize(2, 2048, 1024))
+    assert found is not None and found.runner_id is None
+    assert found.message.endswith("per sandbox.")
+
+
 def test_the_edge_of_the_maximum_fits():
     assert fit_refusal(FAKE_BOX, "R", SandboxSize(4, 8192, 2048)) is None
 

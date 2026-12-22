@@ -453,6 +453,8 @@ describe("Import definition with a size", () => {
     expect(alert).toHaveTextContent(
       "«Text tools» asks for 6 CPUs; the «Local» sandbox runner allows at most 1 CPU per sandbox."
     );
+    // No "memory_mib:" in front of the record's own sentence.
+    expect(alert.textContent?.startsWith("«Text tools»")).toBe(true);
     expect(within(alert).getByTestId("sandbox-refusal-link")).toHaveAttribute(
       "href",
       "/admin/system?tab=sandbox-runners&runner=r-big"
