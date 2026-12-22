@@ -92,7 +92,7 @@ async def test_a_refused_size_reaches_the_model_with_the_numbers(db, admin):
             confirm_cb=Asked(),
         )
         assert refused.status == "error"
-        assert "«Big box» allows at most 4 CPUs" in refused.error
+        assert "«Big box» sandbox runner allows at most 4 CPUs" in refused.error
         assert "«Render env» asks for 8 CPUs" in refused.error
         assert env.cpus == 8
 
@@ -146,8 +146,9 @@ async def test_the_environment_tools_take_a_size_and_zero_clears_it(db, admin):
             confirm_cb=Asked(),
         )
         assert refused.status == "error"
-        assert "«Big box» allows at most 8 CPUs and 16 GiB; «Render env» asks for 16 CPUs" in (
-            refused.error
+        assert (
+            "«Render env» asks for 16 CPUs; "
+            "the «Big box» sandbox runner allows at most 8 CPUs per sandbox" in (refused.error)
         )
 
 

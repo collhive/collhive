@@ -461,7 +461,7 @@ async def test_a_runner_too_small_for_the_daemons_memory_is_refused_at_start(db,
     big.max_memory_mib = 2048  # lowered behind the service's back (the SQL, not the service)
     await db.flush()
     info = await containers_svc.load_call_info(world.service.id)
-    assert info.size_refusal is not None and "asks for 2.5 GiB" in info.size_refusal
+    assert info.size_refusal is not None and "asks for 2.5 GiB of memory" in info.size_refusal
     # A revision without daemons, published, fits the same runner.
     plain = await finish_revision(
         db,

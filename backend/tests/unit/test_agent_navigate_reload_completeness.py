@@ -68,7 +68,7 @@ ROUTE_TO_PAGE_FILE: dict[str, str] = {
     # *PageInner.tsx for the identical page.tsx-is-a-thin-wrapper reason.
     "/admin/access": "apps/admin/app/admin/access/AccessPageInner.tsx",
     "/admin/automations/skills": "apps/admin/app/admin/automations/skills/SkillsPageInner.tsx",
-    "/admin/system": "apps/admin/app/admin/system/page.tsx",
+    "/admin/system": "apps/admin/app/admin/system/SystemPageInner.tsx",
     "/admin/branding": "apps/admin/app/admin/branding/page.tsx",
     # Personas.
     "/admin/personas": "apps/admin/app/admin/personas/PersonasPageInner.tsx",

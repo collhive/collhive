@@ -3,6 +3,7 @@
 import type { SandboxRunnerRef } from "@collhive/types";
 import { Card } from "@/app/admin/_components/Card";
 import { Input } from "@/app/admin/_components/Input";
+import { SandboxRefusalLink } from "@/app/admin/_components/SandboxRefusalLink";
 import { Select } from "@/app/admin/_components/Select";
 import type { EnvironmentDraft, EnvironmentErrors } from "@/lib/executionEnvironments";
 import { GPU_KINDS, gpuOptionText } from "@/lib/sandboxGpus";
@@ -24,12 +25,15 @@ export function EnvironmentSizeCard({
   draft,
   errors,
   runner,
+  refusedRunnerId = null,
   onChange,
 }: {
   draft: EnvironmentDraft;
   errors: EnvironmentErrors;
   /** Where the environment resolves to (its own choice, else the default), with its sizes. */
   runner: SandboxRunnerRef | null | undefined;
+  /** The runner whose maximum refused the last save: a size error links to its settings. */
+  refusedRunnerId?: string | null;
   onChange: (patch: Partial<EnvironmentDraft>) => void;
 }) {
   const placeholder = (text: string | null) =>
@@ -72,6 +76,11 @@ export function EnvironmentSizeCard({
             onChange={(e) => onChange({ workGib: e.target.value })}
           />
         </div>
+        {refusedRunnerId && (errors.cpus || errors.memory_mib || errors.work_mib) && (
+          <p className="text-xs">
+            <SandboxRefusalLink runnerId={refusedRunnerId} />
+          </p>
+        )}
         <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
           Work space (/work) and /tmp live in memory; at least 768 MiB is left for programs. Changes
           apply to the next session.

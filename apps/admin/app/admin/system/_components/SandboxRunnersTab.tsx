@@ -7,7 +7,7 @@ import type {
 } from "@collhive/types";
 import { Loader2, Plus } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { DataTable, type DataTableColumn } from "@/app/admin/_components/DataTable";
 import { Pill } from "@/app/admin/_components/Pill";
@@ -29,7 +29,7 @@ const DEFAULT_REASON = "Make another runner the default first.";
  * records. While no runner exists and the in-process dev runner is on, that runner is shown
  * read-only.
  */
-export function SandboxRunnersTab() {
+export function SandboxRunnersTab({ openRunnerId = null }: { openRunnerId?: string | null } = {}) {
   const client = useClient();
   const [runners, setRunners] = useState<SandboxRunnerResponse[] | null>(null);
   const [implicit, setImplicit] = useState<ImplicitSandboxRunner | null>(null);
@@ -55,6 +55,16 @@ export function SandboxRunnersTab() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // `&runner=<id>` in the address opens that runner's edit panel once the list is in, once;
+  // an id that is no runner leaves just the list.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current || !openRunnerId || runners === null) return;
+    opened.current = true;
+    const runner = runners.find((r) => r.id === openRunnerId);
+    if (runner) setEditing(runner);
+  }, [openRunnerId, runners]);
 
   function replace(saved: SandboxRunnerResponse) {
     setRunners((list) => {

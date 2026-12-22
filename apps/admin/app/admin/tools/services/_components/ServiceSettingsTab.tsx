@@ -6,8 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { Card } from "@/app/admin/_components/Card";
 import { Input } from "@/app/admin/_components/Input";
+import { SandboxRefusalLink } from "@/app/admin/_components/SandboxRefusalLink";
 import { Toggle } from "@/app/admin/system/_components/Toggle";
 import { useClient } from "@/lib/client";
+import { refusalRunnerId } from "@/lib/sandboxRefusal";
 import { cpusText, mibText } from "@/lib/sandboxSizes";
 import {
   callMemoryMib,
@@ -63,6 +65,8 @@ export function ServiceSettingsTab({
   const [draft, setDraft] = useState(() => serviceSettingsDraftOf(service));
   const [attempted, setAttempted] = useState(false);
   const [serverErrors, setServerErrors] = useState<ServiceErrors>({});
+  // The runner whose maximum refused a size: the Limits card links to its settings.
+  const [refusedRunner, setRefusedRunner] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -85,12 +89,14 @@ export function ServiceSettingsTab({
   function update(patch: Partial<ServiceSettingsDraft>) {
     setDraft((d) => ({ ...d, ...patch }));
     setServerErrors({});
+    setRefusedRunner(null);
     setSaved(false);
   }
 
   async function save() {
     setAttempted(true);
     setServerErrors({});
+    setRefusedRunner(null);
     if (Object.keys(validateServiceSettings(draft)).length > 0) return;
     setSaving(true);
     try {
@@ -103,6 +109,7 @@ export function ServiceSettingsTab({
       setAttempted(false);
       setSaved(true);
     } catch (e) {
+      setRefusedRunner(refusalRunnerId(e));
       setServerErrors(
         serviceRefusalOf(e) ?? {
           [FORM_ERROR_KEY]: serviceErrorText(e, "Failed to save the settings"),
@@ -222,6 +229,11 @@ export function ServiceSettingsTab({
             onChange={(e) => update({ maxLifetime: e.target.value })}
           />
         </div>
+        {refusedRunner && (errors.cpus || errors.memory_mib) && (
+          <p className="mt-3 text-xs">
+            <SandboxRefusalLink runnerId={refusedRunner} />
+          </p>
+        )}
       </Card>
       <ServiceStorageCard
         service={service}

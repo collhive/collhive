@@ -2916,6 +2916,8 @@ A definition is a workspace or service packaged as a file (ARCHITECTURE §Servic
 
 ### Admin Portal — System, Sandbox runners tab (decisions 2026-11-04)
 
+**The System page keeps its tab in the address.** `/admin/system?tab=<id>` opens that tab (`platform`, `identity-sso`, `chat-data`, `definition-sources`, `sandbox-runners`; a missing or unknown value opens Platform). Switching tabs rewrites `?tab=` with a history *replace*, so a reload keeps the tab and Back does not step through tabs. On the Sandbox runners tab, `&runner=<id>` opens that runner's edit panel once the list has loaded (an id that is no runner shows just the list). Switching tabs drops `runner`.
+
 A tab beside Definition sources. Intro: "A sandbox runner is a machine that runs environments and services in containers. Each environment and service chooses one; new ones use the default."
 
 - **The list** (`DataTable`):
@@ -2955,8 +2957,9 @@ A tab beside Definition sources. Intro: "A sandbox runner is a machine that runs
 - **Environment page** gains a **Size** card, right after the Environment card that holds "Runs on":
   - CPUs, Memory and Work space. Each is empty by default, with the placeholder "Runner default (1)", "Runner default (2 GiB)" and "Runner default (1 GiB)".
   - Helper: "Work space (/work) and /tmp live in memory; at least 768 MiB is left for programs. Changes apply to the next session."
-  - A value above the runner's maximum is refused under the field: "«Local» allows at most 4 CPUs."
+  - A value above the runner's maximum is refused under the field, in words that stand alone: "«Render box» asks for 8 CPUs; the «Local» sandbox runner allows at most 4 CPUs per sandbox. Raise the runner's maximum in System → Sandbox runners, or choose a larger runner." Under the card's fields, the link **Open this runner's settings** opens System → Sandbox runners with that runner's edit panel open (`SandboxRefusalLink`, one component for every place the refusal shows). It is absent when the refusal names no runner (the in-process dev runner has no settings page).
 - **Service Settings tab:** a **CPUs** field beside Memory, with the placeholder "Runner default (1)" and the helper "Changes replace the warm container on its next call." Memory's helper names the runner's maximum.
+- **The same refusal and link** show in a service's Settings tab (under the Limits card), in the Import panel and in Start from a definition's "Use this definition" (in the red alert, the link after the message).
 - **Runs on:** when the chosen runner is too small, its option stays visible with "(too small: max 4 CPUs)" and can't be chosen.
 - **Import / Start from a definition:** when the definition carries a size (CPUs, work space, or a memory above today's 2 GiB; a service always states its memory), its summary shows "Asks for 4 CPUs · 8 GiB · 4 GiB work space" and a **Runs on** select (default first). A runner too small for it is shown "(too small)" and can't be chosen. With none big enough, the import is refused naming the numbers.
 

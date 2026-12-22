@@ -49,6 +49,7 @@ from backend.services.errors import ConflictError, ValidationError
 def sizes_of(row: SandboxRunner) -> RunnerSizes:
     return RunnerSizes(
         name=row.display_name,
+        runner_id=str(row.id),
         default=SandboxSize(row.default_cpus, row.default_memory_mib, row.default_work_mib),
         maximum=SandboxSize(row.max_cpus, row.max_memory_mib, row.max_work_mib),
     )
@@ -142,7 +143,9 @@ async def check_environment_size(
     size = _resolved(sizes, asked)
     found = fit_refusal(sizes, name, size)
     if found is not None:
-        raise sandbox_runners.refusal(found.code, found.field, found.message)
+        raise sandbox_runners.refusal(
+            found.code, found.field, found.message, runner_id=found.runner_id
+        )
     return size
 
 
@@ -161,7 +164,9 @@ async def check_service_size(
     size = SandboxSize(cpus_now, memory_mib, sizes.default.work_mib)
     found = fit_refusal(sizes, name, size, check=("cpus", "memory_mib"))
     if found is not None:
-        raise sandbox_runners.refusal(found.code, found.field, found.message)
+        raise sandbox_runners.refusal(
+            found.code, found.field, found.message, runner_id=found.runner_id
+        )
     return cpus_now
 
 
@@ -209,6 +214,7 @@ async def runner_misfits(
             new,
             name,
             _resolved(new, asked),
+            advice=False,
         )
         if problem is not None:
             found.append(Misfit("environment", env_id, name, problem.message))
@@ -237,7 +243,7 @@ async def runner_misfits(
             + max(daemons_memory_mib(draft_daemons), daemons_memory_mib(published_daemons)),
             new.default.work_mib,
         )
-        problem = fit_refusal(new, name, size, check=("cpus", "memory_mib"))
+        problem = fit_refusal(new, name, size, check=("cpus", "memory_mib"), advice=False)
         if problem is not None:
             found.append(Misfit("service", service_id, name, problem.message))
     return found

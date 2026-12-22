@@ -148,4 +148,4 @@ async def test_a_change_of_the_default_in_flight_holds_a_follower_save_until_it_
 
     assert not isinstance(changed, BaseException), changed
     assert isinstance(saved, ValidationError), saved
-    assert "«Small» allows at most 1 CPU" in saved.detail["message"]
+    assert "«Small» sandbox runner allows at most 1 CPU" in saved.detail["message"]

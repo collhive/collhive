@@ -325,6 +325,31 @@ describe("Start from a definition with a size", () => {
     expect(bodies("/catalog/use")[1]).toMatchObject({ runner_id: "r2" });
   });
 
+  it("says what to change when the runner is too small, and links to the runner", async () => {
+    routes["POST /api/admin/tools/definitions/catalog/use"] = () =>
+      json(
+        {
+          detail: {
+            code: "size_exceeds_runner",
+            field: "memory_mib",
+            message:
+              "«Web search» asks for 2.5 GiB of memory; the «Local» sandbox runner allows at most 2 GiB of memory per sandbox. Raise the runner's maximum in System → Sandbox runners, or choose a larger runner.",
+            runner_id: "r1",
+          },
+        },
+        422
+      );
+    const { user } = await openPreview(SIZED);
+    await user.click(screen.getByRole("button", { name: "Use this definition" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("«Web search» asks for 2.5 GiB of memory");
+    expect(alert).toHaveTextContent("Raise the runner's maximum in System → Sandbox runners");
+    expect(within(alert).getByTestId("sandbox-refusal-link")).toHaveAttribute(
+      "href",
+      "/admin/system?tab=sandbox-runners&runner=r1"
+    );
+  });
+
   it("offers no Runs on for a definition with no size", async () => {
     await openPreview(PREVIEW);
     expect(screen.queryByTestId("definition-size")).toBeNull();

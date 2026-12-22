@@ -34,6 +34,9 @@ class Refusal(NamedTuple):
     code: str
     field: str
     message: str
+    #: The runner whose limit refused (the link to its settings); None when no runner row exists
+    #: (the in-process dev runner) or the refusal is not about a runner's maximum.
+    runner_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,7 @@ class RunnerSizes:
     name: str
     default: SandboxSize
     maximum: SandboxSize
+    runner_id: str | None = None
 
 
 def implicit_sizes(name: str, largest_service_memory_mib: int = 0) -> RunnerSizes:
@@ -164,27 +168,26 @@ def exceeds(
     return [f for f in check if getattr(size, f) > getattr(maximum, f)]
 
 
+#: What an admin does about a size refusal; the Studio Assistant and the API read it as text.
+RAISE_MAXIMUM_ADVICE = (
+    "Raise the runner's maximum in System → Sandbox runners, or choose a larger runner."
+)
+
+
 def _allowance(maximum: SandboxSize, over: list[str]) -> str:
-    text = f"{cpus_text(maximum.cpus)} and {mib_text(maximum.memory_mib)}"
-    if "work_mib" in over:
-        text = (
-            f"{cpus_text(maximum.cpus)}, {mib_text(maximum.memory_mib)} and "
-            f"{_work_text(maximum.work_mib)}"
-        )
-    return text
+    return _join([_amount(maximum, field) for field in over])
 
 
-def _ask(size: SandboxSize, over: list[str]) -> str:
-    parts = []
-    for field in over:
-        value = getattr(size, field)
-        parts.append(
-            cpus_text(value)
-            if field == "cpus"
-            else mib_text(value)
-            if field == "memory_mib"
-            else _work_text(value)
-        )
+def _amount(size: SandboxSize, field: str) -> str:
+    value = getattr(size, field)
+    if field == "cpus":
+        return cpus_text(value)
+    if field == "memory_mib":
+        return f"{mib_text(value)} of memory"
+    return f"{mib_text(value)} of work space"
+
+
+def _join(parts: list[str]) -> str:
     if len(parts) > 1:
         return ", ".join(parts[:-1]) + " and " + parts[-1]
     return parts[0]
@@ -196,12 +199,17 @@ def too_large_message(
     size: SandboxSize,
     maximum: SandboxSize,
     over: list[str],
+    *,
+    advice: bool = True,
 ) -> str:
-    """ "«Fake box» allows at most 4 CPUs and 8 GiB; «Render env» asks for 8 CPUs"."""
-    return (
-        f"«{runner_name}» allows at most {_allowance(maximum, over)}; «{record_name}» asks for "
-        f"{_ask(size, over)}."
+    """ "«Web search» asks for 2.5 GiB of memory; the «Default» sandbox runner allows at most
+    2 GiB of memory per sandbox. Raise the runner's maximum in System → Sandbox runners, or choose
+    a larger runner." Stands alone: the Studio Assistant and the API read it as it is."""
+    text = (
+        f"«{record_name}» asks for {_join([_amount(size, f) for f in over])}; the "
+        f"«{runner_name}» sandbox runner allows at most {_allowance(maximum, over)} per sandbox."
     )
+    return f"{text} {RAISE_MAXIMUM_ADVICE}" if advice else text
 
 
 def fit_refusal(
@@ -210,6 +218,7 @@ def fit_refusal(
     size: SandboxSize,
     *,
     check: tuple[str, ...] = SIZE_FIELDS,
+    advice: bool = True,
 ) -> Refusal | None:
     """Why a record of effective *size* does not fit on a runner: the first problem, else None.
     The maximum applies to every field of *check*; the memory rule (work space + /tmp leave
@@ -219,7 +228,8 @@ def fit_refusal(
         return Refusal(
             "size_exceeds_runner",
             over[0],
-            too_large_message(sizes.name, record_name, size, sizes.maximum, over),
+            too_large_message(sizes.name, record_name, size, sizes.maximum, over, advice=advice),
+            sizes.runner_id,
         )
     if "work_mib" in check:
         message = memory_rule_refusal(size)

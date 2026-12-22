@@ -26,6 +26,8 @@ from backend.tests.integration.sandbox_runners.test_health import HealthFake
 from backend.tests.integration.test_user_personas_service import make_user
 from sqlalchemy import select, text
 
+ADVICE = "Raise the runner's maximum in System → Sandbox runners, or choose a larger runner."
+
 pytestmark = pytest.mark.asyncio
 
 RUNNERS = "/api/admin/system/sandbox-runners"
@@ -201,7 +203,8 @@ async def test_the_first_runner_cannot_be_too_small_for_the_records_that_follow_
     )
     assert detail["code"] == "runner_too_small_for_records"
     assert (
-        "«Alpha» allows at most 1 CPU and 2 GiB; «Render env» asks for 8 CPUs." in detail["message"]
+        "«Render env» asks for 8 CPUs; the «Alpha» sandbox runner allows at most 1 CPU per sandbox."
+        in detail["message"]
     )
     assert [r["display_name"] for r in detail["records"]] == ["Render env"]
 
@@ -226,9 +229,11 @@ async def test_lowering_a_maximum_below_what_a_record_asks_is_refused_listing_it
             ("service", "Search"),
         }
         assert (
-            "«Beta» allows at most 2 CPUs and 4 GiB; «Render env» asks for 4 CPUs"
-            in detail["message"]
+            "«Render env» asks for 4 CPUs and 8 GiB of memory; the «Beta» sandbox runner allows "
+            "at most 2 CPUs and 4 GiB of memory per sandbox." in detail["message"]
         )
+        # Its own page: the advice to raise the maximum is not repeated for every record.
+        assert "Raise the runner's maximum" not in detail["message"]
         assert "«Search» asks for 3 CPUs" in detail["message"]
         # Nothing changed.
         assert (await sandbox_runners.get_runner(beta.id)).max_cpus == 4
@@ -297,7 +302,8 @@ async def test_the_default_cannot_change_to_a_runner_too_small_for_the_followers
         detail = await _conflict(sandbox_runners.set_default(await _admin(db), small.id))
         assert detail["code"] == "runner_too_small_for_records"
         assert (
-            "«Small» allows at most 1 CPU and 2 GiB; «Hungry» asks for 4 CPUs." in detail["message"]
+            "«Hungry» asks for 4 CPUs; the «Small» sandbox runner allows at most 1 CPU per sandbox."
+            in detail["message"]
         )
         assert [r["display_name"] for r in detail["records"]] == ["Hungry"]
         # The default is unchanged.
@@ -322,9 +328,10 @@ async def test_an_environment_above_its_runners_maximum_is_refused_on_create_and
         await world.add("Fake box", HealthFake(), **BIG)
         detail = await _refusal(_env(db, "Render env", cpus=8))
         assert detail["code"] == "size_exceeds_runner" and detail["field"] == "cpus"
+        assert detail["runner_id"] == str(world.id_of("Fake box"))
         assert (
-            detail["message"]
-            == "«Fake box» allows at most 4 CPUs and 8 GiB; «Render env» asks for 8 CPUs."
+            detail["message"] == "«Render env» asks for 8 CPUs; "
+            "the «Fake box» sandbox runner allows at most 4 CPUs per sandbox. " + ADVICE
         )
         ok = await _env(db, "Render env", cpus=4, memory_mib=8192, work_mib=2048)
         assert (ok.cpus, ok.memory_mib, ok.work_mib) == (4, 8192, 2048)
@@ -335,7 +342,7 @@ async def test_an_environment_above_its_runners_maximum_is_refused_on_create_and
                 admin, ok.id, ExecutionEnvironmentPatch(memory_mib=16384)
             )
         )
-        assert memory["field"] == "memory_mib" and "asks for 16 GiB." in memory["message"]
+        assert memory["field"] == "memory_mib" and "asks for 16 GiB of memory;" in memory["message"]
         work = await _refusal(
             environments_svc.update_execution_environment(
                 admin, ok.id, ExecutionEnvironmentPatch(work_mib=4096)
@@ -409,8 +416,8 @@ async def test_moving_a_record_to_a_runner_that_cannot_give_its_size_is_refused(
         )
         assert moved["code"] == "size_exceeds_runner"
         assert (
-            moved["message"]
-            == "«Small» allows at most 1 CPU and 2 GiB; «Render env» asks for 4 CPUs."
+            moved["message"] == "«Render env» asks for 4 CPUs; "
+            "the «Small» sandbox runner allows at most 1 CPU per sandbox. " + ADVICE
         )
         service_moved = await _refusal(
             services_svc.update_service(admin, svc.id, ServicePatch(runner_id=small.id))
@@ -437,11 +444,11 @@ async def test_a_service_asks_for_cpus_and_its_memory_is_bounded_by_the_maximum_
         refused = await _refusal(_service(db, "Search", cpus=8))
         assert refused["code"] == "size_exceeds_runner" and refused["field"] == "cpus"
         assert (
-            refused["message"]
-            == "«Fake box» allows at most 4 CPUs and 8 GiB; «Search» asks for 8 CPUs."
+            refused["message"] == "«Search» asks for 8 CPUs; "
+            "the «Fake box» sandbox runner allows at most 4 CPUs per sandbox. " + ADVICE
         )
         memory = await _refusal(_service(db, "Heavy", memory_mib=16384))
-        assert memory["field"] == "memory_mib" and "asks for 16 GiB." in memory["message"]
+        assert memory["field"] == "memory_mib" and "asks for 16 GiB of memory;" in memory["message"]
         ok = await _service(db, "Search", cpus=4, memory_mib=8192)
         assert ok.cpus == 4
         admin = await _admin(db)
@@ -461,7 +468,7 @@ async def test_a_size_is_judged_by_the_runner_it_will_run_on_not_the_default(db)
         env = await _env(db, "Render env", world.id_of("Big"), cpus=4)
         assert env.cpus == 4 and env.runner.display_name == "Big"
         refused = await _refusal(_env(db, "Follower", cpus=4))  # follows Alpha
-        assert "«Alpha» allows at most 1 CPU" in refused["message"]
+        assert "«Alpha» sandbox runner allows at most 1 CPU" in refused["message"]
 
 
 async def test_a_runner_response_ref_carries_the_sizes_for_the_placeholders(db):
@@ -567,7 +574,11 @@ async def test_the_dev_runner_keeps_a_service_above_two_gib_working(db, dev_runn
     assert ok.memory_mib == 4096
     over = await _refusal(_env(db, "Over", memory_mib=8192))
     assert over["code"] == "size_exceeds_runner" and over["field"] == "memory_mib"
-    assert "«Development (in-process)» allows at most 1 CPU and 4 GiB" in over["message"]
+    assert (
+        "«Development (in-process)» sandbox runner allows at most 4 GiB of memory"
+        in over["message"]
+    )
+    assert over.get("runner_id") is None
     cpus = await _refusal(_env(db, "Wide", cpus=2))
     assert cpus["field"] == "cpus"
 
@@ -576,7 +587,7 @@ async def test_the_dev_runners_memory_maximum_is_two_gib_with_no_larger_service(
     await _service(db, "Small", memory_mib=1024, max_concurrent_calls=2)
     dev_runner()
     over = await _refusal(_env(db, "Over", memory_mib=3072))
-    assert "allows at most 1 CPU and 2 GiB" in over["message"]
+    assert "allows at most 2 GiB of memory per sandbox" in over["message"]
     assert (await _env(db, "Today", memory_mib=2048)).memory_mib == 2048
 
 
@@ -624,6 +635,8 @@ async def test_a_services_memory_patched_above_its_runners_maximum_is_refused(db
         )
         assert refused["code"] == "size_exceeds_runner" and refused["field"] == "memory_mib"
         assert (
-            refused["message"] == "«Alpha» allows at most 1 CPU and 2 GiB; «Search» asks for 4 GiB."
+            refused["message"]
+            == "«Search» asks for 4 GiB of memory; the «Alpha» sandbox runner allows at most "
+            "2 GiB of memory per sandbox. " + ADVICE
         )
         assert (await services_svc.get_service(service.id)).memory_mib == service.memory_mib

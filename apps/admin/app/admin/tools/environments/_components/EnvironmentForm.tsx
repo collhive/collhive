@@ -19,6 +19,7 @@ import {
   PYTHON_PREREQUISITES,
   validateEnvironmentDraft,
 } from "@/lib/executionEnvironments";
+import { refusalRunnerId } from "@/lib/sandboxRefusal";
 import { EnvironmentFilesCard } from "./EnvironmentFilesCard";
 import { EnvironmentSettingsFields } from "./EnvironmentSettingsFields";
 import { EnvironmentSizeCard } from "./EnvironmentSizeCard";
@@ -84,6 +85,8 @@ export function EnvironmentForm({
   const [dirty, setDirty] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [serverErrors, setServerErrors] = useState<EnvironmentErrors>({});
+  // The runner whose maximum refused a size: the Size card links to its settings.
+  const [refusedRunner, setRefusedRunner] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
@@ -115,6 +118,7 @@ export function EnvironmentForm({
     setDraft((prev) => ({ ...prev, ...patch }));
     setDirty(true);
     setServerErrors({});
+    setRefusedRunner(null);
     setFormError(null);
   }
 
@@ -122,6 +126,7 @@ export function EnvironmentForm({
     setAttempted(true);
     setFormError(null);
     setServerErrors({});
+    setRefusedRunner(null);
     if (Object.keys(validateEnvironmentDraft(draft, storedRef.current)).length > 0) {
       setFocusTick((n) => n + 1);
       return;
@@ -140,6 +145,7 @@ export function EnvironmentForm({
       const refusal = environmentRefusalOf(e, draft);
       if (refusal) {
         setServerErrors(refusal);
+        setRefusedRunner(refusalRunnerId(e));
         setFocusTick((n) => n + 1);
       } else if (isUnreadable422(e)) {
         setFormError(ENVIRONMENT_VALIDATION_TEXT);
@@ -187,7 +193,13 @@ export function EnvironmentForm({
             </div>
           </Card>
 
-          <EnvironmentSizeCard draft={draft} errors={errors} runner={runner} onChange={update} />
+          <EnvironmentSizeCard
+            draft={draft}
+            errors={errors}
+            runner={runner}
+            refusedRunnerId={refusedRunner}
+            onChange={update}
+          />
 
           {statusSlot}
 

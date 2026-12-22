@@ -4,7 +4,7 @@
  * depending on `client`, driven by a `useEffect` depending on that
  * callback; see AutomationsPageInner.tsx, providers/page.tsx,
  * models/page.tsx, PersonasPageInner.tsx,
- * McpServersPageInner.tsx, branding/page.tsx, system/page.tsx) — must fire
+ * McpServersPageInner.tsx, branding/page.tsx, SystemPageInner.tsx) — must fire
  * EXACTLY ONCE per mount, and that one request must be authenticated.
  * Before this fix it fired TWICE on a hard load: once unauthenticated
  * (401, logged) while `token` was still `null` on the first commit, and
