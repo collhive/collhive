@@ -7,6 +7,7 @@ import { apiErrorText } from "@/lib/apiErrorText";
 interface ToggleRow {
   id: string;
   display_name: string;
+  enabled: boolean;
 }
 
 /** What the server said when it refused to turn a row on (or off). */
@@ -24,6 +25,13 @@ export interface ToggleRefusal {
 export function toggleRefusalOf(e: unknown, fallback: string): ToggleRefusal {
   if (e && typeof e === "object") {
     const { status, detail } = e as { status?: unknown; detail?: unknown };
+    if (status === 422 && Array.isArray(detail)) {
+      // FastAPI's own list-shaped 422: the first item's message.
+      const first = detail[0] as { msg?: unknown } | undefined;
+      if (typeof first?.msg === "string" && first.msg) {
+        return { message: first.msg, code: null, field: null };
+      }
+    }
     if (status === 422 && detail && typeof detail === "object" && !Array.isArray(detail)) {
       const { code, field, message } = detail as {
         code?: unknown;
@@ -51,18 +59,27 @@ export function toggleRefusalOf(e: unknown, fallback: string): ToggleRefusal {
  * page uses, and returns the updated record, which goes to *onChanged*.
  */
 export function useRowEnabledToggle<T extends ToggleRow>({
+  rows,
   apply,
   onChanged,
 }: {
+  /** The rows as listed now: a refusal is dropped once its row's state changed. */
+  rows: T[];
   apply: (row: T, enabled: boolean) => Promise<T>;
   onChanged: (updated: T) => void;
 }) {
   const [disabling, setDisabling] = useState<T | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [refusals, setRefusals] = useState<Record<string, ToggleRefusal>>({});
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
+  // Each refusal remembers the state its row was in, so a change of that state clears it.
+  const [raw, setRaw] = useState<Record<string, ToggleRefusal & { wasEnabled: boolean }>>({});
+  const refusals: Record<string, ToggleRefusal> = {};
+  for (const [id, r] of Object.entries(raw)) {
+    const row = rows.find((x) => x.id === id);
+    if (row && row.enabled === r.wasEnabled) refusals[id] = r;
+  }
 
   function clearRefusal(id: string) {
-    setRefusals((prev) => {
+    setRaw((prev) => {
       const { [id]: _gone, ...rest } = prev;
       return rest;
     });
@@ -70,20 +87,27 @@ export function useRowEnabledToggle<T extends ToggleRow>({
 
   async function run(row: T, enabled: boolean) {
     clearRefusal(row.id);
-    setBusyId(row.id);
+    setBusyIds((prev) => new Set(prev).add(row.id));
     try {
       onChanged(await apply(row, enabled));
     } catch (e) {
       const fallback = `Failed to ${enabled ? "enable" : "disable"} ${row.display_name}`;
-      setRefusals((prev) => ({ ...prev, [row.id]: toggleRefusalOf(e, fallback) }));
+      setRaw((prev) => ({
+        ...prev,
+        [row.id]: { ...toggleRefusalOf(e, fallback), wasEnabled: row.enabled },
+      }));
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(row.id);
+        return next;
+      });
     }
   }
 
   return {
     disabling,
-    busyId,
+    isBusy: (id: string) => busyIds.has(id),
     refusals,
     dismissRefusal: clearRefusal,
     enable: (row: T) => run(row, true),

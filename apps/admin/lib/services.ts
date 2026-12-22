@@ -1221,7 +1221,7 @@ export function serviceTabForRefusal(
     code === "shared_credential_unsupported"
   )
     return { tab: "auth", label: "Open the Auth tab" };
-  if (code === "revision_not_succeeded") return { tab: "versions", label: "Open the Versions tab" };
+  if (code.startsWith("launch_")) return { tab: "code", label: "Open the Code tab" };
   if (code.includes("secret")) return { tab: "secrets", label: "Open the Secrets tab" };
   if (code.includes("allowlist") || code.startsWith("public_web"))
     return { tab: "network", label: "Open the Network tab" };
@@ -1232,7 +1232,7 @@ export function serviceTabForRefusal(
     code === "base_image_invalid"
   )
     return { tab: "packages", label: "Open the Packages tab" };
-  if (code.startsWith("source_") || code === "runtime_invalid" || code.startsWith("launch_"))
+  if (code.startsWith("source_") || code === "runtime_invalid")
     return { tab: "code", label: "Open the Code tab" };
   if (field === "enabled" || field === null) return null;
   return { tab: "settings", label: "Open the Settings tab" };

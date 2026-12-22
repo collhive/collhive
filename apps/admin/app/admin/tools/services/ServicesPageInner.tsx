@@ -72,6 +72,7 @@ export function ServicesPageInner() {
 
   // Enable / Disable save exactly what the Settings tab's Enabled switch saves.
   const toggle = useRowEnabledToggle<ServiceResponse>({
+    rows: services,
     apply: (s, enabled) => client.admin.patchService(s.id, { enabled }),
     onChanged: (updated) => {
       setServices((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
@@ -191,14 +192,14 @@ export function ServicesPageInner() {
         ? {
             label: "Disable",
             dataAgentId: `btn-disable-service-${s.id}`,
-            disabled: toggle.busyId === s.id,
+            disabled: toggle.isBusy(s.id),
             separatorBefore: true,
             onSelect: () => toggle.askDisable(s),
           }
         : {
             label: "Enable",
             dataAgentId: `btn-enable-service-${s.id}`,
-            disabled: toggle.busyId === s.id,
+            disabled: toggle.isBusy(s.id),
             separatorBefore: true,
             onSelect: () => {
               toggle.enable(s);

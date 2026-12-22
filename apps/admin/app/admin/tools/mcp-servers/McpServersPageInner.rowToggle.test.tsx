@@ -134,7 +134,7 @@ describe("MCP servers row menu: Enable / Disable", () => {
     expect(posted("/mcp-1/enable")).toHaveLength(1);
   });
 
-  it("a refused Enable shows on the row, with a link when the refusal has a code", async () => {
+  it("a refused Enable shows the sentence on the row, with no link", async () => {
     rows = [server({ enabled: false })];
     refuse = jsonResponse(
       {
@@ -151,11 +151,40 @@ describe("MCP servers row menu: Enable / Disable", () => {
     await user.click(screen.getByRole("menuitem", { name: "Enable" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("No OAuth client yet.");
-    expect(within(alert).getByRole("link", { name: "Open its settings" })).toHaveAttribute(
-      "href",
-      "/admin/tools/mcp-servers?server=mcp-1"
-    );
+    expect(within(alert).queryByRole("link")).not.toBeInTheDocument();
     expect(screen.getByText("Disabled")).toBeInTheDocument();
+  });
+
+  it("a list-shaped 422 shows its first message, not [object Object]", async () => {
+    rows = [server({ enabled: false })];
+    refuse = jsonResponse({ detail: [{ msg: "Field required", loc: ["body"] }] }, 422);
+    renderPage();
+    const user = await openMenu();
+    await user.click(screen.getByRole("menuitem", { name: "Enable" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Field required");
+  });
+
+  it("a local server saves through the local edit page's PATCH", async () => {
+    rows = [server({ id: "l-1", display_name: "Local one", kind: "local", enabled: false })];
+    const base = fetchStub.getMockImplementation();
+    renderPage();
+    const impl = fetchStub.getMockImplementation();
+    fetchStub.mockImplementation((url: string, init?: RequestInit) => {
+      if (/local-mcp-servers\/l-1$/.test(url) && init?.method === "PATCH") {
+        rows = rows.map((r) => ({ ...r, enabled: JSON.parse(init.body as string).enabled }));
+        return Promise.resolve(jsonResponse({ id: "l-1", enabled: true }));
+      }
+      return impl?.(url, init) ?? base?.(url, init);
+    });
+    const user = await openMenu("Local one");
+    await user.click(screen.getByRole("menuitem", { name: "Enable" }));
+    expect(await screen.findByText("Enabled")).toBeInTheDocument();
+    const patch = fetchStub.mock.calls.find(
+      ([u, i]) =>
+        /local-mcp-servers\/l-1$/.test(u as string) && (i as RequestInit)?.method === "PATCH"
+    );
+    expect(JSON.parse((patch?.[1] as RequestInit).body as string)).toEqual({ enabled: true });
+    expect(posted("/l-1/enable")).toHaveLength(0);
   });
 
   it("an unknown refusal shows its message without a link", async () => {

@@ -216,10 +216,17 @@ export function McpServersPageInner() {
 
   useAgentNavigateReload(load);
 
-  // Enable / Disable use the same enable and disable endpoints as the built-in tools page.
+  // Enable / Disable make the save the server's own edit page makes: a local server's PATCH,
+  // else the enable and disable endpoints the built-in tools page uses.
   const toggle = useRowEnabledToggle<McpServerResponse>({
-    apply: (s, enabled) =>
-      enabled ? client.admin.enableMcpServer(s.id) : client.admin.disableMcpServer(s.id),
+    rows: servers,
+    apply: async (s, enabled) => {
+      if (s.kind === "local") {
+        const saved = await client.admin.patchLocalMcpServer(s.id, { enabled });
+        return { ...s, enabled: saved.enabled };
+      }
+      return enabled ? client.admin.enableMcpServer(s.id) : client.admin.disableMcpServer(s.id);
+    },
     onChanged: (updated) => {
       setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       load().catch(() => {});
@@ -528,14 +535,14 @@ export function McpServersPageInner() {
       ? {
           label: "Disable",
           dataAgentId: `btn-disable-mcp-server-${s.id}`,
-          disabled: toggle.busyId === s.id,
+          disabled: toggle.isBusy(s.id),
           separatorBefore,
           onSelect: () => toggle.askDisable(s),
         }
       : {
           label: "Enable",
           dataAgentId: `btn-enable-mcp-server-${s.id}`,
-          disabled: toggle.busyId === s.id,
+          disabled: toggle.isBusy(s.id),
           separatorBefore,
           onSelect: () => {
             toggle.enable(s);
@@ -632,18 +639,7 @@ export function McpServersPageInner() {
           <RowToggleRefusal
             id={s.id}
             refusal={refusal}
-            // A refusal that names a code is about the server's settings: its edit view fixes it.
-            link={
-              refusal.code
-                ? {
-                    href:
-                      s.kind === "local"
-                        ? `/admin/tools/mcp-servers/local/${s.id}/edit`
-                        : `/admin/tools/mcp-servers?server=${s.id}`,
-                    label: "Open its settings",
-                  }
-                : null
-            }
+            link={null}
             onDismiss={() => toggle.dismissRefusal(s.id)}
           />
         )}

@@ -73,6 +73,7 @@ export function EnvironmentsPageInner() {
 
   // Enable / Disable save through the same PATCH the edit page's Enabled switch uses.
   const toggle = useRowEnabledToggle<ExecutionEnvironmentResponse>({
+    rows: environments,
     apply: (env, enabled) => client.admin.patchExecutionEnvironment(env.id, { enabled }),
     onChanged: (updated) => {
       setEnvironments((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
@@ -206,14 +207,14 @@ export function EnvironmentsPageInner() {
         ? {
             label: "Disable",
             dataAgentId: `btn-disable-environment-${env.id}`,
-            disabled: toggle.busyId === env.id,
+            disabled: toggle.isBusy(env.id),
             separatorBefore: true,
             onSelect: () => toggle.askDisable(env),
           }
         : {
             label: "Enable",
             dataAgentId: `btn-enable-environment-${env.id}`,
-            disabled: toggle.busyId === env.id,
+            disabled: toggle.isBusy(env.id),
             separatorBefore: true,
             onSelect: () => {
               toggle.enable(env);
