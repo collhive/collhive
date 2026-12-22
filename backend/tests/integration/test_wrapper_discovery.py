@@ -261,7 +261,7 @@ async def test_discover_from_cli_help_400_when_model_unset(db, monkeypatch):
     # No _seed_admin_agent_model call: system_config either absent or unset.
     _mock_llm(monkeypatch, DiscoveryResult(operations=[]))
 
-    with pytest.raises(ValueError, match="Admin agent model is not configured"):
+    with pytest.raises(ValueError, match="Studio Assistant model is not configured"):
         await discover_from_cli_help("Usage: mycli --help (freeform, not JSON)", db)
 
 
@@ -312,7 +312,7 @@ async def test_discover_from_url_400_when_model_unset(db, monkeypatch):
         _html_handler({"https://docs.example.com/api": "<html><body>docs content</body></html>"}),
     )
 
-    with pytest.raises(ValueError, match="Admin agent model is not configured"):
+    with pytest.raises(ValueError, match="Studio Assistant model is not configured"):
         await discover_from_url("https://docs.example.com/api", "http", False, db)
     assert calls == []
 
@@ -405,7 +405,7 @@ async def test_discover_single_operation_400_when_model_unset(db, monkeypatch):
     calls: list = []
     _mock_llm(monkeypatch, _sample_op(), calls=calls)
 
-    with pytest.raises(ValueError, match="Admin agent model is not configured"):
+    with pytest.raises(ValueError, match="Studio Assistant model is not configured"):
         await discover_single_operation(
             operation_name="get-event",
             base_url="https://api.example.com",
@@ -524,7 +524,7 @@ async def test_discover_operation_endpoint_400_when_model_unset(db):
         )
 
     assert resp.status_code == 400, resp.text
-    assert "Admin agent model is not configured" in resp.json()["detail"]
+    assert "Studio Assistant model is not configured" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio

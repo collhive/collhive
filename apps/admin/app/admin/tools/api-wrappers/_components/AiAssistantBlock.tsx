@@ -223,7 +223,7 @@ export function AiAssistantBlock({
               {discovering ? "Discovering…" : "Auto-discover"}
             </Btn>
             <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-              Uses your admin agent model budget.
+              Uses your Studio Assistant model budget.
             </p>
           </div>
 

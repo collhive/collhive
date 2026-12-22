@@ -46,10 +46,10 @@ const SETTINGS: readonly {
   },
   {
     key: "admin_agent",
-    tab: "Admin Assistant",
+    tab: "Studio Assistant",
     id: "form-admin-agent-model",
-    label: "Admin Agent Model",
-    description: "Powers the admin assistant in Studio.",
+    label: "Studio Assistant Model",
+    description: "Powers the Studio Assistant.",
   },
   {
     key: "title_generator",

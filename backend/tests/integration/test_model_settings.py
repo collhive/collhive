@@ -558,7 +558,7 @@ async def test_models_using_names_every_list_directly_and_through_a_chain(db):
             ("persona", direct.id, direct.name, None, None),
             ("persona", via.id, via.name, None, chain.name),
             ("skill", skill.id, "Skill with it", None, None),
-            ("system", None, "Admin Assistant", SystemModelSetting.ADMIN_AGENT, chain.name),
+            ("system", None, "Studio Assistant", SystemModelSetting.ADMIN_AGENT, chain.name),
             ("system", None, "Chat-policy guard", SystemModelSetting.GUARD, None),
         ],
         key=lambda r: (("persona", "skill", "system").index(r[0]), r[2]),

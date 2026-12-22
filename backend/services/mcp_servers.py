@@ -254,7 +254,7 @@ async def _to_response(db: AsyncSession, server: McpServer) -> McpServerResponse
 #: Where an execution environment is edited and deleted.
 _ENVIRONMENT_ROUTE = "/api/admin/tools/environments/{id}"
 _ENVIRONMENT_HINT = (
-    "manage it on the Tools page, Environments tab (API {route}; Admin Assistant "
+    "manage it on the Tools page, Environments tab (API {route}; Studio Assistant "
     "update_environment/delete_environment)"
 )
 

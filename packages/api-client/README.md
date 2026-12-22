@@ -11,7 +11,7 @@ Consumed by: `@collhive/chat-core`, `@collhive/chat-ui`, and the apps directly (
 ## What's inside
 
 - **`http.ts`** — the fetch wrapper: base URL, auth header vs cookie+CSRF, error mapping. Every REST call goes through it.
-- **`chat.ts`, `agent-ws.ts`** — the WebSocket clients for employee chat (`/ws/chat`) and the admin assistant (`/ws/admin/agent`). The assistant's socket also carries the ids of files attached to a prompt (`sendPrompt(..., {fileIds})`) and a `file` frame for each file a tool produced; the files themselves go over `admin.uploadAdminAgentFile` / `downloadAdminAgentFile` / `discardAdminAgentFile`.
+- **`chat.ts`, `agent-ws.ts`** — the WebSocket clients for employee chat (`/ws/chat`) and the Studio Assistant (`/ws/admin/agent`). The assistant's socket also carries the ids of files attached to a prompt (`sendPrompt(..., {fileIds})`) and a `file` frame for each file a tool produced; the files themselves go over `admin.uploadAdminAgentFile` / `downloadAdminAgentFile` / `discardAdminAgentFile`.
 - **Per-domain modules** — one file per admin/user API area, each exporting typed functions over `http.ts`.
 
 Auth is injected by the consumer via `ClientConfig` (a bearer token getter, or `getCsrfToken` for the cookie-based web path). This package never decides *how* the caller is authenticated.
