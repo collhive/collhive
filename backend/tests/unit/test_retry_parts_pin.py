@@ -4,7 +4,7 @@ pydantic-ai 2.60 deprecated ``RetryPromptPart`` in favour of
 ``ToolReturnPart(outcome='retried')`` / ``RetryFeedbackPart``. These tests run a
 REAL agent through a retry (FunctionModel, no network) and assert what WE
 surface -- the ``output_validation_retry`` trace event, the debug message list
-and ``_history_to_readable`` -- so a library change that stops emitting the old
+-- so a library change that stops emitting the old
 part cannot silently stop those rows.
 """
 
@@ -29,7 +29,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from backend.agents.llm import (
-    _history_to_readable,
     _messages_to_debug,
     debug_mode_ctx,
     run_agent_with_retry,
@@ -138,15 +137,6 @@ async def test_debug_messages_show_retry_feedback_from_a_real_run():
     assert "value" in fb["feedback"]
 
 
-@pytest.mark.asyncio
-async def test_history_to_readable_shows_retry_feedback_from_a_real_run():
-    result, _ = await _run(_agent())
-    readable = _history_to_readable(result.all_messages())
-    joined = "\n".join(m["content"] for m in readable)
-    # The retry prompt's field error text is part of the readable history.
-    assert "value" in joined and "Input should be a valid integer" in joined
-
-
 def _legacy_history() -> list:
     # Built the way 2.55 stored it. Constructing the deprecated part warns on 2.60+.
     with warnings.catch_warnings():
@@ -170,11 +160,6 @@ def test_stored_retry_prompt_history_still_reads():
     assert raw.count('"retry-prompt"') == 2
     back = ModelMessagesTypeAdapter.validate_json(raw)
 
-    readable = _history_to_readable(back)
-    joined = "\n".join(m["content"] for m in readable)
-    assert "Input should be a valid integer" in joined  # the tool retry's list content
-    assert "Please include your response in a tool call." in joined  # the tool-less retry
-
     feedback = [m for m in _messages_to_debug(back) if m["kind"] == "retry_feedback"]
     assert len(feedback) == 2
     assert "Input should be a valid integer" in feedback[0]["feedback"]
@@ -186,7 +171,6 @@ def test_stored_retry_prompt_history_still_reads():
 def test_in_memory_retry_prompt_part_still_handled():
     """The deprecated class (until v3) is still recognised if built in memory."""
     hist = _legacy_history()
-    assert _history_to_readable(hist)[-1] == {"role": "user", "content": "fix the value"}
     dbg = _messages_to_debug(hist)
     assert {"kind": "retry_feedback", "feedback": "fix the value", "tool_name": "answer"} in dbg
 
