@@ -169,7 +169,9 @@ export default function MessageBubble({
   const payloadEvents = turn.traceEvents.filter(
     (e) => e.event_type === "llm_request_payload" || e.event_type === "llm_response_payload"
   );
-  const finalAnswerSequence = finalAnswerCallSequence(turn.traceEvents);
+  // Only a turn that ended with an answer has a call that wrote it (not an error, a stop or a pause).
+  const finalAnswerSequence =
+    turn.status === "done" && !turn.stopped ? finalAnswerCallSequence(turn.traceEvents) : null;
   // consult_persona handoff: split `responseText` at the
   // consult's recorded snapshot point so `ConsultDivider` can render between
   // the pre-consult and post-consult assistant text — `consultSplitAt` is

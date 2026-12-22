@@ -546,7 +546,7 @@ pydantic-ai adds an agent's `system_prompt` parts only when `message_history` is
 
 ### pydantic-ai: read a retry through `_retry_feedback_of`, never `isinstance(part, RetryPromptPart)`
 
-pydantic-ai 2.60 replaced `RetryPromptPart` with `RetryFeedbackPart` and `ToolReturnPart(outcome='retried')`, and a stored `retry-prompt` loads as one of those. A `FunctionModel` fixture sees the messages after `prepare_messages`, so a test or reader that matches only the old class silently finds nothing. That is how the `output_validation_retry` trace event stopped on a bare bump. Use `backend/agents/llm.py::_retry_feedback_of(part)`. Before any pydantic-ai bump, pin the behaviour you depend on with a test that passes on the old version first.
+pydantic-ai 2.60 replaced `RetryPromptPart` with `RetryFeedbackPart` and `ToolReturnPart(outcome='retried')`, and a stored `retry-prompt` loads as one of those. A `FunctionModel` fixture sees the messages after `prepare_messages`, so a test or reader that matches only the old class silently finds nothing. That is how the `output_validation_retry` trace event stopped on a bare bump. Use `backend/agents/debug_payload.py::retry_feedback_of(part)`. Before any pydantic-ai bump, pin the behaviour you depend on with a test that passes on the old version first.
 
 ### Prefer a required parameter over a silently-defaulted optional one
 

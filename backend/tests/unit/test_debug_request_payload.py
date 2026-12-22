@@ -210,8 +210,17 @@ async def test_streaming_calls_get_a_payload_too():
     assert emitted[0]["final_answer"] is True
 
 
-def _capture(**kw) -> RequestCapture:
-    return RequestCapture(audit_event_id=uuid4(), seq=[0], actor="a", agent_purpose="p", **kw)
+def _capture(history: list[ModelMessage] | None = None, **kw) -> RequestCapture:
+    history = history or []
+    return RequestCapture(
+        audit_event_id=uuid4(),
+        seq=[0],
+        actor="a",
+        agent_purpose="p",
+        history=history,
+        history_part_ids=frozenset(id(p) for m in history for p in m.parts),
+        **kw,
+    )
 
 
 def _params():
@@ -287,7 +296,7 @@ def test_studio_assistant_scrubbing_covers_the_new_payload_shape():
         ),
         ModelResponse(parts=[ToolCallPart(tool_name="set_key", args=f'{{"value": "{secret}"}}')]),
     ]
-    capture = _capture(history_len=2)
+    capture = _capture(messages[:2])
     payload = build_request_payload(
         messages, _params(), capture, model=None, label=ModelLabel("M", "m-1")
     )
@@ -325,3 +334,111 @@ async def test_the_request_payload_is_never_persisted():
     finally:
         writer._trace_stream_cb.reset(token)
     assert streamed == [TraceEventType.LLM_REQUEST_PAYLOAD]
+
+
+async def _payloads_of(agent: Agent, history, *, runner=run_agent_with_retry, **kw) -> list[dict]:
+    emitted: list[dict] = []
+    token = debug_mode_ctx.set(True)
+    try:
+        with (
+            patch(
+                "backend.agents.debug_payload.write_trace_event",
+                side_effect=lambda a, s, t, actor, payload: emitted.append(payload),
+            ),
+            patch("backend.agents.llm.write_trace_event"),
+            patch("backend.agents.llm.write_trace_event_streamed_as"),
+        ):
+            await runner(
+                agent,
+                "NEW PROMPT",
+                audit_event_id=uuid4(),
+                seq=[0],
+                actor="subagent",
+                agent_purpose=TOOL_LOOP_AGENT_PURPOSE,
+                message_history=history,
+                **kw,
+            )
+    finally:
+        debug_mode_ctx.reset(token)
+    return emitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "history",
+    [
+        # A failed earlier turn left its prompt unanswered at the end of the history.
+        [
+            ModelRequest(parts=[UserPromptPart(content="q1")]),
+            ModelResponse(parts=[TextPart(content="a1")]),
+            ModelRequest(parts=[UserPromptPart(content="PREVIOUS FAILED PROMPT")]),
+        ],
+        # A history fit that kept nothing but a summary.
+        [ModelRequest(parts=[UserPromptPart(content="SUMMARY OF EARLIER MESSAGES")])],
+    ],
+)
+async def test_a_history_ending_in_an_unanswered_prompt_still_splits_at_the_runs_own_prompt(
+    history,
+):
+    """pydantic-ai merges the run's prompt into that last request; the payload splits it."""
+    received = _Received()
+    payloads = await _payloads_of(_loop_agent(received), history)
+    assert len(payloads) == 3
+    last_old = messages_to_debug(history)
+    for p in payloads:
+        assert p["history"] == last_old
+        assert p["message"] == "NEW PROMPT"  # once, not also in the history
+    assert payloads[0]["after_message"] == []
+    assert [e["kind"] for e in payloads[1]["after_message"]][:2] == ["tool_call", "retry_feedback"]
+    assert payloads[2]["after_message"][-1]["kind"] == "tool_return"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_result_is_shown_as_the_provider_got_it_not_as_a_python_repr():
+    step = [0]
+
+    def model_fn(messages, info):
+        step[0] += 1
+        if step[0] == 1:
+            return ModelResponse(parts=[ToolCallPart(tool_name="info", args={})])
+        return ModelResponse(parts=[TextPart(content="ok")])
+
+    agent = Agent(TrackedModel(FunctionModel(model_fn)), instructions="I")
+
+    @agent.tool_plain
+    def info() -> dict:
+        """Return a dict."""
+        return {"city": "Oslo", "ok": True}
+
+    payloads = await _payloads_of(agent, HISTORY)
+    result = payloads[1]["after_message"][-1]
+    assert result["kind"] == "tool_return"
+    assert result["content"] == '{"city":"Oslo","ok":true}'
+    assert "True" not in result["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_backup_models_calls_carry_the_backup_role_and_position():
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    from backend.agents.llm import Backup, run_agent_with_retry_fallback
+
+    def failing(messages, info):
+        raise ModelHTTPError(status_code=401, model_name="primary", body="no")
+
+    def working(messages, info):
+        return ModelResponse(parts=[TextPart(content="from the backup")])
+
+    agent = Agent(TrackedModel(FunctionModel(failing)), instructions="I")
+    backup_model = TrackedModel(FunctionModel(working))
+    payloads = await _payloads_of(
+        agent,
+        HISTORY,
+        runner=run_agent_with_retry_fallback,
+        backups=[Backup(name="Backup One", model=backup_model)],
+    )
+    assert [(p["role"], p.get("backup_position")) for p in payloads] == [
+        ("primary", None),
+        ("backup", 1),
+    ]
+    assert [p["call_index"] for p in payloads] == [1, 1]  # a backup's run counts from 1

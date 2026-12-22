@@ -295,3 +295,43 @@ async def test_two_turns_of_one_admin_never_take_each_others_pending_downloads(s
     linked = await admin_chat_files.link_pending_downloads(admin.id, turn_b, message_id)
     assert [f.name for f in linked] == ["b.zip"]
     assert [f.name for f in await admin_chat_files.pending_downloads(admin.id, turn_a)] == ["a.zip"]
+
+
+@pytest.mark.asyncio
+async def test_the_debug_payloads_are_sent_live_but_never_stored_with_the_answer(session_factory):
+    """Both payloads reach the client as frames; the stored answer keeps the other trace rows."""
+    admin = await _make_user(session_factory, is_admin=True)
+    token = await _make_bearer_token(session_factory, admin)
+
+    async def _fake_run(**kwargs):
+        cb = _trace_stream_cb.get(None)
+        assert cb is not None
+        await cb(
+            TraceEventType.LLM_REQUEST_PAYLOAD,
+            0,
+            "admin_agent",
+            {"system_prompt": "SYSPROMPT-LIVE-ONLY", "history": [], "message": "hi"},
+        )
+        await cb(
+            TraceEventType.LLM_RESPONSE_PAYLOAD,
+            1,
+            "admin_agent",
+            {"response": "RESPONSE-LIVE-ONLY"},
+        )
+        await cb(TraceEventType.TOOL_SELECTED, 2, "admin_agent", {"tool": "list_things"})
+        return AdminAgentResponse(text="ok")
+
+    patcher, _ = _mock_admin_agent(_fake_run)
+    ws = FakeWebSocket(frames=[{"type": "prompt", "prompt": "hi", "debug": True, "detailed": True}])
+    with patcher:
+        await _run_and_capture(ws, token)
+
+    live = {f["event_type"] for f in ws.frames_of_type("trace_event")}
+    assert {"llm_request_payload", "llm_response_payload"} <= live
+    conversation = await admin_chat.get_conversation_with_messages(admin.id)
+    stored = [m.model_dump(mode="json") for m in conversation.messages]
+    text = json.dumps(stored)
+    assert "SYSPROMPT-LIVE-ONLY" not in text and "RESPONSE-LIVE-ONLY" not in text
+    kept = [e["event_type"] for m in stored for e in (m.get("trace_events") or [])]
+    assert "llm_request_payload" not in kept and "llm_response_payload" not in kept
+    assert "tool_selected" in kept

@@ -95,6 +95,13 @@ describe("parseRequestPayload", () => {
   });
 });
 
+describe("parseRequestPayload caching", () => {
+  it("reads a payload object once", () => {
+    const payload = { ...PAYLOAD };
+    expect(parseRequestPayload(payload)).toBe(parseRequestPayload(payload));
+  });
+});
+
 describe("finalAnswerCallSequence", () => {
   it("picks the newest request of a purpose that can write the answer", () => {
     const events = [

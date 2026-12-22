@@ -60,8 +60,10 @@ class RequestCapture:
     seq: list[int]
     actor: str
     agent_purpose: str
-    #: Messages of the history the run started from; the run's own prompt follows them.
-    history_len: int = 0
+    #: ``id`` of every part of the history the run started from; the run's own prompt follows.
+    history_part_ids: frozenset[int] = frozenset()
+    #: Keeps those parts alive, so an ``id`` is never reused while the run is going.
+    history: Sequence[ModelMessage] = ()
     #: The run's input as text, used when its prompt cannot be found in the messages.
     message: str = ""
     #: ``primary`` or ``backup`` (``backup_position`` = its place in the list).
@@ -172,7 +174,7 @@ def messages_to_debug(all_messages: Sequence[ModelMessage]) -> list[dict]:
                     out.append(entry)
                 elif isinstance(part, ToolReturnPart):
                     entry = {"kind": "tool_return", "tool_name": part.tool_name}
-                    entry["content"] = _cut(str(part.content), entry)
+                    entry["content"] = _cut(part.model_response_str(), entry)
                     out.append(entry)
         elif isinstance(msg, ModelResponse):
             for part in msg.parts:
@@ -231,18 +233,31 @@ def _split_run(
     messages: Sequence[ModelMessage], capture: RequestCapture
 ) -> tuple[list[ModelMessage], str | None, list[ModelMessage]]:
     """``(before, prompt, after)``: the messages before the run's own prompt, that prompt's
-    text and the run's later messages (its tool calls and their results, retries)."""
-    boundary = capture.history_len
-    if 0 <= boundary < len(messages):
-        first = messages[boundary]
-        if isinstance(first, ModelRequest):
-            prompts = [p for p in first.parts if isinstance(p, UserPromptPart)]
-            if prompts:
-                return (
-                    list(messages[:boundary]),
-                    "\n".join(input_for_trace(p.content) for p in prompts),
-                    list(messages[boundary + 1 :]),
-                )
+    text and the run's later messages (its tool calls and their results, retries).
+
+    The boundary is found by the parts themselves: the first part that is not one of the
+    history's. When the history ends with an unanswered prompt, pydantic-ai merges the run's
+    prompt into that last request, so that request is split between the two sides."""
+    known = capture.history_part_ids
+    for index, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        fresh = [i for i, part in enumerate(message.parts) if id(part) not in known]
+        if not fresh:
+            continue
+        old_parts = list(message.parts[: fresh[0]])
+        new_parts = list(message.parts[fresh[0] :])
+        before = list(messages[:index])
+        if old_parts:
+            before.append(dataclasses.replace(message, parts=old_parts))
+        prompts = [p for p in new_parts if isinstance(p, UserPromptPart)]
+        if not prompts:
+            break
+        others = [p for p in new_parts if not isinstance(p, UserPromptPart)]
+        after = list(messages[index + 1 :])
+        if others:
+            after.insert(0, dataclasses.replace(message, parts=others, instructions=None))
+        return before, "\n".join(input_for_trace(p.content) for p in prompts), after
     return list(messages), None, []
 
 

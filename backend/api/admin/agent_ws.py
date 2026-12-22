@@ -368,8 +368,8 @@ async def _process_admin_turn(
     # an `llm_step_models` row's token usage reached this turn's
     # frames only under DEBUG, and is never kept with the message — the
     # reloaded history shows names only, like chat's (the audit trace keeps
-    # the usage).
-    stored_trace = [_without_usage(te) for te in trace_events]
+    # the usage). The debug payloads (request and response) are live only: never stored.
+    stored_trace = [_without_usage(te) for te in trace_events if not is_debug_payload_event(te)]
     try:
         answer_id = await persist_assistant_message(
             admin.id,

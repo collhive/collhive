@@ -124,7 +124,7 @@ The `MessageOut` fields the chat reads (`backend/schemas/conversations.py:45-61`
 | `created_at` | datetime | `Turn.createdAt`, the run divider's label (`useChatEngine.ts:202`) |
 | `role` | `user` / `assistant` | pairing |
 | `content` | str | the prompt, the answer, or the stored error text |
-| `trace_events` | `TraceEventOut[]` | as above; each event's `ts` is the row's own instant, which the client puts on the rebuilt `trace_event` frame. LLM debug payloads are never stored (`backend/telemetry/writer.py:223-224`) |
+| `trace_events` | `TraceEventOut[]` | as above; each event's `ts` is the row's own instant, which the client puts on the rebuilt `trace_event` frame. LLM debug payloads are never stored (`backend/telemetry/writer.py`; the Studio Assistant's `agent_ws.py` leaves them out of its stored trace too). A row stored before that may still hold old-shape payloads: it renders as before, the new view showing what those fields have (system prompt, message) and leaving the rest empty |
 | `is_error` | bool | the reply's audit status is `error` or `rbac_denied` (`backend/services/conversations.py:274-276`). The turn shows the text as its error line |
 | `is_clarification` | bool | the reply is a clarifying question |
 | `images` | `MessageImageOut[]` | the user's attachments, or a reply's tool images, as base64 |
@@ -1618,7 +1618,7 @@ The request payload's fields:
 | `call_index` | 1-based number of the request within its run helper call |
 | `final_answer` | The call's purpose can write the employee's answer; the client marks the newest such call |
 | `system_prompt` | The newest request's instructions plus any system prompt part, as sent. `null` when none: `system_prompt_missing` is `none` (nothing was sent) or `unreadable` (it could not be read), never an empty string |
-| `tools`, `output_tools` | `[{name, description, parameters_json_schema}]` as the model received them |
+| `tools`, `output_tools` | `[{name, description, parameters_json_schema}]`: the tool definitions CollHive passed to the model. A provider adapter may adjust them on the wire (OpenAI's strict mode, for one) |
 | `history` | The messages before this run's own prompt, one entry per part: `user`, `assistant`, `thinking`, `tool_call` (with `args`), `tool_return` (with `tool_name`), `retry_feedback` (with `tool_name` when it answers a call). Converted by `messages_to_debug`, the converter the response payload uses; a reply or tool result longer than 500 characters is cut and carries `chars`, its full length |
 | `message` | This run's own prompt (an attachment shows as `[image: type]`) |
 | `after_message` | The run's own steps since that prompt (the model's tool calls, their results, retry feedback), same entry shape |

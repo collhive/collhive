@@ -161,10 +161,21 @@ function entries(raw: unknown): RequestEntryView[] {
   return out;
 }
 
-/** The payload of an `llm_request_payload` row as a view; null for anything that is not one. */
+const parsed = new WeakMap<object, RequestContextView>();
+
+/** The payload of an `llm_request_payload` row as a view; null for anything that is not one.
+ * Read once per payload object: the block and the final-answer lookup share the result. */
 export function parseRequestPayload(payload: unknown): RequestContextView | null {
   const p = asRecord(payload);
   if (!p) return null;
+  const cached = parsed.get(p);
+  if (cached) return cached;
+  const view = readRequestPayload(p);
+  parsed.set(p, view);
+  return view;
+}
+
+function readRequestPayload(p: Record<string, unknown>): RequestContextView {
   const display = str(p.model_display_name);
   const identifier = str(p.model_name);
   const role =
@@ -215,8 +226,7 @@ export function finalAnswerCallSequence(
   let found: number | null = null;
   for (const event of events) {
     if (event.event_type !== "llm_request_payload") continue;
-    const view = parseRequestPayload(event.payload);
-    if (view?.finalAnswerCandidate) found = event.sequence;
+    if (asRecord(event.payload)?.final_answer === true) found = event.sequence;
   }
   return found;
 }

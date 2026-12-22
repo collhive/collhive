@@ -55,7 +55,7 @@ from backend.agents.debug_payload import (
 )
 from backend.agents.debug_payload import messages_to_debug as _messages_to_debug
 from backend.agents.debug_payload import retry_feedback_of as _retry_feedback_of
-from backend.agents.debug_payload import retry_feedback_text as _retry_feedback_text  # noqa: F401
+from backend.agents.debug_payload import retry_feedback_text as _retry_feedback_text
 from backend.agents.resume import turn_gathered
 from backend.constants import (
     FAILURE_KIND_OUTPUT_LIMIT,
@@ -535,13 +535,15 @@ def _request_capture_scope(
 
 def _note_request(given_kwargs: dict[str, Any], kwargs: dict[str, Any], input: Any) -> None:  # noqa: A002
     """Tell the open capture what this attempt sends besides what the model wrapper
-    sees: how many messages are history (the run's own prompt follows them), the input as
+    sees: which parts are history (the run's own prompt follows them), the input as
     text and the characters per token the history was sized with. Called again for a
     reactive retry, whose history differs."""
     capture = request_capture_ctx.get()
     if capture is None:
         return
-    capture.history_len = len(kwargs.get("message_history") or [])
+    history = list(kwargs.get("message_history") or [])
+    capture.history = history
+    capture.history_part_ids = frozenset(id(p) for m in history for p in m.parts)
     capture.message = input_for_trace(input)
     candidate = getattr(given_kwargs.get("history_fit"), "candidate", None)
     ratio = getattr(candidate, "chars_per_token", None)
