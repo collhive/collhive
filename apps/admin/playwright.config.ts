@@ -32,9 +32,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: 0,
   // CI adds the HTML report (uploaded with the traces when a run fails).
-  reporter: process.env.CI
-    ? [["list"], ["html", { open: "never" }]]
-    : [["list"]],
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   globalSetup: require.resolve("./e2e/globalSetup.ts"),
   globalTeardown: require.resolve("./e2e/globalTeardown.ts"),
   use: {
