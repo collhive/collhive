@@ -61,6 +61,7 @@ from backend.constants import (
 )
 from backend.db.constants import AuthSource, SessionTransport, TenantAuthSources, UserRole
 from backend.services import _auth_shared
+from backend.services._automations_engine import activate_user_skipping_missed_slots
 from backend.services._session import session
 from backend.services.errors import ConflictError, InternalStateError, ValidationError
 
@@ -452,8 +453,7 @@ async def mint_bootstrap_admin(email: str, *, public_url: str) -> BootstrapResul
                     user.email,
                     normalized_email,
                 )
-            if not user.active:
-                user.active = True
+            await activate_user_skipping_missed_slots(db, user)
         else:
             user = await _auth_shared.get_user_by_email(db, normalized_email)
 
@@ -475,8 +475,7 @@ async def mint_bootstrap_admin(email: str, *, public_url: str) -> BootstrapResul
                         f"Cannot bootstrap admin: a user with email {normalized_email!r} already "
                         "exists and is not a local admin account."
                     )
-                if not user.active:
-                    user.active = True
+                await activate_user_skipping_missed_slots(db, user)
                 # Adopts a pre-existing local admin (e.g. one created before
                 # migration 0097's is_bootstrap_admin column existed) as THE
                 # bootstrap admin — safe because get_bootstrap_admin above

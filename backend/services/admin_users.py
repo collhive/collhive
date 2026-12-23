@@ -114,6 +114,7 @@ from backend.schemas.users import (
     UserUsageVisibilityRequest,
 )
 from backend.services import _auth_shared, auth_local, service_forget, service_sessions
+from backend.services._automations_engine import activate_user_skipping_missed_slots
 from backend.services._conversations_persistence import (
     collect_attachment_blob_refs,
     delete_attachment_blobs,
@@ -754,7 +755,9 @@ async def reactivate_user(actor: Actor, user_id: UUID) -> UserAdminResponse:
         if is_dev_seed_user(user) and not dev_auth_bypass_enabled():
             raise ConflictError(_DEV_SEED_USER_REACTIVATE_MESSAGE)
 
-        user.active = True
+        # An automation runs only while its owner is active, so the owner's schedules
+        # did not fire while deactivated; slots missed meanwhile are skipped.
+        await activate_user_skipping_missed_slots(db, user)
         await db.commit()
         await db.refresh(user)
 

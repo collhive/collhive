@@ -2427,6 +2427,11 @@ async def _run_graph(
         instance.last_error = AUTOMATION_GENERIC_ERROR_MESSAGE
         await db.commit()
         return
+    if not owner.active:
+        # An automation runs only while its owner is active. Nothing is written to
+        # the instance: there is nothing to repair when the owner is reactivated.
+        logger.info("Automation %s not run: its owner %s is deactivated", automation.id, owner_id)
+        return
 
     # The EFFECTIVE role (direct, or via a members-are-admins group) - what a chat
     # turn records too. `db` already holds its transaction (the owner load above).

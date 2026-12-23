@@ -65,6 +65,7 @@ from backend.db.models.automations import (
     AutomationStep,
 )
 from backend.db.models.configuration import Skill
+from backend.db.models.identity import User
 from backend.rbac.enforce import check_skill_dispatchable
 from backend.schemas.automations import (
     AutomationBlockOut,
@@ -1195,7 +1196,8 @@ async def delete_automation(user_id: UUID, automation_id: UUID) -> None:
 
 async def is_automation_active(automation_id: UUID, instance_id: UUID | None = None) -> bool:
     """Run-gate read for the inbound webhook endpoint: True iff
-    the INSTANCE exists, is ``enabled``, AND has ``status='active'`` (migration 0094 dropped the
+    the INSTANCE exists, is ``enabled``, has ``status='active'`` AND its owner is an active
+    user (migration 0094 dropped the
     blueprint's own now-superseded
     columns, so there is no automation-level flag left to read).
 
@@ -1244,6 +1246,10 @@ async def is_automation_active(automation_id: UUID, instance_id: UUID | None = N
                 .limit(1)
             )
             instance = result.scalars().first()
-        return (
-            instance is not None and instance.enabled and instance.status == AutomationStatus.ACTIVE
-        )
+        if instance is None or not instance.enabled or instance.status != AutomationStatus.ACTIVE:
+            return False
+        # An automation runs only while its owner is active; a missing or
+        # deactivated owner reads as inactive (the endpoint answers the same
+        # uniform 401 as for a bad credential).
+        owner = await db.get(User, instance.user_id)
+        return owner is not None and owner.active

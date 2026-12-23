@@ -244,6 +244,7 @@ class _FakeUser:
     id: UUID = field(default_factory=uuid4)
     email: str = "user@test.com"
     display_name: str = "Test User"
+    active: bool = True
     role: str = "user"
 
 
@@ -348,7 +349,7 @@ def _make_dispatch_db(automation: _FakeAutomation, all_steps: list[_FakeStep], e
     """
     db = AsyncMock()
 
-    async def _get(model_cls, pk):
+    async def _get(model_cls, pk, **_kwargs):
         if model_cls.__name__ == "User":
             return _FakeUser(id=automation.user_id)
         return None
@@ -535,6 +536,26 @@ async def test_run_automation_owner_not_found_marks_error_without_querying_steps
     db.execute.assert_not_called()
     assert instance.status == AutomationStatus.ERROR
     assert instance.last_error == AUTOMATION_GENERIC_ERROR_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_run_automation_inactive_owner_runs_nothing_and_leaves_instance_unchanged():
+    """An automation runs only while its owner is active: the pre-flight returns before
+    loading steps or calling run_graph, and writes nothing to the instance."""
+    automation = _FakeAutomation()
+    instance = _instance_for(automation)
+    status_before, error_before = instance.status, instance.last_error
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=_FakeUser(id=automation.user_id, active=False))
+    db.commit = AsyncMock()
+
+    with patch(f"{_GRAPH_RUNNER}.run_graph", AsyncMock()) as mock_run_graph:
+        await run_automation(db, automation, instance)
+
+    mock_run_graph.assert_not_awaited()
+    db.execute.assert_not_called()
+    db.commit.assert_not_awaited()
+    assert (instance.status, instance.last_error) == (status_before, error_before)
 
 
 # ===========================================================================
@@ -1022,7 +1043,7 @@ async def test_scheduler_contention_push_uses_live_clock_not_stale_batch_start_t
 
     automations_by_id = {automation1.id: automation1, automation2.id: automation2}
 
-    async def fake_get(model_cls, pk):
+    async def fake_get(model_cls, pk, **_kwargs):
         return automations_by_id.get(pk)
 
     db = AsyncMock()

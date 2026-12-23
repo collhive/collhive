@@ -136,10 +136,15 @@ async def claim_due_instance_trigger_steps(
         select(AutomationInstanceStep)
         .join(AutomationInstance, AutomationInstance.id == AutomationInstanceStep.instance_id)
         .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+        .join(User, User.id == AutomationInstance.user_id)
         .where(
             AutomationStep.role == StepRole.TRIGGER,
             AutomationInstanceStep.next_run_at.is_not(None),
             AutomationInstanceStep.next_run_at <= now,
+            # An automation runs only while its owner is active. A deactivated
+            # owner's due steps are left untouched here; reactivation moves them
+            # to their next slot (``skip_missed_trigger_steps``).
+            User.active == True,  # noqa: E712
             AutomationInstance.enabled == True,  # noqa: E712
             AutomationInstance.status == AutomationStatus.ACTIVE,
         )
@@ -154,6 +159,63 @@ async def claim_due_instance_trigger_steps(
     return list(result.scalars().all())
 
 
+async def skip_missed_trigger_steps(db: AsyncSession, user_id: UUID, now: datetime) -> int:
+    """Move every trigger step of *user_id*'s automations that came due while the
+    owner was deactivated on to its next scheduled slot, and return how many moved.
+
+    The claim query never claims a deactivated owner's step, so its ``next_run_at``
+    stays in the past; left alone, the first tick after reactivation would run it
+    once for the missed slot. Missed slots are skipped instead (maintainer decision):
+    the next slot is computed from *now*, the same way a run's own recompute does.
+    The caller commits. Steps that are not yet due, or event-driven, are untouched.
+    """
+    # Lazy: the scheduler imports this module.
+    from backend.automations.graph_runner import effective_trigger_params
+    from backend.automations.scheduler import _compute_next_run_at
+
+    rows = (
+        await db.execute(
+            select(AutomationInstanceStep, AutomationStep)
+            .join(AutomationInstance, AutomationInstance.id == AutomationInstanceStep.instance_id)
+            .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+            .where(
+                AutomationStep.role == StepRole.TRIGGER,
+                AutomationInstance.user_id == user_id,
+                AutomationInstanceStep.next_run_at.is_not(None),
+                AutomationInstanceStep.next_run_at <= now,
+            )
+        )
+    ).all()
+    moved = 0
+    for inst_step, step in rows:
+        await db.refresh(step, attribute_names=["block"])
+        caps = step.block.caps if step.block else {}
+        next_run = _compute_next_run_at(
+            effective_trigger_params(step.params, inst_step.params),
+            caps or {},
+            from_time=now,
+            log_context=f"instance {inst_step.instance_id} trigger step {step.id}",
+        )
+        # An unusable schedule (no next slot) is cleared rather than left due.
+        inst_step.next_run_at = next_run
+        if next_run is not None:
+            moved += 1
+    return moved
+
+
+async def activate_user_skipping_missed_slots(db: AsyncSession, user: User) -> bool:
+    """Make *user* active; when they were inactive, skip the schedule slots that came
+    due meanwhile (``skip_missed_trigger_steps``). Returns whether they were inactive.
+    Every path that reactivates an account goes through here, so none runs a missed
+    slot once on return. An already-active user is left alone: their due steps are
+    only waiting for the next scheduler tick. The caller commits."""
+    if user.active:
+        return False
+    user.active = True
+    await skip_missed_trigger_steps(db, user.id, datetime.now(UTC))
+    return True
+
+
 async def get_automation_by_id(db: AsyncSession, automation_id: UUID) -> Automation | None:
     """Plain ``db.get`` lookup — no ownership/existence enforcement (unlike
     ``backend.services._automations_shared.load_automation_owned_by``, the
@@ -164,8 +226,10 @@ async def get_automation_by_id(db: AsyncSession, automation_id: UUID) -> Automat
 
 
 async def get_user_by_id(db: AsyncSession, user_id: UUID) -> User | None:
-    """Plain ``db.get`` lookup for an automation's owner."""
-    return await db.get(User, user_id)
+    """``db.get`` lookup for an automation's owner, read fresh from the database: a run
+    entry checks ``active`` on it, and a session that already holds the user (one
+    scheduler batch) must not answer from a stale copy."""
+    return await db.get(User, user_id, populate_existing=True)
 
 
 async def load_automation_steps(db: AsyncSession, automation_id: UUID) -> list[AutomationStep]:
