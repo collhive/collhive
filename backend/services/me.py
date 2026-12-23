@@ -23,6 +23,7 @@ from backend.db.constants import McpCredentialScope, UserRole
 from backend.services import _auth_shared, service_sessions, user_tool_views
 from backend.services._dev_seed import is_dev_seed_user
 from backend.services._session import session
+from backend.services._wrapper_key_rules import clean_credential
 from backend.services.credential_crypto import encrypt_value
 from backend.services.effective_access import effective_flags
 from backend.services.errors import NotFoundError, ValidationError
@@ -175,6 +176,7 @@ async def set_static_credential(user_id: UUID, mcp_server_id: UUID, credential: 
     """
     if not credential or not credential.strip():
         raise ValidationError("credential must not be blank")
+    credential = clean_credential(credential, field="credential")
 
     async with session() as db:
         server = await _auth_shared.get_mcp_server_for_credential(db, mcp_server_id)

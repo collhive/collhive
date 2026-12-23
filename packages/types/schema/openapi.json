@@ -41178,6 +41178,11 @@
             "title": "Needs Key",
             "default": false
           },
+          "key_no_place": {
+            "type": "boolean",
+            "title": "Key No Place",
+            "default": false
+          },
           "operations": {
             "items": {
               "additionalProperties": true,

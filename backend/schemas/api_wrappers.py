@@ -118,6 +118,9 @@ class WrapperResponse(BaseModel):
     has_static_api_key: bool = False
     # A shared-key wrapper with no key stored: it cannot be called until an admin sets one.
     needs_key: bool = False
+    # Key auth saved before key auth was supported, with a token template that has no place
+    # for the key: its calls are refused until the template is fixed.
+    key_no_place: bool = False
     operations: list[dict[str, Any]]
     cli_extra_env: dict[str, str] | None
     enabled: bool

@@ -14904,6 +14904,10 @@ export type WrapperResponse = {
      */
     needs_key?: boolean;
     /**
+     * Key No Place
+     */
+    key_no_place?: boolean;
+    /**
      * Operations
      */
     operations: Array<{

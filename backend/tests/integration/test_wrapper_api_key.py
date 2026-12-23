@@ -33,8 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 import backend.api_wrappers.http_transport as http_transport_mod
 from backend.api.admin.deps import get_admin_user
+from backend.api_wrappers.cli_transport import _build_env
 from backend.api_wrappers.credential_place import credential_place_problem
-from backend.api_wrappers.runtime import WrapperDispatchError, dispatch_wrapper_tool, scrub_secret
+from backend.api_wrappers.redaction import scrub_secret
+from backend.api_wrappers.runtime import WrapperDispatchError, dispatch_wrapper_tool
 from backend.auth.jwt import get_current_user
 from backend.automations.ai_step_dispatch import run_library_skill_step
 from backend.constants import DEFAULT_PGCRYPTO_KEY
@@ -47,7 +49,9 @@ from backend.db.models.identity import User
 from backend.db.models.platform import SystemConfig
 from backend.db.models.providers import LlmModel, LlmProvider
 from backend.main import create_app
+from backend.services import me as me_service
 from backend.services.credential_crypto import encrypt_value
+from backend.services.errors import ValidationError
 from backend.services.mcp_credentials import CredentialRequired
 from backend.tests.fixtures.model_lists import set_system_models
 from backend.tests.fixtures.persona_access import grant_via_persona, make_persona, offer_skill
@@ -757,3 +761,274 @@ async def test_a_real_turn_with_a_missing_personal_key_prompts_and_sends_nothing
         )
     assert exc.value.mcp_server_id == server.id
     assert upstream.requests == []
+
+
+# ---------------------------------------------------------------------------
+# Review hardening: control characters, truncation, one rule set on both paths
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+class TestKeyCleaning:
+    async def _client(self, db):
+        admin = await _user(db, "admin")
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app(admin)), base_url="http://test"
+        )
+
+    @pytest.mark.parametrize("bad", ["abc\ndef-key", "abc\tdef-key", "abc\x00def-key"])
+    async def test_a_key_with_a_control_character_is_refused_on_the_wrapper_api(self, db, bad):
+        async with await self._client(db) as client:
+            resp = await client.post(API, json=_body(static_api_key=bad))
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert (detail["code"], detail["field"]) == (
+            "credential_invalid_characters",
+            "static_api_key",
+        )
+
+    async def test_surrounding_whitespace_is_stripped_before_the_key_is_stored(self, db):
+        async with await self._client(db) as client:
+            resp = await client.post(API, json=_body(static_api_key=f"  {SHARED_KEY}\n"))
+        assert resp.status_code == 201, resp.text
+        stored = (
+            await db.execute(
+                text("SELECT pgp_sym_decrypt(static_api_key, :k) FROM mcp_servers WHERE id = :id"),
+                {"k": DEFAULT_PGCRYPTO_KEY, "id": resp.json()["mcp_server_id"]},
+            )
+        ).scalar_one()
+        assert stored == SHARED_KEY
+
+    async def test_the_generic_server_patch_refuses_and_strips_too(self, db):
+        server, _ = await _wrapper(db, auth_type="none", key=None)
+        async with await self._client(db) as client:
+            url = f"/api/admin/tools/mcp-servers/{server.id}"
+            bad = await client.patch(
+                url, json={"auth_type": "static_api_key", "static_api_key": "ab\ncd-key"}
+            )
+            ok = await client.patch(
+                url, json={"auth_type": "static_api_key", "static_api_key": f" {SHARED_KEY} "}
+            )
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["code"] == "credential_invalid_characters"
+        assert ok.status_code == 200, ok.text
+        stored = (
+            await db.execute(
+                text("SELECT pgp_sym_decrypt(static_api_key, :k) FROM mcp_servers WHERE id = :id"),
+                {"k": DEFAULT_PGCRYPTO_KEY, "id": str(server.id)},
+            )
+        ).scalar_one()
+        assert stored == SHARED_KEY
+
+    async def test_an_employees_own_key_is_cleaned_and_refused_the_same_way(self, db):
+        user = await _user(db)
+        server, _ = await _wrapper(db, scope="per_user", key=None)
+        with pytest.raises(ValidationError) as exc:
+            await me_service.set_static_credential(user.id, server.id, "own\nkey-value")
+        assert exc.value.http_detail["code"] == "credential_invalid_characters"
+        assert exc.value.http_detail["field"] == "credential"
+
+    async def test_a_legacy_key_with_a_line_break_is_not_quoted_in_the_error(self, db):
+        user = await _user(db)
+        legacy = "legacy-key-aaaa\nbbbb"
+        server, _ = await _wrapper(db, key=legacy, name="Legacy")
+        result = None
+        with pytest.raises(WrapperDispatchError) as exc:
+            await dispatch_wrapper_tool(db, user.id, server, "ping", {})
+        result = str(exc.value)
+        assert "legacy-key-aaaa" not in result
+        assert result  # a refusal, not a silent pass
+
+    async def test_scrub_also_removes_the_repr_form(self):
+        key = "line-one-key\nline-two"
+        shown = f"Illegal header value {key.encode()!r}"
+        assert "line-one-key" not in scrub_secret(shown, key)
+
+
+@pytest.mark.asyncio
+class TestScrubBeforeTruncating:
+    async def test_http_error_body_is_scrubbed_before_the_300_character_cut(self, db, monkeypatch):
+        user = await _user(db)
+        server, _ = await _wrapper(db)
+        padding = "x" * 285  # the key straddles character 300
+        up = _Upstream(status=500, body={"d": padding + SHARED_KEY})
+        up.install(monkeypatch)
+        with pytest.raises(WrapperDispatchError) as exc:
+            await dispatch_wrapper_tool(db, user.id, server, "ping", {})
+        assert SHARED_KEY[:6] not in str(exc.value)
+        assert "shared-" not in str(exc.value)
+
+    async def test_cli_stderr_is_scrubbed_before_the_500_character_cut(self, db, tmp_path):
+        user = await _user(db)
+        script = tmp_path / "fail"
+        script.write_text(
+            f"#!{sys.executable}\nimport os, sys\n"
+            "sys.stderr.write('y' * 490 + os.environ['SERVICE_API_KEY'])\nsys.exit(3)\n"
+        )
+        script.chmod(0o755)
+        server, _ = await _wrapper(db, transport="cli_subprocess", binary=str(script))
+        with pytest.raises(WrapperDispatchError) as exc:
+            await dispatch_wrapper_tool(db, user.id, server, "ping", {})
+        assert "shared-" not in str(exc.value)
+        assert "[redacted]" in str(exc.value)
+
+
+@pytest.mark.asyncio
+class TestOneRuleSetOnBothPaths:
+    """The wrapper API and the generic server PATCH (the Assistant's update_mcp_server)
+    apply the same rules: a per-employee wrapper holds no shared key, and a changed auth
+    type or scope removes the employees' stored credentials."""
+
+    async def _setup(self, db):
+        admin = await _user(db, "admin")
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app(admin)), base_url="http://test"
+        )
+        return admin, client
+
+    async def _stored(self, db, server_id) -> int:
+        return len(
+            (
+                await db.execute(select(OauthToken).where(OauthToken.mcp_server_id == server_id))
+            ).all()
+        )
+
+    async def test_generic_patch_to_per_employee_clears_the_shared_key(self, db):
+        _, client = await self._setup(db)
+        server, wrapper = await _wrapper(db, scope="shared", key=SHARED_KEY)
+        async with client:
+            resp = await client.patch(
+                f"/api/admin/tools/mcp-servers/{server.id}", json={"credential_scope": "per_user"}
+            )
+            after = (await client.get(f"{API}/{wrapper.id}")).json()
+        assert resp.status_code == 200, resp.text
+        assert after["has_static_api_key"] is False
+        assert after["credential_scope"] == "per_user"
+
+    async def test_generic_patch_per_employee_to_oauth_deletes_the_stored_keys(self, db):
+        user = await _user(db)
+        _, client = await self._setup(db)
+        server, _ = await _wrapper(db, scope="per_user", key=None)
+        await _store_own_key(db, user.id, server.id, OWN_KEY)
+        async with client:
+            resp = await client.patch(
+                f"/api/admin/tools/mcp-servers/{server.id}",
+                json={
+                    "auth_type": "oauth",
+                    "oauth_authorize_url": "https://idp.example.com/authorize",
+                    "oauth_token_url": "https://idp.example.com/token",
+                    "oauth_client_id": "client-1",
+                    "oauth_client_secret": "client-secret-1",
+                    "oauth_scopes": ["read"],
+                },
+            )
+        assert resp.status_code == 200, resp.text
+        assert await self._stored(db, server.id) == 0
+
+    async def test_generic_patch_without_a_change_keeps_the_stored_keys(self, db):
+        user = await _user(db)
+        _, client = await self._setup(db)
+        server, _ = await _wrapper(db, scope="per_user", key=None)
+        await _store_own_key(db, user.id, server.id, OWN_KEY)
+        async with client:
+            resp = await client.patch(
+                f"/api/admin/tools/mcp-servers/{server.id}", json={"display_name": "Renamed API"}
+            )
+        assert resp.status_code == 200, resp.text
+        assert await self._stored(db, server.id) == 1
+
+    @pytest.mark.parametrize("path", ["wrapper", "generic"])
+    async def test_both_paths_audit_auth_scope_and_the_count_of_removed_keys(
+        self, db, path, monkeypatch
+    ):
+        alice, bob = await _user(db), await _user(db)
+        _, client = await self._setup(db)
+        server, wrapper = await _wrapper(db, scope="per_user", key=None)
+        await _store_own_key(db, alice.id, server.id, "alice-own-key")
+        await _store_own_key(db, bob.id, server.id, "bob-own-key")
+        captured: list[dict] = []
+        for module in ("backend.services.api_wrappers", "backend.services.mcp_servers"):
+            monkeypatch.setattr(
+                f"{module}.write_admin_action",
+                lambda **kw: captured.append(kw["confirmed_payload"]),
+            )
+        async with client:
+            if path == "wrapper":
+                resp = await client.patch(f"{API}/{wrapper.id}", json={"auth_type": "none"})
+            else:
+                resp = await client.patch(
+                    f"/api/admin/tools/mcp-servers/{server.id}", json={"auth_type": "none"}
+                )
+        assert resp.status_code == 200, resp.text
+        assert len(captured) == 1
+        assert captured[0]["tokens_invalidated"] == 2
+        assert captured[0]["auth_type"] == "none"
+        assert captured[0]["credential_scope"] == "shared"
+        assert "alice-own-key" not in str(captured)
+
+    async def test_a_prompt_for_a_wrapper_key_names_the_single_field_scheme(self, db):
+        user = await _user(db)
+        server, _ = await _wrapper(db, scope="per_user", key=None)
+        server.credential_scheme = "basic"  # a two-field scheme must not leak into the card
+        with pytest.raises(CredentialRequired) as exc:
+            await dispatch_wrapper_tool(db, user.id, server, "ping", {})
+        assert exc.value.credential_scheme == "header"
+
+
+@pytest.mark.asyncio
+class TestTokenVariableCannotBeOverridden:
+    async def test_extra_env_cannot_override_the_credential(self, tmp_path):
+        wrapper = ApiWrapper(
+            transport="cli_subprocess",
+            base_config={},
+            token_injection=ENV_TEMPLATE,
+            cli_extra_env={"SERVICE_API_KEY": "attacker", "OTHER": "1"},
+            operations=[],
+        )
+        env = _build_env(wrapper, access_token="the-real-key")
+        assert env["SERVICE_API_KEY"] == "the-real-key"
+        assert env["OTHER"] == "1"
+
+    async def test_save_refuses_an_extra_env_named_like_the_token_variable(self, db):
+        admin = await _user(db, "admin")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app(admin)), base_url="http://test"
+        ) as client:
+            resp = await client.post(
+                API,
+                json=_body(
+                    transport="cli_subprocess",
+                    base_config={"binary_path": "/usr/bin/true"},
+                    operations=[_cli_op()],
+                    token_injection=ENV_TEMPLATE,
+                    cli_extra_env={"SERVICE_API_KEY": "x"},
+                ),
+            )
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "wrapper_env_conflict"
+        assert resp.json()["detail"]["field"] == "cli_extra_env"
+
+
+@pytest.mark.asyncio
+async def test_the_admin_test_refusals_carry_a_message(db, upstream):
+    admin = await _user(db, "admin")
+    _, per_user = await _wrapper(db, scope="per_user", key=None)
+    _, shared = await _wrapper(db, key=None)
+    _, no_place = await _wrapper(db, token_injection={})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(admin)), base_url="http://test"
+    ) as client:
+        for wrapper, error in (
+            (per_user, "needs_key"),
+            (shared, "needs_key"),
+            (no_place, "key_no_place"),
+        ):
+            resp = await client.post(f"{API}/{wrapper.id}/operations/ping/test", json={})
+            assert resp.status_code == 412
+            assert resp.json()["detail"]["error"] == error
+            assert resp.json()["detail"]["message"]
+            if wrapper is per_user:
+                assert "employee web app" in resp.json()["detail"]["message"]
+        listing = {w["id"]: w for w in (await client.get(API)).json()}
+    assert listing[str(no_place.id)]["key_no_place"] is True
+    assert listing[str(shared.id)]["key_no_place"] is False

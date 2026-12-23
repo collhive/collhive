@@ -295,7 +295,8 @@ async def resolve_wrapper_key(db: AsyncSession, user_id: UUID, server: McpServer
     if server.credential_scope == McpCredentialScope.PER_USER:
         credential = await get_user_token(db, user_id, server.id)
         if credential is None:
-            raise CredentialRequired(server.id, server.display_name, server.credential_scheme)
+            # A wrapper's key goes in one field (its template says where): single-field scheme.
+            raise CredentialRequired(server.id, server.display_name, McpCredentialScheme.HEADER)
         return credential
     return await decrypt_value(db, server.static_api_key)
 

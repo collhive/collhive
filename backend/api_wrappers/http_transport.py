@@ -8,6 +8,7 @@ import httpx
 
 from backend.api_wrappers.credential_place import DEFAULT_HEADER_TEMPLATE, TOKEN_PLACEHOLDER
 from backend.api_wrappers.operations import HttpOperation
+from backend.api_wrappers.redaction import scrub_secret
 
 if TYPE_CHECKING:
     from backend.db.models.api_wrappers import ApiWrapper
@@ -89,10 +90,15 @@ async def dispatch_http(
                 headers=headers,
             )
     except Exception as exc:
-        raise WrapperDispatchError(f"HTTP request failed: {exc}") from exc
+        raise WrapperDispatchError(
+            f"HTTP request failed: {scrub_secret(str(exc), access_token)}"
+        ) from exc
 
     if resp.status_code >= 400:
-        raise WrapperDispatchError(f"HTTP {resp.status_code} from {url}: {resp.text[:300]}")
+        # Scrubbed BEFORE truncating: a cut through the middle of an echoed key would
+        # leave a fragment the scrub no longer recognises.
+        excerpt = scrub_secret(resp.text, access_token)[:300]
+        raise WrapperDispatchError(f"HTTP {resp.status_code} from {url}: {excerpt}")
 
     if not resp.text:
         return {}

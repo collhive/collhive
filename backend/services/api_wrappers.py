@@ -55,11 +55,7 @@ from backend.admin_agent.wrapper_discovery import (
 )
 from backend.agents.llm import _aggregate_usage
 from backend.api_wrappers.cli_transport import WrapperDispatchError, validate_binary_path
-from backend.api_wrappers.credential_place import (
-    NO_CREDENTIAL_PLACE_CODE,
-    NO_CREDENTIAL_PLACE_FIELD,
-    credential_place_problem,
-)
+from backend.api_wrappers.credential_place import credential_place_problem
 from backend.api_wrappers.operations import operations_to_capability_manifest
 from backend.api_wrappers.runtime import (
     DispatchResult,
@@ -70,13 +66,11 @@ from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
     McpAuthType,
-    McpCredentialScope,
     McpServerKind,
     WrapperTransport,
 )
 from backend.db.models.api_wrappers import ApiWrapper, ApiWrapperOperationTest
 from backend.db.models.configuration import McpServer, Skill, SkillTool
-from backend.db.models.credentials import OauthToken
 from backend.db.models.tenant import TenantConfig
 from backend.identity.tokens import get_or_refresh_token
 from backend.schemas.api_wrappers import (
@@ -91,8 +85,12 @@ from backend.services._personal_skills_cascade import (
     cascade_or_raise_on_personal_skills_for_server,
 )
 from backend.services._session import session
+from backend.services._wrapper_key_rules import (
+    check_key_settings,
+    drop_stale_credentials,
+    write_key,
+)
 from backend.services.actor import Actor
-from backend.services.credential_crypto import encrypt_value
 from backend.services.errors import NotFoundError, PreconditionFailedError, ValidationError
 from backend.services.mcp_credentials import (
     CredentialRequired,
@@ -129,6 +127,10 @@ def build_wrapper_response(
         credential_scope=server.credential_scope,
         has_static_api_key=server.has_static_api_key,
         needs_key=wrapper_needs_key(server),
+        key_no_place=(
+            server.auth_type == McpAuthType.STATIC_API_KEY
+            and credential_place_problem(wrapper.transport, wrapper.token_injection) is not None
+        ),
         operations=wrapper.operations or [],
         cli_extra_env=wrapper.cli_extra_env or {},
         enabled=server.enabled,
@@ -317,53 +319,6 @@ def _base_url_for(transport: str, base_config: dict) -> str:
     return f"cli://{base_config.get('binary_path', 'local')}"
 
 
-PER_USER_KEY_REFUSED = "a per-employee key has no shared key; each employee enters their own"
-KEY_NEEDS_KEY_AUTH = "an API key is only used with API key authentication"
-
-
-def _refuse(message: str, *, field: str, code: str) -> ValidationError:
-    """A 422 whose body names what is wrong: ``{code, field, message}``."""
-    return ValidationError(
-        message, status_code=422, detail={"code": code, "field": field, "message": message}
-    )
-
-
-def _check_key_settings(
-    *,
-    auth_type: str | None,
-    credential_scope: str,
-    transport: str,
-    token_injection: dict[str, Any] | None,
-    static_api_key: str | None,
-) -> str:
-    """Validate the wrapper's key settings as they WILL be saved; return the scope to store.
-
-    Refused (422, ``{code, field, message}``, nothing written): key auth whose token
-    template has no place for a credential; a shared key sent with per-employee scope; a
-    key sent with any other auth type. Any other auth type stores the column default scope.
-    """
-    if auth_type != McpAuthType.STATIC_API_KEY:
-        if static_api_key:
-            raise _refuse(KEY_NEEDS_KEY_AUTH, field="static_api_key", code="wrapper_key_unused")
-        return McpCredentialScope.SHARED
-    problem = credential_place_problem(transport, token_injection)
-    if problem is not None:
-        raise _refuse(problem, field=NO_CREDENTIAL_PLACE_FIELD, code=NO_CREDENTIAL_PLACE_CODE)
-    if static_api_key and credential_scope == McpCredentialScope.PER_USER:
-        raise _refuse(PER_USER_KEY_REFUSED, field="static_api_key", code="wrapper_key_per_user")
-    return credential_scope
-
-
-async def _write_key(db: AsyncSession, server: McpServer, static_api_key: str | None) -> None:
-    """Store a typed shared key encrypted; a per-employee wrapper holds no shared key."""
-    if server.auth_type != McpAuthType.STATIC_API_KEY or (
-        server.credential_scope == McpCredentialScope.PER_USER
-    ):
-        server.static_api_key = None
-    elif static_api_key:
-        server.static_api_key = await encrypt_value(db, static_api_key)
-
-
 async def create_wrapper(actor: Actor, body: WrapperCreate) -> WrapperResponse:
     """Create an API wrapper (and its linked ``mcp_servers`` row) and write its audit row.
 
@@ -381,11 +336,12 @@ async def create_wrapper(actor: Actor, body: WrapperCreate) -> WrapperResponse:
     display_name = body.display_name.strip()
     if not display_name:
         raise ValidationError("display_name must not be blank")
-    credential_scope = _check_key_settings(
+    credential_scope, static_api_key = check_key_settings(
         auth_type=body.auth_type,
         credential_scope=body.credential_scope,
         transport=body.transport,
         token_injection=body.token_injection,
+        cli_extra_env=body.cli_extra_env,
         static_api_key=body.static_api_key,
     )
 
@@ -402,7 +358,7 @@ async def create_wrapper(actor: Actor, body: WrapperCreate) -> WrapperResponse:
                 operations_to_capability_manifest(body.operations) if body.operations else None
             ),
         )
-        await _write_key(db, server, body.static_api_key)
+        await write_key(db, server, static_api_key)
         try:
             async with db.begin_nested():
                 db.add(server)
@@ -458,7 +414,8 @@ async def update_wrapper(actor: Actor, wrapper_id: UUID, body: WrapperPatch) -> 
 
         # The key settings the wrapper WILL have, checked before anything is written.
         new_auth_type = body.auth_type if body.auth_type is not None else server.auth_type
-        new_scope = _check_key_settings(
+        old_auth_type, old_scope = server.auth_type, server.credential_scope
+        new_scope, typed_key = check_key_settings(
             auth_type=new_auth_type,
             credential_scope=(
                 body.credential_scope
@@ -471,12 +428,11 @@ async def update_wrapper(actor: Actor, wrapper_id: UUID, body: WrapperPatch) -> 
                 if body.token_injection is not None
                 else wrapper.token_injection
             ),
+            cli_extra_env=(
+                body.cli_extra_env if body.cli_extra_env is not None else wrapper.cli_extra_env
+            ),
             static_api_key=body.static_api_key,
         )
-        # A credential stored for one kind of auth or scope is never read as another:
-        # employees' OAuth tokens and personal keys share one table.
-        if new_auth_type != server.auth_type or new_scope != server.credential_scope:
-            await db.execute(delete(OauthToken).where(OauthToken.mcp_server_id == server.id))
 
         if body.display_name is not None:
             new_display_name = body.display_name.strip()
@@ -488,7 +444,12 @@ async def update_wrapper(actor: Actor, wrapper_id: UUID, body: WrapperPatch) -> 
         if body.auth_type is not None:
             server.auth_type = body.auth_type
         server.credential_scope = new_scope
-        await _write_key(db, server, body.static_api_key)
+        await write_key(db, server, typed_key)
+        # The same rule as the generic server PATCH: a per-employee wrapper holds no shared
+        # key, and a changed auth type or scope removes the employees' stored credentials.
+        tokens_invalidated = await drop_stale_credentials(
+            db, server, old_auth_type=old_auth_type, old_scope=old_scope
+        )
         if body.enabled is not None:
             server.enabled = body.enabled
         server.updated_at = now
@@ -528,7 +489,12 @@ async def update_wrapper(actor: Actor, wrapper_id: UUID, body: WrapperPatch) -> 
             admin_user_id=actor.id,
             action_type=AdminActionType.WRAPPER_UPDATED,
             status=AdminActionStatus.CONFIRMED,
-            confirmed_payload={"wrapper_id": str(wrapper_id)},
+            confirmed_payload={
+                "wrapper_id": str(wrapper_id),
+                "auth_type": server.auth_type,
+                "credential_scope": server.credential_scope,
+                "tokens_invalidated": tokens_invalidated,
+            },
             tables_written=["mcp_servers", "api_wrappers"],
         )
 
@@ -688,14 +654,32 @@ async def test_wrapper_operation(
             try:
                 access_token = await resolve_wrapper_key(db, actor.id, server)
             except CredentialRequired:
+                message = (
+                    f"You have no API key stored for {server.display_name!r}. This wrapper uses "
+                    "each person's own key: enter yours in the employee web app (the credential "
+                    "form shown when you first use the wrapper in chat, or Connected "
+                    "integrations), then test again."
+                )
                 raise PreconditionFailedError(
-                    "No API key stored for you on this wrapper",
-                    detail={"error": "needs_key", "wrapper_name": server.display_name},
+                    message,
+                    detail={
+                        "error": "needs_key",
+                        "wrapper_name": server.display_name,
+                        "message": message,
+                    },
                 ) from None
             if access_token is None:
+                message = (
+                    f"{server.display_name!r} has no API key yet: set one in this wrapper's "
+                    "form (API key field), then test again."
+                )
                 raise PreconditionFailedError(
-                    "This wrapper has no API key yet",
-                    detail={"error": "needs_key", "wrapper_name": server.display_name},
+                    message,
+                    detail={
+                        "error": "needs_key",
+                        "wrapper_name": server.display_name,
+                        "message": message,
+                    },
                 )
 
         dispatch_result: DispatchResult = await dispatch_operation(

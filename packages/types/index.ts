@@ -186,9 +186,11 @@ export type WrapperResponse = {
   // `auth_type` "static_api_key" only: whose key is sent. The shared key is write-only —
   // `has_static_api_key` says only whether one is stored; `needs_key` marks a shared-key
   // wrapper with none (its calls are refused until an admin sets it).
-  credential_scope?: "shared" | "per_user" | string;
+  credential_scope?: "shared" | "per_user";
   has_static_api_key?: boolean;
   needs_key?: boolean;
+  // Key auth whose token injection has no place for the key (saved before key auth existed).
+  key_no_place?: boolean;
   cli_extra_env?: Record<string, string>;
   operations: WrapperOperation[];
   enabled: boolean;

@@ -14,6 +14,7 @@ from backend.api_wrappers.credential_place import credential_place_problem
 from backend.api_wrappers.http_transport import WrapperDispatchError as HttpDispatchError
 from backend.api_wrappers.http_transport import dispatch_http
 from backend.api_wrappers.operations import CliOperation, HttpOperation
+from backend.api_wrappers.redaction import scrub_secret
 from backend.db.constants import McpAuthType
 from backend.identity.tokens import (
     _handle_invalid_grant,
@@ -44,32 +45,6 @@ class DispatchResult:
     response: Any
     latency_ms: int
     error_message: str | None
-
-
-REDACTED = "[redacted]"
-#: A shorter credential is not scrubbed: replacing a 2-character string would mangle the text.
-MIN_SCRUBBED_SECRET_LENGTH = 6
-
-
-def scrub_secret(value: Any, secret: str | None) -> Any:
-    """*value* with every occurrence of *secret* replaced, at any depth.
-
-    An upstream API (or a command) can echo the key it was given in an error body or a
-    response; that text goes on to the trace, the model and the test-result rows, so it is
-    scrubbed before it leaves the dispatch.
-    """
-    if not secret or len(secret) < MIN_SCRUBBED_SECRET_LENGTH:
-        return value
-    if isinstance(value, str):
-        return value.replace(secret, REDACTED)
-    if isinstance(value, dict):
-        return {
-            (scrub_secret(k, secret) if isinstance(k, str) else k): scrub_secret(v, secret)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [scrub_secret(v, secret) for v in value]
-    return value
 
 
 def key_place_refusal(wrapper: ApiWrapper, server: McpServer) -> str | None:

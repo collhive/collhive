@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from backend.api_wrappers.operations import CliOperation
+from backend.api_wrappers.redaction import scrub_secret
 from backend.constants import (
     CLI_KILL_REAP_TIMEOUT_SECONDS,
     CLI_MAX_OUTPUT_BYTES,
@@ -129,10 +130,6 @@ def _build_env(wrapper: ApiWrapper, access_token: str | None) -> dict[str, str]:
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     }
 
-    tok = wrapper.token_injection or {}
-    if access_token and tok.get("type") == "env_var" and tok.get("name"):
-        env[tok["name"]] = access_token
-
     extras: dict = wrapper.cli_extra_env or {}
     for key, val in extras.items():
         if not isinstance(val, str):
@@ -140,6 +137,11 @@ def _build_env(wrapper: ApiWrapper, access_token: str | None) -> dict[str, str]:
                 f"cli_extra_env values must be strings (got {type(val).__name__} for {key!r})"
             )
         env[key] = val
+
+    # The credential is applied last: an extra env entry can never override it.
+    tok = wrapper.token_injection or {}
+    if access_token and tok.get("type") == "env_var" and tok.get("name"):
+        env[tok["name"]] = access_token
 
     return env
 
@@ -330,7 +332,10 @@ async def dispatch_cli(
     stderr_bytes = bytes(err_buf)
 
     if proc.returncode != 0:
-        stderr_excerpt = stderr_bytes.decode("utf-8", errors="replace")[:500]
+        # Scrubbed before truncating, so a key cut in half by the limit is not left behind.
+        stderr_excerpt = scrub_secret(stderr_bytes.decode("utf-8", errors="replace"), access_token)[
+            :500
+        ]
         raise WrapperDispatchError(f"CLI exited with code {proc.returncode}: {stderr_excerpt}")
 
     stdout = stdout_bytes.decode("utf-8", errors="replace")
