@@ -73,6 +73,7 @@ from backend.db.constants import (
 from backend.db.models.conversations import (
     Conversation,
     ConversationDraft,
+    ConversationPersona,
     Message,
     MessageAttachment,
 )
@@ -2000,6 +2001,113 @@ async def append_to_assistant_message(
     return combined
 
 
+async def copy_messages_into(
+    db: AsyncSession,
+    new_conv: Conversation,
+    msg_rows: list[Message],
+    user_id: UUID,
+    *,
+    carry_answer_state: bool = False,
+) -> dict[UUID, Message]:
+    """Copy *msg_rows* (oldest first) and their attachments into *new_conv*,
+    renumbered ``1..n``; returns ``{source message id: copy}``.
+
+    The one copy routine behind both branches (a run out of an automation's
+    conversation, and "Branch" under an answer). Ciphertext is copied verbatim
+    (same owner, same key); ``audit_event_id`` and ``automation_run_id`` are
+    never copied; an attachment is a real copy of its bytes, never a shared
+    reference (see the comment at the copy). With *carry_answer_state* the
+    per-message display state the thread reads back is kept too: the cut-off
+    marker, the compaction note and the ``ask_user`` answers. Nothing about a
+    turn in flight (``turn_*``, ``resume_state``), a suggestion or a minted
+    secret is ever copied.
+    """
+    msg_ids = [m.id for m in msg_rows]
+    att_rows = (
+        (
+            await db.execute(
+                select(MessageAttachment)
+                .where(MessageAttachment.message_id.in_(msg_ids))
+                # Source order: the order the copies are given
+                # below, one strictly increasing `created_at` each.
+                .order_by(MessageAttachment.created_at, MessageAttachment.id)
+            )
+        )
+        .scalars()
+        .all()
+        if msg_ids
+        else []
+    )
+    attachments_by_message: dict[UUID, list[MessageAttachment]] = {}
+    for att in att_rows:
+        attachments_by_message.setdefault(att.message_id, []).append(att)
+
+    copies: dict[UUID, Message] = {}
+    for i, src_msg in enumerate(msg_rows, start=1):
+        new_msg = Message(
+            conversation_id=new_conv.id,
+            sequence=i,
+            role=src_msg.role,
+            content=src_msg.content,  # ciphertext copied verbatim (same owner DEK)
+            created_at=src_msg.created_at,  # preserve the real timestamps
+            automation_run_id=None,  # ordinary conversation — no run tagging
+            audit_event_id=None,  # decoupled from the source's audit record
+        )
+        if carry_answer_state:
+            new_msg.cut_off = src_msg.cut_off
+            new_msg.cut_off_reason = src_msg.cut_off_reason
+            new_msg.tool_results_compacted = src_msg.tool_results_compacted
+            new_msg.user_choices = src_msg.user_choices
+        copies[src_msg.id] = new_msg
+        db.add(new_msg)
+        await db.flush()  # assign new_msg.id for attachment FKs
+        # Like `persist_message_attachments`, each copied row
+        # gets a strictly increasing `created_at` in source order — one
+        # transaction's `now()` default would tie them and lose the order a
+        # retry (`load_retry_target`) reads back.
+        att_base_time = datetime.now(UTC)
+        for att_position, src_att in enumerate(attachments_by_message.get(src_msg.id, [])):
+            # Copying `object_key` verbatim would make the new
+            # row point at the SAME external object as the source, so a
+            # non-`postgres` row gets a GENUINE deep copy instead — read
+            # the source's ciphertext through its own backend and
+            # `put()` it again under a brand-new key, so deleting either
+            # conversation's attachments (`delete_attachment_blobs`) never
+            # deletes the other's still-live file out from under it.
+            # `postgres` keeps the behaviour unchanged: `data` is
+            # already duplicated bytes on THIS row (a real independent
+            # copy the moment this INSERT lands), so no store round-trip
+            # is needed.
+            new_att_id = uuid4()
+            backend = StorageBackend(src_att.storage_backend)
+            if backend == StorageBackend.POSTGRES:
+                data = src_att.data
+                object_key = None
+            else:
+                # `to_thread`: a real
+                # file read + write for `filesystem`, off the event loop.
+                store = get_blob_store_for_backend(backend)
+                ciphertext = await asyncio.to_thread(store.get, src_att.object_key)
+                new_key = build_object_key(user_id, new_att_id)
+                data = None
+                object_key = await asyncio.to_thread(store.put, new_key, ciphertext)
+            db.add(
+                MessageAttachment(
+                    id=new_att_id,
+                    message_id=new_msg.id,
+                    media_type=src_att.media_type,
+                    data=data,
+                    storage_backend=src_att.storage_backend,
+                    object_key=object_key,
+                    byte_size=src_att.byte_size,
+                    filename=src_att.filename,
+                    origin=src_att.origin,
+                    created_at=att_base_time + timedelta(microseconds=att_position),
+                )
+            )
+    return copies
+
+
 async def branch_conversation_from_run(
     db: AsyncSession,
     *,
@@ -2068,82 +2176,108 @@ async def branch_conversation_from_run(
     db.add(new_conv)
     await db.flush()  # assign new_conv.id
 
-    msg_ids = [m.id for m in msg_rows]
-    att_rows = (
+    await copy_messages_into(db, new_conv, msg_rows, user_id)
+
+    new_conv.last_message_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(new_conv)
+    return new_conv
+
+
+async def branch_conversation_from_answer(
+    db: AsyncSession,
+    *,
+    source: Conversation,
+    answer: Message,
+    user_id: UUID,
+    title: str,
+) -> Conversation:
+    """A new conversation holding every message of *source* up to and including
+    the assistant message *answer*, owned by the same user.
+
+    The caller has verified that *source* is the caller's and that *answer* is
+    a finished answer of it. The original is not touched. What the copy gets,
+    and what it does not:
+
+    - the messages (``copy_messages_into``: ciphertext verbatim, attachments
+      genuinely copied, ``audit_event_id`` dropped, so no usage line and no
+      trace on the copy) with their cut-off marker, compaction note and
+      ``ask_user`` answers;
+    - the persona selection, in the same order;
+    - the rolling summary only when it covers nothing past *answer* (its
+      ``summary_through_sequence`` and the sequence of the "summarised" line
+      both at or before it), with its cursors mapped to the copy's numbering;
+      otherwise none, and the next turn writes a fresh one. A summary of
+      messages the copy does not hold would tell the model about a future that
+      never happened in it;
+    - ``last_seen_message_id`` set to the copied *answer*: the employee opens
+      the branch at that answer, so it carries no unseen-answer dot;
+    - NOT the saved draft, a pending clarification, a pin, minted secrets
+      (``secret_items``), suggestions, nor anything of a turn in flight.
+    """
+    msg_rows = list(
         (
             await db.execute(
-                select(MessageAttachment)
-                .where(MessageAttachment.message_id.in_(msg_ids))
-                # Source order: the order the copies are given
-                # below, one strictly increasing `created_at` each.
-                .order_by(MessageAttachment.created_at, MessageAttachment.id)
+                select(Message)
+                .where(
+                    Message.conversation_id == source.id,
+                    Message.sequence <= answer.sequence,
+                )
+                .order_by(Message.sequence)
             )
         )
         .scalars()
         .all()
-        if msg_ids
-        else []
     )
-    attachments_by_message: dict[UUID, list[MessageAttachment]] = {}
-    for att in att_rows:
-        attachments_by_message.setdefault(att.message_id, []).append(att)
+    new_conv = Conversation(
+        user_id=user_id,
+        branched_from_conversation_id=source.id,
+        message_count=len(msg_rows),
+    )
+    new_conv.title = await encrypt_message_content(db, title, user_id)
+    db.add(new_conv)
+    await db.flush()
 
-    for i, src_msg in enumerate(msg_rows, start=1):
-        new_msg = Message(
-            conversation_id=new_conv.id,
-            sequence=i,
-            role=src_msg.role,
-            content=src_msg.content,  # ciphertext copied verbatim (same owner DEK)
-            created_at=src_msg.created_at,  # preserve the run's real timestamps
-            automation_run_id=None,  # ordinary conversation — no run tagging
-            audit_event_id=None,  # decoupled from the source run's audit record
+    copies = await copy_messages_into(db, new_conv, msg_rows, user_id, carry_answer_state=True)
+    new_sequence = {m.sequence: copies[m.id].sequence for m in msg_rows}
+    new_conv.last_seen_message_id = copies[answer.id].id
+
+    if (
+        source.rolling_summary is not None
+        and source.summary_through_sequence is not None
+        and source.summary_through_sequence <= answer.sequence
+        and (
+            source.summary_marker_sequence is None
+            or source.summary_marker_sequence <= answer.sequence
         )
-        db.add(new_msg)
-        await db.flush()  # assign new_msg.id for attachment FKs
-        # Like `persist_message_attachments`, each copied row
-        # gets a strictly increasing `created_at` in source order — one
-        # transaction's `now()` default would tie them and lose the order a
-        # retry (`load_retry_target`) reads back.
-        att_base_time = datetime.now(UTC)
-        for att_position, src_att in enumerate(attachments_by_message.get(src_msg.id, [])):
-            # Copying `object_key` verbatim would make the new
-            # row point at the SAME external object as the source, so a
-            # non-`postgres` row gets a GENUINE deep copy instead — read
-            # the source's ciphertext through its own backend and
-            # `put()` it again under a brand-new key, so deleting either
-            # conversation's attachments (`delete_attachment_blobs`) never
-            # deletes the other's still-live file out from under it.
-            # `postgres` keeps the behaviour unchanged: `data` is
-            # already duplicated bytes on THIS row (a real independent
-            # copy the moment this INSERT lands), so no store round-trip
-            # is needed.
-            new_att_id = uuid4()
-            backend = StorageBackend(src_att.storage_backend)
-            if backend == StorageBackend.POSTGRES:
-                data = src_att.data
-                object_key = None
-            else:
-                # `to_thread`: a real
-                # file read + write for `filesystem`, off the event loop.
-                store = get_blob_store_for_backend(backend)
-                ciphertext = await asyncio.to_thread(store.get, src_att.object_key)
-                new_key = build_object_key(user_id, new_att_id)
-                data = None
-                object_key = await asyncio.to_thread(store.put, new_key, ciphertext)
-            db.add(
-                MessageAttachment(
-                    id=new_att_id,
-                    message_id=new_msg.id,
-                    media_type=src_att.media_type,
-                    data=data,
-                    storage_backend=src_att.storage_backend,
-                    object_key=object_key,
-                    byte_size=src_att.byte_size,
-                    filename=src_att.filename,
-                    origin=src_att.origin,
-                    created_at=att_base_time + timedelta(microseconds=att_position),
-                )
+    ):
+        new_conv.rolling_summary = source.rolling_summary  # ciphertext, same owner key
+        new_conv.summary_through_sequence = new_sequence.get(
+            source.summary_through_sequence, source.summary_through_sequence
+        )
+        new_conv.summary_marker_sequence = (
+            new_sequence.get(source.summary_marker_sequence)
+            if source.summary_marker_sequence is not None
+            else None
+        )
+        new_conv.summary_updated_at = source.summary_updated_at
+
+    for sel in (
+        (
+            await db.execute(
+                select(ConversationPersona)
+                .where(ConversationPersona.conversation_id == source.id)
+                .order_by(ConversationPersona.position, ConversationPersona.created_at)
             )
+        )
+        .scalars()
+        .all()
+    ):
+        db.add(
+            ConversationPersona(
+                conversation_id=new_conv.id, persona_id=sel.persona_id, position=sel.position
+            )
+        )
 
     new_conv.last_message_at = datetime.now(UTC)
     await db.commit()

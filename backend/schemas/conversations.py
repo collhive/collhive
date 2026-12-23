@@ -346,6 +346,12 @@ class ConversationSummary(BaseModel):
     # source automation was since deleted (branched_from_automation_id is
     # ON DELETE SET NULL, so that case just shows no breadcrumb).
     branched_from_automation_name: str | None = None
+    # Non-null when this conversation was made by "Branch" under an answer of
+    # another conversation. The title is the source's CURRENT title (None when
+    # it is untitled or cannot be read); the id is None once the source is
+    # deleted, which drops the breadcrumb.
+    branched_from_conversation_id: UUID | None = None
+    branched_from_conversation_title: str | None = None
 
 
 def _publish_title_max_length(schema: dict[str, Any]) -> None:
@@ -624,6 +630,12 @@ class PromptHistoryOut(BaseModel):
 class BranchFromRunRequest(BaseModel):
     source_conversation_id: UUID
     automation_run_id: UUID
+
+
+class BranchFromAnswerRequest(BaseModel):
+    """The answer (an assistant message of the conversation in the path) to fork at."""
+
+    message_id: UUID
 
 
 class BranchFromRunResult(BaseModel):

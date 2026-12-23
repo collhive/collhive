@@ -50,6 +50,7 @@ from backend.schemas.conversations import (
     ActiveTurnConfirmOut,
     ActiveTurnOut,
     ActiveTurnQuestionOut,
+    BranchFromAnswerRequest,
     BranchFromRunRequest,
     BranchFromRunResult,
     ConversationDetail,
@@ -219,6 +220,36 @@ async def branch_from_run(
     except NotFoundError as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
     return BranchFromRunResult(conversation_id=conversation_id, title=title)
+
+
+@router.post(
+    "/{conversation_id}/branch",
+    response_model=BranchFromRunResult,
+    status_code=status.HTTP_201_CREATED,
+)
+async def branch_from_answer(
+    conversation_id: UUID,
+    body: BranchFromAnswerRequest,
+    user_id: CallerId,
+) -> BranchFromRunResult:
+    """Fork the conversation at an answer: a new conversation with every message
+    up to and including ``message_id``, the same persona selection and a copy of
+    the attachments; the original is untouched.
+
+    404 for a conversation that is not the caller's and for a message that is not
+    in it (indistinguishable). 409 with ``detail.code`` ``not_an_answer``,
+    ``answer_failed`` or ``answer_not_finished`` for a message that cannot be
+    branched.
+    """
+    try:
+        new_id, title = await svc.branch_from_answer(
+            user_id, conversation_id=conversation_id, message_id=body.message_id
+        )
+    except NotFoundError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+    except ConflictError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, e.detail or str(e)) from e
+    return BranchFromRunResult(conversation_id=new_id, title=title)
 
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)

@@ -69,6 +69,15 @@ class Conversation(Base):
         sa.ForeignKey("automations.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Migration 0212: set when this conversation was created by "Branch" under an
+    # answer of another conversation; read only for the "Branched from <title>"
+    # breadcrumb (the source's CURRENT title). ON DELETE SET NULL: deleting the
+    # source leaves this conversation whole and drops the breadcrumb.
+    branched_from_conversation_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # NOTE: a `personas` viewonly relationship onto the
     # conversation_personas join used to live here. Removed — nothing read
