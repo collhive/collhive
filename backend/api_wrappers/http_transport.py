@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from backend.api_wrappers.credential_place import DEFAULT_HEADER_TEMPLATE, TOKEN_PLACEHOLDER
 from backend.api_wrappers.operations import HttpOperation
 
 if TYPE_CHECKING:
@@ -72,8 +73,9 @@ async def dispatch_http(
 
     tok = wrapper.token_injection or {}
     if access_token and tok.get("type") == "header":
-        template = tok.get("value_template", "Bearer {token}")
-        headers[tok["name"]] = template.format(token=access_token)
+        template = tok.get("value_template", DEFAULT_HEADER_TEMPLATE)
+        # Not str.format: a template (or a key) holding other braces must not raise.
+        headers[tok["name"]] = template.replace(TOKEN_PLACEHOLDER, access_token)
 
     url = f"{base_url}{path}"
 

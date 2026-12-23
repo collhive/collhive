@@ -10,9 +10,11 @@ from uuid import UUID
 
 from backend.api_wrappers.cli_transport import WrapperDispatchError as CliDispatchError
 from backend.api_wrappers.cli_transport import dispatch_cli
+from backend.api_wrappers.credential_place import credential_place_problem
 from backend.api_wrappers.http_transport import WrapperDispatchError as HttpDispatchError
 from backend.api_wrappers.http_transport import dispatch_http
 from backend.api_wrappers.operations import CliOperation, HttpOperation
+from backend.db.constants import McpAuthType
 from backend.identity.tokens import (
     _handle_invalid_grant,
     _handle_transient,
@@ -21,6 +23,7 @@ from backend.identity.tokens import (
 from backend.oauth.consent import OAuthConsentRequired
 from backend.services import _api_wrappers_runtime
 from backend.services._session import release_transaction
+from backend.services.mcp_credentials import resolve_wrapper_key
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +44,46 @@ class DispatchResult:
     response: Any
     latency_ms: int
     error_message: str | None
+
+
+REDACTED = "[redacted]"
+#: A shorter credential is not scrubbed: replacing a 2-character string would mangle the text.
+MIN_SCRUBBED_SECRET_LENGTH = 6
+
+
+def scrub_secret(value: Any, secret: str | None) -> Any:
+    """*value* with every occurrence of *secret* replaced, at any depth.
+
+    An upstream API (or a command) can echo the key it was given in an error body or a
+    response; that text goes on to the trace, the model and the test-result rows, so it is
+    scrubbed before it leaves the dispatch.
+    """
+    if not secret or len(secret) < MIN_SCRUBBED_SECRET_LENGTH:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, REDACTED)
+    if isinstance(value, dict):
+        return {
+            (scrub_secret(k, secret) if isinstance(k, str) else k): scrub_secret(v, secret)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [scrub_secret(v, secret) for v in value]
+    return value
+
+
+def key_place_refusal(wrapper: ApiWrapper, server: McpServer) -> str | None:
+    """Why a key-authenticated wrapper cannot send its key, or ``None``.
+
+    A wrapper saved before key authentication was supported may have a template with no
+    place for the key; the call is refused instead of going out without it.
+    """
+    if server.auth_type != McpAuthType.STATIC_API_KEY:
+        return None
+    problem = credential_place_problem(wrapper.transport, wrapper.token_injection)
+    if problem is None:
+        return None
+    return f"{server.display_name!r} uses an API key but cannot send it. {problem}"
 
 
 async def dispatch_operation(
@@ -65,7 +108,7 @@ async def dispatch_operation(
             raise WrapperDispatchError(f"Unknown transport: {wrapper.transport!r}")
         return DispatchResult(
             success=True,
-            response=response,
+            response=scrub_secret(response, access_token),
             latency_ms=int((time.monotonic() - start) * 1000),
             error_message=None,
         )
@@ -74,7 +117,7 @@ async def dispatch_operation(
             success=False,
             response=None,
             latency_ms=int((time.monotonic() - start) * 1000),
-            error_message=str(exc)[:1024],
+            error_message=str(scrub_secret(str(exc), access_token))[:1024],
         )
 
 
@@ -87,7 +130,9 @@ async def dispatch_wrapper_tool(
 ) -> Any:
     """Dispatch a tool call through a wrapper-backed MCP server.
 
-    Raises OAuthConsentRequired if no valid token exists.
+    Raises OAuthConsentRequired if no valid token exists, and
+    ``CredentialRequired`` when a per-employee API key is not stored yet (the call
+    does not go out).
     Raises OAuthTransientError on transient IdP failures.
     Raises WrapperDispatchError on dispatch failures.
     """
@@ -110,6 +155,17 @@ async def dispatch_wrapper_tool(
             if status == "transient":
                 await _handle_transient(db, user_id, mcp_server)
         access_token = token
+    elif mcp_server.auth_type == McpAuthType.STATIC_API_KEY:
+        # A key wrapper never dispatches without its key: it sends the key, asks the
+        # employee for their own (CredentialRequired), or is refused.
+        refusal = key_place_refusal(wrapper, mcp_server)
+        if refusal is not None:
+            raise WrapperDispatchError(refusal)
+        access_token = await resolve_wrapper_key(db, user_id, mcp_server)
+        if access_token is None:
+            raise WrapperDispatchError(
+                f"{mcp_server.display_name!r} needs its API key: an admin has not set one yet."
+            )
 
     # No connection held while the API answers.
     await release_transaction(db)

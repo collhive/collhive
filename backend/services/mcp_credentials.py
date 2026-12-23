@@ -266,6 +266,40 @@ async def resolve_dispatch_auth_headers(
     return build_static_auth_header(server.credential_scheme, server.credential_header, credential)
 
 
+def wrapper_needs_key(server: McpServer) -> bool:
+    """True when a wrapper's one shared API key is configured but not stored.
+
+    A ``wrapper`` with ``auth_type=static_api_key`` and ``credential_scope=shared``
+    and no key: it cannot be called until an admin sets the key. A per-employee
+    wrapper is never "needing a key" for the admin: each employee is asked for their own.
+    """
+    return (
+        server.kind == McpServerKind.WRAPPER
+        and server.auth_type == McpAuthType.STATIC_API_KEY
+        and server.credential_scope != McpCredentialScope.PER_USER
+        and server.static_api_key is None
+    )
+
+
+async def resolve_wrapper_key(db: AsyncSession, user_id: UUID, server: McpServer) -> str | None:
+    """The API key a ``static_api_key`` wrapper sends on a call made as *user_id*.
+
+    ``credential_scope="shared"``: the server's own key, decrypted; ``None`` when none is
+    stored (the caller refuses the call, it never goes out keyless).
+    ``credential_scope="per_user"``: *user_id*'s own credential from ``oauth_tokens``
+    (the row an MCP server's per-employee key lives in); raises ``CredentialRequired`` when
+    they have none, and never reads a shared key stored before a switch to per-user.
+    The result is the key only, never a header: where it goes is the wrapper's own
+    token template (``backend.api_wrappers.credential_place``). Never logged.
+    """
+    if server.credential_scope == McpCredentialScope.PER_USER:
+        credential = await get_user_token(db, user_id, server.id)
+        if credential is None:
+            raise CredentialRequired(server.id, server.display_name, server.credential_scheme)
+        return credential
+    return await decrypt_value(db, server.static_api_key)
+
+
 @dataclass(frozen=True)
 class ServiceIdentity:
     """Who a service call runs as: the employee, and

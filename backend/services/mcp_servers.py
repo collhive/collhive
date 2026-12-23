@@ -78,6 +78,11 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.api_wrappers.credential_place import (
+    NO_CREDENTIAL_PLACE_CODE,
+    NO_CREDENTIAL_PLACE_FIELD,
+    credential_place_problem,
+)
 from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
@@ -86,6 +91,7 @@ from backend.db.constants import (
     McpServerKind,
     ToolAskMode,
 )
+from backend.db.models.api_wrappers import ApiWrapper
 from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.credentials import OauthToken
 from backend.mcp_client.manifest import (
@@ -148,6 +154,7 @@ from backend.services.mcp_credentials import (
     is_admin_oauth_token_refused,
     is_per_user_static_server,
     resolve_admin_auth_headers,
+    wrapper_needs_key,
 )
 from backend.services.tool_source_names import (
     check_display_name_free,
@@ -221,6 +228,24 @@ def _refuse_key_for_per_user(
         raise ValidationError(PER_USER_KEY_REFUSED, status_code=422)
 
 
+async def _refuse_wrapper_without_key_place(db: AsyncSession, server: McpServer) -> None:
+    """422 when a wrapper's token template has no place for the key its auth would send."""
+    wrapper = await db.scalar(select(ApiWrapper).where(ApiWrapper.mcp_server_id == server.id))
+    if wrapper is None:
+        return
+    problem = credential_place_problem(wrapper.transport, wrapper.token_injection)
+    if problem is not None:
+        raise ValidationError(
+            problem,
+            status_code=422,
+            detail={
+                "code": NO_CREDENTIAL_PLACE_CODE,
+                "field": NO_CREDENTIAL_PLACE_FIELD,
+                "message": problem,
+            },
+        )
+
+
 def mcp_server_to_response(server: McpServer) -> McpServerResponse:
     """Serialize an ``McpServer`` ORM row to its API response shape.
 
@@ -241,6 +266,7 @@ def mcp_server_to_response(server: McpServer) -> McpServerResponse:
         # list) was still fetched: it counts 0, not null — null means
         # "never fetched" to the admin page. Never raises (manifest_tools).
         response.tool_count = len(manifest_tool_names(server.capability_manifest))
+    response.needs_key = wrapper_needs_key(server)
     return response
 
 
@@ -650,6 +676,9 @@ async def update_mcp_server(
             if fields and refusal is not None:
                 raise refusal
         new_auth_type = body.auth_type if body.auth_type is not None else server.auth_type
+        # A wrapper's key goes where its own token template says: key auth needs a place.
+        if server.kind == McpServerKind.WRAPPER and new_auth_type == McpAuthType.STATIC_API_KEY:
+            await _refuse_wrapper_without_key_place(db, server)
         if new_auth_type == McpAuthType.OAUTH:
             _refuse_key_for_per_user(
                 new_auth_type,

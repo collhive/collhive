@@ -7343,6 +7343,10 @@ export type McpServerResponse = {
      */
     has_static_api_key?: boolean;
     /**
+     * Needs Key
+     */
+    needs_key?: boolean;
+    /**
      * Credential Scope
      */
     credential_scope?: string;
@@ -14775,6 +14779,14 @@ export type WrapperCreate = {
     };
     auth_type?: McpAuthType | null;
     /**
+     * Credential Scope
+     */
+    credential_scope?: 'shared' | 'per_user';
+    /**
+     * Static Api Key
+     */
+    static_api_key?: string | null;
+    /**
      * Operations
      */
     operations?: Array<{
@@ -14817,6 +14829,14 @@ export type WrapperPatch = {
         [key: string]: unknown;
     } | null;
     auth_type?: McpAuthType | null;
+    /**
+     * Credential Scope
+     */
+    credential_scope?: 'shared' | 'per_user' | null;
+    /**
+     * Static Api Key
+     */
+    static_api_key?: string | null;
     /**
      * Operations
      */
@@ -14871,6 +14891,18 @@ export type WrapperResponse = {
      * Auth Type
      */
     auth_type: string | null;
+    /**
+     * Credential Scope
+     */
+    credential_scope?: string;
+    /**
+     * Has Static Api Key
+     */
+    has_static_api_key?: boolean;
+    /**
+     * Needs Key
+     */
+    needs_key?: boolean;
     /**
      * Operations
      */
