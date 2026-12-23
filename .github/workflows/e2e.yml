@@ -112,6 +112,13 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
 
+      - name: Create the attachment directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/blobs"
+          echo "BLOB_DIR=$RUNNER_TEMP/blobs" >> "$GITHUB_ENV"
+        # The backend refuses to boot without a writable BLOB_DIR (its default,
+        # /data/blobs, is the container's path and does not exist on a runner).
+
       - name: Start the e2e environment
         run: bash scripts/e2e-up.sh
         # Creates and migrates the database, starts both backends and builds
