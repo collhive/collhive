@@ -288,3 +288,41 @@ describe("ConversationListItem — rename", () => {
     expect(screen.getByRole("textbox")).toHaveFocus();
   });
 });
+
+describe("ConversationListItem — branch breadcrumb", () => {
+  function row(overrides: Partial<ConversationSummary>) {
+    render(
+      <ConversationListItem
+        conversation={makeConversation(overrides)}
+        selected={false}
+        onSelect={noop}
+        onRequestDelete={noop}
+        onTogglePin={noop}
+        onRename={() => Promise.resolve()}
+      />
+    );
+  }
+
+  it("names the conversation an answer was branched from, by its current title", () => {
+    row({
+      branched_from_conversation_id: "src",
+      branched_from_conversation_title: "Quarterly plan",
+    });
+    expect(screen.getByText("Branched from Quarterly plan")).toBeInTheDocument();
+  });
+
+  it("still says it when the source has no title", () => {
+    row({ branched_from_conversation_id: "src", branched_from_conversation_title: null });
+    expect(screen.getByText("Branched from an untitled conversation")).toBeInTheDocument();
+  });
+
+  it("shows nothing once the source conversation is gone", () => {
+    row({ branched_from_conversation_id: null, branched_from_conversation_title: null });
+    expect(screen.queryByText(/Branched from/)).toBeNull();
+  });
+
+  it("an automation run's breadcrumb is unchanged", () => {
+    row({ branched_from_automation_id: "a", branched_from_automation_name: "Daily Digest" });
+    expect(screen.getByText("Branched from Daily Digest")).toBeInTheDocument();
+  });
+});

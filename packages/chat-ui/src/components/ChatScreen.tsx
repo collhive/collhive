@@ -1,3 +1,4 @@
+import { ApiError } from "@collhive/api-client";
 import { createThemeStore } from "@collhive/brand/theme";
 import {
   blockOffersRepick,
@@ -690,6 +691,26 @@ export default function ChatScreen({
       // Swallow — the button just stops spinning and the user can retry.
     } finally {
       setBranchingRunId(null);
+    }
+  }
+
+  // "Branch" under an answer: fork the open conversation at that stored answer
+  // (every message up to and including it, same personas, copied attachments),
+  // then open the new conversation. Resolves to a message when it failed, which the
+  // answer's menu shows. A conversation just created in this session has no
+  // `selectedId` yet; its id is the one the engine reported.
+  async function handleBranchAnswer(messageId: string): Promise<string | undefined> {
+    const sourceId = selectedId ?? conversationCreatedRef.current;
+    if (!session.readyClient || sourceId === null) return "Could not branch this answer.";
+    try {
+      const result = await session.readyClient.branchFromAnswer(sourceId, messageId);
+      await conversationsApi.refetch();
+      setSelectedId(result.conversation_id);
+      return undefined;
+    } catch (e) {
+      return e instanceof ApiError && e.status === 409
+        ? "This answer cannot be branched."
+        : "Could not branch this answer.";
     }
   }
 
@@ -1771,6 +1792,7 @@ export default function ChatScreen({
                         // "Earlier messages were summarised" and its Show summary.
                         onLoadSummary={loadSummary}
                         summaryVersion={summaryVersion}
+                        onBranch={handleBranchAnswer}
                         // ↻ Retry: the latest turn only, when it
                         // may be retried; disabled while any turn is pending.
                         onRetry={

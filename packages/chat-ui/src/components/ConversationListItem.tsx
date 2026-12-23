@@ -58,6 +58,14 @@ export default function ConversationListItem({
   // The ⋯ menu (Usage) exists only when the server lets this user see usage.
   const usageEntry = useConversationUsageEntry();
   const showActions = (hovered || focusWithin) && !renaming;
+  // "Branched from …": the automation a run was branched out of, or the
+  // conversation an answer was branched from (its current title); nothing once
+  // the source is gone.
+  const branchSourceName =
+    conversation.branched_from_automation_name ??
+    (conversation.branched_from_conversation_id
+      ? (conversation.branched_from_conversation_title ?? "an untitled conversation")
+      : null);
   const selectRef = useRef<HTMLButtonElement>(null);
   const wasRenaming = useRef(false);
 
@@ -202,7 +210,7 @@ export default function ConversationListItem({
                 {conversation.message_count === 1 ? "message" : "messages"}
               </div>
             )}
-            {conversation.branched_from_automation_name && (
+            {branchSourceName && (
               <div
                 style={{
                   fontSize: 11,
@@ -213,7 +221,7 @@ export default function ConversationListItem({
                   textOverflow: "ellipsis",
                 }}
               >
-                Branched from {conversation.branched_from_automation_name}
+                Branched from {branchSourceName}
               </div>
             )}
           </button>

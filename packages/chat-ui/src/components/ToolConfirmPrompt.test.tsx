@@ -118,20 +118,21 @@ describe("MessageBubble — the tool card", () => {
 
     it("is not shown unless the server offers it: exactly two buttons", () => {
       renderBubble(confirmTurn());
-      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
-        "Approve",
-        "Decline",
-      ]);
+      expect(
+        within(screen.getByTestId("tool-confirm-prompt"))
+          .getAllByRole("button")
+          .map((b) => b.textContent)
+      ).toEqual(["Approve", "Decline"]);
       expect(screen.queryByText(/won't ask|don't ask again/i)).toBeNull();
     });
 
     it("shows three buttons when offered, with the broader approval leading on a non-destructive tool", () => {
       renderBubble(offered(false));
-      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
-        "Approve and don't ask again",
-        "Approve",
-        "Decline",
-      ]);
+      expect(
+        within(screen.getByTestId("tool-confirm-prompt"))
+          .getAllByRole("button")
+          .map((b) => b.textContent)
+      ).toEqual(["Approve and don't ask again", "Approve", "Decline"]);
       const card = screen.getByTestId("tool-confirm-prompt");
       expect(card).toHaveTextContent("Settings → Tools I'm not asked about");
       const lead = screen.getByRole("button", { name: "Approve and don't ask again" });
@@ -145,11 +146,11 @@ describe("MessageBubble — the tool card", () => {
 
     it("on a destructive tool plain Approve leads and don't-ask-again is secondary", () => {
       renderBubble(offered(true));
-      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
-        "Approve",
-        "Approve and don't ask again",
-        "Decline",
-      ]);
+      expect(
+        within(screen.getByTestId("tool-confirm-prompt"))
+          .getAllByRole("button")
+          .map((b) => b.textContent)
+      ).toEqual(["Approve", "Approve and don't ask again", "Decline"]);
       const lead = screen.getByRole("button", { name: "Approve" });
       const other = screen.getByRole("button", { name: "Approve and don't ask again" });
       expect(lead.style.background).not.toBe(other.style.background);
@@ -168,9 +169,11 @@ describe("MessageBubble — the tool card", () => {
       const a = renderBubble(offered(false));
       await userEvent.click(screen.getByRole("button", { name: "Approve and don't ask again" }));
       expect(a.onToolConfirm).toHaveBeenCalledExactlyOnceWith("turn-1", true, true);
-      expect(screen.getAllByRole("button").every((b) => (b as HTMLButtonElement).disabled)).toBe(
-        true
-      );
+      expect(
+        within(screen.getByTestId("tool-confirm-prompt"))
+          .getAllByRole("button")
+          .every((b) => (b as HTMLButtonElement).disabled)
+      ).toBe(true);
       a.unmount();
       const b = renderBubble(offered(false));
       await userEvent.click(screen.getByRole("button", { name: "Approve" }));
