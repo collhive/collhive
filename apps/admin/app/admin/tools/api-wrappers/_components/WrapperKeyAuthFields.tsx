@@ -1,16 +1,23 @@
 "use client";
 
 import { Btn } from "@/app/admin/_components/Btn";
-import { Field } from "@/app/admin/_components/Field";
 import { PasswordInput } from "@/app/admin/_components/PasswordInput";
-import { Select } from "@/app/admin/_components/Select";
 
 export type WrapperKeyScope = "shared" | "per_user";
+
+const labelCls = "block text-xs font-medium mb-1";
+const selectCls =
+  "w-full rounded-none border bg-transparent px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none cursor-pointer";
+const selectStyle = {
+  borderColor: "var(--color-border-dark)",
+  background: "var(--color-surface-elevated)",
+};
 
 /**
  * The API key settings of a wrapper using key authentication: whose key it is
  * (one shared key, or each employee's own) and, for a shared key, the write-only
  * key field MCP servers use (a masked value with a Change button once one is stored).
+ * Labelled like the rest of the wrapper form.
  *
  * Where the key goes is not chosen here: it is the wrapper's own token template
  * (the header below for HTTP, the environment variable for a command).
@@ -35,30 +42,34 @@ export function WrapperKeyAuthFields({
 }) {
   return (
     <div className="flex flex-col gap-3">
-      <Select
-        label="Whose key"
-        id="wrapper-key-scope"
-        value={scope}
-        onChange={(e) => onScopeChange(e.target.value as WrapperKeyScope)}
-        helper={
-          scope === "per_user"
+      <div>
+        <p className={labelCls} style={{ color: "var(--color-text-muted)" }}>
+          Whose key
+        </p>
+        <select
+          aria-label="Whose key"
+          value={scope}
+          onChange={(e) => onScopeChange(e.target.value as WrapperKeyScope)}
+          className={selectCls}
+          style={selectStyle}
+        >
+          <option value="shared">Shared — one key for everyone</option>
+          <option value="per_user">Per employee — each enters their own</option>
+        </select>
+        <p className="mt-1 text-xs" style={{ color: "var(--color-text-muted)" }}>
+          {scope === "per_user"
             ? "Each employee is asked for their own key the first time they use this wrapper."
-            : "One key, stored encrypted, sent on every call."
-        }
-      >
-        <option value="shared">Shared — one key for everyone</option>
-        <option value="per_user">Per employee — each enters their own</option>
-      </Select>
+            : "One key, stored encrypted, sent on every call."}
+        </p>
+      </div>
 
-      {scope === "shared" &&
-        (hasKey && !editingKey ? (
-          <Field label="API key" id="wrapper-api-key" labelFor={null}>
-            {/* biome-ignore lint/a11y/useSemanticElements: a labelled group of a masked value and its Change button, not a fieldset of form controls */}
-            <div
-              role="group"
-              aria-labelledby="wrapper-api-key-label"
-              className="flex items-center gap-2"
-            >
+      {scope === "shared" && (
+        <div>
+          <p className={labelCls} style={{ color: "var(--color-text-muted)" }}>
+            API key
+          </p>
+          {hasKey && !editingKey ? (
+            <div className="flex items-center gap-2">
               <span
                 className="flex-1 font-mono text-sm"
                 style={{ color: "var(--color-text-muted)" }}
@@ -69,17 +80,18 @@ export function WrapperKeyAuthFields({
                 Change
               </Btn>
             </div>
-          </Field>
-        ) : (
-          <PasswordInput
-            label="API key"
-            id="wrapper-api-key"
-            value={keyValue}
-            onChange={(e) => onKeyChange(e.target.value)}
-            placeholder="Paste API key"
-            autoComplete="off"
-          />
-        ))}
+          ) : (
+            <PasswordInput
+              aria-label="API key"
+              id="wrapper-api-key"
+              value={keyValue}
+              onChange={(e) => onKeyChange(e.target.value)}
+              placeholder="Paste API key"
+              autoComplete="off"
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

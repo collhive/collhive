@@ -196,4 +196,54 @@ describe("ManualWrapperForm — API key authentication", () => {
 
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
+
+  it("shows the needs-a-key note as a plain note, not an alert", () => {
+    renderForm(KEY_WRAPPER);
+    expect(screen.getByTestId("wrapper-needs-key")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("flags a key wrapper whose template has no place for the key", () => {
+    renderForm({
+      ...KEY_WRAPPER,
+      has_static_api_key: true,
+      needs_key: false,
+      key_no_place: true,
+      token_injection: {},
+    });
+    expect(screen.getByTestId("wrapper-key-no-place")).toHaveTextContent(/no place for it/i);
+  });
+
+  it("warns before saving a change that removes the keys employees saved", async () => {
+    const user = userEvent.setup();
+    renderForm({
+      ...KEY_WRAPPER,
+      credential_scope: "per_user",
+      needs_key: false,
+    });
+
+    // Unchanged: no warning.
+    expect(screen.queryByTestId("wrapper-credentials-removed")).toBeNull();
+
+    // Back to a shared key: employees' own keys go.
+    await user.selectOptions(screen.getByRole("combobox", { name: /whose key/i }), "shared");
+    expect(screen.getByTestId("wrapper-credentials-removed")).toHaveTextContent(
+      /removes the keys employees have saved/i
+    );
+
+    // Back to the stored value: the warning goes again.
+    await user.selectOptions(screen.getByRole("combobox", { name: /whose key/i }), "per_user");
+    expect(screen.queryByTestId("wrapper-credentials-removed")).toBeNull();
+
+    // Another auth type: warned too.
+    await user.selectOptions(screen.getByRole("combobox", { name: /auth type/i }), "none");
+    expect(screen.getByTestId("wrapper-credentials-removed")).toBeInTheDocument();
+  });
+
+  it("does not warn when a wrapper with no saved employee credentials changes auth", async () => {
+    const user = userEvent.setup();
+    renderForm(KEY_WRAPPER);
+    await user.selectOptions(screen.getByRole("combobox", { name: /auth type/i }), "none");
+    expect(screen.queryByTestId("wrapper-credentials-removed")).toBeNull();
+  });
 });

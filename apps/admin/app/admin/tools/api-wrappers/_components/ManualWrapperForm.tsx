@@ -145,6 +145,21 @@ export function ManualWrapperForm({
 
   const isEdit = !!initial;
 
+  // Changing the auth type or whose key it is removes the credentials employees stored for
+  // the wrapper (their own keys, or their OAuth connections): warned before saving.
+  const storedCredentialsChange: "keys" | "connections" | null = (() => {
+    if (!initial) return null;
+    const wasPerEmployeeKey =
+      initial.auth_type === "static_api_key" && initial.credential_scope === "per_user";
+    const wasOauth = initial.auth_type === "oauth";
+    if (!wasPerEmployeeKey && !wasOauth) return null;
+    const changed =
+      authType !== toWrapperAuth(initial.auth_type) ||
+      (authType === "static_api_key" && credentialScope !== (initial.credential_scope ?? "shared"));
+    if (!changed) return null;
+    return wasPerEmployeeKey ? "keys" : "connections";
+  })();
+
   // See onDirtyChange's own
   // doc above for why this replaced an `onChangeCapture` heuristic.
   const dirty =
@@ -443,7 +458,6 @@ export function ManualWrapperForm({
             !initial.has_static_api_key &&
             !keyValue && (
               <p
-                role="alert"
                 data-testid="wrapper-needs-key"
                 className="mt-2 rounded-none border px-3 py-2 text-xs"
                 style={{
@@ -455,6 +469,28 @@ export function ManualWrapperForm({
                 are refused until you set one.
               </p>
             )}
+          {isEdit && initial.key_no_place && (
+            <p
+              data-testid="wrapper-key-no-place"
+              className="mt-2 rounded-none border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+            >
+              Needs attention: this wrapper uses an API key, but its token injection below has no
+              place for it, so its calls are refused. Set the header name and a value template with{" "}
+              {"{token}"} (or the environment variable name for a command).
+            </p>
+          )}
+          {storedCredentialsChange && (
+            <p
+              data-testid="wrapper-credentials-removed"
+              className="mt-2 rounded-none border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+            >
+              {storedCredentialsChange === "keys"
+                ? "Saving this change removes the keys employees have saved for this wrapper; each will be asked for theirs again."
+                : "Saving this change removes the connections employees have made to this wrapper; each will be asked again."}
+            </p>
+          )}
           {authType === "oauth" && !isEdit && (
             <p className="mt-1 text-xs" style={{ color: "var(--color-text-muted)" }}>
               After creating the wrapper, you&apos;ll get a link to configure the OAuth client in

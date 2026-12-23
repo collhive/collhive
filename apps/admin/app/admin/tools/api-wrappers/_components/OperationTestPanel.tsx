@@ -53,11 +53,16 @@ export function OperationTestPanel({
       // is typed `string` for the common {detail: string} shape but at runtime
       // carries whatever JSON `detail` was, so it needs an explicit cast here.
       if (e instanceof ApiError && e.status === 412) {
-        const detail = e.detail as unknown as { error?: string; wrapper_name?: string };
+        const detail = e.detail as unknown as {
+          error?: string;
+          wrapper_name?: string;
+          message?: string;
+        };
         if (detail?.error === "not_connected") {
           setNotConnected(detail.wrapper_name ?? "this wrapper");
         } else {
-          setErr(e.message);
+          // `needs_key` / `key_no_place` carry a sentence saying what to do.
+          setErr(typeof detail?.message === "string" ? detail.message : e.message);
         }
       } else {
         setErr(e instanceof Error ? e.message : "Test failed");
