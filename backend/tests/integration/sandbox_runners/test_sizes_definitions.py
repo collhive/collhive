@@ -165,8 +165,11 @@ async def test_an_import_onto_a_runner_that_is_too_small_is_refused_with_the_num
             detail = refused.json()["detail"]
             assert detail["code"] == "size_exceeds_runner" and detail["field"] == "cpus"
             assert detail["message"] == (
-                "«Alpha» allows at most 1 CPU and 2 GiB; «Text» asks for 4 CPUs."
+                "«Text» asks for 4 CPUs; "
+                "the «Alpha» sandbox runner allows at most 1 CPU per sandbox. "
+                "Raise the runner's maximum in System → Sandbox runners, or choose a larger runner."
             )
+            assert detail["runner_id"] == str(world.id_of("Alpha"))
             small = await _post(
                 client, "import", _service(cpus=4), runner_id=str(world.id_of("Alpha"))
             )

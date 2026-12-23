@@ -14,7 +14,7 @@
  *   4. A refusal shows inline, naming the path into the definition; an incompatible
  *      definition cannot be imported.
  */
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/lib/auth";
@@ -437,7 +437,9 @@ describe("Import definition with a size", () => {
             detail: {
               code: "size_exceeds_runner",
               field: "cpus",
-              message: "«Local» allows at most 1 CPU and 2 GiB; «Text tools» asks for 6 CPUs.",
+              message:
+                "«Text tools» asks for 6 CPUs; the «Local» sandbox runner allows at most 1 CPU per sandbox.",
+              runner_id: "r-big",
             },
           },
           422
@@ -447,9 +449,31 @@ describe("Import definition with a size", () => {
     const user = await pick();
     await screen.findByLabelText("Runs on");
     await user.click(screen.getByRole("button", { name: "Import" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "«Local» allows at most 1 CPU and 2 GiB; «Text tools» asks for 6 CPUs."
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "«Text tools» asks for 6 CPUs; the «Local» sandbox runner allows at most 1 CPU per sandbox."
     );
+    // No "memory_mib:" in front of the record's own sentence.
+    expect(alert.textContent?.startsWith("«Text tools»")).toBe(true);
+    expect(within(alert).getByTestId("sandbox-refusal-link")).toHaveAttribute(
+      "href",
+      "/admin/system?tab=sandbox-runners&runner=r-big"
+    );
+  });
+
+  it("shows a refusal that names no runner without a link", async () => {
+    serve({
+      [PREVIEW]: () => json(SIZED),
+      [RUNNERS]: () => json(RUNNER_LIST),
+      [IMPORT]: () =>
+        json({ detail: { code: "size_exceeds_runner", field: "cpus", message: "Too big." } }, 422),
+    });
+    renderPanel();
+    const user = await pick();
+    await screen.findByLabelText("Runs on");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too big.");
+    expect(screen.queryByTestId("sandbox-refusal-link")).toBeNull();
   });
 });
 

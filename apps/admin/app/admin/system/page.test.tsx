@@ -22,13 +22,15 @@ const fetchStub = vi.hoisted(() => {
 // Stable router across renders — the real hook is referentially stable, and
 // useClient's memo depends on `router`, so a fresh object per call would
 // churn the client and re-fetch on every render.
-vi.mock("next/navigation", () => {
-  const router = { push: vi.fn() };
-  return {
-    useRouter: () => router,
-    usePathname: () => "/admin/system",
-  };
-});
+const nav = vi.hoisted(() => ({
+  router: { push: vi.fn(), replace: vi.fn() },
+  query: "",
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => nav.router,
+  usePathname: () => "/admin/system",
+  useSearchParams: () => new URLSearchParams(nav.query),
+}));
 
 process.env.NEXT_PUBLIC_API_URL = "http://localhost:8000";
 
@@ -123,6 +125,8 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  nav.query = "";
+  nav.router.replace.mockReset();
   cleanup();
   fetchStub.mockReset();
   localStorage.clear();
@@ -1100,5 +1104,119 @@ describe("SystemPage — Allow automations to write", () => {
   it("shows a stored off value", async () => {
     const toggle = await openChatData(makeSystemConfig({ automations_allow_writes: false }));
     expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+});
+
+describe("SystemPage — the tab lives in the address", () => {
+  const config = () => routeFetch({ system: makeSystemConfig(), tenant: makeTenantConfig() });
+
+  it("opens the tab the address names", async () => {
+    nav.query = "tab=chat-data";
+    config();
+    renderPage();
+    expect(await screen.findByRole("button", { name: /Chat & Data/ })).toHaveStyle({
+      color: "var(--color-accent-text)",
+    });
+    expect(screen.queryByLabelText(/Update Channel/i)).toBeNull();
+  });
+
+  it("opens the first tab for an unknown or missing value", async () => {
+    nav.query = "tab=nonsense";
+    config();
+    renderPage();
+    await screen.findByLabelText(/Update Channel/i);
+    expect(screen.getByRole("button", { name: /Platform/ })).toHaveStyle({
+      color: "var(--color-accent-text)",
+    });
+  });
+
+  it("writes the tab to the address when it changes, replacing the entry", async () => {
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    config();
+    renderPage();
+    await screen.findByLabelText(/Update Channel/i);
+    fireEvent.click(screen.getByRole("button", { name: /Sandbox runners/ }));
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/admin/system?tab=sandbox-runners");
+    expect(nav.router.push).not.toHaveBeenCalled();
+    expect(nav.router.replace).not.toHaveBeenCalled();
+  });
+
+  it("opens the runner the address names on the Sandbox runners tab", async () => {
+    nav.query = "tab=sandbox-runners&runner=r9";
+    fetchStub.mockImplementation((url: string) => {
+      if (String(url).includes("/sandbox-runners")) {
+        return Promise.resolve(
+          jsonResponse({
+            runners: [
+              {
+                id: "r9",
+                display_name: "Paris",
+                base_url: "https://paris.test:8100",
+                has_token: true,
+                tls_ca: null,
+                enabled: true,
+                is_default: true,
+                checked_at: null,
+                check_ok: null,
+                check_error: null,
+                reported_runner_id: null,
+                default_cpus: 1,
+                default_memory_mib: 2048,
+                default_work_mib: 1024,
+                max_cpus: 1,
+                max_memory_mib: 2048,
+                max_work_mib: 1024,
+                host_cpus: null,
+                host_memory_mib: null,
+                in_use: { environments: 0, services: 0, live_sessions: 0, live_containers: 0 },
+                created_at: "2026-11-04T08:00:00Z",
+                updated_at: "2026-11-04T08:00:00Z",
+              },
+            ],
+            implicit_default: null,
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    renderPage();
+    expect(await screen.findByText("Edit Paris")).toBeInTheDocument();
+  });
+
+  it("follows the address when it later names another tab", async () => {
+    config();
+    const view = renderPage();
+    await screen.findByLabelText(/Update Channel/i);
+    nav.query = "tab=chat-data";
+    view.rerender(
+      <Wrapper>
+        <SystemPage />
+      </Wrapper>
+    );
+    expect(await screen.findByRole("button", { name: /Chat & Data/ })).toHaveStyle({
+      color: "var(--color-accent-text)",
+    });
+  });
+
+  it("shows the first tab again when the address loses its ?tab=", async () => {
+    nav.query = "tab=chat-data";
+    config();
+    const view = renderPage();
+    await screen.findByRole("button", { name: /Chat & Data/ });
+    nav.query = "";
+    view.rerender(
+      <Wrapper>
+        <SystemPage />
+      </Wrapper>
+    );
+    expect(await screen.findByLabelText(/Update Channel/i)).toBeInTheDocument();
+  });
+
+  it("ignores a runner in the address on another tab", async () => {
+    nav.query = "tab=platform&runner=r9";
+    config();
+    renderPage();
+    await screen.findByLabelText(/Update Channel/i);
+    expect(screen.queryByText(/^Edit /)).toBeNull();
   });
 });

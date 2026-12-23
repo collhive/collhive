@@ -4,9 +4,11 @@ import type { CatalogEntry, DefinitionPreviewResponse } from "@collhive/types";
 import { useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { Input } from "@/app/admin/_components/Input";
+import { SandboxRefusalText } from "@/app/admin/_components/SandboxRefusalText";
 import { useClient } from "@/lib/client";
 import { definitionErrorText, importedRecordRoute, isDisplayNameTaken } from "@/lib/definitions";
 import { needsGpu } from "@/lib/sandboxGpus";
+import { refusalRunnerId } from "@/lib/sandboxRefusal";
 import { needsAsk } from "@/lib/sandboxSizes";
 import { DefinitionPreview } from "./DefinitionPreview";
 import { DefinitionRunsOn } from "./DefinitionRunsOn";
@@ -30,6 +32,8 @@ export function CatalogEntryUse({
   const [preview, setPreview] = useState<DefinitionPreviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The runner whose maximum refused the import: the refusal links to its settings.
+  const [refusalRunner, setRefusalRunner] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [using, setUsing] = useState(false);
@@ -47,6 +51,7 @@ export function CatalogEntryUse({
     setRunnerId("");
     setLoading(true);
     setRefusal(null);
+    setRefusalRunner(null);
     setPreview(null);
     try {
       const read = await client.admin.previewCatalogDefinition(pick);
@@ -62,6 +67,7 @@ export function CatalogEntryUse({
   async function use() {
     setUsing(true);
     setRefusal(null);
+    setRefusalRunner(null);
     setNameError(null);
     try {
       const created = await client.admin.createFromCatalogDefinition({
@@ -75,6 +81,7 @@ export function CatalogEntryUse({
         setNameError("A tool source with that name already exists. Choose another name.");
       } else {
         setRefusal(definitionErrorText(e, "The definition could not be used."));
+        setRefusalRunner(refusalRunnerId(e));
       }
     } finally {
       setUsing(false);
@@ -124,7 +131,7 @@ export function CatalogEntryUse({
       </div>
       {refusal && (
         <p role="alert" className="text-sm" style={{ color: "var(--color-error)" }}>
-          {refusal}
+          <SandboxRefusalText message={refusal} runnerId={refusalRunner} />
         </p>
       )}
       {preview && (

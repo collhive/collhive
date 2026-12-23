@@ -5,9 +5,11 @@ import { useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { InlinePanel } from "@/app/admin/_components/InlinePanel";
 import { Input } from "@/app/admin/_components/Input";
+import { SandboxRefusalText } from "@/app/admin/_components/SandboxRefusalText";
 import { useClient } from "@/lib/client";
 import { definitionErrorText, importedRecordRoute, isDisplayNameTaken } from "@/lib/definitions";
 import { needsGpu } from "@/lib/sandboxGpus";
+import { refusalRunnerId } from "@/lib/sandboxRefusal";
 import { needsAsk } from "@/lib/sandboxSizes";
 import { DefinitionPreview } from "./DefinitionPreview";
 import { DefinitionRunsOn } from "./DefinitionRunsOn";
@@ -36,6 +38,8 @@ export function ImportDefinitionPanel({
   const [preview, setPreview] = useState<DefinitionPreviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The runner whose maximum refused the import: the refusal links to its settings.
+  const [refusalRunner, setRefusalRunner] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -46,6 +50,7 @@ export function ImportDefinitionPanel({
     const pick = ++latestPick.current;
     setPreview(null);
     setRefusal(null);
+    setRefusalRunner(null);
     setNameError(null);
     setRunnerId("");
     setFile(picked ?? null);
@@ -69,6 +74,7 @@ export function ImportDefinitionPanel({
     if (!file || !preview) return;
     setImporting(true);
     setRefusal(null);
+    setRefusalRunner(null);
     setNameError(null);
     try {
       const created = await client.admin.importDefinition(
@@ -83,6 +89,7 @@ export function ImportDefinitionPanel({
         document.getElementById("import-definition-name")?.focus();
       } else {
         setRefusal(definitionErrorText(e, "The import failed."));
+        setRefusalRunner(refusalRunnerId(e));
       }
     } finally {
       setImporting(false);
@@ -131,7 +138,7 @@ export function ImportDefinitionPanel({
         )}
         {refusal && (
           <p role="alert" className="text-sm" style={{ color: "var(--color-error)" }}>
-            {refusal}
+            <SandboxRefusalText message={refusal} runnerId={refusalRunner} />
           </p>
         )}
 

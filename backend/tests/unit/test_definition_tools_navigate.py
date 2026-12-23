@@ -15,7 +15,8 @@ from backend.admin_agent.tools.wrapper import _resolve_ui_effect
 from backend.tests.unit.test_assistant_service_parity import MAPPED
 
 SID = str(uuid4())
-SYSTEM = "/admin/system"
+RUNNERS_TAB = "/admin/system?tab=sandbox-runners"
+SOURCES_TAB = "/admin/system?tab=definition-sources"
 CASES = {
     "use_catalog_definition": (
         {"kind": "service", "server_id": SID, "route": f"/admin/tools/services/{SID}"},
@@ -38,7 +39,7 @@ CASES = {
         f"/admin/tools/environments/{SID}",
     ),
     **{
-        name: ({"route": SYSTEM}, SYSTEM)
+        name: ({"route": "/admin/system"}, SOURCES_TAB)
         for name in (
             "create_definition_source",
             "update_definition_source",
@@ -46,6 +47,17 @@ CASES = {
             "set_definition_source_token",
             "clear_definition_source_token",
             "refresh_definition_source",
+        )
+    },
+    **{
+        name: ({"route": "/admin/system"}, RUNNERS_TAB)
+        for name in (
+            "create_sandbox_runner",
+            "update_sandbox_runner",
+            "delete_sandbox_runner",
+            "set_sandbox_runner_token",
+            "clear_sandbox_runner_token",
+            "set_default_sandbox_runner",
         )
     },
 }

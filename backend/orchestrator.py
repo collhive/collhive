@@ -118,7 +118,7 @@ from backend.db.constants import (
     ServiceRuntime,
 )
 from backend.environments.install_output import InstalledPackages
-from backend.environments.sandbox_size import SandboxSize
+from backend.environments.sandbox_size import RAISE_MAXIMUM_ADVICE, SandboxSize
 from backend.environments.service_tools import (
     ListedService,
     ToolExtractionError,
@@ -638,7 +638,7 @@ async def run_test(
                     claimed.environment_id, claimed.runner_id
                 )
                 if too_small is not None:
-                    raise EnvironmentUnavailableError(too_small)
+                    raise EnvironmentUnavailableError(f"{too_small} {RAISE_MAXIMUM_ADVICE}")
                 test_gpu, gpu_refused = await sessions.start_gpu(
                     claimed.environment_id, claimed.runner_id
                 )

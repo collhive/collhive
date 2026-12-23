@@ -734,7 +734,9 @@ describe("Service CPUs", () => {
             detail: {
               code: "size_exceeds_runner",
               field: "cpus",
-              message: "«Local» allows at most 4 CPUs and 8 GiB; «Svc» asks for 8 CPUs.",
+              message:
+                "«Svc» asks for 8 CPUs; the «Local» sandbox runner allows at most 4 CPUs per sandbox. Raise the runner's maximum in System → Sandbox runners, or choose a larger runner.",
+              runner_id: "r-big",
             },
           },
           422
@@ -745,8 +747,14 @@ describe("Service CPUs", () => {
     const cpus = await screen.findByLabelText("CPUs");
     await user.type(cpus, "8");
     await user.click(screen.getByRole("button", { name: "Save settings" }));
-    expect(await screen.findByText(/«Local» allows at most 4 CPUs and 8 GiB/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/the «Local» sandbox runner allows at most 4 CPUs per sandbox/)
+    ).toBeInTheDocument();
     expect(cpus).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("sandbox-refusal-link")).toHaveAttribute(
+      "href",
+      "/admin/system?tab=sandbox-runners&runner=r-big"
+    );
   });
 
   it("refuses CPUs that are not a whole number before sending", async () => {

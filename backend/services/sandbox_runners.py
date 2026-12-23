@@ -117,10 +117,16 @@ _ENDED_SESSION = EnvironmentSessionStatus.ENDED.value
 _ENDED_CONTAINER = ServiceContainerStatus.ENDED.value
 
 
-def refusal(code: str, field: str | None, message: str) -> ValidationError:
-    """A 422 whose detail is the structured ``SandboxRunnerRefusal``."""
+def refusal(
+    code: str, field: str | None, message: str, *, runner_id: str | None = None
+) -> ValidationError:
+    """A 422 whose detail is the structured ``SandboxRunnerRefusal``; *runner_id* is the runner
+    whose limit refused (the portal links to its settings)."""
     return ValidationError(
-        message, detail=SandboxRunnerRefusal(code=code, field=field, message=message).model_dump()
+        message,
+        detail=SandboxRunnerRefusal(
+            code=code, field=field, message=message, runner_id=runner_id
+        ).model_dump(),
     )
 
 

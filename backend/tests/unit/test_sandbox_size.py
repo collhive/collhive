@@ -24,7 +24,10 @@ FAKE_BOX = RunnerSizes(
     name="Fake box",
     default=SandboxSize(2, 4096, 1024),
     maximum=SandboxSize(4, 8192, 2048),
+    runner_id="fake-id",
 )
+
+ADVICE = "Raise the runner's maximum in System → Sandbox runners, or choose a larger runner."
 
 
 def test_today_is_one_cpu_two_gib_and_a_one_gib_work_space():
@@ -104,17 +107,36 @@ def test_a_size_above_the_maximum_is_refused_naming_the_numbers():
     assert found == (
         "size_exceeds_runner",
         "cpus",
-        "«Fake box» allows at most 4 CPUs and 8 GiB; «Render env» asks for 8 CPUs.",
+        "«Render env» asks for 8 CPUs; the «Fake box» sandbox runner allows at most 4 CPUs per "
+        "sandbox. Raise the runner's maximum in System → Sandbox runners, or choose a larger "
+        "runner.",
+        "fake-id",
     )
     memory = fit_refusal(FAKE_BOX, "Render env", SandboxSize(2, 16384, 1024))
     assert memory is not None and memory.field == "memory_mib"
-    assert "asks for 16 GiB." in memory.message
+    assert "asks for 16 GiB of memory;" in memory.message
     work = fit_refusal(FAKE_BOX, "Render env", SandboxSize(2, 8192, 4096))
     assert work is not None and work.field == "work_mib"
     assert work.message == (
-        "«Fake box» allows at most 4 CPUs, 8 GiB and 2 GiB of work space; "
-        "«Render env» asks for 4 GiB of work space."
+        "«Render env» asks for 4 GiB of work space; the «Fake box» sandbox runner allows at "
+        "most 2 GiB of work space per sandbox. " + ADVICE
     )
+    both = fit_refusal(FAKE_BOX, "Render env", SandboxSize(8, 16384, 1024))
+    assert both is not None
+    assert both.message.startswith(
+        "«Render env» asks for 8 CPUs and 16 GiB of memory; the «Fake box» sandbox runner "
+        "allows at most 4 CPUs and 8 GiB of memory per sandbox."
+    )
+    # The same wording without the advice, for a list of records one runner change would break.
+    plain = fit_refusal(FAKE_BOX, "R", SandboxSize(8, 4096, 1024), advice=False)
+    assert plain is not None and plain.message.endswith("per sandbox.")
+
+
+def test_the_dev_runner_has_no_settings_to_raise_so_its_refusal_carries_no_advice():
+    dev = RunnerSizes("Dev", default=TODAY, maximum=TODAY)
+    found = fit_refusal(dev, "R", SandboxSize(2, 2048, 1024))
+    assert found is not None and found.runner_id is None
+    assert found.message.endswith("per sandbox.")
 
 
 def test_the_edge_of_the_maximum_fits():
@@ -153,7 +175,9 @@ def test_wording():
     )
     assert too_large_message(
         "A", "B", SandboxSize(8, 1024, 256), SandboxSize(4, 1024, 256), ["cpus"]
-    ) == ("«A» allows at most 4 CPUs and 1 GiB; «B» asks for 8 CPUs.")
+    ) == (
+        "«B» asks for 8 CPUs; the «A» sandbox runner allows at most 4 CPUs per sandbox. " + ADVICE
+    )
 
 
 def test_the_dev_runners_memory_maximum_follows_the_largest_service_and_nothing_else_grows():

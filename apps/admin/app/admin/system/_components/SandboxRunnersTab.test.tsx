@@ -111,11 +111,11 @@ function listRoute(runners: unknown[], implicit: unknown = null) {
   routes[`GET ${API}`] = () => json({ runners, implicit_default: implicit });
 }
 
-function renderTab() {
+function renderTab(openRunnerId: string | null = null) {
   localStorage.setItem("collhive_token", "test-token");
   return render(
     <AuthProvider>
-      <SandboxRunnersTab />
+      <SandboxRunnersTab openRunnerId={openRunnerId} />
     </AuthProvider>
   );
 }
@@ -145,6 +145,31 @@ describe("Sandbox runners tab", () => {
     expect(within(paris).getByText("Connection refused")).toBeInTheDocument();
     expect(within(paris).queryByText("Token set")).toBeNull();
     expect(within(paris).getByText("Not in use")).toBeInTheDocument();
+  });
+
+  it("opens the edit panel of the runner the address names, once the list is in", async () => {
+    listRoute([runner(), second()]);
+    renderTab("r2");
+    expect(await screen.findByText("Edit Paris")).toBeInTheDocument();
+    expect(screen.queryByText("Edit Berlin")).toBeNull();
+  });
+
+  it("drops &runner= from the address when the deep-linked panel is closed", async () => {
+    window.history.replaceState(null, "", "/admin/system?tab=sandbox-runners&runner=r2");
+    listRoute([runner(), second()]);
+    renderTab("r2");
+    await screen.findByText("Edit Paris");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("Edit Paris")).toBeNull();
+    expect(window.location.search).toBe("?tab=sandbox-runners");
+  });
+
+  it("shows just the list when the address names no runner", async () => {
+    listRoute([runner(), second()]);
+    renderTab("gone");
+    await screen.findByText("Berlin");
+    expect(screen.queryByText(/^Edit /)).toBeNull();
+    expect(screen.queryByText("Add a sandbox runner")).toBeNull();
   });
 
   it("shows the implicit dev runner read-only", async () => {

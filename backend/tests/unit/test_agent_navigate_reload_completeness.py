@@ -68,7 +68,7 @@ ROUTE_TO_PAGE_FILE: dict[str, str] = {
     # *PageInner.tsx for the identical page.tsx-is-a-thin-wrapper reason.
     "/admin/access": "apps/admin/app/admin/access/AccessPageInner.tsx",
     "/admin/automations/skills": "apps/admin/app/admin/automations/skills/SkillsPageInner.tsx",
-    "/admin/system": "apps/admin/app/admin/system/page.tsx",
+    "/admin/system": "apps/admin/app/admin/system/SystemPageInner.tsx",
     "/admin/branding": "apps/admin/app/admin/branding/page.tsx",
     # Personas.
     "/admin/personas": "apps/admin/app/admin/personas/PersonasPageInner.tsx",
@@ -136,7 +136,9 @@ def _navigate_destinations() -> set[str]:
             continue
         nav = tool.on_success_ui.navigate
         if isinstance(nav, str):
-            routes.add(nav)
+            # A tab is a query on the same route (``/admin/system?tab=...``): the page's hook
+            # matches the pathname part.
+            routes.add(nav.split("?", 1)[0])
         elif isinstance(nav, Ref) and nav.template is not None:
             # An id-bearing destination: keyed by its template.
             routes.add(nav.template)
