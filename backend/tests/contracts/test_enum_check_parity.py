@@ -63,6 +63,7 @@ from backend.db.constants import (
     AutomationStatus,
     AutomationTrigger,
     BuiltinTool,
+    CopiedAnswerStatus,
     CutOffReason,
     DefinitionImportAction,
     DefinitionKind,
@@ -247,6 +248,8 @@ _ENUM_CHECK_MAP: dict[str, type] = {
     "ck_admin_chat_files_direction": AdminChatFileDirection,
     # Migration 0151.
     "ck_messages_cut_off_reason": CutOffReason,
+    # Migration 0212.
+    "ck_messages_copied_answer_status": CopiedAnswerStatus,
     # Migration 0153.
     "ck_messages_turn_status": TurnStatus,
     # Migration 0155.

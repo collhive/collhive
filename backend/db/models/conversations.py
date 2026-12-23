@@ -7,6 +7,7 @@ from backend.db.base import Base
 from backend.db.constants import (
     NOW,
     AttachmentOrigin,
+    CopiedAnswerStatus,
     CutOffReason,
     StorageBackend,
     TurnStatus,
@@ -119,7 +120,7 @@ class Message(Base):
             postgresql_where=sa.text("copied_persona_id IS NOT NULL"),
         ),
         sa.CheckConstraint(
-            "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
+            f"copied_answer_status IS NULL OR {sql_in('copied_answer_status', CopiedAnswerStatus)}",
             name="ck_messages_copied_answer_status",
         ),
         # Migration 0158: what a runner's claim and the

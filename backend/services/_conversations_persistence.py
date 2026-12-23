@@ -64,6 +64,7 @@ from backend.conversations.attachments import is_sandbox_only_media_type
 from backend.db.constants import (
     AttachmentOrigin,
     AuditStatus,
+    CopiedAnswerStatus,
     CutOffReason,
     EnvironmentSessionEndReason,
     StorageBackend,
@@ -2064,9 +2065,9 @@ async def copy_messages_into(
         for m in msg_rows:
             status = by_audit.get(m.audit_event_id) if m.audit_event_id is not None else None
             if status in (AuditStatus.ERROR, AuditStatus.RBAC_DENIED):
-                kept_status[m.id] = "error"
+                kept_status[m.id] = CopiedAnswerStatus.ERROR.value
             elif status == AuditStatus.CLARIFICATION_REQUESTED:
-                kept_status[m.id] = "clarification"
+                kept_status[m.id] = CopiedAnswerStatus.CLARIFICATION.value
             elif m.copied_answer_status is not None:
                 kept_status[m.id] = m.copied_answer_status
     # The persona that wrote each answer: the source's routed trace, else the

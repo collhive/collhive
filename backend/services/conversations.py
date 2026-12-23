@@ -53,6 +53,7 @@ from backend.conversations.attachments import is_sandbox_only_media_type
 from backend.db.constants import (
     AttachmentOrigin,
     AuditStatus,
+    CopiedAnswerStatus,
     EnvironmentSessionEndReason,
     StorageBackend,
     TraceEventType,
@@ -644,18 +645,22 @@ async def get_conversation_detail(
                     wrote_tools=offered.wrote_tools,
                 )
 
-        copied_personas = {
-            r.id: MessagePersonaOut(id=r.id, name=r.name, icon_url=r.icon_url)
-            for r in (
-                await db.execute(
-                    select(Persona.id, Persona.name, Persona.icon_url).where(
-                        Persona.id.in_(
-                            {m.copied_persona_id for m in msg_rows if m.copied_persona_id}
+        # One statement, and none at all unless a message is a copy that carries a persona.
+        copied_persona_ids = {m.copied_persona_id for m in msg_rows if m.copied_persona_id}
+        copied_personas = (
+            {
+                r.id: MessagePersonaOut(id=r.id, name=r.name, icon_url=r.icon_url)
+                for r in (
+                    await db.execute(
+                        select(Persona.id, Persona.name, Persona.icon_url).where(
+                            Persona.id.in_(copied_persona_ids)
                         )
                     )
-                )
-            ).all()
-        }
+                ).all()
+            }
+            if copied_persona_ids
+            else {}
+        )
         messages = []
         unreadable: list[tuple[UUID, int]] = []
         for m in msg_rows:
@@ -680,11 +685,11 @@ async def get_conversation_detail(
                     if m.copied_persona_id
                     else None,
                     is_error=(m.audit_event_id in error_audit_ids if m.audit_event_id else False)
-                    or m.copied_answer_status == "error",
+                    or m.copied_answer_status == CopiedAnswerStatus.ERROR,
                     is_clarification=(
                         m.audit_event_id in clarification_audit_ids if m.audit_event_id else False
                     )
-                    or m.copied_answer_status == "clarification",
+                    or m.copied_answer_status == CopiedAnswerStatus.CLARIFICATION,
                     images=attachment_map.get(m.id, []),
                     files=file_map.get(m.id, []),
                     automation_run_id=m.automation_run_id,
@@ -1238,9 +1243,9 @@ async def branch_from_answer(
             raise NotFoundError("Message not found")
         if answer.role != "assistant":
             raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "Only an answer can be branched.")
-        if answer.copied_answer_status == "error":
+        if answer.copied_answer_status == CopiedAnswerStatus.ERROR:
             raise _branch_refusal(BRANCH_ANSWER_FAILED, "A failed answer cannot be branched.")
-        if answer.copied_answer_status == "clarification":
+        if answer.copied_answer_status == CopiedAnswerStatus.CLARIFICATION:
             raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "A clarifying question cannot be branched.")
         if answer.audit_event_id is not None:
             status = (
