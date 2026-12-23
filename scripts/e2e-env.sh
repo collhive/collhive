@@ -41,6 +41,13 @@
 # derive from it) unless you specifically need a URL uvicorn itself isn't
 # listening on (e.g. a reverse proxy in front of it).
 
+# Postgres: nothing here assumes a local socket. Every client in the harness
+# (createdb/psql in e2e-up.sh, the suites' psql fixtures, alembic, the backend
+# via asyncpg) reads the standard PG* variables, so a database on TCP with a
+# password is selected by exporting PGHOST / PGPORT / PGUSER / PGPASSWORD before
+# calling the scripts; unset, they use the local socket as before. CI does this
+# (.github/workflows/e2e.yml). The database URLs below deliberately carry no host.
+
 E2E_DB="${E2E_DB:-collhive_e2e}"
 E2E_BACKEND_PORT="${E2E_BACKEND_PORT:-8000}"
 # A SECOND backend process on the same database: the

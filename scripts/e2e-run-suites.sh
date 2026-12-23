@@ -8,7 +8,19 @@
 # (first non-zero) exit code -- so `make e2e`'s non-zero exit reliably means
 # "at least one suite failed" rather than masking a first failure with a
 # second suite's unrelated green run.
+#
+# Usage: e2e-run-suites.sh [admin|web|both]   (default: both)
+# CI runs one suite per job (`admin` / `web`) against its own environment.
 set -uo pipefail
+
+suites="${1:-both}"
+case "$suites" in
+  admin | web | both) ;;
+  *)
+    echo "usage: $0 [admin|web|both]" >&2
+    exit 2
+    ;;
+esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -39,10 +51,14 @@ export E2E_WEB_URL
 
 result=0
 
-echo "[e2e] running admin portal suite (npm run test:e2e)"
-E2E_BASE_URL="$E2E_ADMIN_URL" npm run test:e2e || result=$?
+if [ "$suites" != "web" ]; then
+  echo "[e2e] running admin portal suite (npm run test:e2e)"
+  E2E_BASE_URL="$E2E_ADMIN_URL" npm run test:e2e || result=$?
+fi
 
-echo "[e2e] running web suite (npm run test:e2e:web)"
-E2E_BASE_URL="$E2E_WEB_URL" npm run test:e2e:web || { web_result=$?; [ "$result" -eq 0 ] && result=$web_result; }
+if [ "$suites" != "admin" ]; then
+  echo "[e2e] running web suite (npm run test:e2e:web)"
+  E2E_BASE_URL="$E2E_WEB_URL" npm run test:e2e:web || { web_result=$?; [ "$result" -eq 0 ] && result=$web_result; }
+fi
 
 exit "$result"

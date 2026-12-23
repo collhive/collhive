@@ -48,3 +48,7 @@ The template asks for four things:
 4. **Merge order:** anything it depends on, such as another open PR's migration.
 
 Keep a pull request to one change. A maintainer reviews it; CI must be green before it is merged.
+
+### End-to-end tests
+
+The browser suites (Playwright, `apps/admin/e2e` and `apps/web/e2e`) run in CI as a separate workflow, **E2E**, on pull requests that touch the apps, packages, backend or e2e scripts, on every push to master and nightly. It is a non-blocking check: a red E2E run shows on your pull request but does not stop the merge, so look at it anyway and say in the PR if a failure is not yours. To read a failure, open the failed job's log for the spec names, and download the `e2e-admin-failure` or `e2e-web-failure` artifact (Playwright report, traces, screenshots, server logs). Locally, `make e2e` runs the same scripts. The workflow will become a required check once it has stayed green on master for a while; a maintainer adds it to the required checks then.
