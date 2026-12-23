@@ -207,6 +207,7 @@ class _FakeUser:
     id: UUID = field(default_factory=uuid4)
     email: str = "user@test.com"
     display_name: str = "Test User"
+    active: bool = True
     role: str = "user"
     debug_enabled: bool = False
     usage_show_model: bool = False
@@ -395,7 +396,7 @@ def _make_db(
         conversation_id=automation.conversation_id,
     )
 
-    async def _get(model_cls, pk):
+    async def _get(model_cls, pk, **_kwargs):
         name = model_cls.__name__
         if name == "User":
             return _FakeUser(id=automation.user_id)
