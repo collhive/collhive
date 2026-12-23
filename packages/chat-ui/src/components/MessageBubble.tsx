@@ -21,6 +21,7 @@ import EnvironmentStartLines from "./EnvironmentStartLines";
 import InlineConsentMessage from "./InlineConsentMessage";
 import LastSeenAliveLine from "./LastSeenAliveLine";
 import MarkdownBody from "./MarkdownBody";
+import MessageMenu from "./MessageMenu";
 import PersonaIndicator from "./PersonaIndicator";
 import RecoveryLine from "./RecoveryLine";
 import RequestContextBlock from "./RequestContextBlock";
@@ -135,6 +136,12 @@ interface Props {
   onLoadSummary?: () => Promise<string>;
   /** Moves when the summary is rewritten (`summaryVersion`); an open summary is re-read. */
   summaryVersion?: number;
+  /**
+   * Branch under this answer (`ChatScreen`'s fork of the conversation at a stored
+   * answer): resolves to a message when it failed, nothing when the new
+   * conversation opened. Absent, the answer's menu has no Branch.
+   */
+  onBranch?: (messageId: string) => Promise<string | undefined>;
 }
 
 export default function MessageBubble({
@@ -165,6 +172,7 @@ export default function MessageBubble({
   showActivity = false,
   onLoadSummary,
   summaryVersion = 0,
+  onBranch,
 }: Props) {
   const payloadEvents = turn.traceEvents.filter(
     (e) => e.event_type === "llm_request_payload" || e.event_type === "llm_response_payload"
@@ -211,6 +219,20 @@ export default function MessageBubble({
       turn.userUnreadable === true ||
       (turn.userAttachments && turn.userAttachments.length > 0) ||
       (turn.userFiles && turn.userFiles.length > 0));
+  // The ⋯ menus. Copy puts the raw Markdown (a consult's whole visible answer,
+  // before and after the handoff) or the user's own text on the clipboard, and
+  // is left out where nothing readable is shown. Branch only under a stored,
+  // finished answer: not a failed, stopped, running, paused or clarifying one,
+  // and not an automation's delivery (those branch by run).
+  const userCopy = !turn.userUnreadable && turn.userText.length > 0 ? turn.userText : null;
+  const settled = turn.status === "done" && !turn.stillRunning && !turn.lastSeenAlive;
+  const answerCopy =
+    settled && !turn.responseUnreadable && turn.responseText ? turn.responseText : null;
+  const branchMessageId =
+    settled && onBranch && turn.messageId && !turn.isClarification && !turn.automationRunId
+      ? turn.messageId
+      : null;
+  const showAnswerMenu = answerCopy !== null || branchMessageId !== null;
   // The answer dropped mid-stream and is (or was) regenerated.
   const regeneration = regenerationNote(turn);
   // The dot flips with the "This answer stopped" line, on its clock.
@@ -221,42 +243,56 @@ export default function MessageBubble({
       {hasUserContent && (
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
           <div
-            className="chat-ububble"
+            data-message-group
             style={{
               maxWidth: "80%",
-              padding: "8px 16px",
-              fontSize: 13,
-              color: "var(--color-text-primary)",
-              lineHeight: 1.5,
-              wordBreak: "break-word",
-              whiteSpace: "pre-wrap",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-end",
+              gap: 6,
             }}
           >
-            {turn.userUnreadable ? <UnreadableNote /> : turn.userText}
-            {/* User-attached files (images rendered inline; documents as chips) */}
-            {turn.userAttachments && turn.userAttachments.length > 0 && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                  marginTop: turn.userText ? 8 : 0,
-                }}
-              >
-                {turn.userAttachments.map((att) => (
-                  <UserAttachmentItem
-                    key={att.id ?? `${att.filename ?? ""}-${att.media_type}`}
-                    attachment={att}
-                  />
-                ))}
-              </div>
+            <div
+              className="chat-ububble"
+              style={{
+                maxWidth: "100%",
+                padding: "8px 16px",
+                fontSize: 13,
+                color: "var(--color-text-primary)",
+                lineHeight: 1.5,
+                wordBreak: "break-word",
+                whiteSpace: "pre-wrap",
+              }}
+            >
+              {turn.userUnreadable ? <UnreadableNote /> : turn.userText}
+              {/* User-attached files (images rendered inline; documents as chips) */}
+              {turn.userAttachments && turn.userAttachments.length > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    marginTop: turn.userText ? 8 : 0,
+                  }}
+                >
+                  {turn.userAttachments.map((att) => (
+                    <UserAttachmentItem
+                      key={att.id ?? `${att.filename ?? ""}-${att.media_type}`}
+                      attachment={att}
+                    />
+                  ))}
+                </div>
+              )}
+              {/* Uploads only the environment reads: downloadable chips. */}
+              <TurnFileList
+                files={turn.userFiles}
+                actions={fileActions}
+                label="Files you sent for the environment"
+              />
+            </div>
+            {userCopy !== null && (
+              <MessageMenu copy={userCopy} align="end" testId="user-message-menu" />
             )}
-            {/* Uploads only the environment reads: downloadable chips. */}
-            <TurnFileList
-              files={turn.userFiles}
-              actions={fileActions}
-              label="Files you sent for the environment"
-            />
           </div>
         </div>
       )}
@@ -267,7 +303,10 @@ export default function MessageBubble({
       )}
 
       {/* Agent response — left aligned */}
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}>
+      <div
+        data-message-group
+        style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}
+      >
         {showActivity ? (
           // The turn's own dot, beside the persona pill (or where
           // the pill would be) — both views; it is not part of the progress line.
@@ -649,7 +688,24 @@ export default function MessageBubble({
           {turn.status === "done" && turn.toolResultsCompacted && <ToolResultsCompactedNote />}
 
           {/* Tokens and estimated cost, only when the server sent them */}
-          {turn.status === "done" && turn.usage && <UsageLine usage={turn.usage} />}
+          {/* The bottom line: the ⋯ menu (Copy; Branch) beside the usage line */}
+          {turn.status === "done" && (turn.usage || showAnswerMenu) && (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
+              {showAnswerMenu && (
+                <MessageMenu
+                  copy={answerCopy}
+                  onBranch={
+                    branchMessageId !== null && onBranch
+                      ? () => onBranch(branchMessageId)
+                      : undefined
+                  }
+                  align="start"
+                  testId="answer-menu"
+                />
+              )}
+              {turn.usage && <UsageLine usage={turn.usage} />}
+            </div>
+          )}
 
           {/* A turn running elsewhere, or stopped; else the error */}
           {turn.lastSeenAlive ? (

@@ -15,7 +15,7 @@ export default function UsageLine({ usage }: { usage: UsageOut }) {
     <div
       data-testid="usage-line"
       title={usageSplit(usage)}
-      style={{ marginTop: 6, fontSize: 11, color: "var(--color-text-secondary)" }}
+      style={{ fontSize: 11, color: "var(--color-text-secondary)" }}
     >
       {line}
     </div>

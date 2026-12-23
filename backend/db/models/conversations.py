@@ -7,6 +7,7 @@ from backend.db.base import Base
 from backend.db.constants import (
     NOW,
     AttachmentOrigin,
+    CopiedAnswerStatus,
     CutOffReason,
     StorageBackend,
     TurnStatus,
@@ -21,6 +22,12 @@ class Conversation(Base):
         sa.CheckConstraint(
             "(rolling_summary IS NULL) = (summary_through_sequence IS NULL)",
             name="ck_conversations_summary_pair",
+        ),
+        # Migration 0212: a conversation delete SET NULLs this self-FK.
+        sa.Index(
+            "ix_conversations_branched_from_conversation_id",
+            "branched_from_conversation_id",
+            postgresql_where=sa.text("branched_from_conversation_id IS NOT NULL"),
         ),
     )
 
@@ -69,6 +76,15 @@ class Conversation(Base):
         sa.ForeignKey("automations.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Migration 0212: set when this conversation was created by "Branch" under an
+    # answer of another conversation; read only for the "Branched from <title>"
+    # breadcrumb (the source's CURRENT title). ON DELETE SET NULL: deleting the
+    # source leaves this conversation whole and drops the breadcrumb.
+    branched_from_conversation_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # NOTE: a `personas` viewonly relationship onto the
     # conversation_personas join used to live here. Removed — nothing read
@@ -97,6 +113,16 @@ class Message(Base):
             name="ck_messages_turn_wait_reason",
         ),
         sa.UniqueConstraint("conversation_id", "sequence", name="uq_messages_conv_seq"),
+        # Migration 0212: a persona delete SET NULLs copied_persona_id.
+        sa.Index(
+            "ix_messages_copied_persona_id",
+            "copied_persona_id",
+            postgresql_where=sa.text("copied_persona_id IS NOT NULL"),
+        ),
+        sa.CheckConstraint(
+            f"copied_answer_status IS NULL OR {sql_in('copied_answer_status', CopiedAnswerStatus)}",
+            name="ck_messages_copied_answer_status",
+        ),
         # Migration 0158: what a runner's claim and the
         # dead-turn sweep scan - only the few queued/running prompts.
         sa.Index(
@@ -251,6 +277,18 @@ class Message(Base):
     # Kept after ``secret_items`` is cleared: non-NULL with ``secret_items`` NULL is how a
     # reload knows a box was there and reads "Secret no longer available".
     secret_items_expires_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # Migration 0212: on a message COPIED by a branch, the state its source reply had
+    # (`error` | `clarification`), kept here because the live markers come from the
+    # audit row, which a copy never carries. NULL on every other message.
+    copied_answer_status = sa.Column(sa.Text, nullable=True)
+    # Migration 0212: on a copied ANSWER, the persona that wrote it (from the source's
+    # routed trace, or the source row's own value), for the thread's persona badge,
+    # since the copy has no trace rows. SET NULL when the persona is deleted.
+    copied_persona_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("personas.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class MessageAttachment(Base):

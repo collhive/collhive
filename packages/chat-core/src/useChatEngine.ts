@@ -218,9 +218,17 @@ function hydratedTurn(
       undefined
     );
   const routed = events.filter((e) => e.event_type === "group_routed");
+  // A copied answer (a branch) has no trace rows: the server names its persona on the message.
+  const copiedPersona = assistantMsg?.persona
+    ? {
+        name: assistantMsg.persona.name,
+        iconUrl: assistantMsg.persona.icon_url ?? null,
+        description: null,
+      }
+    : null;
   const persona = routed.reduce<Persona | null>(
     (_prev, e) => personaFromRouted(e.payload as unknown as RoutedPayload),
-    null
+    copiedPersona
   );
   // The invoked skill (a ↻ Retry re-sends it) and the model's
   // automatic recovery, both from the stored trace.

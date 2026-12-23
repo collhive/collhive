@@ -2732,6 +2732,18 @@ export type BodyImportOpenapiApiAdminToolsApiWrappersImportOpenapiPost = {
 };
 
 /**
+ * BranchFromAnswerRequest
+ *
+ * The answer (an assistant message of the conversation in the path) to fork at.
+ */
+export type BranchFromAnswerRequest = {
+    /**
+     * Message Id
+     */
+    message_id: string;
+};
+
+/**
  * BranchFromRunRequest
  */
 export type BranchFromRunRequest = {
@@ -3343,6 +3355,14 @@ export type ConversationDetail = {
      */
     branched_from_automation_name?: string | null;
     /**
+     * Branched From Conversation Id
+     */
+    branched_from_conversation_id?: string | null;
+    /**
+     * Branched From Conversation Title
+     */
+    branched_from_conversation_title?: string | null;
+    /**
      * Messages
      */
     messages: Array<MessageOut>;
@@ -3637,6 +3657,14 @@ export type ConversationSummary = {
      * Branched From Automation Name
      */
     branched_from_automation_name?: string | null;
+    /**
+     * Branched From Conversation Id
+     */
+    branched_from_conversation_id?: string | null;
+    /**
+     * Branched From Conversation Title
+     */
+    branched_from_conversation_title?: string | null;
 };
 
 /**
@@ -7617,6 +7645,7 @@ export type MessageOut = {
      * Trace Events
      */
     trace_events?: Array<TraceEventOut>;
+    persona?: MessagePersonaOut | null;
     /**
      * Is Error
      */
@@ -7686,6 +7715,27 @@ export type MessagePatchIn = {
      * Dismiss Save As Suggestion
      */
     dismiss_save_as_suggestion: true;
+};
+
+/**
+ * MessagePersonaOut
+ *
+ * The persona that wrote a COPIED answer (a branch carries no trace rows), read at its
+ * current name and icon: what the persona badge over the answer draws.
+ */
+export type MessagePersonaOut = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Icon Url
+     */
+    icon_url?: string | null;
 };
 
 /**
@@ -18668,6 +18718,36 @@ export type BranchFromRunApiConversationsBranchFromRunPostResponses = {
 };
 
 export type BranchFromRunApiConversationsBranchFromRunPostResponse = BranchFromRunApiConversationsBranchFromRunPostResponses[keyof BranchFromRunApiConversationsBranchFromRunPostResponses];
+
+export type BranchFromAnswerApiConversationsConversationIdBranchPostData = {
+    body: BranchFromAnswerRequest;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/conversations/{conversation_id}/branch';
+};
+
+export type BranchFromAnswerApiConversationsConversationIdBranchPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BranchFromAnswerApiConversationsConversationIdBranchPostError = BranchFromAnswerApiConversationsConversationIdBranchPostErrors[keyof BranchFromAnswerApiConversationsConversationIdBranchPostErrors];
+
+export type BranchFromAnswerApiConversationsConversationIdBranchPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: BranchFromRunResult;
+};
+
+export type BranchFromAnswerApiConversationsConversationIdBranchPostResponse = BranchFromAnswerApiConversationsConversationIdBranchPostResponses[keyof BranchFromAnswerApiConversationsConversationIdBranchPostResponses];
 
 export type DeleteConversationApiConversationsConversationIdDeleteData = {
     body?: never;

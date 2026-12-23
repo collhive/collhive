@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from backend.constants import (
+    MAX_CONVERSATION_TITLE_LENGTH,
     PERSONA_REPICK_MONITORING_DETAIL,
     PERSONA_SELECTION_FIXED_DETAIL,
     PERSONA_SELECTION_UNAVAILABLE_DETAIL,
@@ -52,9 +53,11 @@ from backend.conversations.attachments import is_sandbox_only_media_type
 from backend.db.constants import (
     AttachmentOrigin,
     AuditStatus,
+    CopiedAnswerStatus,
     EnvironmentSessionEndReason,
     StorageBackend,
     TraceEventType,
+    TurnStatus,
 )
 from backend.db.models.automations import (
     Automation,
@@ -69,6 +72,7 @@ from backend.db.models.conversations import (
     MessageAttachment,
 )
 from backend.db.models.governance import AgentTraceEvent, AuditEvent
+from backend.db.models.personas import Persona
 from backend.schemas.conversations import (
     AdminUserConversationsSummary,
     ConversationDetail,
@@ -79,6 +83,7 @@ from backend.schemas.conversations import (
     MessageFileOut,
     MessageImageOut,
     MessageOut,
+    MessagePersonaOut,
     MessageRetryOut,
     MessageRunRetryOut,
     TraceEventOut,
@@ -92,6 +97,7 @@ from backend.services._conversations_crypto import (
 )
 from backend.services._conversations_persistence import (
     _latest_run_boundary_sequence,
+    branch_conversation_from_answer,
     branch_conversation_from_run,
     collect_attachment_blob_refs,
     delete_attachment_blobs,
@@ -219,6 +225,7 @@ async def summaries_query(
     joins and fields, restricted to those of the caller's own conversations.
     Newest first, pinned first (callers re-order by *ids* when they need to)."""
     BranchSource = aliased(Automation)
+    BranchConversation = aliased(Conversation)
 
     ranked_deliveries = (
         select(
@@ -251,6 +258,7 @@ async def summaries_query(
             Conversation,
             AutomationInstance.blueprint_id,
             BranchSource.display_name,
+            BranchConversation.title,
             latest_delivery.c.run_id,
             latest_delivery.c.automation_id,
         )
@@ -261,6 +269,13 @@ async def summaries_query(
                 AutomationInstance.conversation_id == Conversation.id,
             )
             .outerjoin(BranchSource, BranchSource.id == Conversation.branched_from_automation_id)
+            .outerjoin(
+                BranchConversation,
+                and_(
+                    BranchConversation.id == Conversation.branched_from_conversation_id,
+                    BranchConversation.user_id == user_id,
+                ),
+            )
             .outerjoin(latest_delivery, latest_delivery.c.conversation_id == Conversation.id)
         )
         .where(Conversation.user_id == user_id)
@@ -284,14 +299,21 @@ async def summaries_query(
     # The titles in one batch (one statement on a clean page; one
     # savepointed decrypt per title only when one of them cannot be read).
     titles = await _decrypt_titles(db, [r for r, *_ in rows], user_id)
+    # The source titles of the conversations branched from another one.
+    source_titles = await try_decrypt_many(
+        db, [t for _r, _a, _n, t, *_ in rows if t is not None], user_id
+    )
+    source_title_iter = iter(source_titles)
     summaries = []
     for (
         r,
         monitoring_automation_id,
         branched_from_automation_name,
+        branch_source_title,
         delivery_run_id,
         delivery_automation_id,
     ) in rows:
+        source_title = next(source_title_iter) if branch_source_title is not None else None
         summaries.append(
             ConversationSummary(
                 id=r.id,
@@ -306,6 +328,8 @@ async def summaries_query(
                 is_monitoring=monitoring_automation_id is not None,
                 branched_from_automation_id=r.branched_from_automation_id,
                 branched_from_automation_name=branched_from_automation_name,
+                branched_from_conversation_id=r.branched_from_conversation_id,
+                branched_from_conversation_title=source_title,
                 personas=personas_map.get(r.id, []),
             )
         )
@@ -621,6 +645,22 @@ async def get_conversation_detail(
                     wrote_tools=offered.wrote_tools,
                 )
 
+        # One statement, and none at all unless a message is a copy that carries a persona.
+        copied_persona_ids = {m.copied_persona_id for m in msg_rows if m.copied_persona_id}
+        copied_personas = (
+            {
+                r.id: MessagePersonaOut(id=r.id, name=r.name, icon_url=r.icon_url)
+                for r in (
+                    await db.execute(
+                        select(Persona.id, Persona.name, Persona.icon_url).where(
+                            Persona.id.in_(copied_persona_ids)
+                        )
+                    )
+                ).all()
+            }
+            if copied_persona_ids
+            else {}
+        )
         messages = []
         unreadable: list[tuple[UUID, int]] = []
         for m in msg_rows:
@@ -641,10 +681,15 @@ async def get_conversation_detail(
                     unreadable=content is None,
                     created_at=m.created_at,
                     trace_events=trace_map.get(m.audit_event_id, []) if m.audit_event_id else [],
-                    is_error=m.audit_event_id in error_audit_ids if m.audit_event_id else False,
-                    is_clarification=m.audit_event_id in clarification_audit_ids
-                    if m.audit_event_id
-                    else False,
+                    persona=copied_personas.get(m.copied_persona_id)
+                    if m.copied_persona_id
+                    else None,
+                    is_error=(m.audit_event_id in error_audit_ids if m.audit_event_id else False)
+                    or m.copied_answer_status == CopiedAnswerStatus.ERROR,
+                    is_clarification=(
+                        m.audit_event_id in clarification_audit_ids if m.audit_event_id else False
+                    )
+                    or m.copied_answer_status == CopiedAnswerStatus.CLARIFICATION,
                     images=attachment_map.get(m.id, []),
                     files=file_map.get(m.id, []),
                     automation_run_id=m.automation_run_id,
@@ -700,6 +745,21 @@ async def get_conversation_detail(
                 effective_name(named[0], named[1]) if named is not None else None
             )
 
+        branched_from_conversation_title = None
+        if conv.branched_from_conversation_id is not None:
+            source_title = (
+                await db.execute(
+                    select(Conversation.title).where(
+                        Conversation.id == conv.branched_from_conversation_id,
+                        Conversation.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if source_title is not None:
+                branched_from_conversation_title = await try_decrypt_message_content(
+                    db, source_title, user_id
+                )
+
         personas_map = await personas_by_conversation(db, user_id, [conv.id])
 
         return ConversationDetail(
@@ -710,6 +770,8 @@ async def get_conversation_detail(
             title=conv_title,
             branched_from_automation_id=conv.branched_from_automation_id,
             branched_from_automation_name=branched_from_automation_name,
+            branched_from_conversation_id=conv.branched_from_conversation_id,
+            branched_from_conversation_title=branched_from_conversation_title,
             personas=personas_map.get(conv.id, []),
             is_monitoring=await is_monitoring_conversation(db, conv.id),
             messages=messages,
@@ -1137,6 +1199,100 @@ async def branch_from_run(
         )
         if new_conv is None:
             raise NotFoundError("Unknown automation run")
+        return new_conv.id, title
+
+
+# What "Branch" under an answer refuses, as the ``code`` of a 409.
+BRANCH_NOT_AN_ANSWER = "not_an_answer"
+BRANCH_ANSWER_FAILED = "answer_failed"
+BRANCH_ANSWER_NOT_FINISHED = "answer_not_finished"
+BRANCH_TITLE_SUFFIX = " (branch)"
+BRANCH_UNTITLED = "Conversation"
+
+
+def _branch_refusal(code: str, message: str) -> ConflictError:
+    return ConflictError(message, detail={"code": code, "message": message})
+
+
+async def branch_from_answer(
+    user_id: UUID, *, conversation_id: UUID, message_id: UUID
+) -> tuple[UUID, str]:
+    """Fork the caller's conversation at an answer: a new conversation with every
+    message up to and including *message_id*, which the caller continues; the
+    original is untouched (``branch_conversation_from_answer`` says what is copied).
+
+    Ownership comes first, so someone else's conversation and an unknown message
+    are the same ``NotFoundError`` as everywhere (nothing tells them apart).
+    Refused with a ``ConflictError`` whose ``detail['code']`` is
+    ``not_an_answer`` (a prompt, or a clarifying question), ``answer_failed``
+    (an error reply) or ``answer_not_finished`` (its prompt's turn is queued,
+    running or paused).
+    """
+    async with session() as db:
+        source = await load_conversation_owned_by(db, conversation_id, user_id)
+        if source is None:
+            raise NotFoundError("Conversation not found")
+        answer = (
+            await db.execute(
+                select(Message).where(
+                    Message.id == message_id, Message.conversation_id == source.id
+                )
+            )
+        ).scalar_one_or_none()
+        if answer is None:
+            raise NotFoundError("Message not found")
+        if answer.role != "assistant":
+            raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "Only an answer can be branched.")
+        if answer.copied_answer_status == CopiedAnswerStatus.ERROR:
+            raise _branch_refusal(BRANCH_ANSWER_FAILED, "A failed answer cannot be branched.")
+        if answer.copied_answer_status == CopiedAnswerStatus.CLARIFICATION:
+            raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "A clarifying question cannot be branched.")
+        if answer.audit_event_id is not None:
+            status = (
+                await db.execute(
+                    select(AuditEvent.status).where(AuditEvent.id == answer.audit_event_id)
+                )
+            ).scalar_one_or_none()
+            if status in (AuditStatus.ERROR, AuditStatus.RBAC_DENIED):
+                raise _branch_refusal(BRANCH_ANSWER_FAILED, "A failed answer cannot be branched.")
+            if status == AuditStatus.CLARIFICATION_REQUESTED:
+                raise _branch_refusal(
+                    BRANCH_NOT_AN_ANSWER, "A clarifying question cannot be branched."
+                )
+        prompt_status = (
+            await db.execute(
+                select(Message.turn_status)
+                .where(
+                    Message.conversation_id == source.id,
+                    Message.role == "user",
+                    Message.sequence < answer.sequence,
+                )
+                .order_by(Message.sequence.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if prompt_status in (TurnStatus.QUEUED, TurnStatus.RUNNING, TurnStatus.PAUSED):
+            raise _branch_refusal(BRANCH_ANSWER_NOT_FINISHED, "This answer is not finished yet.")
+
+        original = (
+            await try_decrypt_message_content(db, source.title, user_id)
+            if source.title is not None
+            else None
+        ) or BRANCH_UNTITLED
+        keep = MAX_CONVERSATION_TITLE_LENGTH - len(BRANCH_TITLE_SUFFIX)
+        # A branch of a branch keeps one suffix.
+        title = (
+            original
+            if original.endswith(BRANCH_TITLE_SUFFIX)
+            else original[:keep].rstrip() + BRANCH_TITLE_SUFFIX
+        )
+
+        new_conv = await branch_conversation_from_answer(
+            db, source=source, answer=answer, user_id=user_id, title=title
+        )
+        logger.info(
+            "Conversation %s branched into %s at message %s", source.id, new_conv.id, answer.id
+        )
         return new_conv.id, title
 
 

@@ -457,6 +457,15 @@ class TurnWaitReason(StrEnum):
     TOOL_CONFIRM = "tool_confirm"
 
 
+class CopiedAnswerStatus(StrEnum):
+    """What a reply COPIED by a branch was in its source
+    (``messages.copied_answer_status``), kept because the live markers come from an
+    audit row a copy does not carry. NULL on every other message."""
+
+    ERROR = "error"
+    CLARIFICATION = "clarification"
+
+
 class CutOffReason(StrEnum):
     """Why an answer was cut off (``messages.cut_off_reason``, the
     wire's ``cut_off_reason``). ``LENGTH``: the model reached its output limit

@@ -2492,6 +2492,65 @@
         ]
       }
     },
+    "/api/conversations/{conversation_id}/branch": {
+      "post": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Branch From Answer",
+        "description": "Fork the conversation at an answer: a new conversation with every message\nup to and including ``message_id``, the same persona selection and a copy of\nthe attachments; the original is untouched.\n\n404 for a conversation that is not the caller's and for a message that is not\nin it (indistinguishable). 409 with ``detail.code`` ``not_an_answer``,\n``answer_failed`` or ``answer_not_finished`` for a message that cannot be\nbranched.",
+        "operationId": "branch_from_answer_api_conversations__conversation_id__branch_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BranchFromAnswerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchFromRunResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}": {
       "get": {
         "tags": [
@@ -20108,6 +20167,21 @@
         "type": "object",
         "title": "Body_import_openapi_api_admin_tools_api_wrappers_import_openapi_post"
       },
+      "BranchFromAnswerRequest": {
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Message Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id"
+        ],
+        "title": "BranchFromAnswerRequest",
+        "description": "The answer (an assistant message of the conversation in the path) to fork at."
+      },
       "BranchFromRunRequest": {
         "properties": {
           "source_conversation_id": {
@@ -21093,6 +21167,29 @@
             ],
             "title": "Branched From Automation Name"
           },
+          "branched_from_conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Conversation Id"
+          },
+          "branched_from_conversation_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Conversation Title"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/MessageOut"
@@ -21517,6 +21614,29 @@
               }
             ],
             "title": "Branched From Automation Name"
+          },
+          "branched_from_conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Conversation Id"
+          },
+          "branched_from_conversation_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Conversation Title"
           }
         },
         "type": "object",
@@ -28233,6 +28353,16 @@
             "title": "Trace Events",
             "default": []
           },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessagePersonaOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_error": {
             "type": "boolean",
             "title": "Is Error",
@@ -28399,6 +28529,37 @@
         ],
         "title": "MessagePatchIn",
         "description": "``PATCH .../messages/{id}``: the employee's x on the chip. The only\nthing a message patch does today is clear the stored suggestion."
+      },
+      "MessagePersonaOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "MessagePersonaOut",
+        "description": "The persona that wrote a COPIED answer (a branch carries no trace rows), read at its\ncurrent name and icon: what the persona badge over the answer draws."
       },
       "MessageRetryOut": {
         "properties": {

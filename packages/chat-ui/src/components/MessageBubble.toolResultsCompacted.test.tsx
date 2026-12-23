@@ -5,7 +5,7 @@
  * controls.
  */
 import { TOOL_RESULTS_COMPACTED_NOTE_TEXT, type Turn } from "@collhive/chat-core";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import MessageBubble from "./MessageBubble";
 
@@ -48,7 +48,7 @@ describe("MessageBubble - compacted tool results note", () => {
     const note = screen.getByTestId("tool-results-compacted-note");
     expect(note.textContent).toBe("Some earlier tool results were compacted to make room.");
     expect(screen.getAllByText(/compacted to make room/)).toHaveLength(1);
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(within(note).queryByRole("button")).toBeNull();
     // After the answer text, not before it.
     expect(
       screen.getByText("The answer.").compareDocumentPosition(note) &

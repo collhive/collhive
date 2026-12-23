@@ -1043,6 +1043,10 @@ is visible** (Page Visibility API on web and desktop, `AppState` on mobile), and
 when a page with such a conversation open becomes visible again; never while
 hidden.
 
+### Branch (REST, no frame)
+
+`POST /api/conversations/{id}/branch` with `{message_id}` forks a conversation at one of its answers into a new one (see ARCHITECTURE.md §Branching a conversation at an answer). It is a plain request: no frame announces the new conversation (the client re-reads its list and opens it), and the original conversation, its turns and its frames are untouched.
+
 ### The dot after a reload
 
 `ConversationSummary.activity` carries the same five values on the listing

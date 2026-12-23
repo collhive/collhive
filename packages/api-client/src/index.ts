@@ -524,6 +524,15 @@ export function createClient(config: ClientConfig) {
     branchFromRun: (body: BranchFromRunRequest): Promise<BranchFromRunResult> =>
       http("POST", "/api/conversations/branch-from-run", { body }),
 
+    // Fork a conversation at one of its answers: a new conversation with every
+    // message up to and including `messageId`, the same persona selection and
+    // copies of the attachments. A refusal is a 409 whose `detail.code` is
+    // `not_an_answer`, `answer_failed` or `answer_not_finished`.
+    branchFromAnswer: (conversationId: string, messageId: string): Promise<BranchFromRunResult> =>
+      http("POST", `/api/conversations/${conversationId}/branch`, {
+        body: { message_id: messageId },
+      }),
+
     listSkills: (params?: { limit?: number }): Promise<BackendApiEmployeeSkillResponse[]> =>
       http("GET", "/api/skills", { query: params }),
 
