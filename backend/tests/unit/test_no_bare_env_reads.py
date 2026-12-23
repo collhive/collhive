@@ -77,7 +77,7 @@ _ALLOWLIST: dict[tuple[str, int], str] = {
         "allow-list -- meaningful empty, must NOT widen to "
         "DEFAULT_CORS_ALLOW_ORIGINS the way 'unset' would"
     ),
-    ("backend/api_wrappers/cli_transport.py", 129): (
+    ("backend/api_wrappers/cli_transport.py", 130): (
         "PATH is inherited process environment, not one of this app's own ENV_/DEFAULT_ "
         "config vars -- absent-only fallback matches standard subprocess-env-inheritance "
         "practice; nothing in this repo's deployment story passes PATH through a "
