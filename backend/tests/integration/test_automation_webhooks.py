@@ -2940,3 +2940,192 @@ async def test_rotate_instance_webhook_two_steps_one_row_still_200(session_facto
     assert new_secret is not None
     assert new_secret != old_secret
     assert rotated_webhook["url"].endswith(f"/api/automations/webhooks/{webhook_id}")
+
+
+# --- an automation runs only while its owner is active ----------------------
+
+
+async def _set_owner_active(maker: async_sessionmaker, user_id: uuid.UUID, active: bool) -> None:
+    async with maker() as s:
+        await s.execute(
+            text("UPDATE users SET active = :a WHERE id = :i"), {"a": active, "i": user_id}
+        )
+        await s.commit()
+
+
+async def _run_count(maker: async_sessionmaker, automation_id: uuid.UUID) -> int:
+    from backend.db.models.automations import AutomationRun
+
+    async with maker() as s:
+        return len(
+            (
+                await s.execute(
+                    select(AutomationRun)
+                    .join(AutomationInstance, AutomationInstance.id == AutomationRun.instance_id)
+                    .where(AutomationInstance.blueprint_id == automation_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+@pytest.mark.asyncio
+async def test_is_automation_active_follows_owner_active(session_factory):
+    from backend.services.automations import is_automation_active
+
+    user, automation, _wid, _secret = await _make_committed_webhook_automation(session_factory)
+    instance = await _refresh_instance(session_factory, automation.id)
+    assert await is_automation_active(automation.id, instance.id) is True
+
+    await _set_owner_active(session_factory, user.id, False)
+    assert await is_automation_active(automation.id, instance.id) is False
+    assert await is_automation_active(automation.id) is False
+
+    await _set_owner_active(session_factory, user.id, True)
+    assert await is_automation_active(automation.id, instance.id) is True
+
+
+@pytest.mark.asyncio
+async def test_webhook_deactivated_owner_gets_uniform_401_then_works_after_reactivation(
+    session_factory,
+):
+    user, automation, webhook_id, secret = await _make_committed_webhook_automation(session_factory)
+    app = _webhook_app(session_factory)
+    await _set_owner_active(session_factory, user.id, False)
+
+    patcher, mock_sup = _patched_supervisor()
+    with patcher:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                f"/api/automations/webhooks/{webhook_id}",
+                headers={"X-Webhook-Secret": secret},
+                json={},
+            )
+            bad = await client.post(
+                f"/api/automations/webhooks/{webhook_id}",
+                headers={"X-Webhook-Secret": "wrong"},
+                json={},
+            )
+        await _drain_background_tasks()
+        assert resp.status_code == 401
+        assert resp.json() == bad.json() == {"detail": "Invalid webhook credentials."}
+        mock_sup.run.assert_not_awaited()
+        assert await _run_count(session_factory, automation.id) == 0
+
+        # Reactivation needs no manual step: the same webhook works again.
+        await _set_owner_active(session_factory, user.id, True)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            ok = await client.post(
+                f"/api/automations/webhooks/{webhook_id}",
+                headers={"X-Webhook-Secret": secret},
+                json={},
+            )
+        await _drain_background_tasks()
+    assert ok.status_code == 202
+    mock_sup.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_run_entries_refuse_inactive_owner_and_leave_instance_unchanged(session_factory):
+    from backend.automations.graph_runner import run_graph
+    from backend.automations.runner import run_automation
+
+    user, automation, _wid, _secret = await _make_committed_webhook_automation(session_factory)
+    await _set_owner_active(session_factory, user.id, False)
+    patcher, mock_sup = _patched_supervisor()
+    with patcher:
+        async with session_factory() as s:
+            instance = (
+                await s.execute(
+                    select(AutomationInstance).where(
+                        AutomationInstance.blueprint_id == automation.id
+                    )
+                )
+            ).scalar_one()
+            before = (instance.status, instance.last_error, instance.last_run_at)
+            await run_automation(s, automation, instance)
+            await run_graph(s, automation, instance, root_trigger_step=None, trigger="scheduled")
+        mock_sup.run.assert_not_awaited()
+
+    after = await _refresh_instance(session_factory, automation.id)
+    assert (after.status, after.last_error, after.last_run_at) == before
+    assert after.status == AutomationStatus.ACTIVE
+    assert await _run_count(session_factory, automation.id) == 0
+
+
+@pytest.mark.asyncio
+async def test_run_automation_still_runs_for_active_owner(session_factory):
+    from backend.automations.runner import run_automation
+
+    _user, automation, _wid, _secret = await _make_committed_webhook_automation(session_factory)
+    patcher, mock_sup = _patched_supervisor()
+    with patcher:
+        async with session_factory() as s:
+            instance = (
+                await s.execute(
+                    select(AutomationInstance).where(
+                        AutomationInstance.blueprint_id == automation.id
+                    )
+                )
+            ).scalar_one()
+            await run_automation(s, automation, instance)
+    mock_sup.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_claim_skips_deactivated_owner_and_reactivation_skips_missed_slot(session_factory):
+    from datetime import UTC, datetime, timedelta
+
+    from backend.services import admin_users
+    from backend.services._automations_engine import claim_due_instance_trigger_steps
+
+    user, automation, _wid, _secret = await _make_committed_webhook_automation(session_factory)
+    async with session_factory() as s:
+        admin = User(
+            email=f"admin-{uuid.uuid4()}@test.com",
+            display_name="Admin",
+            sso_subject=f"sub-{uuid.uuid4()}",
+            role="admin",
+        )
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        inst = (
+            await s.execute(
+                select(AutomationInstance).where(AutomationInstance.blueprint_id == automation.id)
+            )
+        ).scalar_one()
+        trigger = (
+            await s.execute(
+                select(AutomationInstanceStep)
+                .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+                .where(
+                    AutomationInstanceStep.instance_id == inst.id,
+                    AutomationStep.role == StepRole.TRIGGER,
+                )
+            )
+        ).scalar_one()
+        # An hourly schedule, due an hour ago.
+        trigger.params = {"interval_seconds": 3600}
+        trigger.next_run_at = datetime.now(UTC) - timedelta(hours=1)
+        trigger_id = trigger.id
+        await s.commit()
+
+    async def claimed_ids(at: datetime) -> set:
+        async with session_factory() as s:
+            got = await claim_due_instance_trigger_steps(s, at, limit=50)
+            ids = {g.id for g in got}
+            await s.rollback()
+            return ids
+
+    assert trigger_id in await claimed_ids(datetime.now(UTC))
+
+    await admin_users.deactivate_user(make_actor(admin), user.id)
+    assert trigger_id not in await claimed_ids(datetime.now(UTC))
+
+    await admin_users.reactivate_user(make_actor(admin), user.id)
+    # The slot missed while deactivated is not run on return...
+    assert trigger_id not in await claimed_ids(datetime.now(UTC))
+    # ...the step runs again at its next slot.
+    assert trigger_id in await claimed_ids(datetime.now(UTC) + timedelta(hours=2))

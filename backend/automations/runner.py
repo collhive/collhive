@@ -890,6 +890,11 @@ async def run_automation(
         instance.last_error = AUTOMATION_GENERIC_ERROR_MESSAGE
         await db.commit()
         return
+    if not owner.active:
+        # An automation runs only while its owner is active; nothing is written to the
+        # instance (nothing to repair on reactivation).
+        logger.info("Automation %s not run: its owner %s is deactivated", automation.id, owner_id)
+        return
 
     # --- load every step once — feeds BOTH root resolution and
     # the structural check below. ---------------------------------------

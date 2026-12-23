@@ -244,6 +244,7 @@ class _FakeUser:
     id: UUID = field(default_factory=uuid4)
     email: str = "user@test.com"
     display_name: str = "Test User"
+    active: bool = True
     role: str = "user"
 
 
@@ -535,6 +536,26 @@ async def test_run_automation_owner_not_found_marks_error_without_querying_steps
     db.execute.assert_not_called()
     assert instance.status == AutomationStatus.ERROR
     assert instance.last_error == AUTOMATION_GENERIC_ERROR_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_run_automation_inactive_owner_runs_nothing_and_leaves_instance_unchanged():
+    """An automation runs only while its owner is active: the pre-flight returns before
+    loading steps or calling run_graph, and writes nothing to the instance."""
+    automation = _FakeAutomation()
+    instance = _instance_for(automation)
+    status_before, error_before = instance.status, instance.last_error
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=_FakeUser(id=automation.user_id, active=False))
+    db.commit = AsyncMock()
+
+    with patch(f"{_GRAPH_RUNNER}.run_graph", AsyncMock()) as mock_run_graph:
+        await run_automation(db, automation, instance)
+
+    mock_run_graph.assert_not_awaited()
+    db.execute.assert_not_called()
+    db.commit.assert_not_awaited()
+    assert (instance.status, instance.last_error) == (status_before, error_before)
 
 
 # ===========================================================================

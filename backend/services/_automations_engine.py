@@ -136,10 +136,15 @@ async def claim_due_instance_trigger_steps(
         select(AutomationInstanceStep)
         .join(AutomationInstance, AutomationInstance.id == AutomationInstanceStep.instance_id)
         .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+        .join(User, User.id == AutomationInstance.user_id)
         .where(
             AutomationStep.role == StepRole.TRIGGER,
             AutomationInstanceStep.next_run_at.is_not(None),
             AutomationInstanceStep.next_run_at <= now,
+            # An automation runs only while its owner is active. A deactivated
+            # owner's due steps are left untouched here; reactivation moves them
+            # to their next slot (``skip_missed_trigger_steps``).
+            User.active == True,  # noqa: E712
             AutomationInstance.enabled == True,  # noqa: E712
             AutomationInstance.status == AutomationStatus.ACTIVE,
         )
@@ -152,6 +157,48 @@ async def claim_due_instance_trigger_steps(
         )
     )
     return list(result.scalars().all())
+
+
+async def skip_missed_trigger_steps(db: AsyncSession, user_id: UUID, now: datetime) -> int:
+    """Move every trigger step of *user_id*'s automations that came due while the
+    owner was deactivated on to its next scheduled slot, and return how many moved.
+
+    The claim query never claims a deactivated owner's step, so its ``next_run_at``
+    stays in the past; left alone, the first tick after reactivation would run it
+    once for the missed slot. Missed slots are skipped instead (maintainer decision):
+    the next slot is computed from *now*, the same way a run's own recompute does.
+    The caller commits. Steps that are not yet due, or event-driven, are untouched.
+    """
+    # Lazy: the scheduler imports this module.
+    from backend.automations.graph_runner import effective_trigger_params
+    from backend.automations.scheduler import _compute_next_run_at
+
+    rows = (
+        await db.execute(
+            select(AutomationInstanceStep, AutomationStep)
+            .join(AutomationInstance, AutomationInstance.id == AutomationInstanceStep.instance_id)
+            .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+            .where(
+                AutomationInstance.user_id == user_id,
+                AutomationInstanceStep.next_run_at.is_not(None),
+                AutomationInstanceStep.next_run_at <= now,
+            )
+        )
+    ).all()
+    moved = 0
+    for inst_step, step in rows:
+        await db.refresh(step, attribute_names=["block"])
+        caps = step.block.caps if step.block else {}
+        next_run = _compute_next_run_at(
+            effective_trigger_params(step.params, inst_step.params),
+            caps or {},
+            from_time=now,
+            log_context=f"instance {inst_step.instance_id} trigger step {step.id}",
+        )
+        if next_run is not None:
+            inst_step.next_run_at = next_run
+            moved += 1
+    return moved
 
 
 async def get_automation_by_id(db: AsyncSession, automation_id: UUID) -> Automation | None:
