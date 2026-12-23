@@ -122,6 +122,9 @@ class McpServerResponse(BaseModel):
     oauth_token_endpoint_auth_method: str = "client_secret_post"
     oauth_pkce_s256: bool = False
     has_static_api_key: bool = False
+    # A wrapper using one shared API key with none stored: it cannot be called until an
+    # admin sets the key (always False for every other kind and for per-employee keys).
+    needs_key: bool = False
     credential_scope: str = "shared"
     credential_scheme: str = "bearer"
     credential_header: str = DEFAULT_MCP_CREDENTIAL_HEADER

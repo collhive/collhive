@@ -86,6 +86,7 @@ from backend.db.constants import (
     McpServerKind,
     ToolAskMode,
 )
+from backend.db.models.api_wrappers import ApiWrapper
 from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.credentials import OauthToken
 from backend.mcp_client.manifest import (
@@ -139,6 +140,7 @@ from backend.services._personal_skills_cascade import (
 )
 from backend.services._session import session
 from backend.services._tenant_config_urls import get_public_url
+from backend.services._wrapper_key_rules import check_key_settings, drop_stale_credentials
 from backend.services.actor import Actor
 from backend.services.credential_crypto import credential_key
 from backend.services.errors import ConflictError, NotFoundError, ValidationError
@@ -148,6 +150,7 @@ from backend.services.mcp_credentials import (
     is_admin_oauth_token_refused,
     is_per_user_static_server,
     resolve_admin_auth_headers,
+    wrapper_needs_key,
 )
 from backend.services.tool_source_names import (
     check_display_name_free,
@@ -221,6 +224,31 @@ def _refuse_key_for_per_user(
         raise ValidationError(PER_USER_KEY_REFUSED, status_code=422)
 
 
+async def _check_wrapper_key_rules(
+    db: AsyncSession, server: McpServer, body: McpServerPatch, new_auth_type: str | None
+) -> None:
+    """A wrapper's key rules (``_wrapper_key_rules``, shared with the wrapper API) for this patch.
+
+    Refuses before anything is written and replaces ``body.static_api_key`` with the cleaned key.
+    """
+    wrapper = await db.scalar(select(ApiWrapper).where(ApiWrapper.mcp_server_id == server.id))
+    if wrapper is None:
+        return
+    _scope, cleaned = check_key_settings(
+        auth_type=new_auth_type,
+        credential_scope=_normalize_credential_scope(
+            new_auth_type,
+            body.credential_scope if body.credential_scope is not None else server.credential_scope,
+        ),
+        transport=wrapper.transport,
+        token_injection=wrapper.token_injection,
+        cli_extra_env=wrapper.cli_extra_env,
+        static_api_key=body.static_api_key,
+    )
+    if body.static_api_key:
+        body.static_api_key = cleaned
+
+
 def mcp_server_to_response(server: McpServer) -> McpServerResponse:
     """Serialize an ``McpServer`` ORM row to its API response shape.
 
@@ -241,6 +269,7 @@ def mcp_server_to_response(server: McpServer) -> McpServerResponse:
         # list) was still fetched: it counts 0, not null — null means
         # "never fetched" to the admin page. Never raises (manifest_tools).
         response.tool_count = len(manifest_tool_names(server.capability_manifest))
+    response.needs_key = wrapper_needs_key(server)
     return response
 
 
@@ -650,6 +679,9 @@ async def update_mcp_server(
             if fields and refusal is not None:
                 raise refusal
         new_auth_type = body.auth_type if body.auth_type is not None else server.auth_type
+        # A wrapper's key rules are the wrapper API's (one shared helper).
+        if server.kind == McpServerKind.WRAPPER:
+            await _check_wrapper_key_rules(db, server, body, new_auth_type)
         if new_auth_type == McpAuthType.OAUTH:
             _refuse_key_for_per_user(
                 new_auth_type,
@@ -706,6 +738,7 @@ async def update_mcp_server(
             body.display_name = new_display_name
 
         was_oauth = server.auth_type == McpAuthType.OAUTH
+        old_auth_type, old_credential_scope = server.auth_type, server.credential_scope
         # Captured before the patch — see the view cleanup below.
         was_per_user_static = is_per_user_static_server(server)
         old_base_url = server.base_url
@@ -780,6 +813,15 @@ async def update_mcp_server(
             server.auth_type, server.credential_scope
         )
         server.updated_at = datetime.now(UTC)
+        # A wrapper: the wrapper API's rule (one helper), on this path too — a per-employee
+        # wrapper holds no shared key; a changed auth type or scope removes the employees' keys.
+        wrapper_credentials_dropped = (
+            await drop_stale_credentials(
+                db, server, old_auth_type=old_auth_type, old_scope=old_credential_scope
+            )
+            if server.kind == McpServerKind.WRAPPER
+            else None
+        )
 
         # Employees' tool views (user_mcp_tool_views) follow their
         # credential rows by FK, but switching a per-user static server to a
@@ -834,6 +876,14 @@ async def update_mcp_server(
         await db.refresh(server)
 
         tokens_invalidated = switching_away_from_oauth or oauth_tokens_changed
+        wrapper_audit: dict = {}
+        if wrapper_credentials_dropped is not None:
+            # A wrapper reports the effective settings and how many employee keys were removed.
+            tokens_invalidated = wrapper_credentials_dropped
+            wrapper_audit = {
+                "auth_type": server.auth_type,
+                "credential_scope": server.credential_scope,
+            }
         write_admin_action(
             admin_user_id=actor.id,
             action_type=AdminActionType.CONFIG_FIX_APPLIED,
@@ -844,6 +894,7 @@ async def update_mcp_server(
                 **body.model_dump(
                     exclude_none=True, exclude={"oauth_client_secret", "static_api_key"}
                 ),
+                **wrapper_audit,
                 **(discovery_audit(plan) if plan is not None else {}),
             },
             tables_written=["mcp_servers"],

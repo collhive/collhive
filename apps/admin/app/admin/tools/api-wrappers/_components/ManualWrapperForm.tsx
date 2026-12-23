@@ -11,10 +11,18 @@ import { CheckCircle2, ExternalLink, Loader2, Plus, Search, X } from "lucide-rea
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
+import { apiErrorText } from "@/lib/apiErrorText";
 import { useClient } from "@/lib/client";
 import { AiAssistantBlock } from "./AiAssistantBlock";
 import { KeyValueEditor } from "./KeyValueEditor";
 import { OperationEditor } from "./OperationEditor";
+import { WrapperKeyAuthFields, type WrapperKeyScope } from "./WrapperKeyAuthFields";
+
+type WrapperAuth = "oauth" | "none" | "static_api_key";
+
+function toWrapperAuth(value: string | null | undefined): WrapperAuth {
+  return value === "oauth" || value === "static_api_key" ? value : "none";
+}
 
 const inputCls =
   "w-full rounded-none border bg-transparent px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none";
@@ -106,9 +114,14 @@ export function ManualWrapperForm({
   );
   const [baseUrl, setBaseUrl] = useState(String(initial?.base_config?.base_url ?? ""));
   const [binaryPath, setBinaryPath] = useState(String(initial?.base_config?.binary_path ?? ""));
-  const [authType, setAuthType] = useState<"oauth" | "none">(
-    (initial?.auth_type as "oauth" | "none") ?? "none"
+  const [authType, setAuthType] = useState<WrapperAuth>(toWrapperAuth(initial?.auth_type));
+  // API key auth: whose key, and the write-only shared key (never read back — `has_static_api_key`
+  // only says one is stored).
+  const [credentialScope, setCredentialScope] = useState<WrapperKeyScope>(
+    initial?.credential_scope === "per_user" ? "per_user" : "shared"
   );
+  const [keyValue, setKeyValue] = useState("");
+  const [editingKey, setEditingKey] = useState(!initial?.has_static_api_key);
   const [injectionName, setInjectionName] = useState(
     String(initial?.token_injection?.name ?? "Authorization")
   );
@@ -132,6 +145,21 @@ export function ManualWrapperForm({
 
   const isEdit = !!initial;
 
+  // Changing the auth type or whose key it is removes the credentials employees stored for
+  // the wrapper (their own keys, or their OAuth connections): warned before saving.
+  const storedCredentialsChange: "keys" | "connections" | null = (() => {
+    if (!initial) return null;
+    const wasPerEmployeeKey =
+      initial.auth_type === "static_api_key" && initial.credential_scope === "per_user";
+    const wasOauth = initial.auth_type === "oauth";
+    if (!wasPerEmployeeKey && !wasOauth) return null;
+    const changed =
+      authType !== toWrapperAuth(initial.auth_type) ||
+      (authType === "static_api_key" && credentialScope !== (initial.credential_scope ?? "shared"));
+    if (!changed) return null;
+    return wasPerEmployeeKey ? "keys" : "connections";
+  })();
+
   // See onDirtyChange's own
   // doc above for why this replaced an `onChangeCapture` heuristic.
   const dirty =
@@ -139,7 +167,9 @@ export function ManualWrapperForm({
     transport !== (initial?.transport ?? "http") ||
     baseUrl !== String(initial?.base_config?.base_url ?? "") ||
     binaryPath !== String(initial?.base_config?.binary_path ?? "") ||
-    authType !== ((initial?.auth_type as "oauth" | "none") ?? "none") ||
+    authType !== toWrapperAuth(initial?.auth_type) ||
+    credentialScope !== (initial?.credential_scope === "per_user" ? "per_user" : "shared") ||
+    keyValue !== "" ||
     injectionName !== String(initial?.token_injection?.name ?? "Authorization") ||
     injectionTemplate !== String(initial?.token_injection?.value_template ?? "Bearer {token}") ||
     JSON.stringify(cliExtraEnv) !==
@@ -241,6 +271,16 @@ export function ManualWrapperForm({
     // Strip the frontend-only _ai_generated flag before sending to backend.
     const cleanOps = operations.map(({ _ai_generated: _, ...op }) => op);
 
+    // Key auth: the scope is only meaningful for it, and a shared key is sent only when typed
+    // (empty keeps the stored one; a per-employee wrapper holds no shared key).
+    const keyFields =
+      authType === "static_api_key"
+        ? {
+            credential_scope: credentialScope,
+            ...(credentialScope === "shared" && keyValue ? { static_api_key: keyValue } : {}),
+          }
+        : {};
+
     try {
       if (isEdit) {
         const patch: WrapperPatch = {
@@ -249,6 +289,7 @@ export function ManualWrapperForm({
           base_config: baseConfig,
           token_injection: tokenInjection,
           auth_type: authType,
+          ...keyFields,
           ...(transport === "cli_subprocess" ? { cli_extra_env: cliExtraEnv } : {}),
           operations: cleanOps,
         };
@@ -261,6 +302,7 @@ export function ManualWrapperForm({
           base_config: baseConfig,
           token_injection: tokenInjection,
           auth_type: authType,
+          ...keyFields,
           ...(transport === "cli_subprocess" ? { cli_extra_env: cliExtraEnv } : {}),
           operations: cleanOps,
           enabled: true,
@@ -275,7 +317,7 @@ export function ManualWrapperForm({
         }
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Save failed");
+      setErr(apiErrorText(e, "Save failed"));
     } finally {
       setSaving(false);
     }
@@ -383,13 +425,72 @@ export function ManualWrapperForm({
           </p>
           <select
             value={authType}
-            onChange={(e) => setAuthType(e.target.value as "oauth" | "none")}
+            aria-label="Auth type"
+            onChange={(e) => setAuthType(toWrapperAuth(e.target.value))}
             className={`${inputCls} cursor-pointer`}
             style={selectStyle}
           >
             <option value="none">No auth</option>
             <option value="oauth">OAuth 2.0</option>
+            <option value="static_api_key">API key</option>
           </select>
+          {authType === "static_api_key" && (
+            <div className="mt-3">
+              <WrapperKeyAuthFields
+                scope={credentialScope}
+                onScopeChange={setCredentialScope}
+                hasKey={initial?.has_static_api_key ?? false}
+                editingKey={editingKey}
+                onEditKey={() => setEditingKey(true)}
+                keyValue={keyValue}
+                onKeyChange={setKeyValue}
+              />
+              <p className="mt-2 text-xs" style={{ color: "var(--color-text-muted)" }}>
+                {transport === "http"
+                  ? "The key is sent in the header below: {token} in the value template is replaced by the key."
+                  : "The key is passed to the command in the environment variable named below."}
+              </p>
+            </div>
+          )}
+          {isEdit &&
+            authType === "static_api_key" &&
+            credentialScope === "shared" &&
+            !initial.has_static_api_key &&
+            !keyValue && (
+              <p
+                data-testid="wrapper-needs-key"
+                className="mt-2 rounded-none border px-3 py-2 text-xs"
+                style={{
+                  borderColor: "var(--color-warning)",
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                Needs a key: this wrapper uses API key authentication but has no key, so its calls
+                are refused until you set one.
+              </p>
+            )}
+          {isEdit && initial.key_no_place && (
+            <p
+              data-testid="wrapper-key-no-place"
+              className="mt-2 rounded-none border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+            >
+              Needs attention: this wrapper uses an API key, but its token injection below has no
+              place for it, so its calls are refused. Set the header name and a value template with{" "}
+              {"{token}"} (or the environment variable name for a command).
+            </p>
+          )}
+          {storedCredentialsChange && (
+            <p
+              data-testid="wrapper-credentials-removed"
+              className="mt-2 rounded-none border px-3 py-2 text-xs"
+              style={{ borderColor: "var(--color-warning)", color: "var(--color-text-primary)" }}
+            >
+              {storedCredentialsChange === "keys"
+                ? "Saving this change removes the keys employees have saved for this wrapper; each will be asked for theirs again."
+                : "Saving this change removes the connections employees have made to this wrapper; each will be asked again."}
+            </p>
+          )}
           {authType === "oauth" && !isEdit && (
             <p className="mt-1 text-xs" style={{ color: "var(--color-text-muted)" }}>
               After creating the wrapper, you&apos;ll get a link to configure the OAuth client in

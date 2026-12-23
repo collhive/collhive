@@ -139,3 +139,23 @@ describe("OperationTestPanel — successful run", () => {
     expect(screen.getByRole("button", { name: "Test again" })).toBeInTheDocument();
   });
 });
+
+describe("OperationTestPanel — key refusals (412)", () => {
+  it.each([
+    [
+      "needs_key",
+      "You have no API key stored for 'Acme API'. Enter yours in the employee web app.",
+    ],
+    ["key_no_place", "'Acme API' uses an API key but cannot send it. Set a header."],
+  ])("shows the sentence of a %s refusal, not an object", async (error, message) => {
+    fetchStub.mockResolvedValue(
+      jsonResponse({ detail: { error, wrapper_name: "Acme API", message } }, 412)
+    );
+
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: /run test/i }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/object Object/)).toBeNull();
+  });
+});

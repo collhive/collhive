@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from backend.api_wrappers.credential_place import DEFAULT_HEADER_TEMPLATE, TOKEN_PLACEHOLDER
 from backend.api_wrappers.operations import HttpOperation
+from backend.api_wrappers.redaction import scrub_secret
 
 if TYPE_CHECKING:
     from backend.db.models.api_wrappers import ApiWrapper
@@ -72,8 +74,9 @@ async def dispatch_http(
 
     tok = wrapper.token_injection or {}
     if access_token and tok.get("type") == "header":
-        template = tok.get("value_template", "Bearer {token}")
-        headers[tok["name"]] = template.format(token=access_token)
+        template = tok.get("value_template", DEFAULT_HEADER_TEMPLATE)
+        # Not str.format: a template (or a key) holding other braces must not raise.
+        headers[tok["name"]] = template.replace(TOKEN_PLACEHOLDER, access_token)
 
     url = f"{base_url}{path}"
 
@@ -87,10 +90,15 @@ async def dispatch_http(
                 headers=headers,
             )
     except Exception as exc:
-        raise WrapperDispatchError(f"HTTP request failed: {exc}") from exc
+        raise WrapperDispatchError(
+            f"HTTP request failed: {scrub_secret(str(exc), access_token)}"
+        ) from exc
 
     if resp.status_code >= 400:
-        raise WrapperDispatchError(f"HTTP {resp.status_code} from {url}: {resp.text[:300]}")
+        # Scrubbed BEFORE truncating: a cut through the middle of an echoed key would
+        # leave a fragment the scrub no longer recognises.
+        excerpt = scrub_secret(resp.text, access_token)[:300]
+        raise WrapperDispatchError(f"HTTP {resp.status_code} from {url}: {excerpt}")
 
     if not resp.text:
         return {}

@@ -340,7 +340,14 @@ async def test_update_wrapper_persists_changes_and_writes_audit_action(session_f
         )
         audit_row = audit_result.scalar_one_or_none()
         assert audit_row is not None, "expected a WRAPPER_UPDATED audit row"
-        assert audit_row.confirmed_payload == {"wrapper_id": str(wrapper.id)}
+        # The row also carries the effective auth settings and how many employee
+        # credentials the save removed (none here: nothing about the auth changed).
+        assert audit_row.confirmed_payload == {
+            "wrapper_id": str(wrapper.id),
+            "auth_type": persisted_server.auth_type,
+            "credential_scope": "shared",
+            "tokens_invalidated": 0,
+        }
         assert audit_row.tables_written == ["mcp_servers", "api_wrappers"]
 
 

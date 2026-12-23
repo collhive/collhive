@@ -97,7 +97,7 @@ async def create_wrapper(
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValidationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
 
 
 @router.patch("/{wrapper_id}", response_model=WrapperResponse)
@@ -113,7 +113,7 @@ async def patch_wrapper(
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValidationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
 
 
 @router.delete("/{wrapper_id}", status_code=status.HTTP_204_NO_CONTENT)

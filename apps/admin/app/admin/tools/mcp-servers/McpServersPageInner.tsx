@@ -482,7 +482,17 @@ export function McpServersPageInner() {
       key: "auth",
       header: "Auth",
       className: "font-mono text-xs text-[var(--color-text-secondary)]",
-      render: (s) => authTypeLabel(s.auth_type),
+      render: (s) => (
+        <span className="flex flex-col items-start gap-1 whitespace-nowrap">
+          {authTypeLabel(s.auth_type)}
+          {/* A wrapper using one shared API key with none stored: its calls are refused. */}
+          {s.needs_key && (
+            <span data-agent-id={`mcp-server-needs-key-${s.id}`}>
+              <Pill variant="error">Needs a key</Pill>
+            </span>
+          )}
+        </span>
+      ),
     },
     {
       key: "status",

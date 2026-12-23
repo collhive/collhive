@@ -27801,6 +27801,11 @@
             "title": "Has Static Api Key",
             "default": false
           },
+          "needs_key": {
+            "type": "boolean",
+            "title": "Needs Key",
+            "default": false
+          },
           "credential_scope": {
             "type": "string",
             "title": "Credential Scope",
@@ -40931,6 +40936,26 @@
             ],
             "default": "oauth"
           },
+          "credential_scope": {
+            "type": "string",
+            "enum": [
+              "shared",
+              "per_user"
+            ],
+            "title": "Credential Scope",
+            "default": "shared"
+          },
+          "static_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Static Api Key"
+          },
           "operations": {
             "items": {
               "additionalProperties": true,
@@ -41027,6 +41052,32 @@
               }
             ]
           },
+          "credential_scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "shared",
+                  "per_user"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Scope"
+          },
+          "static_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Static Api Key"
+          },
           "operations": {
             "anyOf": [
               {
@@ -41111,6 +41162,26 @@
               }
             ],
             "title": "Auth Type"
+          },
+          "credential_scope": {
+            "type": "string",
+            "title": "Credential Scope",
+            "default": "shared"
+          },
+          "has_static_api_key": {
+            "type": "boolean",
+            "title": "Has Static Api Key",
+            "default": false
+          },
+          "needs_key": {
+            "type": "boolean",
+            "title": "Needs Key",
+            "default": false
+          },
+          "key_no_place": {
+            "type": "boolean",
+            "title": "Key No Place",
+            "default": false
           },
           "operations": {
             "items": {

@@ -89,6 +89,9 @@ from backend.tests.unit.test_tenant_config_urls_no_own_session import (
 from backend.tests.unit.test_user_tool_views_no_own_session import (
     GUARDED_MODULE_NAMES as _USER_TOOL_VIEWS,
 )
+from backend.tests.unit.test_wrapper_key_rules_no_own_session import (
+    GUARDED_MODULE_NAMES as _WRAPPER_KEY_RULES,
+)
 
 REPO = Path(backend.__file__).resolve().parent.parent
 _SERVICES_DIR = REPO / "backend" / "services"
@@ -110,6 +113,7 @@ GUARDED_MODULE_NAMES: frozenset[str] = frozenset(
     # A public module, outside the ``_*.py`` glob below, listed
     # so the union names every module a guard covers.
     + _USER_TOOL_VIEWS
+    + _WRAPPER_KEY_RULES
 )
 
 # module basename -> the real, checked reason it legitimately owns its own

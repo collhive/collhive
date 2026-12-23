@@ -43,7 +43,7 @@ generated output — change these Pydantic models instead.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, field_validator, model_validator
@@ -111,6 +111,16 @@ class WrapperResponse(BaseModel):
     base_config: dict[str, Any]
     token_injection: dict[str, Any]
     auth_type: str | None
+    # ``auth_type="static_api_key"`` only: whose key is sent. ``shared`` = one key for
+    # everyone (stored on the server, write-only: ``has_static_api_key`` says only
+    # whether one is set); ``per_user`` = each employee enters their own.
+    credential_scope: str = "shared"
+    has_static_api_key: bool = False
+    # A shared-key wrapper with no key stored: it cannot be called until an admin sets one.
+    needs_key: bool = False
+    # Key auth saved before key auth was supported, with a token template that has no place
+    # for the key: its calls are refused until the template is fixed.
+    key_no_place: bool = False
     operations: list[dict[str, Any]]
     cli_extra_env: dict[str, str] | None
     enabled: bool
@@ -130,6 +140,11 @@ class WrapperCreate(RefusesNameField):
     token_injection: dict[str, Any]
     # Closed set: an unknown value is a 422.
     auth_type: McpAuthType | None = McpAuthType.OAUTH
+    # ``static_api_key`` only. The key goes where ``token_injection`` says (a header
+    # template for HTTP, an environment variable for a command), never to
+    # ``credential_header``/``credential_scheme``. Write-only; per-user takes no shared key.
+    credential_scope: Literal["shared", "per_user"] = "shared"
+    static_api_key: str | None = None
     operations: list[dict[str, Any]] = []
     cli_extra_env: dict[str, str] | None = None
     enabled: bool = True
@@ -146,6 +161,8 @@ class WrapperPatch(BaseModel):
     base_config: dict[str, Any] | None = None
     token_injection: dict[str, Any] | None = None
     auth_type: McpAuthType | None = None  # closed set
+    credential_scope: Literal["shared", "per_user"] | None = None
+    static_api_key: str | None = None  # write-only; empty = keep existing
     operations: list[dict[str, Any]] | None = None
     cli_extra_env: dict[str, str] | None = None
     enabled: bool | None = None
