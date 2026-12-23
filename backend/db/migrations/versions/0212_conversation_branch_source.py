@@ -10,7 +10,14 @@ Adds ``conversations.branched_from_conversation_id`` - a nullable UUID FK to
 <the source's current title>". SET NULL, so deleting the source never takes the
 branch down with it and the breadcrumb simply disappears.
 
-Reversible: downgrade drops the FK and the column.
+Also adds ``messages.copied_answer_status`` (``error`` | ``clarification`` | NULL):
+the answer state a branch keeps on a copied reply, because the live markers come
+from the audit row, which a copy never carries. Set only by the branch copy.
+
+A partial index on the new column keeps conversation deletes (which SET NULL the
+self-FK) from scanning ``conversations``.
+
+Reversible: downgrade drops the index, FK and columns.
 """
 
 import sqlalchemy as sa
@@ -24,6 +31,8 @@ depends_on = None
 
 _COL = "branched_from_conversation_id"
 _FK_NAME = "fk_conversations_branched_from_conversation_id"
+_INDEX = "ix_conversations_branched_from_conversation_id"
+_STATUS_CHECK = "ck_messages_copied_answer_status"
 
 
 def upgrade() -> None:
@@ -31,8 +40,23 @@ def upgrade() -> None:
     op.create_foreign_key(
         _FK_NAME, "conversations", "conversations", [_COL], ["id"], ondelete="SET NULL"
     )
+    op.create_index(
+        _INDEX,
+        "conversations",
+        [_COL],
+        postgresql_where=sa.text(f"{_COL} IS NOT NULL"),
+    )
+    op.add_column("messages", sa.Column("copied_answer_status", sa.Text(), nullable=True))
+    op.create_check_constraint(
+        _STATUS_CHECK,
+        "messages",
+        "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
+    )
 
 
 def downgrade() -> None:
+    op.drop_constraint(_STATUS_CHECK, "messages", type_="check")
+    op.drop_column("messages", "copied_answer_status")
+    op.drop_index(_INDEX, table_name="conversations")
     op.drop_constraint(_FK_NAME, "conversations", type_="foreignkey")
     op.drop_column("conversations", _COL)

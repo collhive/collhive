@@ -50,7 +50,10 @@ export default function MessageMenu({ copy, onBranch, align, testId }: Props) {
     const group = rootRef.current?.closest("[data-message-group]");
     if (!group) return;
     const show = () => setRevealed(true);
-    const hide = () => setRevealed(false);
+    // The pointer leaving does not hide it while keyboard focus is inside the message.
+    const hide = () => {
+      if (!group.contains(document.activeElement)) setRevealed(false);
+    };
     const onFocusOut = (e: Event) => {
       const next = (e as FocusEvent).relatedTarget as Node | null;
       if (!next || !group.contains(next)) setRevealed(false);

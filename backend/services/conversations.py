@@ -268,7 +268,10 @@ async def summaries_query(
             .outerjoin(BranchSource, BranchSource.id == Conversation.branched_from_automation_id)
             .outerjoin(
                 BranchConversation,
-                BranchConversation.id == Conversation.branched_from_conversation_id,
+                and_(
+                    BranchConversation.id == Conversation.branched_from_conversation_id,
+                    BranchConversation.user_id == user_id,
+                ),
             )
             .outerjoin(latest_delivery, latest_delivery.c.conversation_id == Conversation.id)
         )
@@ -659,10 +662,12 @@ async def get_conversation_detail(
                     unreadable=content is None,
                     created_at=m.created_at,
                     trace_events=trace_map.get(m.audit_event_id, []) if m.audit_event_id else [],
-                    is_error=m.audit_event_id in error_audit_ids if m.audit_event_id else False,
-                    is_clarification=m.audit_event_id in clarification_audit_ids
-                    if m.audit_event_id
-                    else False,
+                    is_error=(m.audit_event_id in error_audit_ids if m.audit_event_id else False)
+                    or m.copied_answer_status == "error",
+                    is_clarification=(
+                        m.audit_event_id in clarification_audit_ids if m.audit_event_id else False
+                    )
+                    or m.copied_answer_status == "clarification",
                     images=attachment_map.get(m.id, []),
                     files=file_map.get(m.id, []),
                     automation_run_id=m.automation_run_id,
@@ -1216,6 +1221,10 @@ async def branch_from_answer(
             raise NotFoundError("Message not found")
         if answer.role != "assistant":
             raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "Only an answer can be branched.")
+        if answer.copied_answer_status == "error":
+            raise _branch_refusal(BRANCH_ANSWER_FAILED, "A failed answer cannot be branched.")
+        if answer.copied_answer_status == "clarification":
+            raise _branch_refusal(BRANCH_NOT_AN_ANSWER, "A clarifying question cannot be branched.")
         if answer.audit_event_id is not None:
             status = (
                 await db.execute(
@@ -1249,7 +1258,12 @@ async def branch_from_answer(
             else None
         ) or BRANCH_UNTITLED
         keep = MAX_CONVERSATION_TITLE_LENGTH - len(BRANCH_TITLE_SUFFIX)
-        title = original[:keep].rstrip() + BRANCH_TITLE_SUFFIX
+        # A branch of a branch keeps one suffix.
+        title = (
+            original
+            if original.endswith(BRANCH_TITLE_SUFFIX)
+            else original[:keep].rstrip() + BRANCH_TITLE_SUFFIX
+        )
 
         new_conv = await branch_conversation_from_answer(
             db, source=source, answer=answer, user_id=user_id, title=title

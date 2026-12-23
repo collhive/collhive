@@ -38,10 +38,12 @@ from backend.main import create_app
 from backend.services._conversations_crypto import (
     decrypt_attachment_data,
     decrypt_message_content,
+    encrypt_attachment_data,
     encrypt_message_content,
 )
 from backend.services._conversations_persistence import (
     collect_attachment_blob_refs,
+    copy_messages_into,
     create_conversation,
     delete_attachment_blobs,
     persist_assistant_message,
@@ -462,3 +464,108 @@ async def test_branch_is_a_404_for_other_users_unknown_and_foreign_messages(db):
     assert (
         await db.execute(select(Conversation).where(Conversation.user_id == intruder.id))
     ).first() is None
+
+
+async def _audit(db, user, conv, status_value):
+    audit = AuditEvent(
+        id=uuid.uuid4(), user_id=user.id, user_role="user", status=status_value,
+        conversation_id=conv.id, response_summary="x", latency_ms=1,
+    )  # fmt: skip
+    db.add(audit)
+    await db.flush()
+    return audit.id
+
+
+@pytest.mark.asyncio
+async def test_a_copied_failed_reply_stays_a_failed_reply_and_cannot_be_branched(db):
+    user = await _make_user(db)
+    conv = await create_conversation(db, user.id, title="Retried")
+    await persist_user_message(db, conv, "q1")
+    failed = await persist_assistant_message(
+        db, conv, "boom", audit_event_id=await _audit(db, user, conv, "error")
+    )
+    good = await persist_assistant_message(db, conv, "the real answer")
+    await db.commit()
+
+    resp = await _post(user, db, conv.id, good.id)
+    assert resp.status_code == 201, resp.text
+    first_id = uuid.UUID(resp.json()["conversation_id"])
+    detail = (await _get(user, db, f"/api/conversations/{first_id}")).json()
+    by_content = {m["content"]: m for m in detail["messages"]}
+    assert by_content["boom"]["is_error"] is True
+    assert by_content["the real answer"]["is_error"] is False
+    copied_failed = (await _rows(db, first_id))[1]
+    assert copied_failed.copied_answer_status == "error" and copied_failed.audit_event_id is None
+    assert failed.copied_answer_status is None  # the source row is untouched
+
+    # The copied failure is refused like the original.
+    refused = await _post(user, db, first_id, copied_failed.id)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "answer_failed"
+
+    # A branch of a branch keeps it.
+    third = (await _rows(db, first_id))[2]
+    resp = await _post(user, db, first_id, third.id)
+    assert resp.status_code == 201, resp.text
+    again = await _rows(db, uuid.UUID(resp.json()["conversation_id"]))
+    assert again[1].copied_answer_status == "error"
+    assert resp.json()["title"] == "Retried (branch)"  # one suffix, not two
+
+
+@pytest.mark.asyncio
+async def test_a_copied_clarification_stays_a_clarification(db):
+    user = await _make_user(db)
+    conv = await create_conversation(db, user.id, title="Vague")
+    await persist_user_message(db, conv, "do it")
+    ask = await persist_assistant_message(
+        db,
+        conv,
+        "Which one?",
+        audit_event_id=await _audit(db, user, conv, "clarification_requested"),
+    )
+    await persist_user_message(db, conv, "the first")
+    good = await persist_assistant_message(db, conv, "done")
+    await db.commit()
+
+    resp = await _post(user, db, conv.id, good.id)
+    new_id = uuid.UUID(resp.json()["conversation_id"])
+    detail = (await _get(user, db, f"/api/conversations/{new_id}")).json()
+    assert [m["is_clarification"] for m in detail["messages"]] == [False, True, False, False]
+    copied_ask = (await _rows(db, new_id))[1]
+    refused = await _post(user, db, new_id, copied_ask.id)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_an_answer"
+    assert ask.id != copied_ask.id
+
+
+@pytest.mark.asyncio
+async def test_copy_messages_into_copies_a_legacy_postgres_attachment_row(db):
+    user = await _make_user(db)
+    conv, msgs, _ = await _seed_thread(db, user)
+    cipher = await encrypt_attachment_data(db, b"legacy-bytes", user.id)
+    legacy = MessageAttachment(
+        message_id=msgs[0].id,
+        media_type="image/png",
+        data=cipher,
+        storage_backend=StorageBackend.POSTGRES.value,
+        object_key=None,
+        byte_size=12,
+    )
+    db.add(legacy)
+    await db.flush()
+
+    new_conv = Conversation(user_id=user.id)
+    db.add(new_conv)
+    await db.flush()
+    copies = await copy_messages_into(db, new_conv, msgs[:2], user.id)
+
+    copied = (
+        await db.execute(
+            select(MessageAttachment).where(MessageAttachment.message_id == copies[msgs[0].id].id)
+        )
+    ).scalar_one()
+    assert copied.id != legacy.id
+    assert copied.storage_backend == StorageBackend.POSTGRES.value
+    assert copied.object_key is None
+    assert await decrypt_attachment_data(db, copied.data, user.id) == b"legacy-bytes"
+    await db.delete(await db.get(MessageAttachment, legacy.id))
+    await db.flush()
+    assert await db.get(MessageAttachment, copied.id) is not None

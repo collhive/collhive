@@ -81,6 +81,16 @@ describe("MessageMenu", () => {
     expect(trigger.style.opacity).toBe("0");
   });
 
+  it("stays shown when the pointer leaves while keyboard focus is inside the message", async () => {
+    const { group, trigger } = setup();
+    await userEvent.hover(group);
+    trigger.focus();
+    await userEvent.unhover(group);
+    expect(trigger.style.opacity).toBe("1");
+    await userEvent.tab();
+    expect(trigger.style.opacity).toBe("0");
+  });
+
   it("stays shown while its menu is open", async () => {
     const { group, trigger } = setup();
     await userEvent.hover(group);

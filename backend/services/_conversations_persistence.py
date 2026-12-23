@@ -2018,7 +2018,8 @@ async def copy_messages_into(
     never copied; an attachment is a real copy of its bytes, never a shared
     reference (see the comment at the copy). With *carry_answer_state* the
     per-message display state the thread reads back is kept too: the cut-off
-    marker, the compaction note and the ``ask_user`` answers. Nothing about a
+    marker, the compaction note, the ``ask_user`` answers and whether a reply was
+    a failure or a clarifying question (``copied_answer_status``). Nothing about a
     turn in flight (``turn_*``, ``resume_state``), a suggestion or a minted
     secret is ever copied.
     """
@@ -2042,6 +2043,31 @@ async def copy_messages_into(
     for att in att_rows:
         attachments_by_message.setdefault(att.message_id, []).append(att)
 
+    # What a reply was, per the source's audit row (the copy has none): kept on
+    # the copied row, so a failed reply or a clarifying question stays one.
+    kept_status: dict[UUID, str] = {}
+    if carry_answer_state:
+        audit_ids = {m.audit_event_id for m in msg_rows if m.audit_event_id is not None}
+        by_audit = (
+            {
+                row.id: row.status
+                for row in (
+                    await db.execute(
+                        select(AuditEvent.id, AuditEvent.status).where(AuditEvent.id.in_(audit_ids))
+                    )
+                ).all()
+            }
+            if audit_ids
+            else {}
+        )
+        for m in msg_rows:
+            status = by_audit.get(m.audit_event_id) if m.audit_event_id is not None else None
+            if status in (AuditStatus.ERROR, AuditStatus.RBAC_DENIED):
+                kept_status[m.id] = "error"
+            elif status == AuditStatus.CLARIFICATION_REQUESTED:
+                kept_status[m.id] = "clarification"
+            elif m.copied_answer_status is not None:
+                kept_status[m.id] = m.copied_answer_status
     copies: dict[UUID, Message] = {}
     for i, src_msg in enumerate(msg_rows, start=1):
         new_msg = Message(
@@ -2058,6 +2084,7 @@ async def copy_messages_into(
             new_msg.cut_off_reason = src_msg.cut_off_reason
             new_msg.tool_results_compacted = src_msg.tool_results_compacted
             new_msg.user_choices = src_msg.user_choices
+            new_msg.copied_answer_status = kept_status.get(src_msg.id)
         copies[src_msg.id] = new_msg
         db.add(new_msg)
         await db.flush()  # assign new_msg.id for attachment FKs

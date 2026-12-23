@@ -22,6 +22,12 @@ class Conversation(Base):
             "(rolling_summary IS NULL) = (summary_through_sequence IS NULL)",
             name="ck_conversations_summary_pair",
         ),
+        # Migration 0212: a conversation delete SET NULLs this self-FK.
+        sa.Index(
+            "ix_conversations_branched_from_conversation_id",
+            "branched_from_conversation_id",
+            postgresql_where=sa.text("branched_from_conversation_id IS NOT NULL"),
+        ),
     )
 
     id = sa.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -106,6 +112,10 @@ class Message(Base):
             name="ck_messages_turn_wait_reason",
         ),
         sa.UniqueConstraint("conversation_id", "sequence", name="uq_messages_conv_seq"),
+        sa.CheckConstraint(
+            "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
+            name="ck_messages_copied_answer_status",
+        ),
         # Migration 0158: what a runner's claim and the
         # dead-turn sweep scan - only the few queued/running prompts.
         sa.Index(
@@ -260,6 +270,10 @@ class Message(Base):
     # Kept after ``secret_items`` is cleared: non-NULL with ``secret_items`` NULL is how a
     # reload knows a box was there and reads "Secret no longer available".
     secret_items_expires_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # Migration 0212: on a message COPIED by a branch, the state its source reply had
+    # (`error` | `clarification`), kept here because the live markers come from the
+    # audit row, which a copy never carries. NULL on every other message.
+    copied_answer_status = sa.Column(sa.Text, nullable=True)
 
 
 class MessageAttachment(Base):
