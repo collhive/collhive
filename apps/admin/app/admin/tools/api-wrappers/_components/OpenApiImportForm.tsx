@@ -4,8 +4,10 @@ import type { OpenApiImportResult, WrapperOperation } from "@collhive/types";
 import { Loader2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
+import { apiErrorText } from "@/lib/apiErrorText";
 import { useClient } from "@/lib/client";
 import { OperationsList } from "./OperationsList";
+import { WrapperKeyAuthFields, type WrapperKeyScope } from "./WrapperKeyAuthFields";
 
 type Mode = "url" | "file";
 
@@ -22,7 +24,12 @@ export function OpenApiImportForm({ onCreated }: { onCreated: () => void }) {
 
   // Create-form fields (shown after discovery)
   const [displayName, setDisplayName] = useState("");
-  const [authType, setAuthType] = useState<"oauth" | "none">("none");
+  const [authType, setAuthType] = useState<"oauth" | "none" | "static_api_key">("none");
+  // API key auth: whose key, the (write-only) shared key, and the header it is sent in.
+  const [credentialScope, setCredentialScope] = useState<WrapperKeyScope>("shared");
+  const [keyValue, setKeyValue] = useState("");
+  const [keyHeader, setKeyHeader] = useState("Authorization");
+  const [keyTemplate, setKeyTemplate] = useState("Bearer {token}");
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
@@ -66,14 +73,23 @@ export function OpenApiImportForm({ onCreated }: { onCreated: () => void }) {
         display_name: displayName.trim(),
         transport: "http",
         base_config: baseConfig,
-        token_injection: {},
+        token_injection:
+          authType === "static_api_key"
+            ? { type: "header", name: keyHeader.trim(), value_template: keyTemplate }
+            : {},
         auth_type: authType,
+        ...(authType === "static_api_key"
+          ? {
+              credential_scope: credentialScope,
+              ...(credentialScope === "shared" && keyValue ? { static_api_key: keyValue } : {}),
+            }
+          : {}),
         operations: ops,
         enabled: true,
       });
       onCreated();
     } catch (e) {
-      setSaveErr(e instanceof Error ? e.message : "Save failed");
+      setSaveErr(apiErrorText(e, "Save failed"));
     } finally {
       setSaving(false);
     }
@@ -171,7 +187,8 @@ export function OpenApiImportForm({ onCreated }: { onCreated: () => void }) {
             />
             <select
               value={authType}
-              onChange={(e) => setAuthType(e.target.value as "oauth" | "none")}
+              aria-label="Auth type"
+              onChange={(e) => setAuthType(e.target.value as "oauth" | "none" | "static_api_key")}
               className="w-full rounded-none border bg-transparent px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
               style={{
                 borderColor: "var(--color-border-dark)",
@@ -180,7 +197,42 @@ export function OpenApiImportForm({ onCreated }: { onCreated: () => void }) {
             >
               <option value="none">No auth</option>
               <option value="oauth">OAuth</option>
+              <option value="static_api_key">API key</option>
             </select>
+            {authType === "static_api_key" && (
+              <div className="flex flex-col gap-3">
+                <WrapperKeyAuthFields
+                  scope={credentialScope}
+                  onScopeChange={setCredentialScope}
+                  hasKey={false}
+                  editingKey
+                  onEditKey={() => {}}
+                  keyValue={keyValue}
+                  onKeyChange={setKeyValue}
+                />
+                <div className="flex gap-2">
+                  <input
+                    value={keyHeader}
+                    onChange={(e) => setKeyHeader(e.target.value)}
+                    aria-label="Key header name"
+                    placeholder="Authorization"
+                    className="w-full rounded-none border bg-transparent px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
+                    style={{ borderColor: "var(--color-border-dark)" }}
+                  />
+                  <input
+                    value={keyTemplate}
+                    onChange={(e) => setKeyTemplate(e.target.value)}
+                    aria-label="Key header value template"
+                    placeholder="Bearer {token}"
+                    className="w-full rounded-none border bg-transparent px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] outline-none"
+                    style={{ borderColor: "var(--color-border-dark)" }}
+                  />
+                </div>
+                <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                  The key is sent in this header: {"{token}"} is replaced by the key.
+                </p>
+              </div>
+            )}
           </div>
 
           {saveErr && (
