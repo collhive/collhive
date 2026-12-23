@@ -124,7 +124,7 @@ The `MessageOut` fields the chat reads (`backend/schemas/conversations.py:45-61`
 | `created_at` | datetime | `Turn.createdAt`, the run divider's label (`useChatEngine.ts:202`) |
 | `role` | `user` / `assistant` | pairing |
 | `content` | str | the prompt, the answer, or the stored error text |
-| `trace_events` | `TraceEventOut[]` | as above; each event's `ts` is the row's own instant, which the client puts on the rebuilt `trace_event` frame. LLM debug payloads are never stored (`backend/telemetry/writer.py:223-224`) |
+| `trace_events` | `TraceEventOut[]` | as above; each event's `ts` is the row's own instant, which the client puts on the rebuilt `trace_event` frame. LLM debug payloads are never stored (`backend/telemetry/writer.py`; the Studio Assistant's `agent_ws.py` leaves them out of its stored trace too). A row stored before that may still hold old-shape payloads: it renders as before, the new view showing what those fields have (system prompt, message) and leaving the rest empty |
 | `is_error` | bool | the reply's audit status is `error` or `rbac_denied` (`backend/services/conversations.py:274-276`). The turn shows the text as its error line |
 | `is_clarification` | bool | the reply is a clarifying question |
 | `images` | `MessageImageOut[]` | the user's attachments, or a reply's tool images, as base64 |
@@ -535,7 +535,7 @@ The events a chat turn can write:
 | `llm_step_models` | `llm.py:1203`: once per agent step and purpose, when the step ends — the routing call, the guard, the persona's run (its tool loop, a tools-free answer and a regeneration together), a consult's nested run, a step-limit summary, the title (sequence `TITLE_TRACE_SEQUENCE`, after the turn) | `purpose` (`MODEL_STEP_PURPOSES`: `route`, `policy_guard`, `tool_loop`, `consult`, `synthesise`, `title_generation`, …), `models` (every model the step called, in order: `display_name`, `identifier`, `provider`, `role` `primary`/`backup`, `backup_position` and `via_chain` on a backup, `calls`, `retries`, `failed`, and `failure_kind: "output_limit"` on a model that ran out of output room), `usage` (per model, aligned with `models`: `input_tokens`, `output_tokens`, `requests`) — **in the frame only on a DEBUG turn**; always in the stored row; never in a reloaded conversation | |
 | `response_synthesized` | `supervisor.py:584` | `response_length`, `source` | |
 | `turn_error` | `chat.py:648` | `code`, `skill_id` when invoked | |
-| `llm_request_payload` | `llm.py:817`, `1008`: **debug only, never stored** | `agent_purpose`, `system_prompt`, `message`, `message_history`, `model_name`, `actor`, `tools`, `output_tools` | |
+| `llm_request_payload` | `backend/agents/debug_payload.py`, emitted by `TrackedModel`: **debug only, never stored** | One per model request (see below): `agent_purpose`, `actor`, `model_name`, `model_display_name`, `provider`, `role`, `backup_position`, `call_index`, `final_answer`, `system_prompt`, `system_prompt_missing`, `tools`, `output_tools`, `history`, `message`, `after_message`, `sizes` | |
 | `llm_response_payload` | `llm.py:852`, `921`, `1070`, `1142`: **debug only, never stored** | `agent_purpose`, `model_name`, `actor`, `response`, `usage`, `messages` | |
 
 `autonomy_denied` applies only under an automation's ceiling, `direct_answer`
@@ -1596,12 +1596,36 @@ sequenceDiagram
 Debug is decided per turn, from the frame's `debug` and the user's
 freshly loaded `debug_enabled` (`chat.py:449-457`). Flipping the switch
 applies to the next message with no reconnect. Revoking the grant stops it
-on the next turn. A model call gets one `llm_request_payload` before its
-first attempt and one `llm_response_payload` for the attempt that
-succeeds (`llm.py:810-860`, `904-931`): a transient retry sends no second
-request payload, and a call that fails sends no response payload. A move
-to the backup model is a call of its own. Neither payload is stored, so
-a reload shows none.
+on the next turn. Every model **request** sends one `llm_request_payload`,
+built by `TrackedModel` (`backend/activity/tracked_model.py`) from the
+messages and `ModelRequestParameters` pydantic-ai hands it, so a tool loop of
+three requests sends three, and a streamed request sends one too. The run
+helpers in `llm.py` open the capture only for a debug turn
+(`_request_capture_scope`); with debug off nothing is built. A run sends one
+`llm_response_payload` for the attempt that succeeds, and a call that fails
+sends no response payload. A re-run after a failure continues the run's
+`call_index`; a move to the backup model is a run of its own, labelled
+`role: "backup"` with its `backup_position`. Neither payload is stored, so a
+reload shows none.
+
+The request payload's fields:
+
+| Field | Meaning |
+|---|---|
+| `agent_purpose`, `actor` | What the call is for (`tool_loop`, `route`, `synthesise`, ...) and who made it |
+| `model_name`, `model_display_name`, `provider` | The provider's identifier, the admin's name for the model, and its provider |
+| `role`, `backup_position` | `primary` or `backup` (its place in the backup list) |
+| `call_index` | 1-based number of the request within its run helper call |
+| `final_answer` | The call's purpose can write the employee's answer; the client marks the newest such call |
+| `system_prompt` | The newest request's instructions plus any system prompt part, as sent. `null` when none: `system_prompt_missing` is `none` (nothing was sent) or `unreadable` (it could not be read), never an empty string |
+| `tools`, `output_tools` | `[{name, description, parameters_json_schema}]`: the tool definitions CollHive passed to the model. A provider adapter may adjust them on the wire (OpenAI's strict mode, for one) |
+| `history` | The messages before this run's own prompt, one entry per part: `user`, `assistant`, `thinking`, `tool_call` (with `args`), `tool_return` (with `tool_name`), `retry_feedback` (with `tool_name` when it answers a call). Converted by `messages_to_debug`, the converter the response payload uses; a reply or tool result longer than 500 characters is cut and carries `chars`, its full length |
+| `message` | This run's own prompt (an attachment shows as `[image: type]`) |
+| `after_message` | The run's own steps since that prompt (the model's tool calls, their results, retry feedback), same entry shape |
+| `sizes` | `characters` sent, `estimated_tokens` (at the history's characters-per-token ratio), `chars_per_token`, `context_window`, `answer_reserve` and `room_tokens` (`null` when the model's window is not recorded) |
+
+The Studio Assistant's secret scrub walks the whole payload, so a value typed
+by the admin is removed from every field above.
 
 The payload blocks render when `can_debug` and the switch are both true,
 whatever the Detailed view setting (`MessageBubble.tsx:307-364`,

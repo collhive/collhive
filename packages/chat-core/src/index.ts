@@ -229,6 +229,21 @@ export type { RecoveryNote, RecoveryNoteOpts } from "./recovery";
 export { recoveryNote } from "./recovery";
 // ↻ Retry of a failed turn
 export { regenerationNote } from "./regeneration";
+// DEBUG: the context a model call was sent, as a readable view and as copyable text
+export type {
+  RequestContextView,
+  RequestEntryView,
+  RequestSizesView,
+  RequestToolView,
+} from "./requestContext";
+export {
+  describeRequestPurpose,
+  describeRequestSizes,
+  describeRequestTitle,
+  finalAnswerCallSequence,
+  formatRequestContext,
+  parseRequestPayload,
+} from "./requestContext";
 export type { ResetWhen } from "./resetTime";
 // A rate-limit reset as a clock time or a relative wait
 export { formatResetWhen } from "./resetTime";

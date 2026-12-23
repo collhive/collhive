@@ -3,7 +3,9 @@
 ``resolve_model`` wraps every model it builds in this. It is a pydantic-ai
 ``WrapperModel`` that overrides only ``request`` and ``request_stream`` (tracked
 for the whole stream, i.e. the async context manager's lifetime) and delegates
-everything else - including unknown attributes - to the wrapped model.
+everything else - including unknown attributes - to the wrapped model. On a DEBUG turn it
+also emits the stream-only ``llm_request_payload`` of each request, built from the exact
+messages and parameters it passes on (``backend.agents.debug_payload``).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
 
 from backend.activity.inflight import track_model_call
+from backend.agents.debug_payload import emit_request_payload
 from backend.providers.labels import model_label
 
 
@@ -38,12 +41,18 @@ class TrackedModel(WrapperModel):
             provider_name=label.provider,
         )
 
+    def _record(self, messages: list[ModelMessage], params: ModelRequestParameters) -> None:
+        # A DEBUG turn only (a run helper opened a capture): the payload is built from the
+        # messages and parameters this model is about to be sent.
+        emit_request_payload(messages, params, model=self.wrapped, label=model_label(self))
+
     async def request(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        self._record(messages, model_request_parameters)
         async with self._track():
             return await self.wrapped.request(messages, model_settings, model_request_parameters)
 
@@ -55,6 +64,7 @@ class TrackedModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
+        self._record(messages, model_request_parameters)
         async with (
             self._track(),
             self.wrapped.request_stream(

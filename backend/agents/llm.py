@@ -18,7 +18,7 @@ from uuid import UUID
 import httpx
 import openai
 from pydantic import ValidationError
-from pydantic_ai import FunctionToolset, UsageLimits
+from pydantic_ai import UsageLimits
 from pydantic_ai.exceptions import (
     ContentFilterError,
     IncompleteToolCall,
@@ -35,13 +35,9 @@ from pydantic_ai.messages import (
     ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
-    RetryFeedbackPart,
-    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
 )
 
 from backend.agents._history import (
@@ -51,9 +47,17 @@ from backend.agents._history import (
     input_text_chars,
     messages_chars,
 )
+from backend.agents.debug_payload import (
+    RequestCapture,
+    capture_requests,
+    input_for_trace,
+    request_capture_ctx,
+)
+from backend.agents.debug_payload import messages_to_debug as _messages_to_debug
+from backend.agents.debug_payload import retry_feedback_of as _retry_feedback_of
+from backend.agents.debug_payload import retry_feedback_text as _retry_feedback_text
 from backend.agents.resume import turn_gathered
 from backend.constants import (
-    DEBUG_TRUNCATION_CHARS,
     FAILURE_KIND_OUTPUT_LIMIT,
     FAILURE_KIND_OUTPUT_RETRIES,
     FINAL_ANSWER_AGENT_PURPOSES,
@@ -406,145 +410,6 @@ def _model_can_stream(model: Any) -> bool:
     return getattr(model, "stream_function", True) is not None
 
 
-def _input_for_trace(input: str | list[str | BinaryContent]) -> str:  # noqa: A002
-    """Render ``input`` as a debug-friendly string.
-
-    When *input* is a list (multi-part content with text + images), returns
-    the concatenated text parts plus a placeholder for each ``BinaryContent``
-    item.  When *input* is a plain string, returns it unchanged.
-    """
-    if isinstance(input, str):
-        return input
-    parts: list[str] = []
-    for item in input:
-        if isinstance(item, str):
-            parts.append(item)
-        elif isinstance(item, BinaryContent):
-            parts.append(f"[image: {item.media_type}]")
-        else:
-            parts.append(str(item))
-    return " ".join(parts)
-
-
-def introspect_agent_for_trace(agent: Any) -> dict[str, Any]:
-    """Best-effort introspection of a pydantic-ai ``Agent`` for the debug trace payload.
-
-    Consolidates every attribute read used by the ``LLM_REQUEST_PAYLOAD`` debug
-    trace into ONE place (the pydantic-ai 1.x -> 2.40.0 major bump).
-    Before this, the same reads were duplicated between ``run_agent_with_retry``
-    and ``run_agent_streaming``, so a pydantic-ai internals rename (as already
-    happened once: ``agent._function_tools`` -> ``agent._function_toolset.tools``
-    in 1.106) had to be fixed in two places. The next bump only needs to touch
-    this function — and, per an earlier audit, ``tool_names`` is the one
-    field where a public accessor is actually usable here; ``system_prompt``
-    and ``output_tools`` each have their own reason (below) for staying on
-    the private path even though pydantic-ai ships something public for at
-    least one of them.
-
-    Reads (all re-verified against the installed pydantic-ai 2.40.0 source, not
-    from memory or docs):
-      - ``tool_names`` — via the PUBLIC ``agent.toolsets`` property (returns every
-        toolset registered on the agent, "including a function toolset holding
-        tools that were registered on the agent directly" per its own docstring).
-        The function toolset is a ``pydantic_ai.FunctionToolset`` (or a subclass,
-        ``Agent``'s own ``_AgentFunctionToolset``) — both publicly exported —
-        whose ``.tools: dict[str, Tool]`` field is itself public, not
-        underscore-prefixed. This replaces the pre-2.40 direct read of the
-        private ``agent._function_toolset.tools``; the private path is kept as a
-        fallback for any object that doesn't expose ``toolsets`` (e.g. a test
-        double, or a future pydantic-ai version that renames it again).
-      - ``system_prompt`` — via ``agent._system_prompts``, a tuple of static
-        system-prompt strings. Still PRIVATE/undocumented in 2.40.0, but NOT
-        because no public accessor exists (an earlier
-        version of this docstring claimed that, and it's false) — 2.40.0 ships
-        ``AbstractAgent.system_prompt_parts(...)``, public and documented,
-        which resolves ``self._system_prompts``/``self._system_prompt_functions``
-        into ``SystemPromptPart``s. It's unusable HERE: it's ``async`` (this
-        helper is sync, called inline in a `debug_mode_ctx` branch with no
-        `await` available), it resolves a model and a capability from the
-        agent, and it can raise ``UserError`` when no model is resolvable —
-        i.e. it can raise in a code path whose entire contract is "must never
-        raise". Reading the private tuple directly is cheaper and safer here;
-        ``Agent.system_prompt`` (a *decorator* that registers a dynamic
-        system-prompt function, not a getter of the static ones) was never a
-        candidate either way.
-      - ``output_tools`` — via ``agent._output_schema.toolset._tool_defs``, a list
-        of ``ToolDefinition`` for structured-output tools (closed-set enum
-        schemas used for supervisor routing / subagent skill selection; these
-        enum values only live here, not in the function-tool list). Still
-        PRIVATE in 2.40.0 — the public ``agent.toolsets`` property explicitly
-        EXCLUDES output tools ("Output tools are not included", per its own
-        docstring), and no other public accessor surfaces them.
-
-    the per-run prompt is the agent's ``instructions=``, read
-    from ``agent._instructions`` (private in pydantic-ai 2.55, a list of
-    ``SourcedInstruction``); if that attribute is renamed the instructions part
-    degrades to empty, so the DEBUG payload would show no prompt (nothing else
-    breaks).
-
-    Every field independently degrades to ``None``/empty on any failure
-    (wrong shape, renamed attribute, non-Agent object) — this must NEVER raise,
-    since it feeds only a debug trace payload, never the actual LLM call.
-
-    Returns ``{"system_prompt": str, "tool_names": list[str] | None,
-    "output_tools": list[dict] | None}``.
-    """
-    system_prompt = ""
-    try:
-        system_prompts = getattr(agent, "_system_prompts", ())
-        # The per-run prompt is the agent's ``instructions=`` (sent on
-        # every request), kept as ``SourcedInstruction``s on ``agent._instructions``.
-        instructions = [
-            getattr(i, "instruction", i) for i in (getattr(agent, "_instructions", None) or ())
-        ]
-        system_prompt = "\n\n".join(
-            p for p in (*system_prompts, *instructions) if isinstance(p, str)
-        )
-    except Exception:
-        system_prompt = ""
-
-    tool_names: list[str] | None = None
-    try:
-        names: list[str] = []
-        for toolset in agent.toolsets:
-            if isinstance(toolset, FunctionToolset):
-                names.extend(toolset.tools.keys())
-        tool_names = names or None
-    except Exception:
-        tool_names = None
-    if tool_names is None:
-        # Pre-2.40 / defensive fallback for any agent-like object that doesn't
-        # expose the public `toolsets` property (e.g. a test double).
-        try:
-            function_toolset = getattr(agent, "_function_toolset", None)
-            tools = getattr(function_toolset, "tools", None)
-            tool_names = list(tools.keys()) if tools else None
-        except Exception:
-            tool_names = None
-
-    output_tools: list[dict] | None = None
-    try:
-        toolset = getattr(getattr(agent, "_output_schema", None), "toolset", None)
-        tool_defs = getattr(toolset, "_tool_defs", None)
-        if tool_defs:
-            output_tools = [
-                {
-                    "name": td.name,
-                    "strict": getattr(td, "strict", None),
-                    "parameters_json_schema": td.parameters_json_schema,
-                }
-                for td in tool_defs
-            ]
-    except Exception:
-        output_tools = None
-
-    return {
-        "system_prompt": system_prompt,
-        "tool_names": tool_names,
-        "output_tools": output_tools,
-    }
-
-
 def _coerce_decimals(value: Any) -> Any:
     """Recursively replace any ``decimal.Decimal`` in *value* with ``float``.
 
@@ -641,38 +506,49 @@ async def _prepare_history(
     return kwargs, sent, summarised
 
 
-def _write_request_payload(
-    agent: Any,
-    input: str | list[str | BinaryContent],  # noqa: A002
-    kwargs: dict[str, Any],
-    agent_purpose: str,
+def _request_capture_scope(
+    *,
     audit_event_id: UUID | None,
     seq: list[int] | None,
     actor: str,
-) -> None:
-    """The DEBUG-only ``llm_request_payload`` row of one request (written again
-    for a reactive retry, whose history differs)."""
+    agent_purpose: str,
+) -> contextlib.AbstractContextManager[None]:
+    """Make the model requests of one run helper call record their DEBUG
+    ``llm_request_payload`` (``TrackedModel`` builds it); outside a debug turn the scope records
+    nothing. A backup or a regeneration is another helper call, so its requests
+    form their own scope, labelled with its role."""
     if not (debug_mode_ctx.get() and audit_event_id is not None and seq is not None):
-        return
-    introspected = introspect_agent_for_trace(agent)
-    model_name = getattr(agent.model, "model_name", repr(agent.model))
-    write_trace_event(
-        audit_event_id,
-        seq[0],
-        TraceEventType.LLM_REQUEST_PAYLOAD,
-        actor,
-        {
-            "agent_purpose": agent_purpose,
-            "system_prompt": introspected["system_prompt"],
-            "message": _input_for_trace(input),
-            "message_history": _history_to_readable(kwargs.get("message_history")),
-            "model_name": model_name,
-            "actor": actor,
-            "tools": introspected["tool_names"],
-            "output_tools": introspected["output_tools"],
-        },
+        return capture_requests(None)
+    role = _model_role.get()
+    return capture_requests(
+        RequestCapture(
+            audit_event_id=audit_event_id,
+            seq=seq,
+            actor=actor,
+            agent_purpose=agent_purpose,
+            role=role.role if role is not None else "primary",
+            backup_position=role.position if role is not None else None,
+            final_answer=agent_purpose in FINAL_ANSWER_AGENT_PURPOSES,
+        )
     )
-    seq[0] += 1
+
+
+def _note_request(given_kwargs: dict[str, Any], kwargs: dict[str, Any], input: Any) -> None:  # noqa: A002
+    """Tell the open capture what this attempt sends besides what the model wrapper
+    sees: which parts are history (the run's own prompt follows them), the input as
+    text and the characters per token the history was sized with. Called again for a
+    reactive retry, whose history differs."""
+    capture = request_capture_ctx.get()
+    if capture is None:
+        return
+    history = list(kwargs.get("message_history") or [])
+    capture.history = history
+    capture.history_part_ids = frozenset(id(p) for m in history for p in m.parts)
+    capture.message = input_for_trace(input)
+    candidate = getattr(given_kwargs.get("history_fit"), "candidate", None)
+    ratio = getattr(candidate, "chars_per_token", None)
+    if isinstance(ratio, int | float) and ratio > 0:
+        capture.chars_per_token = float(ratio)
 
 
 def _with_stream_handler(kwargs: dict[str, Any], text_streamer: Any, model: Any) -> dict[str, Any]:
@@ -764,106 +640,6 @@ def _note_failed_attempt(
         usage_out.append(entry)
     except Exception:
         pass
-
-
-def _retry_feedback_of(part: Any) -> tuple[Any, str | None] | None:
-    """The ``(content, tool_name)`` of a retry request part, else None.
-
-    pydantic-ai 2.60 split the old ``RetryPromptPart`` in two: a retry that
-    answers a tool call (an output tool included) is that call's own
-    ``ToolReturnPart`` with ``outcome='retried'``; one that answers no call is a
-    ``RetryFeedbackPart`` (no tool name). A stored ``'retry-prompt'`` part loads
-    as one of those two, but a ``RetryPromptPart`` built in memory (our own
-    code, a test) is still possible until v3, so it is handled too. All three
-    carry ``content`` as pydantic error details (list) or the ``ModelRetry`` text.
-    """
-    if isinstance(part, RetryFeedbackPart):
-        return part.content, None
-    if isinstance(part, ToolReturnPart) and part.outcome == "retried":
-        return part.content, part.tool_name
-    if isinstance(part, RetryPromptPart):
-        return part.content, part.tool_name
-    return None
-
-
-def _retry_feedback_text(content: Any) -> str:
-    """A retry's content as one line: error details as ``loc: msg`` pairs."""
-    if isinstance(content, list):
-        return "; ".join(f"{e.get('loc', '')}: {e.get('msg', '')}" for e in content)
-    return str(content)
-
-
-def _history_to_readable(history: Any) -> list[dict]:
-    """Convert PydanticAI ModelRequest/ModelResponse list to [{role, content}] dicts."""
-    if not history:
-        return []
-    result = []
-    for m in history:
-        if isinstance(m, ModelRequest):
-            texts = [str(p.content) for p in m.parts if hasattr(p, "content") and p.content]
-            if texts:
-                result.append({"role": "user", "content": "\n".join(texts)})
-        elif isinstance(m, ModelResponse):
-            texts = [str(p.content) for p in m.parts if hasattr(p, "content") and p.content]
-            if texts:
-                result.append({"role": "assistant", "content": "\n".join(texts)})
-    return result
-
-
-def _messages_to_debug(all_messages: list) -> list[dict]:
-    """Convert pydantic-ai all_messages() to a compact, readable list for the debug payload.
-
-    Covers UserPromptPart, ToolCallPart (name + args), retry feedback (a retried
-    ToolReturnPart, a RetryFeedbackPart or a legacy RetryPromptPart),
-    ToolReturnPart (content), and plain text parts.  Designed to make the full
-    request/retry/correction exchange visible in the LLM_RESPONSE_PAYLOAD debug block.
-    """
-    out: list[dict] = []
-    for msg in all_messages:
-        if isinstance(msg, ModelRequest):
-            for part in msg.parts:
-                if isinstance(part, UserPromptPart):
-                    out.append({"kind": "user", "content": str(part.content)})
-                elif (retry := _retry_feedback_of(part)) is not None:
-                    entry: dict[str, Any] = {
-                        "kind": "retry_feedback",
-                        "feedback": _retry_feedback_text(retry[0]),
-                    }
-                    if retry[1]:
-                        entry["tool_name"] = retry[1]
-                    out.append(entry)
-                elif isinstance(part, ToolReturnPart):
-                    content_val = part.content
-                    out.append(
-                        {
-                            "kind": "tool_return",
-                            "tool_name": part.tool_name,
-                            "content": str(content_val)[:DEBUG_TRUNCATION_CHARS],
-                        }
-                    )
-        elif isinstance(msg, ModelResponse):
-            for part in msg.parts:
-                if isinstance(part, ToolCallPart):
-                    args = part.args
-                    if not isinstance(args, dict):
-                        try:
-                            import json
-
-                            args = json.loads(args) if args else {}
-                        except Exception:
-                            args = str(args)
-                    out.append(
-                        {
-                            "kind": "tool_call",
-                            "tool_name": part.tool_name,
-                            "args": args,
-                        }
-                    )
-                elif hasattr(part, "content") and part.content:
-                    out.append(
-                        {"kind": "assistant", "content": str(part.content)[:DEBUG_TRUNCATION_CHARS]}
-                    )
-    return out
 
 
 def _emit_output_validation_retries(
@@ -2532,7 +2308,12 @@ async def run_agent_with_retry(
     """``_run_agent_with_retry`` inside the step of *agent_purpose* (the open one, else a one-call
     step whose ``llm_step_models`` row
     is written when the call ends."""
-    with _step_scope(agent_purpose, audit_event_id=audit_event_id, seq=seq, actor=actor):
+    with (
+        _step_scope(agent_purpose, audit_event_id=audit_event_id, seq=seq, actor=actor),
+        _request_capture_scope(
+            audit_event_id=audit_event_id, seq=seq, actor=actor, agent_purpose=agent_purpose
+        ),
+    ):
         return await _run_agent_with_retry(
             agent,
             input,
@@ -2582,12 +2363,10 @@ async def _run_agent_with_retry(
     a ``llm_retrying`` trace event before every retry, at either level, and
     increments ``seq[0]``.
 
-    When ``debug_mode_ctx`` is active and ``audit_event_id`` is set, emits a
-    stream-only ``LLM_REQUEST_PAYLOAD`` trace event before calling the model.
-    The payload includes ``tools`` (function-tool names), ``output_tools``
-    (structured-output tool schemas, including closed-set enum values for
-    ``skill_name`` routing), ``system_prompt``,
-    ``message``, ``message_history``, and ``model_name``.
+    When ``debug_mode_ctx`` is active and ``audit_event_id`` is set, every model
+    request of the run emits a stream-only ``LLM_REQUEST_PAYLOAD`` trace event, built by
+    ``TrackedModel`` from the messages and parameters it actually passes on
+    (``backend.agents.debug_payload``).
 
     When ``usage_out`` is provided, appends
     ``{"agent_purpose": agent_purpose, **_usage_to_jsonable(result.usage)}``
@@ -2619,7 +2398,7 @@ async def _run_agent_with_retry(
         usage_out=usage_out,
     )
     debug = debug_mode_ctx.get() and audit_event_id is not None and seq is not None
-    _write_request_payload(agent, input, kwargs, agent_purpose, audit_event_id, seq, actor)
+    _note_request(given_kwargs, kwargs, input)
 
     model_in_use = kwargs.get("model") or agent.model
     kwargs = _with_stream_handler(kwargs, text_streamer, model_in_use)
@@ -2681,9 +2460,7 @@ async def _run_agent_with_retry(
                     if folded and retried_chars < sent_chars:
                         sent_chars = retried_chars
                         kwargs = _with_stream_handler(retried, text_streamer, model_in_use)
-                        _write_request_payload(
-                            agent, input, kwargs, agent_purpose, audit_event_id, seq, actor
-                        )
+                        _note_request(given_kwargs, kwargs, input)
                         continue
                 await _retry_or_raise(
                     exc,
@@ -2761,7 +2538,12 @@ async def run_agent_streaming(
 ) -> str:
     """``_run_agent_streaming`` inside the step of *agent_purpose* — see
     ``run_agent_with_retry``."""
-    with _step_scope(agent_purpose, audit_event_id=audit_event_id, seq=seq, actor=actor):
+    with (
+        _step_scope(agent_purpose, audit_event_id=audit_event_id, seq=seq, actor=actor),
+        _request_capture_scope(
+            audit_event_id=audit_event_id, seq=seq, actor=actor, agent_purpose=agent_purpose
+        ),
+    ):
         return await _run_agent_streaming(
             agent,
             input,
@@ -2795,12 +2577,10 @@ async def _run_agent_streaming(
 
     Raises ``LLMTransientError`` once the budget is spent (pre-first-chunk only).
 
-    When ``debug_mode_ctx`` is active and ``audit_event_id`` is set, emits a
-    stream-only ``LLM_REQUEST_PAYLOAD`` trace event before calling the model.
-    The payload includes ``tools`` (function-tool names), ``output_tools``
-    (structured-output tool schemas, including closed-set enum values for
-    ``skill_name`` routing), ``system_prompt``,
-    ``message``, ``message_history``, and ``model_name``.
+    When ``debug_mode_ctx`` is active and ``audit_event_id`` is set, every model
+    request of the run emits a stream-only ``LLM_REQUEST_PAYLOAD`` trace event, built by
+    ``TrackedModel`` from the messages and parameters it actually passes on
+    (``backend.agents.debug_payload``).
 
     When ``usage_out`` is provided, appends usage after the stream completes.
     Usage capture is fully defensive — never raises.
@@ -2823,26 +2603,7 @@ async def _run_agent_streaming(
         usage_out=usage_out,
     )
     debug = debug_mode_ctx.get() and audit_event_id is not None and seq is not None
-    if debug:
-        introspected = introspect_agent_for_trace(agent)
-        model_name = getattr(agent.model, "model_name", repr(agent.model))
-        write_trace_event(
-            audit_event_id,
-            seq[0],
-            TraceEventType.LLM_REQUEST_PAYLOAD,
-            actor,
-            {
-                "agent_purpose": agent_purpose,
-                "system_prompt": introspected["system_prompt"],
-                "message": _input_for_trace(input),
-                "message_history": _history_to_readable(kwargs.get("message_history")),
-                "model_name": model_name,
-                "actor": actor,
-                "tools": introspected["tool_names"],
-                "output_tools": introspected["output_tools"],
-            },
-        )
-        seq[0] += 1
+    _note_request(given_kwargs, kwargs, input)
 
     cb = _text_chunk_cb.get()
     emitted = False
@@ -2919,9 +2680,7 @@ async def _run_agent_streaming(
                     if folded and retried_chars < sent_chars:
                         sent_chars = retried_chars
                         kwargs = retried
-                        _write_request_payload(
-                            agent, input, kwargs, agent_purpose, audit_event_id, seq, actor
-                        )
+                        _note_request(given_kwargs, kwargs, input)
                         continue
                 # After a chunk reached the client the failure
                 # propagates unchanged — the caller regenerates the answer;

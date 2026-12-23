@@ -272,11 +272,15 @@ describe("ChatScreen — debug is requested per turn in the chat frame", () => {
         event_type: "llm_request_payload",
         sequence: 1,
         actor: "subagent",
-        payload: { agent_purpose: "tool_loop", actor: "subagent" },
+        payload: {
+          agent_purpose: "tool_loop",
+          actor: "subagent",
+          model_display_name: "Claude X",
+        },
       });
     });
     await finishTurn();
-    expect(await screen.findByText(/tool_loop · subagent/)).toBeTruthy();
+    expect(await screen.findByText(/Context sent · Persona run · Claude X/)).toBeTruthy();
   });
 
   it("masks the debug payload block for a caller without the grant, even with the setting on", async () => {
@@ -289,12 +293,16 @@ describe("ChatScreen — debug is requested per turn in the chat frame", () => {
         event_type: "llm_request_payload",
         sequence: 1,
         actor: "subagent",
-        payload: { agent_purpose: "tool_loop", actor: "subagent" },
+        payload: {
+          agent_purpose: "tool_loop",
+          actor: "subagent",
+          model_display_name: "Claude X",
+        },
       });
     });
     await finishTurn("answered");
     await screen.findByText("answered");
-    expect(screen.queryByText(/tool_loop · subagent/)).toBeNull();
+    expect(screen.queryByText(/Context sent/)).toBeNull();
   });
 });
 
