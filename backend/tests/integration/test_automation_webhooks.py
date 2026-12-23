@@ -3129,3 +3129,47 @@ async def test_claim_skips_deactivated_owner_and_reactivation_skips_missed_slot(
     assert trigger_id not in await claimed_ids(datetime.now(UTC))
     # ...the step runs again at its next slot.
     assert trigger_id in await claimed_ids(datetime.now(UTC) + timedelta(hours=2))
+
+
+@pytest.mark.asyncio
+async def test_reactivating_an_already_active_user_keeps_due_steps(session_factory):
+    from datetime import UTC, datetime, timedelta
+
+    from backend.services import admin_users
+
+    user, automation, _wid, _secret = await _make_committed_webhook_automation(session_factory)
+    async with session_factory() as s:
+        admin = User(
+            email=f"admin-{uuid.uuid4()}@test.com",
+            display_name="Admin",
+            sso_subject=f"sub-{uuid.uuid4()}",
+            role="admin",
+        )
+        s.add(admin)
+        inst = (
+            await s.execute(
+                select(AutomationInstance).where(AutomationInstance.blueprint_id == automation.id)
+            )
+        ).scalar_one()
+        trigger = (
+            await s.execute(
+                select(AutomationInstanceStep)
+                .join(AutomationStep, AutomationStep.id == AutomationInstanceStep.step_id)
+                .where(
+                    AutomationInstanceStep.instance_id == inst.id,
+                    AutomationStep.role == StepRole.TRIGGER,
+                )
+            )
+        ).scalar_one()
+        due = datetime.now(UTC) - timedelta(seconds=30)
+        trigger.params = {"interval_seconds": 3600}
+        trigger.next_run_at = due
+        trigger_id = trigger.id
+        await s.commit()
+        await s.refresh(admin)
+
+    await admin_users.reactivate_user(make_actor(admin), user.id)
+
+    async with session_factory() as s:
+        row = await s.get(AutomationInstanceStep, trigger_id)
+        assert row.next_run_at == due

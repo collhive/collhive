@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from backend.constants import DEFAULT_DEV_AUTH_EMAIL, ENV_DEV_AUTH_EMAIL, env_str
 from backend.db.constants import UserRole
 from backend.services import _auth_shared
+from backend.services._automations_engine import activate_user_skipping_missed_slots
 from backend.services._dev_seed import (
     DEV_SSO_SUBJECT,
     connect_dev_seed_user_to_all_personas,
@@ -61,8 +62,7 @@ async def get_or_create_dev_admin(db: AsyncSession) -> User:
     user = await _auth_shared.get_user_by_sso_subject(db, DEV_SSO_SUBJECT)
     if user is not None:
         changed = False
-        if not user.active:
-            user.active = True
+        if await activate_user_skipping_missed_slots(db, user):
             changed = True
             logger.info("Dev admin user reactivated (DEV_AUTH_BYPASS is on): %s", user.email)
         if not user.debug_enabled:

@@ -349,7 +349,7 @@ def _make_dispatch_db(automation: _FakeAutomation, all_steps: list[_FakeStep], e
     """
     db = AsyncMock()
 
-    async def _get(model_cls, pk):
+    async def _get(model_cls, pk, **_kwargs):
         if model_cls.__name__ == "User":
             return _FakeUser(id=automation.user_id)
         return None
@@ -1043,7 +1043,7 @@ async def test_scheduler_contention_push_uses_live_clock_not_stale_batch_start_t
 
     automations_by_id = {automation1.id: automation1, automation2.id: automation2}
 
-    async def fake_get(model_cls, pk):
+    async def fake_get(model_cls, pk, **_kwargs):
         return automations_by_id.get(pk)
 
     db = AsyncMock()
