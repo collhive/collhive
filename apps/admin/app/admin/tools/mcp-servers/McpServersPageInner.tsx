@@ -32,6 +32,9 @@ import { useAdminFeatures } from "@/hooks/useAdminFeatures";
 import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { useClient } from "@/lib/client";
 import { oauthConnectSkipOf } from "@/lib/oauthConnect";
+import { DisableToolModal } from "../_components/DisableToolModal";
+import { RowToggleRefusal } from "../_components/RowToggleRefusal";
+import { useRowEnabledToggle } from "../_components/useRowEnabledToggle";
 import { DeleteMcpServerModal } from "./_components/DeleteMcpServerModal";
 import { KIND_LABEL } from "./_components/McpServerKindBadge";
 import { NativeEditPanel } from "./_components/NativeEditPanel";
@@ -212,6 +215,23 @@ export function McpServersPageInner() {
   }, [load]);
 
   useAgentNavigateReload(load);
+
+  // Enable / Disable make the save the server's own edit page makes: a local server's PATCH,
+  // else the enable and disable endpoints the built-in tools page uses.
+  const toggle = useRowEnabledToggle<McpServerResponse>({
+    rows: servers,
+    apply: async (s, enabled) => {
+      if (s.kind === "local") {
+        const saved = await client.admin.patchLocalMcpServer(s.id, { enabled });
+        return { ...s, enabled: saved.enabled };
+      }
+      return enabled ? client.admin.enableMcpServer(s.id) : client.admin.disableMcpServer(s.id);
+    },
+    onChanged: (updated) => {
+      setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      load().catch(() => {});
+    },
+  });
 
   const loadWrapperFor = useCallback(
     async (serverId: string): Promise<WrapperResponse | null> => {
@@ -509,6 +529,27 @@ export function McpServersPageInner() {
     };
   }
 
+  // Disable on an enabled row, Enable on a disabled one; sits above Delete / Remove.
+  function toggleItem(s: McpServerResponse, separatorBefore: boolean): RowMenuItem {
+    return s.enabled
+      ? {
+          label: "Disable",
+          dataAgentId: `btn-disable-mcp-server-${s.id}`,
+          disabled: toggle.isBusy(s.id),
+          separatorBefore,
+          onSelect: () => toggle.askDisable(s),
+        }
+      : {
+          label: "Enable",
+          dataAgentId: `btn-enable-mcp-server-${s.id}`,
+          disabled: toggle.isBusy(s.id),
+          separatorBefore,
+          onSelect: () => {
+            toggle.enable(s);
+          },
+        };
+  }
+
   function rowMenuItemsFor(s: McpServerResponse): RowMenuItem[] {
     if (s.kind === "local") {
       return [
@@ -518,11 +559,11 @@ export function McpServersPageInner() {
           onSelect: () => router.push(`/admin/tools/mcp-servers/local/${s.id}/edit`),
         },
         viewToolsItem(s),
+        toggleItem(s, true),
         {
           label: "Remove",
           dataAgentId: `btn-remove-local-server-${s.id}`,
           danger: true,
-          separatorBefore: true,
           onSelect: () => openRemoveLocal(s.id),
         },
       ];
@@ -545,6 +586,7 @@ export function McpServersPageInner() {
           dataAgentId: `btn-refresh-spec-${s.id}`,
           onSelect: () => openWrapperPanel(s, "refresh-spec"),
         },
+        toggleItem(s, true),
       ];
     }
     // native_mcp (and any unknown kind).
@@ -568,11 +610,11 @@ export function McpServersPageInner() {
         dataAgentId: `btn-test-mcp-server-${s.id}`,
         onSelect: () => testConnection(s.id),
       },
+      toggleItem(s, true),
       {
         label: "Delete",
         dataAgentId: `btn-delete-mcp-server-${s.id}`,
         danger: true,
-        separatorBefore: true,
         onSelect: () => setDeleting(s),
       },
     ];
@@ -589,9 +631,18 @@ export function McpServersPageInner() {
     const removed = removedInUse[s.id];
     const needsConnect = connectForRefresh.has(s.id);
     const panel = renderPanelBelowRow(s);
-    if (!removed && !needsConnect && !panel) return null;
+    const refusal = toggle.refusals[s.id];
+    if (!removed && !needsConnect && !panel && !refusal) return null;
     return (
       <>
+        {refusal && (
+          <RowToggleRefusal
+            id={s.id}
+            refusal={refusal}
+            link={null}
+            onDismiss={() => toggle.dismissRefusal(s.id)}
+          />
+        )}
         {needsConnect && (
           <OwnAdminOAuthConnect
             server={s}
@@ -836,6 +887,14 @@ export function McpServersPageInner() {
         }}
         renderBelowRow={renderBelowRow}
       />
+
+      {toggle.disabling && (
+        <DisableToolModal
+          name={toggle.disabling.display_name}
+          onCancel={toggle.cancelDisable}
+          onConfirm={toggle.confirmDisable}
+        />
+      )}
 
       {deleting && (
         <DeleteMcpServerModal
