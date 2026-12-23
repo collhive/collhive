@@ -31,6 +31,8 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
+  // A committed test.only must fail the CI run, not silently skip the rest.
+  forbidOnly: !!process.env.CI,
   // CI adds the HTML report (uploaded with the traces when a run fails).
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   globalSetup: require.resolve("./e2e/globalSetup.ts"),

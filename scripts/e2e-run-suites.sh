@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs both Playwright suites against the environment `make e2e-up` brought
-# up, using the exact same defaults/overrides (scripts/e2e-env.sh). Used by
+# Runs the Playwright suites (both by default; `admin` or `web` runs one, as
+# CI does) against the environment `make e2e-up` brought up, using the exact same defaults/overrides (scripts/e2e-env.sh). Used by
 # `make e2e`; not meant to be run before `make e2e-up` (or without it having
 # succeeded) -- it does not start or wait for anything itself.
 #
-# Runs both suites even if the first one fails, and propagates the WORST
+# With both, runs the second even if the first one fails, and propagates the WORST
 # (first non-zero) exit code -- so `make e2e`'s non-zero exit reliably means
 # "at least one suite failed" rather than masking a first failure with a
 # second suite's unrelated green run.

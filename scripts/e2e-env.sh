@@ -48,6 +48,12 @@
 # calling the scripts; unset, they use the local socket as before. CI does this
 # (.github/workflows/e2e.yml). The database URLs below deliberately carry no host.
 
+# The attachment directory the backends and the chat worker write to. The
+# backend's own default (/data/blobs) is the container's path and does not exist
+# on a developer machine or a CI runner; exported so every child process
+# (including the chat worker the web suite spawns) inherits it.
+export BLOB_DIR="${BLOB_DIR:-$REPO_ROOT/.e2e/blobs}"
+
 E2E_DB="${E2E_DB:-collhive_e2e}"
 E2E_BACKEND_PORT="${E2E_BACKEND_PORT:-8000}"
 # A SECOND backend process on the same database: the
