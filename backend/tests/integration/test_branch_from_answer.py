@@ -30,7 +30,7 @@ from backend.db.models.conversations import (
     Message,
     MessageAttachment,
 )
-from backend.db.models.governance import AuditEvent
+from backend.db.models.governance import AgentTraceEvent, AuditEvent
 from backend.db.models.identity import User
 from backend.db.models.personas import Persona
 from backend.db.session import get_db
@@ -569,3 +569,78 @@ async def test_copy_messages_into_copies_a_legacy_postgres_attachment_row(db):
     await db.delete(await db.get(MessageAttachment, legacy.id))
     await db.flush()
     assert await db.get(MessageAttachment, copied.id) is not None
+
+
+async def _answer_by_persona(db, user, conv, persona, text):
+    audit_id = await _audit(db, user, conv, "success")
+    db.add(
+        AgentTraceEvent(
+            audit_event_id=audit_id,
+            sequence=1,
+            event_type="group_routed",
+            actor="supervisor",
+            payload={
+                "persona_id": str(persona.id),
+                "persona_name": persona.name,
+                "persona_icon_url": persona.icon_url,
+                "reason": "single_persona",
+            },
+        )
+    )
+    await db.flush()
+    return await persist_assistant_message(db, conv, text, audit_event_id=audit_id)
+
+
+@pytest.mark.asyncio
+async def test_copied_answers_keep_their_persona_badge_through_branches_of_branches(db):
+    user = await _make_user(db)
+    conv = await create_conversation(db, user.id, title="Badges")
+    persona = await _persona(db, "Finance")
+    persona.icon_url = "https://example.test/f.png"
+    await persist_user_message(db, conv, "q1")
+    a1 = await _answer_by_persona(db, user, conv, persona, "a1")
+    await persist_user_message(db, conv, "q2")
+    await db.commit()
+
+    resp = await _post(user, db, conv.id, a1.id)
+    first = uuid.UUID(resp.json()["conversation_id"])
+    msgs = (await _get(user, db, f"/api/conversations/{first}")).json()["messages"]
+    assert msgs[0]["persona"] is None
+    assert msgs[1]["persona"] == {
+        "id": str(persona.id),
+        "name": persona.name,
+        "icon_url": "https://example.test/f.png",
+    }
+    assert msgs[1]["trace_events"] == []  # the badge does not come from a trace
+
+    # A branch of the branch keeps it, and reads the persona's CURRENT name.
+    persona.name = f"Renamed {uuid.uuid4().hex[:6]}"
+    await db.flush()
+    copied_a1 = (await _rows(db, first))[1]
+    resp = await _post(user, db, first, copied_a1.id)
+    second = uuid.UUID(resp.json()["conversation_id"])
+    msgs = (await _get(user, db, f"/api/conversations/{second}")).json()["messages"]
+    assert msgs[1]["persona"]["id"] == str(persona.id)
+    assert msgs[1]["persona"]["name"] == persona.name
+
+    # Delete the persona: no badge, the messages stay.
+    await db.delete(persona)
+    await db.flush()
+    msgs = (await _get(user, db, f"/api/conversations/{second}")).json()["messages"]
+    assert len(msgs) == 2 and msgs[1]["persona"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_persona_already_gone_is_not_copied(db):
+    user = await _make_user(db)
+    conv = await create_conversation(db, user.id, title="Gone")
+    persona = await _persona(db, "Short lived")
+    await persist_user_message(db, conv, "q")
+    a = await _answer_by_persona(db, user, conv, persona, "a")
+    await db.delete(persona)
+    await db.commit()
+
+    resp = await _post(user, db, conv.id, a.id)
+    assert resp.status_code == 201, resp.text
+    copied = (await _rows(db, uuid.UUID(resp.json()["conversation_id"])))[1]
+    assert copied.copied_persona_id is None

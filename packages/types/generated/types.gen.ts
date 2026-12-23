@@ -7641,6 +7641,7 @@ export type MessageOut = {
      * Trace Events
      */
     trace_events?: Array<TraceEventOut>;
+    persona?: MessagePersonaOut | null;
     /**
      * Is Error
      */
@@ -7710,6 +7711,27 @@ export type MessagePatchIn = {
      * Dismiss Save As Suggestion
      */
     dismiss_save_as_suggestion: true;
+};
+
+/**
+ * MessagePersonaOut
+ *
+ * The persona that wrote a COPIED answer (a branch carries no trace rows), read at its
+ * current name and icon: what the persona badge over the answer draws.
+ */
+export type MessagePersonaOut = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Icon Url
+     */
+    icon_url?: string | null;
 };
 
 /**

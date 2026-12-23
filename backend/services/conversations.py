@@ -71,6 +71,7 @@ from backend.db.models.conversations import (
     MessageAttachment,
 )
 from backend.db.models.governance import AgentTraceEvent, AuditEvent
+from backend.db.models.personas import Persona
 from backend.schemas.conversations import (
     AdminUserConversationsSummary,
     ConversationDetail,
@@ -81,6 +82,7 @@ from backend.schemas.conversations import (
     MessageFileOut,
     MessageImageOut,
     MessageOut,
+    MessagePersonaOut,
     MessageRetryOut,
     MessageRunRetryOut,
     TraceEventOut,
@@ -642,6 +644,18 @@ async def get_conversation_detail(
                     wrote_tools=offered.wrote_tools,
                 )
 
+        copied_personas = {
+            r.id: MessagePersonaOut(id=r.id, name=r.name, icon_url=r.icon_url)
+            for r in (
+                await db.execute(
+                    select(Persona.id, Persona.name, Persona.icon_url).where(
+                        Persona.id.in_(
+                            {m.copied_persona_id for m in msg_rows if m.copied_persona_id}
+                        )
+                    )
+                )
+            ).all()
+        }
         messages = []
         unreadable: list[tuple[UUID, int]] = []
         for m in msg_rows:
@@ -662,6 +676,9 @@ async def get_conversation_detail(
                     unreadable=content is None,
                     created_at=m.created_at,
                     trace_events=trace_map.get(m.audit_event_id, []) if m.audit_event_id else [],
+                    persona=copied_personas.get(m.copied_persona_id)
+                    if m.copied_persona_id
+                    else None,
                     is_error=(m.audit_event_id in error_audit_ids if m.audit_event_id else False)
                     or m.copied_answer_status == "error",
                     is_clarification=(

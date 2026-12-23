@@ -112,6 +112,12 @@ class Message(Base):
             name="ck_messages_turn_wait_reason",
         ),
         sa.UniqueConstraint("conversation_id", "sequence", name="uq_messages_conv_seq"),
+        # Migration 0212: a persona delete SET NULLs copied_persona_id.
+        sa.Index(
+            "ix_messages_copied_persona_id",
+            "copied_persona_id",
+            postgresql_where=sa.text("copied_persona_id IS NOT NULL"),
+        ),
         sa.CheckConstraint(
             "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
             name="ck_messages_copied_answer_status",
@@ -274,6 +280,14 @@ class Message(Base):
     # (`error` | `clarification`), kept here because the live markers come from the
     # audit row, which a copy never carries. NULL on every other message.
     copied_answer_status = sa.Column(sa.Text, nullable=True)
+    # Migration 0212: on a copied ANSWER, the persona that wrote it (from the source's
+    # routed trace, or the source row's own value), for the thread's persona badge,
+    # since the copy has no trace rows. SET NULL when the persona is deleted.
+    copied_persona_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("personas.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class MessageAttachment(Base):

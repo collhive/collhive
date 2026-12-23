@@ -28348,6 +28348,16 @@
             "title": "Trace Events",
             "default": []
           },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessagePersonaOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "is_error": {
             "type": "boolean",
             "title": "Is Error",
@@ -28514,6 +28524,37 @@
         ],
         "title": "MessagePatchIn",
         "description": "``PATCH .../messages/{id}``: the employee's x on the chip. The only\nthing a message patch does today is clear the stored suggestion."
+      },
+      "MessagePersonaOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "MessagePersonaOut",
+        "description": "The persona that wrote a COPIED answer (a branch carries no trace rows), read at its\ncurrent name and icon: what the persona badge over the answer draws."
       },
       "MessageRetryOut": {
         "properties": {

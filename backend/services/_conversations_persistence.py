@@ -77,7 +77,8 @@ from backend.db.models.conversations import (
     Message,
     MessageAttachment,
 )
-from backend.db.models.governance import AuditEvent
+from backend.db.models.governance import AgentTraceEvent, AuditEvent
+from backend.db.models.personas import Persona
 from backend.db.models.platform import SystemConfig
 from backend.db.models.tenant import TenantConfig
 from backend.services import environment_sessions, message_secrets
@@ -2068,6 +2069,43 @@ async def copy_messages_into(
                 kept_status[m.id] = "clarification"
             elif m.copied_answer_status is not None:
                 kept_status[m.id] = m.copied_answer_status
+    # The persona that wrote each answer: the source's routed trace, else the
+    # source row's own value (a branch of a branch), only while the persona exists.
+    persona_of: dict[UUID, UUID] = {}
+    if carry_answer_state:
+        audit_ids = {m.audit_event_id for m in msg_rows if m.audit_event_id is not None}
+        routed: dict[UUID, UUID] = {}
+        if audit_ids:
+            for ev in (
+                await db.execute(
+                    select(AgentTraceEvent)
+                    .where(
+                        AgentTraceEvent.audit_event_id.in_(audit_ids),
+                        AgentTraceEvent.event_type == TraceEventType.GROUP_ROUTED.value,
+                    )
+                    .order_by(AgentTraceEvent.audit_event_id, AgentTraceEvent.sequence)
+                )
+            ).scalars():
+                raw = (ev.payload or {}).get("persona_id")
+                try:
+                    routed[ev.audit_event_id] = UUID(str(raw))
+                except (ValueError, TypeError):
+                    pass
+        wanted: dict[UUID, UUID] = {}
+        for m in msg_rows:
+            if m.role != "assistant":
+                continue
+            pid = routed.get(m.audit_event_id) if m.audit_event_id is not None else None
+            pid = pid or m.copied_persona_id
+            if pid is not None:
+                wanted[m.id] = pid
+        if wanted:
+            live = set(
+                (await db.execute(select(Persona.id).where(Persona.id.in_(set(wanted.values())))))
+                .scalars()
+                .all()
+            )
+            persona_of = {mid: pid for mid, pid in wanted.items() if pid in live}
     copies: dict[UUID, Message] = {}
     for i, src_msg in enumerate(msg_rows, start=1):
         new_msg = Message(
@@ -2085,6 +2123,7 @@ async def copy_messages_into(
             new_msg.tool_results_compacted = src_msg.tool_results_compacted
             new_msg.user_choices = src_msg.user_choices
             new_msg.copied_answer_status = kept_status.get(src_msg.id)
+            new_msg.copied_persona_id = persona_of.get(src_msg.id)
         copies[src_msg.id] = new_msg
         db.add(new_msg)
         await db.flush()  # assign new_msg.id for attachment FKs

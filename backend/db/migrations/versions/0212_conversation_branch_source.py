@@ -14,6 +14,11 @@ Also adds ``messages.copied_answer_status`` (``error`` | ``clarification`` | NUL
 the answer state a branch keeps on a copied reply, because the live markers come
 from the audit row, which a copy never carries. Set only by the branch copy.
 
+``messages.copied_persona_id`` (UUID FK ``personas`` ON DELETE SET NULL) likewise keeps
+the persona that wrote a copied answer, so the thread draws its badge without the
+trace rows a copy never carries; a partial index keeps persona deletes from scanning
+``messages``.
+
 A partial index on the new column keeps conversation deletes (which SET NULL the
 self-FK) from scanning ``conversations``.
 
@@ -33,6 +38,8 @@ _COL = "branched_from_conversation_id"
 _FK_NAME = "fk_conversations_branched_from_conversation_id"
 _INDEX = "ix_conversations_branched_from_conversation_id"
 _STATUS_CHECK = "ck_messages_copied_answer_status"
+_PERSONA_FK = "fk_messages_copied_persona_id"
+_PERSONA_INDEX = "ix_messages_copied_persona_id"
 
 
 def upgrade() -> None:
@@ -52,9 +59,22 @@ def upgrade() -> None:
         "messages",
         "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
     )
+    op.add_column("messages", sa.Column("copied_persona_id", UUID(as_uuid=True), nullable=True))
+    op.create_foreign_key(
+        _PERSONA_FK, "messages", "personas", ["copied_persona_id"], ["id"], ondelete="SET NULL"
+    )
+    op.create_index(
+        _PERSONA_INDEX,
+        "messages",
+        ["copied_persona_id"],
+        postgresql_where=sa.text("copied_persona_id IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index(_PERSONA_INDEX, table_name="messages")
+    op.drop_constraint(_PERSONA_FK, "messages", type_="foreignkey")
+    op.drop_column("messages", "copied_persona_id")
     op.drop_constraint(_STATUS_CHECK, "messages", type_="check")
     op.drop_column("messages", "copied_answer_status")
     op.drop_index(_INDEX, table_name="conversations")

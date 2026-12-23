@@ -181,3 +181,13 @@ describe("MessageBubble — message menus", () => {
     expect(menu.parentElement).toBe(usage.parentElement);
   });
 });
+
+describe("MessageBubble — a copied answer's persona badge", () => {
+  it("draws the badge of the persona a branch carried over", () => {
+    renderBubble(
+      turn({ persona: { name: "Finance", iconUrl: null, description: null } }),
+      branch()
+    );
+    expect(screen.getByText("Finance")).toBeInTheDocument();
+  });
+});

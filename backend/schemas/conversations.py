@@ -195,6 +195,15 @@ class UserChoiceOut(BaseModel):
     other_text: str | None = None
 
 
+class MessagePersonaOut(BaseModel):
+    """The persona that wrote a COPIED answer (a branch carries no trace rows), read at its
+    current name and icon: what the persona badge over the answer draws."""
+
+    id: UUID
+    name: str
+    icon_url: str | None = None
+
+
 class MessageOut(BaseModel):
     # The stored message's id: a reloaded conversation
     # names its latest unanswered prompt in a chat frame's `retry_of`.
@@ -208,6 +217,9 @@ class MessageOut(BaseModel):
     unreadable: bool = False
     created_at: datetime
     trace_events: list[TraceEventOut] = []
+    # Set only on an answer copied by a branch, whose persona badge cannot come from
+    # trace rows; absent (null) once that persona is deleted, and on every other message.
+    persona: MessagePersonaOut | None = None
     is_error: bool = False
     is_clarification: bool = False
     images: list[MessageImageOut] = []
