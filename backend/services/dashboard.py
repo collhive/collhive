@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, union_all
 from sqlalchemy.orm import aliased
 
 from backend.constants import (
@@ -55,12 +55,15 @@ def _candidates(user_id: UUID):
         .correlate(Conversation)
         .scalar_subquery()
     )
+    # One predicate per partial index (`ix_messages_turn_active`: queued/running,
+    # `ix_messages_turn_paused`: paused), so each is an index scan over the few live
+    # turns, not a scan of the messages table; the user filter is the semi-join.
     turn_active = Conversation.id.in_(
-        select(Message.conversation_id).where(
-            Message.role == "user",
-            Message.turn_status.in_(
-                [TurnStatus.QUEUED.value, TurnStatus.RUNNING.value, TurnStatus.PAUSED.value]
+        union_all(
+            select(Message.conversation_id).where(
+                Message.turn_status.in_([TurnStatus.QUEUED.value, TurnStatus.RUNNING.value])
             ),
+            select(Message.conversation_id).where(Message.turn_status == TurnStatus.PAUSED.value),
         )
     )
     unseen = and_(

@@ -464,8 +464,11 @@ async def announce_run_states(db: AsyncSession, runs: list[tuple[UUID, UUID, str
     finished: ``(run_id, instance_id, status)`` each - ids and status only.
 
     Published AFTER the commit of *db*'s transaction (a SQLAlchemy ``after_commit``
-    listener), so a client that reads on the frame sees the row; a transaction that
-    rolls back publishes nothing. It goes through the process's runner (the frame
+    listener, ``once=True``), so a client that reads on the frame sees the row. A
+    rollback does NOT remove the listener: it fires at the NEXT commit of the same
+    session, if that session lives on (a session closed after its rollback never
+    fires it), so a caller that rolls back and keeps committing on the session
+    announces a state that was rolled back. It goes through the process's runner (the frame
     bus, in order, one sequence per stream); a worker process installs a send-only
     bus for it (``backend.bus.start_send_only_bus``). Where no bus exists at all
     nobody is told - the Dashboard then shows the run at its next read."""

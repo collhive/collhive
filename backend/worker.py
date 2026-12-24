@@ -157,7 +157,8 @@ def _check_bus_backend() -> None:
 
 
 def _check_chat_runner_config() -> None:
-    """Refuse to start a chat runner with the dev default of
+    """Refuse to start a worker that seals or opens users' data (a chat runner, or
+    a scheduler / housekeeping worker announcing runs on the send-only bus) with the dev default of
     a key that must match the web tier's, in production - a runner decrypts the
     users' messages and credentials, and a runner on a different key reads
     garbage. Mirrors `backend/main.py`'s `_check_message_encryption_key` /
@@ -181,7 +182,7 @@ def _check_chat_runner_config() -> None:
     ):
         if env_str(name, default) == default:
             logger.critical(
-                "%s is using the insecure dev default in production - a chat runner must "
+                "%s is using the insecure dev default in production - this worker must "
                 "run with the same value as the web tier.",
                 name,
             )
@@ -189,10 +190,10 @@ def _check_chat_runner_config() -> None:
             os._exit(1)
 
 
-if _ROLES.runs_chat_runner:
+if _ROLES.runs_chat_runner or _ROLES.runs_scheduler or _ROLES.runs_housekeeping:
+    # A chat runner, and the scheduler / housekeeping worker that announces runs on a
+    # send-only bus: frames are sealed with the users' keys, so the web tier's keys.
     _check_chat_runner_config()
-elif _ROLES.runs_scheduler or _ROLES.runs_housekeeping:
-    _check_bus_backend()
 
 from backend.activity.process import IDENTITY  # noqa: E402
 from backend.activity.publisher import ActivityPublisher  # noqa: E402

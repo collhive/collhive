@@ -10,7 +10,7 @@ interface Props {
   items: DashboardItem[];
   /** The server cut the list this section is fed from: its count is a lower bound. */
   cut?: boolean;
-  /** Shown while the section has no items, e.g. "Nothing needs you". */
+  /** Shown while the section has no items, e.g. "Nothing needs you" (a cut list says it was cut instead). */
   emptyText: string;
   /** Show every item, with no "Show all" (a section that is capped by what it is). */
   showAllByDefault?: boolean;
@@ -66,7 +66,7 @@ export default function DashboardSection({
       </h2>
       {items.length === 0 ? (
         <p style={{ margin: "6px 0 0", fontSize: 12, color: "var(--color-text-secondary)" }}>
-          {emptyText}
+          {cut ? "None among your most recent conversations" : emptyText}
         </p>
       ) : (
         <ul style={{ margin: 0, padding: 0 }}>

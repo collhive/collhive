@@ -252,6 +252,20 @@ describe("ChatScreen — the Dashboard", () => {
     expect(screen.getByTestId("dashboard-count-coming-up").textContent).toBe("0");
   });
 
+  it("does not claim an empty section is empty when the list was cut", async () => {
+    DASH = {
+      conversations: [row(conv("r1", { activity: "ready" }))],
+      truncated: true,
+      running_runs: [],
+      recent_runs: [],
+    };
+    await boot();
+    await openDashboard();
+    const running = await screen.findByTestId("dashboard-section-running");
+    expect(running.textContent).toContain("None among your most recent conversations");
+    expect(running.textContent).not.toContain("Nothing is running");
+  });
+
   it("Stop on a running chat turn sends the conversation's own stop frame", async () => {
     DASH = {
       conversations: [row(conv("b1", { activity: "busy" }))],

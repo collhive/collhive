@@ -102,7 +102,7 @@ function wrapper(adapter: PlatformAdapter) {
   };
 }
 
-async function bootAndSend(conversationId: string | undefined = "conv-1") {
+async function bootAndSend(conversationId: string | null = "conv-1") {
   const { result } = renderHook(
     () => useChatEngine(vi.fn(), conversationId ? { conversationId } : {}),
     {
@@ -199,7 +199,7 @@ describe("a Stop of another conversation", () => {
   });
 
   it("also holds for a new chat whose conversation_created has not arrived yet", async () => {
-    const { result, ws, turnId } = await bootAndSend(undefined);
+    const { result, ws, turnId } = await bootAndSend(null);
     await act(async () => {
       result.current.stopTurnFor("conv-2");
       ws.triggerFrame({
