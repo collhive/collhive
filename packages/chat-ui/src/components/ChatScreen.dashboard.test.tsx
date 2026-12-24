@@ -242,7 +242,7 @@ describe("ChatScreen — the Dashboard", () => {
     await openDashboard();
     const section = screen.getByTestId("dashboard-section-running");
     await waitFor(() => expect(within(section).getByTestId("dashboard-stop")).toBeTruthy());
-    fireEvent.click(within(section).getByTestId("dashboard-stop"));
+    fireEvent.click(within(section).getByRole("button", { name: "Stop Chat b1" }));
     expect(ws.ofType("stop")).toEqual([{ type: "stop", conversation_id: "b1" }]);
   });
 
@@ -346,5 +346,58 @@ describe("ChatScreen — the Dashboard", () => {
     expect(within(section).getByText("Needs tool approval")).toBeTruthy();
     fireEvent.click(within(section).getByText("Weekly digest"));
     await waitFor(() => expect(screen.queryByTestId("dashboard-screen")).toBeNull());
+  });
+
+  it("an automation run starting is one frame and one read; a rename patches the title with none", async () => {
+    DASH = {
+      conversations: [row(conv("c1", { activity: "ready" }))],
+      running_runs: [],
+      recent_runs: [],
+    };
+    const ws = await boot();
+    await openDashboard();
+    await waitFor(() => expect(screen.getAllByText("Chat c1").length).toBeGreaterThan(0));
+    const before = dashboardReads;
+    DASH = {
+      ...DASH,
+      running_runs: [
+        {
+          run_id: "r1",
+          automation_id: "a1",
+          display_name: "Nightly sync",
+          persona_id: "p1",
+          status: "running",
+          trigger: "scheduled",
+          started_at: "2026-12-24T09:00:00Z",
+        },
+      ],
+    };
+    await act(async () => {
+      ws.triggerFrame({
+        type: "automation_run_state",
+        instance_id: "i1",
+        run_id: "r1",
+        status: "running",
+      });
+    });
+    await waitFor(() => expect(screen.getByText("Nightly sync")).toBeTruthy(), { timeout: 3000 });
+    expect(dashboardReads).toBe(before + 1);
+
+    await act(async () => {
+      ws.triggerFrame({ type: "conversation_renamed", conversation_id: "c1", title: "Renamed" });
+    });
+    expect(screen.getAllByText("Renamed").length).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(dashboardReads).toBe(before + 1);
+  });
+
+  it("a frame that moves nothing the dashboard shows does not read it", async () => {
+    const ws = await boot();
+    const before = dashboardReads;
+    await act(async () => {
+      ws.triggerFrame({ type: "turn_alive" });
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(dashboardReads).toBe(before);
   });
 });

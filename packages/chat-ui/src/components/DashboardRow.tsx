@@ -134,6 +134,7 @@ export default function DashboardRow({
           <button
             type="button"
             data-testid="dashboard-stop"
+            aria-label={`Stop ${item.title}`}
             onClick={() => item.conversationId && onStop(item.conversationId)}
             style={chatButtonStyle("ghost", { small: true })}
           >
@@ -141,8 +142,11 @@ export default function DashboardRow({
           </button>
         )}
       </div>
-      {item.kind === "confirm" && item.confirm && item.conversationId && (
+      {/* Answerable only while the socket is open; a closed one unmounts the card, so
+          it comes back enabled when the connection does. */}
+      {item.kind === "confirm" && item.confirm && item.conversationId && canAct && (
         <ToolConfirmPrompt
+          announce={false}
           prompt={item.confirm}
           onRespond={(approved, dontAskAgain) =>
             onAnswerConfirm(

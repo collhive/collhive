@@ -150,6 +150,7 @@ describe("deriveDashboard", () => {
         auto("soon", { next_run_at: "2026-12-25T08:00:00Z" }),
         auto("sooner", { next_run_at: "2026-12-24T13:00:00Z" }),
         auto("far", { next_run_at: "2027-01-10T08:00:00Z" }),
+        auto("overdue", { next_run_at: "2026-12-24T11:00:00Z" }),
         auto("off", { enabled: false, next_run_at: "2026-12-25T08:00:00Z" }),
       ]),
       persona("p2", [auto("soon", { next_run_at: "2026-12-25T08:00:00Z" })]),

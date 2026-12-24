@@ -1492,6 +1492,17 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         return;
       }
 
+      // A closing frame that names another conversation (a Stop of one that is
+      // not open - the Dashboard sends those) is not this turn's.
+      if (
+        (frame.type === "error" || frame.type === "response") &&
+        frame.conversation_id &&
+        conversationIdRef.current &&
+        frame.conversation_id !== conversationIdRef.current
+      ) {
+        return;
+      }
+
       // conversation_created is sent before any turn messages — handle it first.
       if (frame.type === "conversation_created" && frame.conversation_id) {
         conversationIdRef.current = frame.conversation_id;

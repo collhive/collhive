@@ -3659,18 +3659,20 @@ Activity used to be split across the sidebar one persona at a time. The **Dashbo
 | --- | --- |
 | **Needs you** | Conversations whose latest turn is paused (an Approve / Decline card, the tool-call limit, a persona's question, anything else waiting for input) or failed; automations that are *Needs tool approval*, in *Error*, or *Waiting for reconsent*. |
 | **Running now** | Chat turns in progress and automation runs in progress, each with its persona. |
-| **Results ready** | Finished answers not opened yet (the green dot). |
-| **Coming up** | The next scheduled automation runs in the next 7 days, soonest first. |
+| **Results ready** | **Unseen finished chat answers only** (the green dot). An automation's result thread is not tracked as unseen (the server keeps no seen state for it), so delivery threads appear under **Recently**, not here. |
+| **Coming up** | The next scheduled automation runs from now to 7 days ahead (a past-due time is not listed), soonest first. |
 | **Recently** | The last 5 conversations (an automation's run log is not one) and the last 5 automation runs with their status; a run's tokens show only when the employee's Show usage settings include tokens. |
 
 - **Counts and "Show all".** Every heading carries its section's total. A section shows up to 5 items, newest first (Coming up: soonest first), and "Show all (n)" expands it ("Show fewer" folds it back). An empty section says so in one line ("Nothing needs you", "Nothing is running", "No new results", "Nothing scheduled in the next 7 days"). Recently is always the five plus five.
 - **Rows** reuse the sidebar's pieces: the activity dot, the persona avatar(s) and name, a status pill (the same `.pill` the automation rows use), the time. A row's title opens the **conversation** or the **automation page**; every item does one of the two.
 - **Badge.** The Dashboard entry shows the live count of the **Needs you** items (nothing at zero), with a screen-reader label ("2 items need you").
 - **Quick actions** - only where the conversation's own control exists, over the same chat socket:
-  - **Stop** on a running chat turn sends the conversation's own `stop` frame. An automation run has no Stop anywhere, so its row only opens the automation.
+  - **Stop** on a running chat turn sends the conversation's own `stop` frame (the button is named "Stop <title>"). **Automation runs get no Stop** - there is none anywhere, and the Dashboard adds none: a running run's row only opens the automation page. The server names the conversation on the closing frame of a Stop it stores, and a client ignores a closing frame of a conversation it is not showing, so stopping another conversation never ends the open one.
   - **Approve / Decline** on a paused tool confirm render the conversation's own card (`ToolConfirmPrompt`: the same tool, server and arguments, "Approve and don't ask again" when the card offers it) and send the same `tool_confirm_reply`; the server's ownership and claim checks, the 24-hour expiry and the audit are unchanged. The card goes when the turn resumes (the dot frame follows).
   - A persona's question, a credential prompt, a tool-limit pause and an automation's tool approval open their own page instead.
-- **Live.** No polling: the same user-channel frames that move the sidebar dots (and a finished turn, a resync, an automation change on a screen) schedule one debounced read of `GET /api/dashboard`; the persona list already carries each automation's state and next run.
+- **Live.** No polling. Only the user-channel frames that change what it shows - `conversation_activity`, `conversation_added`, `conversation_deleted`, `conversation_seen` and `automation_run_state` (an automation run started or finished) - plus a resync and a change made on an automation screen start one read of `GET /api/dashboard`, **throttled** to one per 400 ms (a turn's end moves several dots at once). A rename or generated title patches the row in place. Opening the Dashboard reads it and the persona list again, so the automation states and next-run times are fresh; those come from the persona list.
+- **Cards.** The Approve card does not announce itself to a screen reader on open (a list of cards would be a burst of announcements); it is answerable only while the chat connection is open and comes back enabled when it returns.
+- **Counts are totals.** Needs you / Running now / Results ready and the badge count every conversation of the employee with that dot (up to 200), not only the newest ones.
 - **Look.** Brand tokens only, both themes; rows wrap and ellipsize, the panel never scrolls sideways at phone width.
 
 ### Chat — screens open in the main panel

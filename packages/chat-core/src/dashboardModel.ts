@@ -172,7 +172,8 @@ export function deriveDashboard(
   // Automations: the persona list already carries each one's state and next run.
   const seen = new Set<string>();
   const comingUp: DashboardItem[] = [];
-  const horizon = now.getTime() + DASHBOARD_COMING_UP_DAYS * 86_400_000;
+  const from = now.getTime();
+  const horizon = from + DASHBOARD_COMING_UP_DAYS * 86_400_000;
   for (const persona of personas) {
     for (const a of persona.automations ?? []) {
       if (seen.has(a.blueprint_id)) continue;
@@ -193,7 +194,8 @@ export function deriveDashboard(
       }
       if (a.enabled && a.status === "active" && a.next_run_at) {
         const t = new Date(a.next_run_at).getTime();
-        if (!Number.isNaN(t) && t <= horizon) comingUp.push({ ...base, kind: "scheduled" });
+        if (!Number.isNaN(t) && t >= from && t <= horizon)
+          comingUp.push({ ...base, kind: "scheduled" });
       }
     }
   }

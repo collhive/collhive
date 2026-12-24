@@ -268,7 +268,6 @@ export default function ChatScreen({
       // clearing it would flip effectiveDetailId and trigger a detail re-fetch that
       // overwrites the live turns (including visible error turns) with persisted data.
       void conversationsApi.refetch();
-      dashboardApi.noteChange();
       focusComposerAfterTurn();
     },
   });
@@ -307,7 +306,24 @@ export default function ChatScreen({
   }
 
   function handleUserChannelFrame(frame: UserChannelFrame) {
-    dashboardApi.noteChange();
+    // What the Dashboard shows moves with dots, new and deleted conversations and
+    // automation runs; a title is patched in place.
+    switch (frame.type) {
+      case "conversation_activity":
+      case "conversation_added":
+      case "conversation_deleted":
+      case "conversation_seen":
+        dashboardApi.noteChange();
+        break;
+      case "conversation_renamed":
+      case "conversation_title_updated":
+        dashboardApi.patchTitle(frame.conversation_id, frame.title);
+        break;
+      case "automation_run_state":
+        // Nothing of the sidebar's: the Dashboard alone reads it.
+        dashboardApi.noteChange();
+        return;
+    }
     if (
       frame.type === "conversation_activity" &&
       isEndActivity(frame.activity) &&
@@ -1469,7 +1485,9 @@ export default function ChatScreen({
           dashboardNeedsCount={dashboardModel.needsCount}
           onOpenDashboard={() => {
             requestOpenScreen({ kind: "dashboard" });
+            // Fresh on open: the read, and the persona list the automation sections use.
             void dashboardApi.refetch();
+            void personasApi.refetch({ silent: true });
           }}
         />
       </ConversationUsageContext.Provider>

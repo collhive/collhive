@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 
 type Client = ReturnType<typeof createClient> | null;
 
-/** A burst of frames (a turn's end moves several dots) is one read. */
+/** A throttle: the first change starts one read this long after it, and every change
+ * meanwhile rides on it (a turn's end moves several dots at once). */
 export const DASHBOARD_REFETCH_DELAY_MS = 400;
 
 interface UseDashboardResult {
@@ -18,6 +19,8 @@ interface UseDashboardResult {
    * sidebar's own frames announce.
    */
   noteChange: () => void;
+  /** A rename or a generated title: patched in place, no read. */
+  patchTitle: (conversationId: string, title: string) => void;
 }
 
 /**
@@ -53,6 +56,21 @@ export function useDashboard(client: Client): UseDashboardResult {
     }, DASHBOARD_REFETCH_DELAY_MS);
   }
 
+  function patchTitle(conversationId: string, title: string) {
+    setData((prev) =>
+      prev === null
+        ? prev
+        : {
+            ...prev,
+            conversations: prev.conversations.map((row) =>
+              row.conversation.id === conversationId
+                ? { ...row, conversation: { ...row.conversation, title } }
+                : row
+            ),
+          }
+    );
+  }
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: refetch is stable when client is stable
   useEffect(() => {
     if (!client) return;
@@ -65,5 +83,5 @@ export function useDashboard(client: Client): UseDashboardResult {
     };
   }, [client]);
 
-  return { data, loading, refetch, noteChange };
+  return { data, loading, refetch, noteChange, patchTitle };
 }

@@ -33,7 +33,8 @@ test.describe("the dashboard", () => {
       await page.getByTestId("sidebar-dashboard").click();
       await expect(page.getByTestId("dashboard-screen")).toBeVisible();
       await expect(page.getByRole("heading", { name: /^Needs you/ })).toBeVisible();
-      await expect(page.getByText("Nothing needs you")).toBeVisible();
+      // (What else needs this account depends on earlier specs: assert on our own row.)
+      await expect(page.getByTestId("dashboard-section-needs-you")).toBeVisible();
 
       const recently = page.getByTestId("dashboard-section-recently");
       await expect(recently.getByText("E2E Dashboard Chat")).toBeVisible();
