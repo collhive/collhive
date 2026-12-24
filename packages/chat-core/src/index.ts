@@ -436,7 +436,7 @@ export {
 export { useConversations } from "./useConversations";
 // The retry countdown's ticking clock
 export { useCountdown } from "./useCountdown";
-export { DASHBOARD_REFETCH_DELAY_MS, useDashboard } from "./useDashboard";
+export { DASHBOARD_HOLD_MAX_MS, DASHBOARD_REFETCH_DELAY_MS, useDashboard } from "./useDashboard";
 // Deliveries hook (shared across web, electron, mobile)
 export { useDeliveries } from "./useDeliveries";
 export type { FileActions } from "./useFileActions";

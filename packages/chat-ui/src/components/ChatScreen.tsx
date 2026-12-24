@@ -24,6 +24,7 @@ import {
   REPICK_ACTION_LABEL,
   sandboxFilePolicy,
   sendHeldReason,
+  sendingBlocked,
   slashQuery,
   TOOL_ASK_GRANTS_TITLE,
   type UserChannelFrame,
@@ -274,7 +275,7 @@ export default function ChatScreen({
 
   const conversationsApi = useConversations(session.readyClient);
   // The Dashboard's one read; the user-channel frames below tell it when to read again.
-  const dashboardApi = useDashboard(session.readyClient, session.pending);
+  const dashboardApi = useDashboard(session.readyClient, sendingBlocked(session.turns));
   // The sidebar's persona-partitioned conversation groups;
   // refetched whenever the flat conversation list changes.
   const groupsApi = useConversationGroups(session.readyClient, conversationsApi.version);
