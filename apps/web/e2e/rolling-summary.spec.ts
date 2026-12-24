@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The rolling conversation summary, end to end in the employee web app on
@@ -57,8 +58,8 @@ test.describe("a rolling summary keeps the start of a long chat", () => {
       await waitForChatReady(page);
       const composer = () => page.getByPlaceholder("Message…");
       const ask = async (text: string) => {
-        await composer().fill(text);
-        await composer().press("Enter");
+        // Send is enabled only once the previous turn has closed.
+        await sendMessage(page, composer(), text);
       };
 
       // --- 1. two turns that fit: no summary yet --------------------------------------

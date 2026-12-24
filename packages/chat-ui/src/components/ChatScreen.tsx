@@ -274,7 +274,7 @@ export default function ChatScreen({
 
   const conversationsApi = useConversations(session.readyClient);
   // The Dashboard's one read; the user-channel frames below tell it when to read again.
-  const dashboardApi = useDashboard(session.readyClient);
+  const dashboardApi = useDashboard(session.readyClient, session.pending);
   // The sidebar's persona-partitioned conversation groups;
   // refetched whenever the flat conversation list changes.
   const groupsApi = useConversationGroups(session.readyClient, conversationsApi.version);

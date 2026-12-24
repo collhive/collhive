@@ -8,6 +8,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * Answers are parsed in a Web Worker. A normal answer beyond the
@@ -81,8 +82,7 @@ test.describe("Markdown parse in a Web Worker", () => {
 
       // 2. A slow one: the text shows plain, the page stays responsive while it is parsed.
       mockLlm.script([{ type: "text", content: slow, chunkSize: 30000 }]);
-      await composer.fill("Give me the slow one.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Give me the slow one.");
       const slowBubble = page.getByTestId("assistant-bubble").nth(1);
       await expect(slowBubble).toContainText(`SLOW ${suffix}`, { timeout: 30000 });
       // While the worker is busy: typing and clicking answer promptly.
