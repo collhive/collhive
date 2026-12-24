@@ -83,9 +83,9 @@ test.describe("Continue a failed turn from where it stopped", () => {
       const composer = page.getByPlaceholder("Message…");
       await composer.fill("Make me a weekly digest skill.");
       await composer.press("Enter");
-      const continueButton = page.getByRole("button", { name: "Continue" });
+      const continueButton = page.getByRole("button", { name: "Continue", exact: true });
       await expect(continueButton).toBeVisible({ timeout: 30000 });
-      await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
       // Continue comes first, then Retry.
       await expect(page.getByTestId("failed-turn-actions").locator("button")).toHaveText([
         /Continue/,
@@ -98,21 +98,25 @@ test.describe("Continue a failed turn from where it stopped", () => {
       // --- 2. a reload offers both again (hydrated from the read API) ----------------
       await page.reload();
       await waitForChatReady(page);
-      await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 15000 });
-      await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible({
+        timeout: 15000,
+      });
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
 
       // --- 3. Continue: replayed calls, one more model call, the answer ------------
       mockLlm.script([failure]);
-      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
       // It fails again: still offered, now from the combined set.
-      await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 30000 });
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible({
+        timeout: 30000,
+      });
       await expect(page.getByTestId("assistant-bubble")).toHaveCount(2);
 
       mockLlm.script([{ type: "text", content: reply, chunkSize: 12 }]);
-      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
       await expect(page.getByText(reply)).toBeVisible({ timeout: 30000 });
-      await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
       // One user bubble for the prompt; the failed attempts stay above as the record.
       await expect(page.getByText("Make me a weekly digest skill.")).toHaveCount(1);
       await expect(page.getByTestId("assistant-bubble")).toHaveCount(3);
@@ -146,15 +150,17 @@ test.describe("Continue a failed turn from where it stopped", () => {
       await page.reload();
       await waitForChatReady(page);
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
-      await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
 
       // --- 5. a prompt that failed before any tool call offers Retry alone -------------
       mockLlm.script([failure]);
       const composer2 = page.getByPlaceholder("Message…");
       await composer2.fill("Anything else?");
       await composer2.press("Enter");
-      await expect(page.getByRole("button", { name: "Retry" })).toBeVisible({ timeout: 30000 });
-      await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible({
+        timeout: 30000,
+      });
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
     } finally {
       await client.deleteAllConversations().catch(() => {});
       await seeded?.cleanup();

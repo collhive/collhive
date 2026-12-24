@@ -493,7 +493,9 @@ for (const theme of ["dark", "light"] as const) {
       await page.goto("/");
       await waitForChatReady(page);
       await expandWorkforcePersona(page, seeded[0].personaName).catch(() => {});
-      await page.getByRole("button", { name: new RegExp(`^${delivery.displayName} —`) }).click();
+      await page
+        .getByRole("button", { name: new RegExp(`^Open the thread of ${delivery.displayName}`) })
+        .click();
       await expect(page.getByTestId("delivery-thread-strip")).toBeVisible();
       await expect(page.getByTestId("run-divider")).toBeVisible();
       await sample(page, theme, "delivery thread", failures, report);

@@ -4,6 +4,7 @@ import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { psql } from "../../admin/e2e/fixtures/db";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedDeliveryForDevAdmin } from "./fixtures/seedDelivery";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
@@ -74,9 +75,7 @@ test.describe("persona track record / History section", () => {
       // expand below) picks it up.
       await page.reload();
       await waitForChatReady(page);
-      await page
-        .getByRole("button", { name: `Expand persona ${seededPersona.personaName}` })
-        .click();
+      await expandWorkforcePersona(page, seededPersona.personaName);
 
       // "Recent conversations" and "Automations" are both open by
       // default; the automation's runs are its thread rows (no Recent runs toggle).

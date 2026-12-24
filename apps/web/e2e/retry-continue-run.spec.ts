@@ -9,6 +9,7 @@ import {
   pointModelAtMockLlm,
 } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedDeliveryForDevAdmin } from "./fixtures/seedDelivery";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
@@ -86,11 +87,9 @@ test.describe("Retry / Continue of a failed automation run", () => {
       await page.reload();
       await waitForChatReady(page);
 
-      await page
-        .getByRole("button", { name: `Expand persona ${seededPersona.personaName}` })
-        .click();
+      await expandWorkforcePersona(page, seededPersona.personaName);
       const deliveryRow = page.getByRole("button", {
-        name: new RegExp(`^${seededDelivery.displayName} —`),
+        name: new RegExp(`^Open the thread of ${seededDelivery.displayName}`),
       });
       await expect(deliveryRow).toBeVisible();
       await deliveryRow.click();
@@ -98,7 +97,7 @@ test.describe("Retry / Continue of a failed automation run", () => {
       // Under the failure message: ↻ Retry only (no stored tool calls).
       await expect(page.getByText(/E2E seeded delivery message/)).toBeVisible();
       await expect(page.getByTestId("run-redo-controls")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
 
       // The run already wrote: Retry asks first, naming the generic case.
       let retryCalls = 0;
@@ -106,7 +105,7 @@ test.describe("Retry / Continue of a failed automation run", () => {
         retryCalls += 1;
         return route.abort();
       });
-      await page.getByRole("button", { name: "Retry" }).click();
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
       const confirm = page.getByTestId("retry-confirm");
       await expect(confirm).toBeVisible();
       await expect(confirm).toContainText("This run may already have run tools — retry anyway?");

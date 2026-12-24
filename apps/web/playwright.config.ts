@@ -70,6 +70,9 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
+    // A click or fill on an element that never appears fails in seconds with
+    // its locator, instead of running into the whole test's timeout.
+    actionTimeout: 15_000,
   },
   projects: [
     {
