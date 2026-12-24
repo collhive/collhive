@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
-import { personaCard } from "./fixtures/personaPicker";
+import { expandWorkforcePersona, personaCard } from "./fixtures/personaPicker";
 import { seedConversation } from "./fixtures/seedConversation";
 import {
   devAdminUserId,
@@ -47,17 +47,7 @@ test.describe("a skill row click loads the skill", () => {
       const chip = page.getByTestId("invoked-skill-chip");
       // A conversation row lives in its persona's card; open the card first.
       const openCard = async (personaName: string) => {
-        // Wait for the card in either state first: isVisible() does not wait.
-        await expect(
-          page
-            .getByRole("button", { name: new RegExp(`^(Expand|Collapse) persona ${personaName}$`) })
-            .first()
-        ).toBeVisible();
-        const expand = page.getByRole("button", { name: `Expand persona ${personaName}` });
-        if (await expand.isVisible()) await expand.click();
-        await expect(
-          page.getByRole("button", { name: `Collapse persona ${personaName}` })
-        ).toBeVisible();
+        await expandWorkforcePersona(page, personaName);
       };
 
       // ---- A's conversation: loads in place ----
