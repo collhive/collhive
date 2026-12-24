@@ -276,6 +276,148 @@ async def test_the_step_limit_summary_carries_the_level(level):
 
 
 # ---------------------------------------------------------------------------
+# A run stopped at its tool-call limit is summarised: the summary prompt carries the level
+# ---------------------------------------------------------------------------
+
+SUMMARY_MARKER = "Write a clear and concise answer to the user's question"
+
+
+def _runaway(prompts: list[str], tool_name: str, final: str = "relayed"):
+    """A model that keeps calling *tool_name* (new arguments every time, so the repeat-call
+    guard never ends the loop) while tools are offered, and writes text when none is - which is
+    the summary call. Records every prompt it is sent."""
+    n = [0]
+
+    def fn(messages, info):
+        prompts.append(prompt_of(messages))
+        if info.function_tools:
+            n[0] += 1
+            return ModelResponse(parts=[ToolCallPart(tool_name=tool_name, args={"page": n[0]})])
+        return ModelResponse(parts=[TextPart(content=final)])
+
+    async def stream(messages, info):
+        prompts.append(prompt_of(messages))
+        yield final
+
+    return FunctionModel(fn, stream_function=stream)
+
+
+def assert_one_summary_with(prompts: list[str], level: str) -> None:
+    [summary] = [p for p in prompts if SUMMARY_MARKER in p]
+    assert_carries(summary, level)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", LEVELS)
+async def test_the_chat_turns_step_limit_summary_carries_the_level(db, level):  # noqa: F811
+    w = await _build_world(db)
+    conversation = await conversation_selecting(db, w.user.id, w.persona_a.id)
+    sales_server = await _make_mcp_server(db, capability_manifest=_manifest("sales_tool"))
+    await attach_server(db, w.persona_a.id, sales_server.id, None)
+    w.persona_a.tool_call_hard_limit = 3
+    await db.flush()
+    prompts: list[str] = []
+    with (
+        patch(
+            "backend.agents.groups.base.resolve_model",
+            side_effect=_resolve(_runaway(prompts, "sales_tool")),
+        ),
+        patch("backend.agents.supervisor.resolve_model", side_effect=_resolve(_runaway([], "x"))),
+        patch("backend.agents.groups.base.mcp_client.call_tool", side_effect=_mcp_ok),
+    ):
+        result = await Supervisor().run(
+            user_id=w.user.id,
+            audit_event_id=uuid4(),
+            sequence=1,
+            message="keep going",
+            db=db,
+            conversation_id=conversation.id,
+            detail_level=level,
+        )
+    assert result.response == "relayed"
+    assert_one_summary_with(prompts, level)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", LEVELS)
+async def test_a_consults_stopped_early_summary_carries_the_level(db, level):  # noqa: F811
+    w = await _build_world(db)
+    supervisor_model = await _make_model(db, w.provider.id)
+    await _set_supervisor_model(db, supervisor_model.id)
+    conversation = await conversation_selecting(db, w.user.id, w.persona_a.id, w.persona_b.id)
+    sales_server = await _make_mcp_server(db, capability_manifest=_manifest("sales_tool"))
+    await attach_server(db, w.persona_a.id, sales_server.id, None)
+    w.persona_b.tool_call_hard_limit = 3
+    await db.flush()
+    outer_n = [0]
+    nested: list[str] = []
+
+    def outer_fn(messages, info):
+        outer_n[0] += 1
+        if outer_n[0] == 1:
+            return _consult(_b(w), "what did we spend?")
+        return ModelResponse(parts=[TextPart(content="relayed")])
+
+    def router_fn(messages, info):
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name="route", args={"persona_id": str(w.persona_a.id)})]
+        )
+
+    async def resolve(model_id, _db):
+        if model_id == w.model_a.id:
+            return FunctionModel(outer_fn)
+        if model_id == w.model_b.id:
+            return _runaway(nested, "finance_tool")
+        return FunctionModel(router_fn)
+
+    with (
+        patch("backend.agents.supervisor.resolve_model", side_effect=resolve),
+        patch("backend.agents.groups.base.resolve_model", side_effect=resolve),
+        patch("backend.agents.groups.base.mcp_client.call_tool", side_effect=_mcp_ok),
+    ):
+        result = await Supervisor().run(
+            user_id=w.user.id,
+            audit_event_id=uuid4(),
+            sequence=1,
+            message="what did marketing spend?",
+            db=db,
+            conversation_id=conversation.id,
+            detail_level=level,
+        )
+    assert result.response == "relayed"
+    assert_one_summary_with(nested, level)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", LEVELS)
+async def test_an_automation_steps_step_limit_summary_carries_the_owners_level(db, level):  # noqa: F811
+    w = await _build_world(db)
+    await _set_supervisor_model(db, w.model_a.id)
+    sales_server = await _make_mcp_server(db, capability_manifest=_manifest("sales_tool"))
+    await attach_server(db, w.persona_a.id, sales_server.id, None)
+    w.user.detail_level = level
+    w.persona_a.automation_tool_call_hard_limit = 3
+    await db.flush()
+    prompts: list[str] = []
+    with (
+        patch(
+            "backend.agents.groups.base.resolve_model",
+            side_effect=_resolve(_runaway(prompts, "sales_tool")),
+        ),
+        patch("backend.agents.groups.base.mcp_client.call_tool", side_effect=_mcp_ok),
+    ):
+        result = await run_free_prompt_step(
+            db=db,
+            owner_id=w.user.id,
+            persona_id=w.persona_a.id,
+            audit_event_id=uuid4(),
+            prompt="keep going",
+        )
+    assert result.response == "relayed"
+    assert_one_summary_with(prompts, level)
+
+
+# ---------------------------------------------------------------------------
 # The debug trace shows the instruction that was sent
 # ---------------------------------------------------------------------------
 
