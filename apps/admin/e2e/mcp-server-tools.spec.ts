@@ -1,8 +1,8 @@
 import type { Server } from "node:http";
-import http from "node:http";
 import { expect, type Page, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
 import { loginAsDevAdmin } from "./fixtures/login";
+import { startMcpStub } from "./fixtures/mcpStub";
 
 /**
  * The MCP Servers page's "View tools" panel, against a real
@@ -14,11 +14,8 @@ import { loginAsDevAdmin } from "./fixtures/login";
  * panel after the server dropped a tool a skill declares (the list shrinks
  * and the removed-tools warning names the tool and the skill).
  *
- * The stub is a bare `node:http` JSON-RPC `tools/list` server started in
- * this spec, the same way `mcp-static-credential.spec.ts` starts its own
- * (that one checks an Authorization header, this one serves a mutable tool
- * list — not the same stub, so not a shared fixture). `stubTools` is what
- * the next `tools/list` returns.
+ * The stub is the shared MCP stub (`fixtures/mcpStub.ts`), started in this
+ * spec. `stubTools` is what the next `tools/list` returns.
  */
 
 const STUB_PORT = 39699;
@@ -54,27 +51,7 @@ const DROPPED_TOOL = {
 let stubTools: object[] = [];
 
 function startStubMcpServer(): Promise<Server> {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let body = "";
-      req.on("data", (chunk) => {
-        body += chunk;
-      });
-      req.on("end", () => {
-        let payload: { id?: number } = {};
-        try {
-          payload = JSON.parse(body);
-        } catch {
-          // fall through with default id
-        }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({ jsonrpc: "2.0", id: payload.id ?? 1, result: { tools: stubTools } })
-        );
-      });
-    });
-    server.listen(STUB_PORT, () => resolve(server));
-  });
+  return startMcpStub({ port: STUB_PORT, tools: () => stubTools });
 }
 
 async function openViewTools(page: Page, displayName: string) {
