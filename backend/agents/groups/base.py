@@ -219,6 +219,7 @@ from backend.constants import (
     TOOL_ERROR_FEEDBACK_MAX_CHARS,
     TOOL_LOOP_AGENT_PURPOSE,
     TOOL_LOOP_REQUEST_HEADROOM,
+    detail_level_instruction,
 )
 from backend.conversations.attachments import AttachmentRef, unknown_token_refusal
 from backend.db.constants import (
@@ -1530,6 +1531,7 @@ def assemble_subagent_system_prompt(
     consultable: bool,
     persona_direct: bool = False,
     environments: str = "",
+    detail_level: str | None = None,
 ) -> str:
     """The persona subagent's tool-loop system prompt.
 
@@ -1560,7 +1562,10 @@ def assemble_subagent_system_prompt(
     tool_rules = rules + (f"\n\n{_CONSULT_RULES}" if consultable else "")
     if environments:
         tool_rules += f"\n\n{environments}"
-    # The one fixed formatting rule closes the rules, last.
+    # The reader's detail level (nothing when unset), then the one fixed formatting rule,
+    # which closes the rules, last.
+    if detail_instruction := detail_level_instruction(detail_level):
+        tool_rules += f"\n\n{detail_instruction}"
     tool_rules += f"\n\n{MARKDOWN_FORMAT_INSTRUCTION}"
     framing = persona_prompt.strip()
     if not framing and not skill_instructions and not persona_direct:
@@ -1625,6 +1630,7 @@ def assemble_tool_less_system_prompt(
     tools_unavailable: bool,
     attachments_visible: bool,
     gathered_results: bool = False,
+    detail_level: str | None = None,
 ) -> str:
     """The system prompt of a tool-less run: persona prompt
     (``_DEFAULT_FRAMING`` when empty) -> the skill's task block -> the
@@ -1646,8 +1652,11 @@ def assemble_tool_less_system_prompt(
     rules = base_rules + (f" {_TOOLS_UNAVAILABLE_RULE}" if tools_unavailable else "")
     if attachments_visible:
         rules += f" {_ATTACHMENTS_VISIBLE_RULE}"
-    # The one fixed formatting rule closes the rules, last — so a
-    # Continue (which appends its own instruction to this prompt) keeps it.
+    # The reader's detail level (nothing when unset) goes before the one fixed formatting
+    # rule, which closes the rules, last — so a Continue (which appends its own instruction
+    # to this prompt) keeps it.
+    if detail_instruction := detail_level_instruction(detail_level):
+        rules += f" {detail_instruction}"
     rules += f" {MARKDOWN_FORMAT_INSTRUCTION}"
     sections.append(rules)
     return "\n\n".join(sections)
@@ -1718,9 +1727,19 @@ class PersonaSubagent:
     at most one nested run for a ``consult_persona`` handoff.
     """
 
-    def __init__(self, persona_id: UUID, skill_id: UUID | None = None) -> None:
+    def __init__(
+        self,
+        persona_id: UUID,
+        skill_id: UUID | None = None,
+        detail_level: str | None = None,
+    ) -> None:
         self.persona_id = persona_id
         self.skill_id = skill_id
+        # The asking user's effective answer detail level (``None`` = unset: nothing is added
+        # to any prompt). Resolved once per turn by the caller; every answering prompt this
+        # run writes - tool loop, tools-free answers, a regeneration, a Continue and a nested
+        # consult run - carries it.
+        self.detail_level = detail_level
 
     async def run(
         self,
@@ -1850,6 +1869,7 @@ class PersonaSubagent:
                     task_prompt=_skill_instructions_prompt(skill) if skill is not None else "",
                     tools_unavailable=False,
                     attachments_visible=files_visible,
+                    detail_level=self.detail_level,
                 )
                 + f" {CONTINUE_ANSWER_INSTRUCTION}"
             ),
@@ -2545,6 +2565,7 @@ class PersonaSubagent:
             persona_direct=skill is None or not declared,
             # One line per execution environment offered.
             environments=await _environment_prompt_lines(registered_environments),
+            detail_level=self.detail_level,
         )
 
         # --- the turn's attachment bytes -------------------
@@ -2976,6 +2997,7 @@ class PersonaSubagent:
                 task_prompt=_skill_instructions_prompt(skill) if skill is not None else "",
                 tools_unavailable=not declares_no_tools,
                 attachments_visible=bool(attachments),
+                detail_level=self.detail_level,
             ),
             retries=2,
             model_settings={"temperature": ROUTING_TEMPERATURE},
@@ -3131,6 +3153,7 @@ class PersonaSubagent:
             tools_unavailable=False,
             attachments_visible=bool(attachments),
             gathered_results=gathered_any,
+            detail_level=self.detail_level,
         )
         # The same relay rule as
         # `synthesise_tool_calls` when a gathered call was a consult.
@@ -4999,7 +5022,7 @@ class PersonaSubagent:
 
         step_arguments = {"persona": persona, "question": question}
         try:
-            nested_subagent = PersonaSubagent(target.persona_id, None)
+            nested_subagent = PersonaSubagent(target.persona_id, None, self.detail_level)
             # The consulted persona's text is a tool result the consulting
             # persona relays in its own words (I6) — never streamed to the
             # employee, so the turn's chunk callback is
@@ -5082,6 +5105,7 @@ class PersonaSubagent:
                             failed_calls=nested_result.failed_calls,
                             stopped_early=nested_result.stopped_early,
                             stopped_by=nested_result.stopped_by or "limit",
+                            detail_level=self.detail_level,
                             message_history=[],
                             audit_event_id=audit_event_id,
                             seq=synth_seq_ref,

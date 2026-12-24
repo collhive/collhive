@@ -80,6 +80,7 @@ from backend.services._automations_shared import integrity_error_constraint_name
 from backend.services._dev_seed import DEV_SSO_SUBJECT
 from backend.services._session import session
 from backend.services.actor import Actor
+from backend.services.detail_level import check_detail_level
 from backend.services.effective_access import (
     EffectiveAccess,
     effective_access_batch,
@@ -223,6 +224,7 @@ def _list_item(
         usage=UsageBoxesOut(
             model=g.usage_show_model, tokens=g.usage_show_tokens, cost=g.usage_show_cost
         ),
+        detail_level=g.detail_level,
         members_are_admins=g.members_are_admins,
         created_at=g.created_at,
         updated_at=g.updated_at,
@@ -400,7 +402,7 @@ async def _delete_preview(
     after = await effective_access_batch(db, member_users, exclude_group_id=group.id)
 
     lost: Counter[UUID] = Counter()
-    profile_changed = profile_removed = debug_lost = usage_lost = admin_lost = 0
+    profile_changed = profile_removed = debug_lost = usage_lost = admin_lost = level_changed = 0
     for u in member_users:
         b, a = before[u.id], after[u.id]
         lost.update(b.persona_ids - a.persona_ids)
@@ -410,6 +412,7 @@ async def _delete_preview(
         debug_lost += b.debug and not a.debug
         usage_lost += _usage_dropped(b, a)
         admin_lost += b.is_admin and not a.is_admin
+        level_changed += b.detail_level != a.detail_level
     names = {}
     if lost:
         names = dict(
@@ -434,6 +437,7 @@ async def _delete_preview(
         debug_lost_members=debug_lost,
         usage_visibility_reduced_members=usage_lost,
         admin_lost_members=admin_lost,
+        detail_level_changed_members=level_changed,
         would_leave_no_admin=(
             group.members_are_admins
             and await _auth_shared.would_leave_no_admin_after_group_change(
@@ -904,6 +908,34 @@ async def set_usage_boxes(actor: Actor, group_id: UUID, body: UsageBoxesIn) -> A
 
 def _boxes_payload(model: bool, tokens: bool, cost: bool) -> dict[str, bool]:
     return {"model": bool(model), "tokens": bool(tokens), "cost": bool(cost)}
+
+
+async def set_detail_level(actor: Actor, group_id: UUID, level: str | None) -> AdminGroupResponse:
+    """Set (or clear, ``None``) the answer detail level members get: a member's own level
+    wins, else the level of their highest-precedence group that has one. The same value
+    writes no audit row. ``ValidationError`` (422) for a value that is not a level."""
+    value = check_detail_level(level)
+    async with session() as db:
+        group = await _load(db, group_id, lock=True)
+        previous = group.detail_level
+        if previous == value:
+            return await _response(db, group)
+        await db.execute(
+            sa.update(Group)
+            .where(Group.id == group_id)
+            .values(detail_level=value, updated_at=sa.func.now())
+        )
+        await _commit(db)
+        group = await _load(db, group_id)
+        _audit(
+            actor,
+            AdminActionType.GROUP_DETAIL_LEVEL_CHANGED,
+            group,
+            ["groups"],
+            previous_detail_level=previous,
+            detail_level=value,
+        )
+        return await _response(db, group)
 
 
 async def set_members_are_admins(actor: Actor, group_id: UUID, flag: bool) -> AdminGroupResponse:

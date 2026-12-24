@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from backend.api.admin.deps import AdminActor
 from backend.constants import LIST_USERS_DEFAULT_LIMIT, LIST_USERS_MAX_LIMIT
+from backend.schemas.detail_level import DetailLevelRequest
 from backend.schemas.personas import UserPersonaConnection
 from backend.schemas.security_profiles import UserProfileWarning, UserSecurityProfileRequest
 from backend.schemas.tool_ask_grants import ToolAskGrantOut
@@ -47,6 +48,7 @@ from backend.services.admin_users import list_users as _list_users_service
 from backend.services.admin_users import reactivate_user as _reactivate_user_service
 from backend.services.admin_users import reset_credential as _reset_credential_service
 from backend.services.admin_users import set_debug_enabled as _set_debug_enabled_service
+from backend.services.admin_users import set_detail_level as _set_detail_level_service
 from backend.services.admin_users import set_usage_boxes as _set_usage_visibility_service
 from backend.services.errors import ConflictError, NotFoundError
 from backend.services.security_profiles import (
@@ -221,6 +223,23 @@ async def set_user_usage_visibility(
     account. A DEBUG user sees all three regardless."""
     try:
         return await _set_usage_visibility_service(admin, user_id, body)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.patch("/{user_id}/detail-level", response_model=UserAdminResponse)
+async def set_user_detail_level(
+    user_id: UUID,
+    body: DetailLevelRequest,
+    admin: AdminActor,
+) -> UserAdminResponse:
+    """Set or clear (``null``) how technical the user's answers read: ``plain``, ``balanced``
+    or ``technical``. The user's own level wins over their groups'; an admin may set it on
+    their own account."""
+    try:
+        return await _set_detail_level_service(admin, user_id, body)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ConflictError as exc:

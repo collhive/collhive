@@ -348,6 +348,7 @@ async def _persona_answer(
     audit_event_id: UUID,
     seq_ref: list[int],
     usage_acc: list[dict],
+    detail_level: str | None = None,
 ) -> str:
     """The step's output: the persona's own text — its direct
     answer, or its final text after the tool loop. Only when the loop was
@@ -387,6 +388,7 @@ async def _persona_answer(
         backups=backups,
         usage_out=usage_acc,
         actor="automation",
+        detail_level=detail_level,
     )
 
 
@@ -633,7 +635,9 @@ async def run_library_skill_step(
         return blocked
 
     resume = _usable_resume(resume, persona_id, skill.id)
-    subagent_result = await PersonaSubagent(persona_id, skill.id).run(
+    # The owner's level, resolved once for the step (a chat turn resolves the asker's).
+    detail_level = await _automation_ai_step.owner_detail_level(db, owner_id)
+    subagent_result = await PersonaSubagent(persona_id, skill.id, detail_level).run(
         user_id=owner_id,
         audit_event_id=audit_event_id,
         sequence=seq_ref[0],
@@ -679,6 +683,7 @@ async def run_library_skill_step(
         audit_event_id=audit_event_id,
         seq_ref=seq_ref,
         usage_acc=usage_acc,
+        detail_level=detail_level,
     )
     return SupervisorResult(
         response=response,
@@ -750,7 +755,9 @@ async def run_free_prompt_step(
         return blocked
 
     resume = _usable_resume(resume, persona_id, None)
-    subagent_result = await PersonaSubagent(persona_id, None).run(
+    # The owner's level, resolved once for the step (a chat turn resolves the asker's).
+    detail_level = await _automation_ai_step.owner_detail_level(db, owner_id)
+    subagent_result = await PersonaSubagent(persona_id, None, detail_level).run(
         user_id=owner_id,
         audit_event_id=audit_event_id,
         sequence=seq_ref[0],
@@ -770,6 +777,7 @@ async def run_free_prompt_step(
         audit_event_id=audit_event_id,
         seq_ref=seq_ref,
         usage_acc=usage_acc,
+        detail_level=detail_level,
     )
     return SupervisorResult(
         response=response,

@@ -11,6 +11,9 @@ This module is the single owner of the combining rules (decisions, 2026-10-30):
 - **DEBUG**: on when set directly or by any group.
 - **Show usage**: three boxes (Model, Tokens, Cost), each on if the direct setting or any group
   has it on.
+- **Detail level**: the user's own ``detail_level`` wins; without one, the level of the member
+  group with the lowest ``profile_precedence`` among those that have a level; else none (the
+  same shape as the security profile). Groups without a level are skipped.
 - **Admin**: ``users.role == 'admin'``, or membership of any group with ``members_are_admins``.
 - Direct settings only add; there are no per-user exclusions.
 
@@ -84,6 +87,12 @@ class EffectiveAccess:
     group_profile_source: AccessSource | None = None
     group_usage: UsageBoxes = NO_USAGE
     group_usage_sources: Mapping[str, tuple[AccessSource, ...]] = field(default_factory=dict)
+    # The answer detail level (``plain | balanced | technical``; None = not set) and where it
+    # comes from (None when unset), plus what the groups alone give.
+    detail_level: str | None = None
+    detail_level_source: AccessSource | None = None
+    group_detail_level: str | None = None
+    group_detail_level_source: AccessSource | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -182,10 +191,32 @@ def _member_groups(user_id) -> Select:
             Group.usage_show_tokens,
             Group.usage_show_cost,
             Group.members_are_admins,
+            Group.detail_level,
+            Group.profile_precedence,
         )
         .join(GroupMember, GroupMember.group_id == Group.id)
         .where(GroupMember.user_id == user_id)
     )
+
+
+def _top_group_with_level(groups):
+    """The member group whose detail level applies - the one with the lowest
+    ``profile_precedence`` among those that have a level - or None."""
+    with_level = [g for g in groups if g.detail_level is not None]
+    return min(with_level, key=lambda g: g.profile_precedence) if with_level else None
+
+
+def _detail_level(
+    user: User, groups, source_of
+) -> tuple[str | None, AccessSource | None, str | None, AccessSource | None]:
+    """``(level, source, group_level, group_source)``: the user's own level wins, else the
+    top group's; the last two are what the groups alone give."""
+    top = _top_group_with_level(groups)
+    group_level = top.detail_level if top else None
+    group_source = source_of[top.id] if top else None
+    if user.detail_level is not None:
+        return user.detail_level, _DIRECT, group_level, group_source
+    return group_level, group_source, group_level, group_source
 
 
 def boxes_of(row) -> UsageBoxes:
@@ -232,11 +263,13 @@ def _group_usage(groups, source_of) -> tuple[UsageBoxes, dict[str, tuple[AccessS
 
 @dataclass(frozen=True)
 class EffectiveFlags:
-    """The per-request subset of effective access: DEBUG and Show usage."""
+    """The per-request subset of effective access: DEBUG, Show usage, admin and the answer
+    detail level."""
 
     debug: bool
     usage: UsageBoxes
     is_admin: bool = False
+    detail_level: str | None = None
 
 
 async def effective_flags(db: AsyncSession, user: User) -> EffectiveFlags:
@@ -245,10 +278,13 @@ async def effective_flags(db: AsyncSession, user: User) -> EffectiveFlags:
     trip - cheap enough for every request. Reads the same member-group select as
     ``effective_access`` and combines with the same rules."""
     groups = (await db.execute(_member_groups(user.id))).all()
+    top_level_group = _top_group_with_level(groups)
     return EffectiveFlags(
         debug=bool(user.debug_enabled) or any(g.debug_enabled for g in groups),
         usage=_combine_usage(boxes_of(user), groups),
         is_admin=user.role == UserRole.ADMIN.value or any(g.members_are_admins for g in groups),
+        detail_level=user.detail_level
+        or (top_level_group.detail_level if top_level_group else None),
     )
 
 
@@ -306,6 +342,9 @@ async def effective_access(db: AsyncSession, user: User) -> EffectiveAccess:
 
     group_usage, group_usage_sources = _group_usage(groups, source_of)
 
+    # Detail level: the user's own, else the top group's.
+    level, level_source, group_level, group_level_source = _detail_level(user, groups, source_of)
+
     # Admin: the SQL condition decides; the sources explain it.
     is_admin = bool(
         (
@@ -333,6 +372,10 @@ async def effective_access(db: AsyncSession, user: User) -> EffectiveAccess:
         group_profile_source=group_profile_source,
         group_usage=group_usage,
         group_usage_sources=group_usage_sources,
+        detail_level=level,
+        detail_level_source=level_source,
+        group_detail_level=group_level,
+        group_detail_level_source=group_level_source,
     )
 
 
@@ -370,6 +413,7 @@ async def effective_access_batch(
                 Group.members_are_admins,
                 Group.security_profile_id,
                 Group.profile_precedence,
+                Group.detail_level,
             )
             .join(Group, Group.id == GroupMember.group_id)
             .where(*member_filter)
@@ -426,6 +470,9 @@ async def effective_access_batch(
         if profile_id is None:
             profile_id, profile_source = group_profile_id, group_profile_source
         group_usage, group_usage_sources = _group_usage(groups, source_of)
+        level, level_source, group_level, group_level_source = _detail_level(
+            user, groups, source_of
+        )
 
         debug_sources = ([_DIRECT] if user.debug_enabled else []) + [
             source_of[g.id] for g in groups if g.debug_enabled
@@ -450,5 +497,9 @@ async def effective_access_batch(
             group_profile_source=group_profile_source,
             group_usage=group_usage,
             group_usage_sources=group_usage_sources,
+            detail_level=level,
+            detail_level_source=level_source,
+            group_detail_level=group_level,
+            group_detail_level_source=group_level_source,
         )
     return out

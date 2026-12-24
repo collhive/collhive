@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from backend.schemas.detail_level import DetailLevelLiteral
 from backend.schemas.usage import UsageBoxesIn, UsageBoxesOut
 from backend.schemas.users import UserRoleLiteral
 
@@ -70,6 +71,8 @@ class AdminGroupListItem(BaseModel):
     profile_precedence: int
     debug_enabled: bool
     usage: UsageBoxesOut
+    # The answer detail level members get (None = not set).
+    detail_level: DetailLevelLiteral | None = None
     members_are_admins: bool
     created_at: datetime
     updated_at: datetime
@@ -141,6 +144,9 @@ class AdminGroupDeletePreview(BaseModel):
     # Members who would lose a Show-usage box.
     usage_visibility_reduced_members: int
     admin_lost_members: int
+    # Members whose effective answer detail level would change (a level replaced by another,
+    # or lost altogether).
+    detail_level_changed_members: int = 0
     # True when the delete would be refused: it would leave no active admin able to sign in.
     would_leave_no_admin: bool
     # True when the delete would be refused for the acting admin: it would remove their own

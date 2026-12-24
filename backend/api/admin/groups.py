@@ -21,6 +21,7 @@ from backend.constants import (
     GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT,
     GROUP_MEMBER_CANDIDATES_MAX_LIMIT,
 )
+from backend.schemas.detail_level import DetailLevelRequest
 from backend.schemas.groups import (
     AdminGroupAdminFlagRequest,
     AdminGroupCreateRequest,
@@ -236,6 +237,19 @@ async def set_usage_boxes(
 ) -> AdminGroupResponse:
     try:
         return await svc.set_usage_boxes(admin, group_id, body)
+    except (NotFoundError, ConflictError, ValidationError) as exc:
+        raise _http(exc) from exc
+
+
+@router.patch("/{group_id}/detail-level", response_model=AdminGroupResponse)
+async def set_detail_level(
+    group_id: UUID, body: DetailLevelRequest, admin: AdminActor
+) -> AdminGroupResponse:
+    """Set or clear (``null``) how technical members' answers read: ``plain``, ``balanced``
+    or ``technical``. A member's own level wins; otherwise the level of their
+    highest-precedence group that has one."""
+    try:
+        return await svc.set_detail_level(admin, group_id, body.detail_level)
     except (NotFoundError, ConflictError, ValidationError) as exc:
         raise _http(exc) from exc
 

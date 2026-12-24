@@ -34,6 +34,18 @@ class UserRole(StrEnum):
     USER = "user"
 
 
+class DetailLevel(StrEnum):
+    """``users.detail_level`` / ``groups.detail_level`` - how technical an answer reads
+    (NULL = not set: nothing is added to the prompt). Each value adds one fixed instruction
+    to the answering prompt (``backend.constants.DETAIL_LEVEL_INSTRUCTIONS``). Backs
+    ``ck_users_detail_level`` and ``ck_groups_detail_level`` (migration 0213).
+    """
+
+    PLAIN = "plain"
+    BALANCED = "balanced"
+    TECHNICAL = "technical"
+
+
 class ProfileEffect(StrEnum):
     """What one security-profile list entry does.
 
@@ -551,6 +563,8 @@ class AdminActionType(StrEnum):
     USER_DEBUG_ENABLED_CHANGED = "user_debug_enabled_changed"
     # An admin set what a user sees of usage.
     USER_USAGE_VISIBILITY_CHANGED = "user_usage_visibility_changed"
+    # An admin set or cleared a user's answer detail level.
+    USER_DETAIL_LEVEL_CHANGED = "user_detail_level_changed"
     # Named model chains.
     MODEL_CHAIN_CREATED = "model_chain_created"
     MODEL_CHAIN_UPDATED = "model_chain_updated"
@@ -632,6 +646,8 @@ class AdminActionType(StrEnum):
     GROUP_PRECEDENCE_CHANGED = "group_precedence_changed"
     GROUP_DEBUG_ENABLED_CHANGED = "group_debug_enabled_changed"
     GROUP_USAGE_VISIBILITY_CHANGED = "group_usage_visibility_changed"
+    # An admin set or cleared a group's answer detail level.
+    GROUP_DETAIL_LEVEL_CHANGED = "group_detail_level_changed"
     GROUP_ADMIN_FLAG_CHANGED = "group_admin_flag_changed"
     # An admin revoked an employee's "don't ask again" grant.
     TOOL_ASK_GRANT_REVOKED = "tool_ask_grant_revoked"

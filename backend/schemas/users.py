@@ -21,6 +21,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, field_validator, model_serializer
 
+from backend.schemas.detail_level import DetailLevelLiteral
 from backend.schemas.usage import UsageBoxesIn, UsageBoxesOut
 
 # ``users.role`` — the Literal twin of
@@ -80,6 +81,14 @@ class UsageSourcesOut(BaseModel):
     cost: list[AccessSourceOut]
 
 
+class EffectiveDetailLevelOut(BaseModel):
+    """The answer detail level in force and the source it comes from (the user's own wins,
+    else the highest-precedence group that has one)."""
+
+    level: DetailLevelLiteral
+    source: AccessSourceOut
+
+
 class UserEffectiveAccess(BaseModel):
     """A user's access computed live from their direct assignments plus every group they
     belong to, each part with its sources. Empty ``*_sources`` = nothing grants
@@ -100,6 +109,10 @@ class UserEffectiveAccess(BaseModel):
     group_security_profile: EffectiveProfileOut | None = None
     group_usage: UsageBoxesOut
     group_usage_sources: UsageSourcesOut
+    # The answer detail level in force (``None`` = not set anywhere), and what the groups alone
+    # give - the level that would apply if the user's own were cleared.
+    detail_level: EffectiveDetailLevelOut | None = None
+    group_detail_level: EffectiveDetailLevelOut | None = None
 
 
 class UserAdminResponse(BaseModel):
@@ -134,6 +147,10 @@ class UserAdminResponse(BaseModel):
     # always sees all three; groups add more, see ``effective_access``). Set with
     # ``PATCH /api/admin/users/{id}/usage-visibility``.
     usage: UsageBoxesOut
+    # The user's OWN answer detail level (``users.detail_level``; ``None`` = not set; groups
+    # may still give one, see ``effective_access``). Set with
+    # ``PATCH /api/admin/users/{id}/detail-level``.
+    detail_level: DetailLevelLiteral | None = None
     # The user's effective access with its sources (direct and through groups).
     # Filled by the Users list and ``GET /api/admin/users/{id}``; ``None`` on the
     # responses of the mutating endpoints, which do not recompute it.
