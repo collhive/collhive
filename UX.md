@@ -3649,6 +3649,30 @@ The thread (web and desktop, `@collhive/chat-ui`; mobile has its own) follows on
 - **Scrolled up, nothing moves.** A reader who scrolled up is never pulled down by a chunk, a row or a note. Scrolling back to the bottom follows again.
 - **Back to chat** from a screen keeps the position that was there (the end if it was at the end); opening a different conversation goes to its end.
 
+### Chat — Dashboard
+
+> Decided on the maintainer's issue (2026-12-24). Shared in `@collhive/chat-ui` (`DashboardScreen`, `DashboardSection`, `DashboardRow`, `DashboardEntry`; the `dashboard` kind of `ChatPanel`) with its model and read in `@collhive/chat-core` (`deriveDashboard`, `useDashboard`). Web only for now (the native apps are parked).
+
+Activity used to be split across the sidebar one persona at a time. The **Dashboard** is one picture across all of the employee's personas: a **Dashboard** entry at the top of the sidebar, above the personas, opens it in the main panel like the other in-panel screens (`← Back to chat`, Escape, the leave guard). **The landing screen does not change** - the dashboard opens only from its entry.
+
+| Section | What it lists |
+| --- | --- |
+| **Needs you** | Conversations whose latest turn is paused (an Approve / Decline card, the tool-call limit, a persona's question, anything else waiting for input) or failed; automations that are *Needs tool approval*, in *Error*, or *Waiting for reconsent*. |
+| **Running now** | Chat turns in progress and automation runs in progress, each with its persona. |
+| **Results ready** | Finished answers not opened yet (the green dot). |
+| **Coming up** | The next scheduled automation runs in the next 7 days, soonest first. |
+| **Recently** | The last 5 conversations (an automation's run log is not one) and the last 5 automation runs with their status; a run's tokens show only when the employee's Show usage settings include tokens. |
+
+- **Counts and "Show all".** Every heading carries its section's total. A section shows up to 5 items, newest first (Coming up: soonest first), and "Show all (n)" expands it ("Show fewer" folds it back). An empty section says so in one line ("Nothing needs you", "Nothing is running", "No new results", "Nothing scheduled in the next 7 days"). Recently is always the five plus five.
+- **Rows** reuse the sidebar's pieces: the activity dot, the persona avatar(s) and name, a status pill (the same `.pill` the automation rows use), the time. A row's title opens the **conversation** or the **automation page**; every item does one of the two.
+- **Badge.** The Dashboard entry shows the live count of the **Needs you** items (nothing at zero), with a screen-reader label ("2 items need you").
+- **Quick actions** - only where the conversation's own control exists, over the same chat socket:
+  - **Stop** on a running chat turn sends the conversation's own `stop` frame. An automation run has no Stop anywhere, so its row only opens the automation.
+  - **Approve / Decline** on a paused tool confirm render the conversation's own card (`ToolConfirmPrompt`: the same tool, server and arguments, "Approve and don't ask again" when the card offers it) and send the same `tool_confirm_reply`; the server's ownership and claim checks, the 24-hour expiry and the audit are unchanged. The card goes when the turn resumes (the dot frame follows).
+  - A persona's question, a credential prompt, a tool-limit pause and an automation's tool approval open their own page instead.
+- **Live.** No polling: the same user-channel frames that move the sidebar dots (and a finished turn, a resync, an automation change on a screen) schedule one debounced read of `GET /api/dashboard`; the persona list already carries each automation's state and next run.
+- **Look.** Brand tokens only, both themes; rows wrap and ellipsize, the panel never scrolls sideways at phone width.
+
 ### Chat — screens open in the main panel
 
 Teach a skill, Automations, new automation and an automation's detail (a card's Skills **+**, its Automations **+**, an automation's name, a thread-less run row, the delivery strip's "view automation", or a blueprint just enabled) are not full-window destinations. They open **inside the chat column**: the conversation sidebar (with Workforce, expanded or collapsed to its rail) and the chat top bar (app name, DEBUG/DETAILED switches, user badge and settings menu, WebSocket dot) stay mounted and usable; only the area under the top bar (thread, banners, composer) is swapped for the screen. On Electron the top bar remains the window drag region and the screens' own headers are not drag regions.
