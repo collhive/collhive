@@ -21,6 +21,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants import (
     DEFAULT_CHAT_MAX_PERSONAS_PER_TURN,
@@ -115,14 +116,15 @@ async def get_detailed_view_mode() -> str:
         return cfg.detailed_view_mode if cfg else DetailedViewMode.DEFAULT_OFF
 
 
-async def get_chat_max_personas_per_turn() -> int:
+async def get_chat_max_personas_per_turn(db: AsyncSession) -> int:
     """``system_config.chat_max_personas_per_turn``: the most personas that may answer one
-    chat turn (1 = chaining off). The default when the singleton row is missing."""
-    async with session() as db:
-        value = (
-            await db.execute(select(SystemConfig.chat_max_personas_per_turn).limit(1))
-        ).scalar_one_or_none()
-        return value if value is not None else DEFAULT_CHAT_MAX_PERSONAS_PER_TURN
+    chat turn (1 = chaining off). The default when the singleton row is missing. Read through
+    the turn's own ``db``: a turn holds one pooled connection, and a read that opened a second
+    session beside it would hold two."""
+    value = (
+        await db.execute(select(SystemConfig.chat_max_personas_per_turn).limit(1))
+    ).scalar_one_or_none()
+    return value if value is not None else DEFAULT_CHAT_MAX_PERSONAS_PER_TURN
 
 
 async def get_user_running_turns_limit() -> int:

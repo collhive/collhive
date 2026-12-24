@@ -512,3 +512,123 @@ async def test_a_single_persona_prompt_requeued_after_its_answer_runs_as_before(
     messages = await _fetch_messages(session_factory, conv.id)
     assert [m.chain_step for m in messages[1:]] == [None, None]
     assert [m.chain_persona_id for m in messages[1:]] == [None, None]
+
+
+async def _chain_with_failed_second_step(maker):
+    """A turn whose first persona answered and whose second (routed to B) failed."""
+    user = await _make_user(maker)
+    conv = await _make_conversation(maker, user.id)
+
+    async def fails(**kwargs):
+        kwargs["chain"].picked_persona_id = B
+        raise LLMTransientError("busy", error_kind="transient")
+
+    await _turn(
+        maker,
+        user,
+        _frame(conv.id),
+        _Script(answer_as(A, "Alpha", "alpha part", more=True), fails),
+    )
+    return user, conv, await _prompt_row(maker, conv.id)
+
+
+async def _queue_prompt(maker, prompt_id) -> None:
+    """The prompt as intake leaves a queued Retry: waiting for a runner, no step marked."""
+    import sqlalchemy as sa
+
+    async with maker() as s:
+        await s.execute(
+            sa.update(Message)
+            .where(Message.id == prompt_id)
+            .values(
+                turn_status="queued",
+                turn_request={"retry_of": str(prompt_id)},
+                heartbeat_ended=False,
+                heartbeat_claim=None,
+                chain_step=None,
+            )
+        )
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_stopped_while_queued_keeps_the_step_it_was_to_run(session_factory):
+    from backend.api.chat_pauses import stop_queued_turn
+    from backend.services.actor import Actor
+    from backend.turns import InProcessTurnRunner, set_turn_runner
+
+    user, conv, prompt = await _chain_with_failed_second_step(session_factory)
+    await _queue_prompt(session_factory, prompt.id)
+
+    runner = InProcessTurnRunner(8)
+    set_turn_runner(runner)
+    try:
+        actor = Actor(id=user.id, email=user.email, display_name="x", role="user")
+        assert await stop_queued_turn(runner, actor, conv.id) is not None
+    finally:
+        await runner.shutdown(0.2)
+        set_turn_runner(None)
+    await _drain_background_tasks()
+    await drain_pending_writes()
+
+    messages = await _fetch_messages(session_factory, conv.id)
+    stopped = messages[-1]
+    # The stopped Retry is the second persona's step again, not a second answer of the first.
+    assert stopped.chain_step == 1 and stopped.chain_persona_id == B
+    assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
+    async with session_factory() as s:
+        state = await load_chain_state(s, conv.id, await s.get(Message, prompt.id), user.id)
+    assert state.step == 1 and state.failed_persona_id == B
+    assert [a.persona_id for a in state.answers] == [A]
+    detail = await _get_conversation_detail(user, conv.id)
+    assert [m for m in detail.messages if m.role == "user"][-1].retry.allowed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["cap", "selection"])
+async def test_a_paused_later_step_answered_after_the_turn_stopped_being_chainable_is_closed(
+    session_factory, how
+):
+    from backend.agents.resume import ResumeState
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    await _turn(
+        session_factory,
+        user,
+        _frame(conv.id),
+        _Script(answer_as(A, "Alpha", "alpha part")),
+    )
+    prompt = await _prompt_row(session_factory, conv.id)
+    claim = await _reclaim(session_factory, prompt.id)
+    # B's step paused (its checkpoint is the seed); the turn is no longer chainable when the
+    # employee answers.
+    paused_b = ResumeState(persona_id=B, skill_id=None, calls_made=1, calls=(), delivered_files=())
+    seen: dict = {}
+
+    async def finish(**kwargs):
+        seen["chain"] = kwargs["chain"]
+        return SupervisorResult(response="No further persona was needed.", chain_done=True)
+
+    live = patch(
+        "backend.api.chat.live_persona_count",
+        AsyncMock(return_value=1 if how == "selection" else 2),
+    )
+    if how == "cap":
+        await _set_cap(session_factory, 1)
+    try:
+        with live, _with_seed(paused_b):
+            ws = await _turn(
+                session_factory,
+                user,
+                _queued_frame(conv.id, prompt.id, claim),
+                _Script(finish),
+            )
+    finally:
+        await _set_cap(session_factory, 3)
+    assert ws.frames_of_type("error") == []
+    # The step ran as step 1, closing: never as a first answer of the prompt.
+    assert seen["chain"].step == 1 and seen["chain"].closing is True
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1]
+    assert await _text(session_factory, user.id, messages[-1]) == ""

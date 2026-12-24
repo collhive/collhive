@@ -854,7 +854,12 @@ async def _process_turn(
                 # either: the end below only touches an attempt still marked running.
                 return
             pending = returned
-            if not await user_is_active(db, actor.id):
+            active = await user_is_active(db, actor.id)
+            if db.in_transaction():
+                # The read leaves ``db`` holding a connection; the next step's seam sessions
+                # must not open on top of it.
+                await db.commit()
+            if not active:
                 return  # the employee was deactivated meanwhile: the chain ends here
             if ctx.stop_pending or ctx.stop_requested:
                 # A Stop that arrived while the step stored its outcome ends the chain here.
@@ -1359,6 +1364,11 @@ async def _process_turn_once(
                 else:
                     await _safe_send(websocket, _retry_refusal_frame(resuming))
                 return  # outer finally resets _rid_token + dbg_token
+            if db.in_transaction():
+                # A Retry, a resume or a later chain step has only read on ``db`` so far, which
+                # leaves its connection checked out; the seam sessions below must not open on
+                # top of it.
+                await db.commit()
             refusal = await _attachment_modality_refusal(
                 actor.id, raw_files, conversation_id=conv_id, persona_ids=[], skill_id=skill_id
             )
@@ -1516,7 +1526,7 @@ async def _process_turn_once(
             resume_seed = None
             skill_id = None
         # The admin's most personas per turn; 1 = a turn is answered by one persona.
-        chain_cap = await get_chat_max_personas_per_turn()
+        chain_cap = await get_chat_max_personas_per_turn(db)
         # Chained: the admin allows several personas, no skill is invoked and the conversation
         # still selects more than one the user can reach. Otherwise the run is a single
         # persona's, exactly as before chaining - a stored first answer changes nothing - and a
@@ -1526,8 +1536,19 @@ async def _process_turn_once(
             and skill_id is None
             and await live_persona_count(db, conv_id, actor.id) > 1
         )
+        # These reads leave ``db`` inside a transaction with its connection checked out; end it
+        # before the seam sessions below open on top (a turn holds one pooled connection).
+        if db.in_transaction():
+            await db.commit()
         if not chainable_turn and not chain_state.closing:
-            chain_state = ChainState()
+            if resume_seed is not None and chain_state.step >= 1:
+                # A paused or failed later step answered after the turn stopped being chainable
+                # (the cap set to 1, a persona deselected): its stored replies hold no step yet
+                # to say so, but it is a later step of a chain that began - closed, not run as
+                # the first persona's answer.
+                chain_state = replace(chain_state, closing=True)
+            else:
+                chain_state = ChainState()
         chain_step_index = chain_state.step
         # What the step's own writers read: the persona the Supervisor picked.
         chain_run = (

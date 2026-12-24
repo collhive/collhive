@@ -1719,8 +1719,23 @@ async def persist_assistant_message(
             await db.execute(select(Message.chain_step).where(Message.id == prompt_id))
         ).scalar_one_or_none()
         if not chain_step:
-            # Not on a later step of a chain: the turn stores what it always stored.
-            chain_persona_id = None
+            # No step marked on the prompt: the turn's first step, or a Retry / Continue that is
+            # still queued (or whose runner died before it marked its step) - the marker is
+            # cleared when an attempt ends and intake marks nothing. Where the stored replies
+            # stand says which step that attempt was on, so the stopped reply keeps its bubble.
+            from backend.services.chain_steps import load_chain_state
+
+            prompt = await db.get(Message, prompt_id)
+            state = (
+                await load_chain_state(db, conversation.id, prompt, conversation.user_id)
+                if prompt is not None
+                else None
+            )
+            chain_step = state.step if state is not None else 0
+            if chain_step:
+                chain_persona_id = chain_persona_id or state.failed_persona_id
+            else:
+                chain_persona_id = None
     next_seq = await _next_sequence(db, conversation.id)
     encrypted = await encrypt_message_content(db, content, conversation.user_id)
     # The secrets the turn minted (stashed on its prompt the moment they were

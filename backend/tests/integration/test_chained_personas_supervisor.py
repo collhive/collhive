@@ -447,30 +447,37 @@ async def _single_persona_run(db, w, persona, conversation, chain):
 
 
 @pytest.mark.asyncio
-async def test_one_selected_persona_ignores_a_stored_chain_and_runs_as_it_always_did(db):
+async def test_a_later_step_on_a_selection_that_stopped_being_chainable_ends_quietly(db):
+    """The chat layer and the Supervisor each read the selection: when the first saw two
+    personas and the second sees one (a persona disconnected in between), the step is closed -
+    never run as an answer to the whole request, and no model is called."""
+    from backend.agents.chain import CHAIN_DONE_SUMMARY
+
     w = await _world(db)
     persona = await _make_persona(db, w.model.id, f"solo-{uuid.uuid4().hex[:6]}")
-    persona.tool_call_hard_limit = 9
     await connect(db, w.user.id, persona.id)
     await db.flush()
     conversation = await conversation_selecting(db, w.user.id, persona.id)
 
-    plain, plain_seen, plain_limits = await _single_persona_run(
-        db, w, persona, conversation, chain=None
-    )
-    # A prompt re-run after its answer was stored (a requeue between the store and the end of
-    # the attempt) finds one earlier answer: it must make no difference with one persona.
-    stale = ChainRun(step=1, cap=3, answers=[_answer(persona)])
-    again, again_seen, again_limits = await _single_persona_run(
-        db, w, persona, conversation, chain=stale
-    )
-    assert again.response == plain.response == "solo answer"
-    assert again.chain_done is False and again.chain_more is False
-    # (the messages carry run-specific ids and timestamps: compare what the model reads)
-    assert _texts(again_seen[0]) == _texts(plain_seen[0])
-    assert "what is my balance?" in " ".join(_texts(again_seen[0]))
-    assert "already been answered" not in " ".join(_texts(again_seen[0]))
-    assert again_limits == plain_limits
+    plain, _seen, _limits = await _single_persona_run(db, w, persona, conversation, chain=None)
+    assert plain.response == "solo answer" and plain.chain_done is False
+
+    for closing in (False, True):
+        stale = ChainRun(step=1, cap=3, answers=[_answer(persona)], closing=closing)
+        with (
+            patch("backend.agents.supervisor.resolve_model", side_effect=_forbidden_supervisor),
+            patch("backend.agents.groups.base.resolve_model", side_effect=_forbidden_supervisor),
+        ):
+            again = await _run(
+                db,
+                w,
+                conversation.id,
+                chain_cap=3,
+                chain=stale,
+                prompt_sequence=1,
+                message="what is my balance?",
+            )
+        assert again.chain_done is True and again.response == CHAIN_DONE_SUMMARY
 
 
 def _texts(messages) -> list[str]:
