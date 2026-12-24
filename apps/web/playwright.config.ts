@@ -70,6 +70,12 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
+    // A click or fill on an element that never appears fails in seconds with
+    // its locator, instead of running into the whole test's timeout. It also
+    // caps locator.waitFor, waitForSelector, waitForFunction, waitForResponse
+    // and waitForEvent, so a wait that can take longer on a cold runner passes
+    // its own timeout.
+    actionTimeout: 15_000,
   },
   projects: [
     {

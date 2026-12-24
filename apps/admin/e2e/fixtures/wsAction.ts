@@ -57,10 +57,14 @@ export async function injectAdminAgentAction(
   page: Page,
   frame: { type: "action" } & AgentAction
 ): Promise<void> {
-  await page.waitForFunction(() => {
-    const w = window as unknown as { __e2eAdminAgentSocket?: WebSocket };
-    return w.__e2eAdminAgentSocket?.readyState === WebSocket.OPEN;
-  });
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __e2eAdminAgentSocket?: WebSocket };
+      return w.__e2eAdminAgentSocket?.readyState === WebSocket.OPEN;
+    },
+    undefined,
+    { timeout: 60_000 }
+  );
   await page.evaluate((data) => {
     const w = window as unknown as { __e2eAdminAgentSocket?: WebSocket };
     const socket = w.__e2eAdminAgentSocket;

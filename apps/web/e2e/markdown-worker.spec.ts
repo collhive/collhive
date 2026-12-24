@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import {
+  isPathologicalMarkdown,
+  MAX_MARKDOWN_CHARS,
+} from "../../../packages/chat-core/src/markdown";
 import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
@@ -7,7 +11,7 @@ import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPerso
 
 /**
  * Answers are parsed in a Web Worker. A normal answer beyond the
- * UI-thread size limit (4 KB) is formatted by the REAL worker; a 100 KB text that
+ * UI-thread limits (2048 characters or 150 lines) is formatted by the REAL worker; a text of about 190 KB that
  * passes the cheap pre-checks but takes micromark many seconds (nested short list
  * items) stays plain once the worker's 2 s timeout kills the parse, and the page
  * stays responsive the whole time (no long task, typing and clicking work).
@@ -35,8 +39,14 @@ test.describe("Markdown parse in a Web Worker", () => {
       ),
     ].join("\n");
     expect(normal.length).toBeGreaterThan(4096);
-    const slow = `SLOW ${suffix}\n\n${"- abcdefg\n  - abcdefg\n    - abcdefg\n".repeat(2800)}`;
-    expect(slow.length).toBeGreaterThan(90_000);
+    const slow = `SLOW ${suffix}\n\n${"- abcdefg\n  - abcdefg\n    - abcdefg\n".repeat(5300)}`;
+    // Just under the 200 000-character limit: the parse cost grows faster than
+    // the length, so this stays past the worker's 2 s timeout on a fast machine too.
+    expect(slow.length).toBeGreaterThan(150_000);
+    // Over the cap, or flagged pathological up front, the parser refuses it at once
+    // and the timeout kill would go untested.
+    expect(slow.length).toBeLessThan(MAX_MARKDOWN_CHARS);
+    expect(isPathologicalMarkdown(slow)).toBe(false);
 
     await page.addInitScript(() => {
       const w = window as unknown as { __longTasks: number[] };
@@ -90,6 +100,7 @@ test.describe("Markdown parse in a Web Worker", () => {
       expect(latency).toBeLessThan(500);
       expect(Date.now() - started).toBeLessThan(5000);
       // After the 2 s timeout the answer is still plain text: no list was drawn.
+      // Nothing in the page marks the killed parse, so this waits out the timeout.
       await page.waitForTimeout(3500);
       await expect(slowBubble.locator("ul, ol, li")).toHaveCount(0);
       await expect(slowBubble).toContainText("- abcdefg");

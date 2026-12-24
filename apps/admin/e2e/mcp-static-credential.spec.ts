@@ -1,8 +1,8 @@
 import type { Server } from "node:http";
-import http from "node:http";
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
 import { loginAsDevAdmin } from "./fixtures/login";
+import { startMcpStub } from "./fixtures/mcpStub";
 
 /** Mirrors apps/admin/app/admin/_components/RowMenu.tsx's own rowMenuTriggerId(). */
 function rowMenuTriggerId(rowId: string): string {
@@ -20,9 +20,8 @@ function rowMenuTriggerId(rowId: string): string {
  * actually built and sent the right header, not just that SOME request
  * arrived.
  *
- * The stub is a bare `node:http` server (same style as the shared
- * `e2e/mock-llm/server.ts`), started directly in this spec — a single
- * consumer doesn't need a shared fixture file.
+ * The stub is the shared MCP stub (`fixtures/mcpStub.ts`) with a required
+ * Authorization header.
  */
 
 const STUB_PORT = 39631;
@@ -31,44 +30,12 @@ const STUB_PASS = "e2e-pass";
 const EXPECTED_AUTH_HEADER = `Basic ${Buffer.from(`${STUB_USER}:${STUB_PASS}`).toString("base64")}`;
 
 function startStubMcpServer(): Promise<Server> {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let body = "";
-      req.on("data", (chunk) => {
-        body += chunk;
-      });
-      req.on("end", () => {
-        const authHeader = req.headers.authorization ?? "";
-        if (authHeader !== EXPECTED_AUTH_HEADER) {
-          res.writeHead(401, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: { message: "unauthorized" } }));
-          return;
-        }
-        let payload: { id?: number } = {};
-        try {
-          payload = JSON.parse(body);
-        } catch {
-          // fall through with default id
-        }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: payload.id ?? 1,
-            result: {
-              tools: [
-                {
-                  name: "stub_tool",
-                  description: "A stub tool",
-                  inputSchema: { type: "object" },
-                },
-              ],
-            },
-          })
-        );
-      });
-    });
-    server.listen(STUB_PORT, () => resolve(server));
+  return startMcpStub({
+    port: STUB_PORT,
+    requiredAuthorization: EXPECTED_AUTH_HEADER,
+    tools: () => [
+      { name: "stub_tool", description: "A stub tool", inputSchema: { type: "object" } },
+    ],
   });
 }
 

@@ -12,5 +12,5 @@ export async function loginAsDevAdmin(page: Page): Promise<void> {
   // The login button does `setToken("dev"); router.push("/admin")` — wait for
   // the real landing page content, not just the URL, since the layout renders
   // a "Loading…" placeholder for one tick while `useAuth` reads localStorage.
-  await page.getByRole("heading", { name: "Overview" }).waitFor();
+  await page.getByRole("heading", { name: "Overview" }).waitFor({ timeout: 60_000 });
 }
