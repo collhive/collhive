@@ -46,8 +46,6 @@ from backend.environments.files import sanitize_filename
 from backend.environments.sniff import is_inline_safe, sniff_media_type
 from backend.schemas.conversations import (
     ActiveTurnChoiceOut,
-    ActiveTurnConfirmArgumentOut,
-    ActiveTurnConfirmOut,
     ActiveTurnOut,
     ActiveTurnQuestionOut,
     BranchFromAnswerRequest,
@@ -81,7 +79,7 @@ from backend.services.actor import Actor
 from backend.services.chat_turn import conversation_files_allowed
 from backend.services.conversation_activity import mark_conversation_seen
 from backend.services.errors import ConflictError, NotFoundError, ValidationError
-from backend.services.paused_turns import read_paused_turn
+from backend.services.paused_turns import active_confirm, read_paused_turn
 from backend.services.turn_queue import queued_wait_reason, requeue_dead_turns
 from backend.services.usage_boxes import NO_USAGE, UsageBoxes
 from backend.services.usage_view import visibility_of
@@ -327,26 +325,9 @@ async def get_conversation(
                 and paused.reason == TurnWaitReason.USER_CHOICE
                 else None
             ),
-            confirm=_active_confirm(paused),
+            confirm=active_confirm(paused),
         )
     return detail
-
-
-def _active_confirm(paused) -> ActiveTurnConfirmOut | None:
-    """The stored tool card of a turn paused for `tool_confirm`."""
-    pause = paused.pause
-    if pause is None or pause.confirm is None or paused.reason != TurnWaitReason.TOOL_CONFIRM:
-        return None
-    rows, more = pause.confirm.card_arguments()
-    return ActiveTurnConfirmOut(
-        request_id=paused.claim.hex,
-        tool=pause.confirm.tool_label,
-        server=pause.confirm.mcp_server_name,
-        arguments=[ActiveTurnConfirmArgumentOut(**r) for r in rows],
-        more_arguments=more,
-        dont_ask_again_offered=pause.confirm.dont_ask_again_offered,
-        destructive=pause.confirm.destructive,
-    )
 
 
 @router.get("/{conversation_id}/usage", response_model=ConversationUsageOut)

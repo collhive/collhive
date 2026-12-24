@@ -1189,6 +1189,18 @@ AUTOMATION_DELIVERIES_MAX_LIMIT = 100
 AUTOMATION_RUN_HISTORY_DEFAULT_LIMIT = 20
 AUTOMATION_RUN_HISTORY_MAX_LIMIT = 100
 
+# The employee chat's Dashboard (`GET /api/dashboard`): every conversation with a
+# dot (working, waiting, failed, results ready) up to this many - the Needs you /
+# Running / Results ready counts and the sidebar badge are true totals within it...
+DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT = 200
+# ...plus the newest conversations for "Recently"...
+DASHBOARD_RECENT_CONVERSATIONS_LIMIT = 5
+# ...the automation runs in flight and the newest finished ones...
+DASHBOARD_RUNNING_RUNS_LIMIT = 50
+DASHBOARD_RECENT_RUNS_LIMIT = 5
+# ...and how many paused turns carry their stored reason and tool card.
+DASHBOARD_PAUSES_LIMIT = 20
+
 # What a failed automation run's Retry and Continue need (the
 # webhook request that started it, the outputs of its finished steps, the
 # failed AI step's tool calls, the writes it made) is kept encrypted with the

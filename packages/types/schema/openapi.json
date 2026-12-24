@@ -22088,7 +22088,7 @@
             },
             "type": "array",
             "title": "Conversations",
-            "description": "The caller's recent conversations, newest first: every one with a dot (working, needs input, failed, results ready, stopped) and the rest for 'Recently'. A paused one carries its pause."
+            "description": "Every conversation of the caller with a dot (working, needs input, failed, results ready, stopped; up to a bound) plus their newest few for 'Recently', newest first. A paused one carries its pause."
           },
           "running_runs": {
             "items": {
@@ -22119,17 +22119,6 @@
             "type": "string",
             "title": "Reason",
             "description": "tool_confirm | tool_limit | user_choice | desktop - the turn's wait reason."
-          },
-          "turn_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Turn Id"
           },
           "confirm": {
             "anyOf": [
@@ -43476,6 +43465,19 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Conversation Id"
           },
           "secrets": {
             "default": [],

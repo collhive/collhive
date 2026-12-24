@@ -21,7 +21,6 @@ class DashboardPause(BaseModel):
     reason: str = Field(
         description="tool_confirm | tool_limit | user_choice | desktop - the turn's wait reason."
     )
-    turn_id: str | None = None
     confirm: ActiveTurnConfirmOut | None = Field(
         default=None,
         description=(
@@ -57,9 +56,9 @@ class DashboardRun(BaseModel):
 class DashboardOut(BaseModel):
     conversations: list[DashboardConversation] = Field(
         description=(
-            "The caller's recent conversations, newest first: every one with a dot "
-            "(working, needs input, failed, results ready, stopped) and the rest "
-            "for 'Recently'. A paused one carries its pause."
+            "Every conversation of the caller with a dot (working, needs input, failed, "
+            "results ready, stopped; up to a bound) plus their newest few for 'Recently', "
+            "newest first. A paused one carries its pause."
         )
     )
     running_runs: list[DashboardRun] = []

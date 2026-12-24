@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend.auth.jwt import get_current_user
@@ -27,7 +27,7 @@ from backend.db.constants import (
     TurnWaitReason,
 )
 from backend.db.models.automations import Automation, AutomationInstance, AutomationRun
-from backend.db.models.conversations import Message
+from backend.db.models.conversations import Conversation, Message
 from backend.db.models.identity import User
 from backend.main import create_app
 from backend.services._conversations_persistence import create_conversation, persist_user_message
@@ -157,6 +157,7 @@ async def test_a_paused_conversation_carries_its_pause_reason(db):
     assert row["conversation"]["title"] == "Needs a decision"
     assert row["pause"]["reason"] == "user_choice"
     assert row["pause"]["confirm"] is None
+    assert "turn_id" not in row["pause"]
 
 
 @pytest.mark.asyncio
@@ -180,3 +181,137 @@ async def test_a_user_who_may_see_tokens_gets_them(db):
     await _run(db, user, "Counted", AutomationRunStatus.SUCCESS)
     body = await _get(user)
     assert body["recent_runs"][0]["token_usage"]["output_tokens"] == 5
+
+
+@pytest.mark.asyncio
+async def test_every_conversation_with_a_dot_is_listed_however_old(db):
+    """The counts are totals: a failed conversation older than the newest few is
+    still there, and so are the newest few for Recently."""
+    user = await _user(db)
+    old = await create_conversation(db, user.id, title="Old and unseen")
+    msg = await persist_user_message(db, old, "hi")
+    await db.execute(
+        update(Message)
+        .where(Message.id == msg.id)
+        .values(
+            turn_status=TurnStatus.PAUSED.value,
+            heartbeat_claim=uuid.uuid4(),
+            turn_wait_reason=TurnWaitReason.TOOL_LIMIT.value,
+        )
+    )
+    await db.execute(
+        update(Conversation)
+        .where(Conversation.id == old.id)
+        .values(last_message_at=datetime.now(UTC) - timedelta(days=90))
+    )
+    recent_ids = []
+    for i in range(7):
+        c = await create_conversation(db, user.id, title=f"Quiet {i}")
+        recent_ids.append(str(c.id))
+    body = await _get(user)
+    ids = [r["conversation"]["id"] for r in body["conversations"]]
+    assert str(old.id) in ids
+    # Recently: only the newest five of the quiet ones, plus the old one for its dot.
+    assert len([i for i in ids if i in recent_ids]) == 5
+
+
+@pytest.mark.asyncio
+async def test_an_admin_blueprint_runs_as_a_persona_the_caller_is_connected_to(db):
+    from backend.db.models.personas import Persona, PersonaAutomation, UserPersona
+
+    user = await _user(db)
+    blueprint = Automation(user_id=None, published=True, display_name="Shared digest")
+    db.add(blueprint)
+    await db.flush()
+    instance = AutomationInstance(
+        blueprint_id=blueprint.id, user_id=user.id, status=AutomationStatus.ACTIVE, enabled=True
+    )
+    db.add(instance)
+    await db.flush()
+    db.add(
+        AutomationRun(
+            instance_id=instance.id,
+            trigger=AutomationTrigger.SCHEDULED,
+            status=AutomationRunStatus.SUCCESS,
+            started_at=datetime.now(UTC),
+        )
+    )
+    # Attached first to a persona the caller is NOT connected to, then to theirs.
+    stranger = Persona(name="Stranger", description="x", enabled=True)
+    mine = Persona(name="Mine", description="x", enabled=True)
+    db.add_all([stranger, mine])
+    await db.flush()
+    db.add(PersonaAutomation(persona_id=stranger.id, automation_id=blueprint.id))
+    await db.flush()
+    db.add(PersonaAutomation(persona_id=mine.id, automation_id=blueprint.id))
+    db.add(UserPersona(user_id=user.id, persona_id=mine.id))
+    await db.flush()
+    body = await _get(user)
+    assert body["recent_runs"][0]["persona_id"] == str(mine.id)
+
+    # No connected persona reaches it: none is named.
+    await db.execute(delete(UserPersona).where(UserPersona.user_id == user.id))
+    await db.flush()
+    body = await _get(user)
+    assert body["recent_runs"][0]["persona_id"] is None
+
+
+class _SpyRunner:
+    def __init__(self) -> None:
+        self.published: list[tuple[uuid.UUID, dict]] = []
+
+    def publish_user(self, user_id, frame, *, exclude=None) -> None:
+        self.published.append((user_id, frame))
+
+
+@pytest.mark.asyncio
+async def test_a_run_start_and_finish_are_announced_to_its_owner_only_after_the_commit(db):
+    from backend.services._automations_engine import close_automation_run, open_automation_run
+    from backend.turns import get_turn_runner, set_turn_runner
+
+    owner = await _user(db)
+    other = await _user(db)
+    automation = Automation(user_id=owner.id, display_name="Announced")
+    db.add(automation)
+    await db.flush()
+    instance = AutomationInstance(
+        blueprint_id=automation.id, user_id=owner.id, status=AutomationStatus.ACTIVE, enabled=True
+    )
+    db.add(instance)
+    await db.flush()
+
+    spy = _SpyRunner()
+    previous = get_turn_runner()
+    set_turn_runner(spy)
+    try:
+        run_id = uuid.uuid4()
+        await open_automation_run(
+            db, run_id=run_id, instance_id=instance.id, trigger=AutomationTrigger.SCHEDULED
+        )
+        assert spy.published == []  # not before the commit
+        await db.commit()
+        assert [(u, f["status"]) for u, f in spy.published] == [(owner.id, "running")]
+        await close_automation_run(
+            db,
+            run_id,
+            instance_id=instance.id,
+            trigger=AutomationTrigger.SCHEDULED,
+            status=AutomationRunStatus.ERROR,
+            error="boom",
+            token_usage=None,
+        )
+        await db.commit()
+    finally:
+        set_turn_runner(previous)
+    assert [(u, f["status"]) for u, f in spy.published] == [
+        (owner.id, "running"),
+        (owner.id, "error"),
+    ]
+    frame = spy.published[-1][1]
+    assert frame == {
+        "type": "automation_run_state",
+        "instance_id": str(instance.id),
+        "run_id": str(run_id),
+        "status": "error",
+    }
+    assert all(u != other.id for u, _ in spy.published)

@@ -824,6 +824,7 @@ whatever the server stored.
 | `user_message_id` | UUID or null | the stored prompt. Null for a failure before it was stored |
 | `can_continue` | bool (sent only when true) | the turn made at least one tool call before it failed with a retryable code and the server stored them encrypted on the error reply (`messages.resume_state`). The bubble then shows **Continue** (`resume_of` = `user_message_id`) before ↻ Retry. Absent (false) when it made no call, failed with a code no second try fixes, the set was too large to keep (`RESUME_STATE_MAX_CHARS`), or storing it failed |
 | `turn_id` | string | in-turn failures only (sent through `_turn_send`) |
+| `conversation_id` | UUID (absent on a turn's own failure) | set on the `stopped` error the server stores for a turn that is queued, paused or dead (`chat_pauses.py::_store_stopped_turn`), which a client may have asked for in a conversation it is not showing (the Dashboard's Stop). **A client drops an `error` or `response` frame whose `conversation_id` differs from the conversation it shows**; without this a Stop of another conversation ended the open one's running turn |
 
 The client sets `status: "error"`, `errorDetail`, `retryable` (strictly
 `=== true`), `wroteTools` and `userMessageId` (`useChatEngine.ts:857-876`).
@@ -1029,6 +1030,7 @@ outbox, and one that is slow, dead or full is dropped. Models:
 | `conversation_renamed` | `conversation_id`, `title` | The owner renamed it (`PATCH /api/conversations/{id}`) |
 | `conversation_title_updated` | `conversation_id`, `title` | Its generated title is ready (beside the sending socket's `title_updated`) |
 | `conversation_deleted` | `conversation_id` | Deleted: one, all, or a group |
+| `automation_run_state` | `instance_id`, `run_id`, `status` | One of the owner's automation runs started (`running`) or finished (any terminal status). Published after the commit that makes the row visible (`_automations_engine._announce_run_state`); a rolled-back transaction publishes nothing. Ids and status only. The Dashboard reads again on it; the sidebar ignores it. A process that runs no bus (a worker) has nobody to tell, so a run started by one is announced only when its owner's process shares the bus |
 
 ### `conversation_seen` (client to server)
 

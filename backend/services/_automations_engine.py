@@ -43,11 +43,12 @@ real (session-owning) service instead.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 
@@ -77,6 +78,8 @@ from backend.services._persona_scope import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 
 async def claim_due_instance_trigger_steps(
@@ -447,6 +450,36 @@ async def open_automation_run(
         )
     )
     await db.flush()
+    await _announce_run_state(db, run_id, instance_id, AutomationRunStatus.RUNNING.value)
+
+
+async def _announce_run_state(
+    db: AsyncSession, run_id: UUID, instance_id: UUID, status: str
+) -> None:
+    """Tell the owner's chat sockets (the user channel) that a run started or
+    finished - ids and status only. Published AFTER the commit that makes the row
+    visible, so a client that reads on the frame sees it; a transaction that
+    rolls back publishes nothing. A process with no bus (a worker) has nobody to
+    tell and drops it."""
+    owner = (
+        await db.execute(
+            select(AutomationInstance.user_id).where(AutomationInstance.id == instance_id)
+        )
+    ).scalar_one_or_none()
+    if owner is None:
+        return
+    from backend.turns import get_turn_runner
+    from backend.turns.frames import run_state_frame
+
+    frame = run_state_frame(instance_id, run_id, status)
+
+    def publish(_session) -> None:
+        try:
+            get_turn_runner().publish_user(owner, frame)
+        except Exception:
+            logger.debug("automation_run_state not published", exc_info=True)
+
+    event.listen(db.sync_session, "after_commit", publish, once=True)
 
 
 async def close_automation_run(
@@ -530,6 +563,7 @@ async def close_automation_run(
     )
     await db.execute(stmt)
     await db.flush()
+    await _announce_run_state(db, run_id, instance_id, status)
 
 
 async def record_cut_off_step(db: AsyncSession, run_id: UUID) -> None:

@@ -3811,7 +3811,7 @@ export type DashboardOut = {
     /**
      * Conversations
      *
-     * The caller's recent conversations, newest first: every one with a dot (working, needs input, failed, results ready, stopped) and the rest for 'Recently'. A paused one carries its pause.
+     * Every conversation of the caller with a dot (working, needs input, failed, results ready, stopped; up to a bound) plus their newest few for 'Recently', newest first. A paused one carries its pause.
      */
     conversations: Array<DashboardConversation>;
     /**
@@ -3836,10 +3836,6 @@ export type DashboardPause = {
      * tool_confirm | tool_limit | user_choice | desktop - the turn's wait reason.
      */
     reason: string;
-    /**
-     * Turn Id
-     */
-    turn_id?: string | null;
     /**
      * The stored tool card of a turn paused for tool_confirm - the same tool, server and arguments the conversation shows. Approve / Decline answer it with the ordinary tool_confirm_reply frame.
      */
@@ -16153,6 +16149,10 @@ export type ErrorFrame = {
      * Detail
      */
     detail: string;
+    /**
+     * Conversation Id
+     */
+    conversation_id?: string | null;
     /**
      * Secrets
      */

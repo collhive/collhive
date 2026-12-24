@@ -202,6 +202,11 @@ class ErrorFrame(BaseModel):
     type: Literal["error"] = "error"
     code: str
     detail: str
+    # The conversation the failure belongs to, set on a Stop the server stores
+    # for a turn that is queued, paused or dead (the client may have sent it for a
+    # conversation that is not the open one). A client ignores a frame naming
+    # another conversation than the one it shows. Absent on a turn's own failure.
+    conversation_id: UUID | None = None
     # The reveal-box items of the error reply, when a tool minted secrets
     # before the turn failed or was stopped (ids and labels only, never a value).
     secrets: list[SecretItemOut] = []
@@ -679,6 +684,17 @@ class ConversationDeletedFrame(BaseModel):
 
     type: Literal["conversation_deleted"] = "conversation_deleted"
     conversation_id: UUID
+
+
+class AutomationRunStateFrame(BaseModel):
+    """User channel: one of the owner's automation runs started or finished (any
+    terminal status). Ids and the status only - never content. The chat's
+    Dashboard reads again on it; the sidebar ignores it."""
+
+    type: Literal["automation_run_state"] = "automation_run_state"
+    instance_id: UUID
+    run_id: UUID
+    status: str
 
 
 class ResyncFrame(BaseModel):

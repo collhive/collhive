@@ -543,6 +543,9 @@ async def _store_stopped_turn(
     )
     error: dict[str, Any] = {
         "type": "error",
+        # Names the conversation: a Stop sent for one that is not open must not
+        # end the turn a client is showing.
+        "conversation_id": str(conversation_id),
         "code": "stopped",
         "detail": TURN_STOPPED_DETAIL,
         "retryable": error_retryable("stopped"),
