@@ -208,7 +208,8 @@ const MAX_EARLY_CHUNKS = 2000;
 function hydratedTurn(
   userMsg: MessageOut | null,
   assistantMsg: MessageOut | null,
-  isRetry: boolean
+  isRetry: boolean,
+  chainStep?: number
 ): Turn {
   const isError = assistantMsg?.is_error === true;
   const events = assistantMsg?.trace_events ?? [];
@@ -261,8 +262,8 @@ function hydratedTurn(
   const regenerated = events.find((e) => e.event_type === "llm_stream_regenerated");
   const regenPayload = (regenerated?.payload ?? {}) as { model?: string; reason?: string };
   return {
-    // A retry's turn is keyed by its own reply; the first by the prompt.
-    id: `history-${(isRetry ? assistantMsg : (userMsg ?? assistantMsg))?.sequence}`,
+    // A retry's or a chained step's turn is keyed by its own reply; the first by the prompt.
+    id: `history-${(isRetry || chainStep ? assistantMsg : (userMsg ?? assistantMsg))?.sequence}`,
     userText: userMsg?.content ?? "",
     traceEvents: events.map(
       (e: TraceEventOut): TraceEventFrame => ({
@@ -353,7 +354,8 @@ function hydratedTurn(
         : "connection_dropped"
       : undefined,
     isRetry,
-    summaryNote: !isRetry && userMsg?.summary_note === true ? true : undefined,
+    chainStep,
+    summaryNote: !isRetry && !chainStep && userMsg?.summary_note === true ? true : undefined,
   };
 }
 
@@ -541,6 +543,18 @@ function adoptActiveTurn(
     turns[latestUser.turnIndex] = live(turns[latestUser.turnIndex]);
     return;
   }
+  // Answered already, the last reply a finished answer: the running attempt is the next
+  // persona's step of a chained turn (a retry only follows a failed or cut-off reply).
+  if (!last.errorDetail && !last.cutOff && last.status === "done") {
+    const step = (last.chainStep ?? 0) + 1;
+    turns.push(
+      live({
+        ...hydratedTurn(latestUser.msg, null, false, step),
+        id: `history-${latestUser.msg.sequence}-step-${step}`,
+      })
+    );
+    return;
+  }
   turns.push(
     live({
       ...hydratedTurn(latestUser.msg, null, true),
@@ -573,13 +587,22 @@ export function buildHydratedTurns(
     const first = messages[i + 1]?.role === "assistant" ? messages[i + 1] : null;
     turns.push(hydratedTurn(userMsg, first, false));
     i += first ? 2 : 1;
-    // Later replies to the same interactive prompt: retries of it.
+    // Later replies to the same interactive prompt: a persona's step of a chained turn when
+    // its step is past every one seen so far (the next persona answering), else a retry of
+    // the step it repeats.
+    let highestStep = first?.chain_step ?? 0;
     while (
       userMsg.automation_run_id == null &&
       messages[i]?.role === "assistant" &&
       messages[i]?.automation_run_id == null
     ) {
-      turns.push(hydratedTurn(userMsg, messages[i], true));
+      const step = messages[i].chain_step ?? 0;
+      if (step > highestStep) {
+        highestStep = step;
+        turns.push(hydratedTurn(userMsg, messages[i], false, step));
+      } else {
+        turns.push(hydratedTurn(userMsg, messages[i], true));
+      }
       i++;
     }
     latestUser = { turnIndex: turns.length - 1, msg: userMsg, replied: first !== null };
@@ -1325,6 +1348,8 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         cut_off_reason?: "length" | "context_window" | "stopped" | null;
         // Response frame: the run stubbed some earlier tool results
         tool_results_compacted?: boolean;
+        // chain_step frame: the persona step this turn id starts (1 = the second persona)
+        step?: number;
         // Summarised frame: this is the conversation's first summary
         first?: boolean;
         // Error frame: the code - `stopped` when the user pressed Stop.
@@ -1635,6 +1660,52 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
               : t
           )
         );
+        return;
+      }
+
+      // The next persona's step of a chained turn: its own bubble under the same prompt,
+      // under the turn id the server gave the step (the line "Choosing the next persona…"
+      // is the `routing_next` progress the step starts with).
+      if (frame.type === "chain_step" && frame.turn_id) {
+        const stepId = frame.turn_id;
+        const step = typeof frame.step === "number" ? frame.step : 1;
+        const previous = turnsRef.current.find((t) => t.id === lastTurnIdRef.current);
+        currentTurnIdRef.current = stepId;
+        lastTurnIdRef.current = stepId;
+        setTurns((prev) =>
+          prev.some((t) => t.id === stepId)
+            ? prev
+            : [
+                ...prev,
+                {
+                  id: stepId,
+                  // The prompt it answers (↻ Retry sends it); no user bubble is drawn for it.
+                  userText: previous?.userText ?? "",
+                  traceEvents: [],
+                  responseText: "",
+                  errorDetail: null,
+                  status: "pending",
+                  persona: null,
+                  consentState: null,
+                  credentialState: null,
+                  userMessageId: frame.user_message_id ?? previous?.userMessageId ?? null,
+                  chainStep: step,
+                  progress: { kind: "routing_next" },
+                  ...(previous?.attached ? { attached: true } : {}),
+                },
+              ]
+        );
+        return;
+      }
+
+      // The router found no further persona needed: the step it opened has no answer.
+      if (frame.type === "chain_done") {
+        const stepId = frame.turn_id;
+        if (stepId && currentTurnIdRef.current === stepId) currentTurnIdRef.current = null;
+        setTurns((prev) =>
+          prev.filter((t) => !(t.id === stepId && t.chainStep !== undefined && !t.responseText))
+        );
+        optsRef.current?.onTurnComplete?.();
         return;
       }
 

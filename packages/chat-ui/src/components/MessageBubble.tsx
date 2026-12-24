@@ -213,8 +213,10 @@ export default function MessageBubble({
   // is the assistant bubble alone.
   // A ↻ Retry's attempt sits under the same prompt: the
   // failed turn above already shows the user bubble.
+  // A later persona's step of a chained turn is under the same prompt too.
   const hasUserContent =
     !turn.isRetry &&
+    turn.chainStep === undefined &&
     (turn.userText.length > 0 ||
       turn.userUnreadable === true ||
       (turn.userAttachments && turn.userAttachments.length > 0) ||

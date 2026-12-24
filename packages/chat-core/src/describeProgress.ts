@@ -8,6 +8,7 @@ const KINDS: ReadonlySet<string> = new Set<NonNullable<ProgressFrame["kind"]>>([
   "using_tool",
   "reading_results",
   "consulting",
+  "routing_next",
 ]);
 
 /**
@@ -52,6 +53,8 @@ export function describeProgress(
   switch (progress?.kind) {
     case "routing":
       return "Choosing who should answer…";
+    case "routing_next":
+      return "Choosing the next persona…";
     case "thinking":
       return "Thinking…";
     case "using_tool":
