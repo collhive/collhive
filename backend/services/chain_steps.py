@@ -57,6 +57,10 @@ class ChainState:
     # A later step (``chain_step`` >= 1) has a stored reply: the prompt is in a chain that
     # began, so a run that can no longer be chained closes the step rather than re-answer.
     closing: bool = False
+    # A reply names the persona of a chained step (``chain_persona_id`` is stored only for
+    # chainable turns): the prompt's replies are a chain's, not a single persona's answer plus
+    # whatever else landed in the conversation after the prompt (an automation's delivery).
+    chained: bool = False
 
     @property
     def used_persona_ids(self) -> frozenset[UUID]:
@@ -128,6 +132,7 @@ async def load_chain_state(
         answers=tuple(answers),
         failed_persona_id=failed_persona,
         closing=any((r.chain_step or 0) >= 1 for r in replies),
+        chained=any(r.chain_persona_id is not None for r in replies),
     )
 
 

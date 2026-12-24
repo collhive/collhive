@@ -1731,7 +1731,12 @@ async def persist_assistant_message(
                 if prompt is not None
                 else None
             )
-            chain_step = state.step if state is not None else 0
+            # Only a chain's own replies say a step: any other assistant row after the prompt
+            # (an automation's delivery) is no step of this turn.
+            if state is not None and state.chained:
+                chain_step = state.step
+            else:
+                chain_step = 0
             if chain_step:
                 chain_persona_id = chain_persona_id or state.failed_persona_id
             else:

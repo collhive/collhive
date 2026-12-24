@@ -514,6 +514,14 @@ async def test_a_single_persona_prompt_requeued_after_its_answer_runs_as_before(
     assert [m.chain_persona_id for m in messages[1:]] == [None, None]
 
 
+async def _mark_step(maker, prompt_id, step) -> None:
+    import sqlalchemy as sa
+
+    async with maker() as s:
+        await s.execute(sa.update(Message).where(Message.id == prompt_id).values(chain_step=step))
+        await s.commit()
+
+
 async def _chain_with_failed_second_step(maker):
     """A turn whose first persona answered and whose second (routed to B) failed."""
     user = await _make_user(maker)
@@ -601,6 +609,7 @@ async def test_a_paused_later_step_answered_after_the_turn_stopped_being_chainab
     )
     prompt = await _prompt_row(session_factory, conv.id)
     claim = await _reclaim(session_factory, prompt.id)
+    await _mark_step(session_factory, prompt.id, 1)  # B's step is running, a pause keeps this
     # B's step paused (its checkpoint is the seed); the turn is no longer chainable when the
     # employee answers.
     paused_b = ResumeState(persona_id=B, skill_id=None, calls_made=1, calls=(), delivered_files=())
@@ -632,3 +641,30 @@ async def test_a_paused_later_step_answered_after_the_turn_stopped_being_chainab
     messages = await _fetch_messages(session_factory, conv.id)
     assert [m.chain_step for m in messages[1:]] == [None, 1]
     assert await _text(session_factory, user.id, messages[-1]) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_follows_a_prompt_with_only_a_delivery_after_it_is_no_later_step(
+    session_factory,
+):
+    from backend.services._conversations_persistence import (
+        load_conversation_owned_by,
+        persist_assistant_message,
+    )
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    with patch("backend.api.chat.live_persona_count", AsyncMock(return_value=1)):
+        await _turn(
+            session_factory, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "alpha part"))
+        )
+    prompt = await _prompt_row(session_factory, conv.id)
+    async with session_factory() as s:
+        row = await load_conversation_owned_by(s, conv.id, user.id)
+        # An automation's delivery lands after the prompt: it answers no prompt of its own.
+        await persist_assistant_message(s, row, "delivered", prompt_id=None)
+        await persist_assistant_message(s, row, "stopped", prompt_id=prompt.id)
+        await s.commit()
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, None, None]
+    assert messages[-1].chain_persona_id is None

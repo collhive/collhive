@@ -1541,12 +1541,12 @@ async def _process_turn_once(
         if db.in_transaction():
             await db.commit()
         if not chainable_turn and not chain_state.closing:
-            if resume_seed is not None and chain_state.step >= 1:
+            if resume_seed is not None and (user_message.chain_step or 0) >= 1:
                 # A paused or failed later step answered after the turn stopped being chainable
                 # (the cap set to 1, a persona deselected): its stored replies hold no step yet
-                # to say so, but it is a later step of a chain that began - closed, not run as
-                # the first persona's answer.
-                chain_state = replace(chain_state, closing=True)
+                # to say so, but the prompt's marker (a pause keeps it) does - it is a later
+                # step of a chain that began, closed, not run as the first persona's answer.
+                chain_state = replace(chain_state, closing=True, step=user_message.chain_step)
             else:
                 chain_state = ChainState()
         chain_step_index = chain_state.step
