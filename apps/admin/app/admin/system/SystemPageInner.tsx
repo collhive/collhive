@@ -14,6 +14,7 @@ import { PageHeader } from "@/app/admin/_components/PageHeader";
 import { StickySaveBar } from "@/app/admin/_components/StickySaveBar";
 import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { apiErrorText } from "@/lib/apiErrorText";
+import { chatPersonasLimitError } from "@/lib/chatPersonasLimit";
 import { chatTurnLimitError } from "@/lib/chatTurnLimit";
 import { useClient } from "@/lib/client";
 import { historyLimitError } from "@/lib/historyLimit";
@@ -37,6 +38,7 @@ function deriveSystemDraft(sys: SystemConfigResponse): SystemConfigPatch {
     automations_allow_writes: sys.automations_allow_writes,
     environment_max_sandboxes_total: sys.environment_max_sandboxes_total,
     chat_user_running_turns_limit: sys.chat_user_running_turns_limit,
+    chat_max_personas_per_turn: sys.chat_max_personas_per_turn,
     history_max_tokens: sys.history_max_tokens,
     summarise_older_messages: sys.summarise_older_messages,
     summary_max_tokens: sys.summary_max_tokens,
@@ -104,6 +106,7 @@ const CHAT_DATA_SYSTEM_KEYS = [
   "ask_before_tool",
   "automations_allow_writes",
   "chat_user_running_turns_limit",
+  "chat_max_personas_per_turn",
   "history_max_tokens",
   "summarise_older_messages",
   "summary_max_tokens",
@@ -318,12 +321,13 @@ export function SystemPageInner() {
   }
 
   // Chat & Data tab writes to BOTH tenant_config (detailed view / retention) and
-  // system_config (tool_error_policy, automations_allow_writes, chat_user_running_turns_limit, history_max_tokens, summarise_older_messages, summary_max_tokens) — the tab is organized by BEHAVIOUR, the
+  // system_config (tool_error_policy, automations_allow_writes, chat_user_running_turns_limit, chat_max_personas_per_turn, history_max_tokens, summarise_older_messages, summary_max_tokens) — the tab is organized by BEHAVIOUR, the
   // fields it edits live on two different backend tables.
   async function saveChatDataTab() {
     // The turn limit's inline error says what to fix; nothing is sent until it
     // is (the server would refuse it anyway).
     if (chatTurnLimitError(systemDraft.chat_user_running_turns_limit)) return;
+    if (chatPersonasLimitError(systemDraft.chat_max_personas_per_turn)) return;
     if (historyLimitError(systemDraft.history_max_tokens)) return;
     if (summaryLimitError(systemDraft.summary_max_tokens)) return;
     setTenantSaving(true);
@@ -339,6 +343,7 @@ export function SystemPageInner() {
           ask_before_tool: systemDraft.ask_before_tool,
           automations_allow_writes: systemDraft.automations_allow_writes,
           chat_user_running_turns_limit: systemDraft.chat_user_running_turns_limit,
+          chat_max_personas_per_turn: systemDraft.chat_max_personas_per_turn,
           history_max_tokens: systemDraft.history_max_tokens,
           summarise_older_messages: systemDraft.summarise_older_messages,
           summary_max_tokens: systemDraft.summary_max_tokens,

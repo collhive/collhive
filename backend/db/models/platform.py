@@ -2,8 +2,11 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from backend.constants import (
+    CHAT_MAX_PERSONAS_PER_TURN_MAX,
+    CHAT_MAX_PERSONAS_PER_TURN_MIN,
     CHAT_USER_RUNNING_TURNS_LIMIT_MAX,
     CHAT_USER_RUNNING_TURNS_LIMIT_MIN,
+    DEFAULT_CHAT_MAX_PERSONAS_PER_TURN,
     DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT,
     DEFAULT_ENVIRONMENT_MAX_SANDBOXES_TOTAL,
     DEFAULT_HISTORY_MAX_TOKENS,
@@ -41,6 +44,11 @@ class SystemConfig(Base):
             f"chat_user_running_turns_limit BETWEEN {CHAT_USER_RUNNING_TURNS_LIMIT_MIN} "
             f"AND {CHAT_USER_RUNNING_TURNS_LIMIT_MAX}",
             name="ck_system_config_chat_user_running_turns_limit",
+        ),
+        sa.CheckConstraint(
+            f"chat_max_personas_per_turn BETWEEN {CHAT_MAX_PERSONAS_PER_TURN_MIN} "
+            f"AND {CHAT_MAX_PERSONAS_PER_TURN_MAX}",
+            name="ck_system_config_chat_max_personas_per_turn",
         ),
         sa.CheckConstraint("history_max_tokens > 0", name="ck_system_config_history_max_tokens"),
         sa.CheckConstraint("summary_max_tokens > 0", name="ck_system_config_summary_max_tokens"),
@@ -96,6 +104,14 @@ class SystemConfig(Base):
         nullable=False,
         default=DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT,
         server_default=sa.text(str(DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT)),
+    )
+    # Migration 0214: the most personas that may answer one chat turn, each in its own
+    # bubble; 1 = chaining off.
+    chat_max_personas_per_turn = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=DEFAULT_CHAT_MAX_PERSONAS_PER_TURN,
+        server_default=sa.text(str(DEFAULT_CHAT_MAX_PERSONAS_PER_TURN)),
     )
     # The cost cap on the conversation history a chat turn sends -
     # in estimated tokens, the most ANY model call may carry. Each call then

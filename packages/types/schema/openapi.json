@@ -38898,6 +38898,19 @@
             ],
             "title": "Chat User Running Turns Limit"
           },
+          "chat_max_personas_per_turn": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Max Personas Per Turn"
+          },
           "history_max_tokens": {
             "anyOf": [
               {
@@ -39107,6 +39120,10 @@
             "type": "integer",
             "title": "Chat User Running Turns Limit"
           },
+          "chat_max_personas_per_turn": {
+            "type": "integer",
+            "title": "Chat Max Personas Per Turn"
+          },
           "history_max_tokens": {
             "type": "integer",
             "title": "History Max Tokens"
@@ -39148,6 +39165,7 @@
           "automations_allow_writes",
           "environment_max_sandboxes_total",
           "chat_user_running_turns_limit",
+          "chat_max_personas_per_turn",
           "history_max_tokens",
           "summarise_older_messages",
           "summary_max_tokens",

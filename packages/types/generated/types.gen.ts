@@ -13373,6 +13373,10 @@ export type SystemConfigPatch = {
      */
     chat_user_running_turns_limit?: number | null;
     /**
+     * Chat Max Personas Per Turn
+     */
+    chat_max_personas_per_turn?: number | null;
+    /**
      * History Max Tokens
      */
     history_max_tokens?: number | null;
@@ -13465,6 +13469,10 @@ export type SystemConfigResponse = {
      * Chat User Running Turns Limit
      */
     chat_user_running_turns_limit: number;
+    /**
+     * Chat Max Personas Per Turn
+     */
+    chat_max_personas_per_turn: number;
     /**
      * History Max Tokens
      */

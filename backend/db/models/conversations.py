@@ -119,6 +119,7 @@ class Message(Base):
             "copied_persona_id",
             postgresql_where=sa.text("copied_persona_id IS NOT NULL"),
         ),
+        sa.CheckConstraint("chain_step IS NULL OR chain_step >= 1", name="ck_messages_chain_step"),
         sa.CheckConstraint(
             f"copied_answer_status IS NULL OR {sql_in('copied_answer_status', CopiedAnswerStatus)}",
             name="ck_messages_copied_answer_status",
@@ -277,6 +278,13 @@ class Message(Base):
     # Kept after ``secret_items`` is cleared: non-NULL with ``secret_items`` NULL is how a
     # reload knows a box was there and reads "Secret no longer available".
     secret_items_expires_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # Migration 0214: on an ASSISTANT message (an answer or the error reply of a failed
+    # step), which step of a chained turn it is - 1 for the second persona's bubble, 2 for
+    # the third. NULL on the first bubble of every turn and on every message written before
+    # chaining, so a single-persona turn stores exactly what it always did. A reload tells a
+    # chained step (a new bubble) from a retry of the same step (same value, or NULL again)
+    # by it.
+    chain_step = sa.Column(sa.SmallInteger, nullable=True)
     # Migration 0212: on a message COPIED by a branch, the state its source reply had
     # (`error` | `clarification`), kept here because the live markers come from the
     # audit row, which a copy never carries. NULL on every other message.

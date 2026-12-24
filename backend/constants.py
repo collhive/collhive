@@ -2219,6 +2219,13 @@ DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT = 5
 CHAT_USER_RUNNING_TURNS_LIMIT_MIN = 1
 CHAT_USER_RUNNING_TURNS_LIMIT_MAX = 100
 
+# `system_config.chat_max_personas_per_turn` - the most personas that may answer ONE chat
+# turn, each in its own bubble (the router decides after each answer whether another is
+# needed). 1 turns chaining off: a turn is answered by one persona. Admin-set, default 3.
+DEFAULT_CHAT_MAX_PERSONAS_PER_TURN = 3
+CHAT_MAX_PERSONAS_PER_TURN_MIN = 1
+CHAT_MAX_PERSONAS_PER_TURN_MAX = 10
+
 # How long the process shutdown waits for running chat turns to
 # save their answer (the telemetry writer's drain pattern) before cancelling
 # them; a cancelled turn ends its attempt (Retry at once) but keeps its

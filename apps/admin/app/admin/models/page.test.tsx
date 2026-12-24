@@ -115,6 +115,7 @@ const SYSTEM_CONFIG: SystemConfigResponse = {
   tool_error_policy: "retry_read_only",
   environment_max_sandboxes_total: 20,
   chat_user_running_turns_limit: 5,
+  chat_max_personas_per_turn: 3,
   history_max_tokens: 16000,
   summarise_older_messages: true,
   automations_allow_writes: true,
