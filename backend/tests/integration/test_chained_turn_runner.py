@@ -383,3 +383,70 @@ async def test_continue_of_a_stopped_second_step_resumes_that_persona_only(sessi
     assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
     assert messages[3].chain_persona_id == w.beta.id
     assert resumed.of_type("response")[0]["content"] == DONE
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_the_failed_persona_was_deselected_closes_the_step(
+    session_factory, runner
+):
+    from sqlalchemy import delete
+
+    from backend.db.models.conversations import ConversationPersona
+
+    w = await chain_world(session_factory, soft=50, hard=60)
+    router, alpha, dispatches = Router(w), Alpha(), Dispatches()
+    in_tool = asyncio.Event()
+    real_call = dispatches.call_tool
+
+    async def slow(base_url, server_name, tool_name, arguments, **kwargs):
+        result = await real_call(base_url, server_name, tool_name, arguments, **kwargs)
+        in_tool.set()
+        await asyncio.sleep(60)
+        return result
+
+    p1, p2, _ = patches(w, router, alpha, Loop(calls=5), dispatches)
+    viewer = Viewer()
+    with p1, p2, patch("backend.agents.groups.base.mcp_client.call_tool", side_effect=slow):
+        start(runner, session_factory, w.user, w.conv.id, viewer)
+        await in_tool.wait()
+        # While Beta works the prompt names Beta's step (the writers outside the run read it).
+        assert (await prompt_row(session_factory, w.conv.id)).chain_step == 1
+        assert await runner.stop(TurnAddress(w.conv.id), requested_by=w.user.id) is True
+        await finish(runner)
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1]
+    # The attempt ended: the prompt no longer names a step.
+    assert (await prompt_row(session_factory, w.conv.id)).chain_step is None
+
+    # The employee deselects Beta, then presses Retry.
+    async with session_factory() as s:
+        await s.execute(
+            delete(ConversationPersona).where(
+                ConversationPersona.conversation_id == w.conv.id,
+                ConversationPersona.persona_id == w.beta.id,
+            )
+        )
+        await s.commit()
+    retry_viewer = Viewer()
+    q1, q2, q3 = patches(w, router, alpha, Loop(calls=0), Dispatches())
+    with q1, q2, q3:
+        start(
+            runner,
+            session_factory,
+            w.user,
+            w.conv.id,
+            retry_viewer,
+            {"message": "", "conversation_id": str(w.conv.id), "retry_of": str(messages[0].id)},
+        )
+        await until(lambda: retry_viewer.of_type("chain_done") != [])
+        await finish(runner)
+    # Nobody answered the request again: Alpha was not asked, no bubble was added.
+    assert alpha.runs == 1 and retry_viewer.of_type("response") == []
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
+    assert messages[3].chain_persona_id is None
+    async with session_factory() as s:
+        prompt = await prompt_row(session_factory, w.conv.id)
+        from backend.services._conversations_persistence import retry_eligibility
+
+        assert (await retry_eligibility(s, w.conv.id, prompt)).allowed is False

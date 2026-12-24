@@ -245,7 +245,12 @@ from backend.services.attachment_uploads import (
     sandbox_only_in,
     validate_pending_uploads,
 )
-from backend.services.chain_steps import ChainState, load_chain_state, user_is_active
+from backend.services.chain_steps import (
+    ChainState,
+    live_persona_count,
+    load_chain_state,
+    user_is_active,
+)
 from backend.services.chat_turn import (
     conversation_files_allowed,
     get_answering_modalities,
@@ -821,20 +826,29 @@ async def _process_turn(
     pending: _ChainContinue | None = None
     step_data = data
     chain_started = time.monotonic()
+    shutdown_cancel = False
     try:
         while True:
             # The claim stays in `pending` until the step returns: a step that leaves early
             # (a refusal before it stored anything) or is cancelled must not leak it.
-            returned = await _process_turn_once(
-                websocket,
-                user_row,
-                db,
-                step_data,
-                pending_replies,
-                ctx=ctx,
-                intake=intake,
-                actor=actor,
-            )
+            try:
+                returned = await _process_turn_once(
+                    websocket,
+                    user_row,
+                    db,
+                    step_data,
+                    pending_replies,
+                    ctx=ctx,
+                    intake=intake,
+                    actor=actor,
+                )
+            except asyncio.CancelledError:
+                # A cancel that landed before the step's own guarded block (its prelude):
+                # nothing there resets the session the cancelled statement left. A Stop ends
+                # the attempt below; the process shutting down hands it back.
+                await _recover_session(db)
+                shutdown_cancel = ctx.hands_back and not ctx.stop_requested
+                raise
             if returned is None:
                 # The step ended or paused the attempt itself, or left early without doing
                 # either: the end below only touches an attempt still marked running.
@@ -866,8 +880,14 @@ async def _process_turn(
             intake = None
     finally:
         if pending is not None:
-            # The claim of the step before, ended unless the step ended or paused it itself
-            # (guarded by the claim and by the attempt still running).
+            if shutdown_cancel:
+                # The runner is shutting down: the turn goes back on the queue and its next
+                # step starts on another runner (a no-op if the step already handed it back).
+                await _hand_back_and_announce(
+                    actor.id, pending.conversation_id, pending.message_id, pending.claim
+                )
+            # The claim of the step before, ended unless the step ended, paused or handed back
+            # itself (guarded by the claim and by the attempt still running).
             await end_turn_attempt(pending.message_id, pending.claim, only_if_running=True)
 
 
@@ -1325,8 +1345,9 @@ async def _process_turn_once(
                     # shows it. Nothing is touched when
                     # the frame does not name a prompt of this conversation.
                     if not isinstance(exc, PausedTargetMismatch):
-                        await end_turn_attempt(retry_of, paused_claim or queued_claim)
+                        # (stored first: the reply reads the step the prompt still names)
                         await _store_paused_resume_failure(db, actor, conv_id, retry_of)
+                        await end_turn_attempt(retry_of, paused_claim or queued_claim)
                     await _safe_send(
                         websocket,
                         _error_frame(
@@ -1485,9 +1506,29 @@ async def _process_turn_once(
             if retry_of is not None
             else ChainState()
         )
-        chain_step_index = chain_state.step
+        if (
+            resume_seed is not None
+            and chain_state.step >= 1
+            and resume_seed.persona_id in chain_state.used_persona_ids
+        ):
+            # A checkpoint an earlier step left (a requeue between two steps): its persona has
+            # answered already, so it seeds nothing of this step - not its writes, files or skill.
+            resume_seed = None
+            skill_id = None
         # The admin's most personas per turn; 1 = a turn is answered by one persona.
         chain_cap = await get_chat_max_personas_per_turn()
+        # Chained: the admin allows several personas, no skill is invoked and the conversation
+        # still selects more than one the user can reach. Otherwise the run is a single
+        # persona's, exactly as before chaining - a stored first answer changes nothing - and a
+        # later step of a chain that began is closed, not answered again as a new bubble.
+        chainable_turn = (
+            chain_cap > 1
+            and skill_id is None
+            and await live_persona_count(db, conv_id, actor.id) > 1
+        )
+        if not chainable_turn and not chain_state.closing:
+            chain_state = ChainState()
+        chain_step_index = chain_state.step
         # What the step's own writers read: the persona the Supervisor picked.
         chain_run = (
             ChainRun(
@@ -1496,8 +1537,9 @@ async def _process_turn_once(
                 answers=chain_state.answers,
                 forced_persona_id=chain_state.failed_persona_id,
                 fresh=is_chain_step,
+                closing=chain_state.closing,
             )
-            if chain_cap > 1
+            if chainable_turn or chain_state.closing
             else None
         )
 
@@ -1757,7 +1799,7 @@ async def _process_turn_once(
                 raise asyncio.CancelledError
 
         gathered_turn.checkpoint_cb = _write_checkpoint
-        if chain_step_index > 0:
+        if chain_step_index > 0 or retry_of is not None:
             # The prompt names the step it is on, for the writers outside this run (a Stop of
             # a paused step); a fresh step also starts from no checkpoint.
             try:
@@ -1917,7 +1959,7 @@ async def _process_turn_once(
                 prompt_id=user_message_id,
                 chain_step=chain_step_index,
                 chain_persona_id=(
-                    sup_result.persona_id if chain_cap > 1 and sup_result.persona_id else None
+                    sup_result.persona_id if chainable_turn and sup_result.persona_id else None
                 ),
             )
             answer_stored = True

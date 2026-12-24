@@ -144,6 +144,15 @@ def _types(ws: FakeWebSocket) -> list[str]:
 A, B = uuid.uuid4(), uuid.uuid4()
 
 
+@pytest.fixture(autouse=True)
+def _two_live_personas():
+    """The conversations here select no persona (the Supervisor is patched): say two are live."""
+    from unittest.mock import AsyncMock
+
+    with patch("backend.api.chat.live_persona_count", AsyncMock(return_value=2)):
+        yield
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _two_personas(session_factory):
     """Two stored personas for the steps' replies to name (``messages.chain_persona_id``)."""
@@ -397,3 +406,109 @@ async def test_a_retried_step_the_router_ends_is_closed_and_offers_no_retry_agai
     again = _Script()
     ws = await _turn(session_factory, user, _frame(conv.id, retry_of=str(prompt.id)), again)
     assert ws.frames_of_type("error")[0]["code"] == "retry_not_allowed" and again.calls == []
+
+
+async def _reclaim(maker, prompt_id) -> uuid.UUID:
+    """What the reaper does to a prompt whose runner died after the answer was stored: a new
+    claim on a still-running attempt."""
+    import sqlalchemy as sa
+
+    claim = uuid.uuid4()
+    async with maker() as s:
+        await s.execute(
+            sa.update(Message)
+            .where(Message.id == prompt_id)
+            .values(heartbeat_claim=claim, heartbeat_ended=False, turn_status="running")
+        )
+        await s.commit()
+    return claim
+
+
+def _queued_frame(conversation_id, prompt_id, claim, kind="prompt") -> dict:
+    return {
+        "message": "",
+        "conversation_id": str(conversation_id),
+        "run_queued": {"message_id": str(prompt_id), "claim": str(claim), "kind": kind},
+    }
+
+
+def _with_seed(seed):
+    """``load_queued_target`` as it is, but handing back *seed* as the checkpoint."""
+    from backend.api import chat as chat_module
+
+    real = chat_module.load_queued_target
+
+    async def _load(*args, **kwargs):
+        msg, text, files, claim, _state = await real(*args, **kwargs)
+        return msg, text, files, claim, seed
+
+    return patch("backend.api.chat.load_queued_target", side_effect=_load)
+
+
+@pytest.mark.asyncio
+async def test_the_checkpoint_of_a_persona_that_already_answered_seeds_nothing(session_factory):
+    from unittest.mock import AsyncMock
+
+    from backend.agents.groups.base import turn_dispatched_writes
+    from backend.agents.resume import ResumeState
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    live_two = patch("backend.api.chat.live_persona_count", AsyncMock(return_value=2))
+    with live_two:
+        await _turn(
+            session_factory, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "alpha part"))
+        )
+    prompt = await _prompt_row(session_factory, conv.id)
+    claim = await _reclaim(session_factory, prompt.id)
+
+    seen: dict = {}
+
+    async def next_step(**kwargs):
+        seen["resume"] = kwargs["resume"]
+        seen["chain"] = kwargs["chain"]
+        seen["skill_id"] = kwargs["skill_id"]
+        seen["writes"] = list(turn_dispatched_writes.get().labels)
+        return await answer_as(B, "Beta", "beta part")(**kwargs)
+
+    # A checkpoint Alpha's step left behind: its persona has answered already.
+    stale = ResumeState(
+        persona_id=A, skill_id=uuid.uuid4(), calls_made=1, calls=(), delivered_files=(uuid.uuid4(),)
+    )
+    with live_two, _with_seed(stale):
+        ws = await _turn(
+            session_factory,
+            user,
+            _queued_frame(conv.id, prompt.id, claim),
+            _Script(next_step),
+        )
+    assert ws.frames_of_type("error") == []
+    assert seen["resume"] is None and seen["skill_id"] is None and seen["writes"] == []
+    assert seen["chain"].step == 1 and [a.persona_id for a in seen["chain"].answers] == [A]
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_single_persona_prompt_requeued_after_its_answer_runs_as_before(session_factory):
+    from unittest.mock import AsyncMock
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    one_persona = patch("backend.api.chat.live_persona_count", AsyncMock(return_value=1))
+    with one_persona:
+        await _turn(
+            session_factory, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "first answer"))
+        )
+    prompt = await _prompt_row(session_factory, conv.id)
+    claim = await _reclaim(session_factory, prompt.id)
+
+    script = _Script(answer_as(A, "Alpha", "second answer"))
+    with one_persona:
+        ws = await _turn(session_factory, user, _queued_frame(conv.id, prompt.id, claim), script)
+    # Exactly the run it always was: no chain, a plain second reply (a retry variant).
+    assert script.calls[0]["chain"] is None
+    assert ws.frames_of_type("chain_step") == []
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, None]
+    assert [m.chain_persona_id for m in messages[1:]] == [None, None]

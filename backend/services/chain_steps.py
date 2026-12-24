@@ -54,6 +54,9 @@ class ChainState:
     step: int = 0
     answers: tuple[ChainAnswer, ...] = field(default_factory=tuple)
     failed_persona_id: UUID | None = None
+    # A later step (``chain_step`` >= 1) has a stored reply: the prompt is in a chain that
+    # began, so a run that can no longer be chained closes the step rather than re-answer.
+    closing: bool = False
 
     @property
     def used_persona_ids(self) -> frozenset[UUID]:
@@ -120,7 +123,12 @@ async def load_chain_state(
             )
         )
     failed_persona = last.chain_persona_id if last_failed else None
-    return ChainState(step=step, answers=tuple(answers), failed_persona_id=failed_persona)
+    return ChainState(
+        step=step,
+        answers=tuple(answers),
+        failed_persona_id=failed_persona,
+        closing=any((r.chain_step or 0) >= 1 for r in replies),
+    )
 
 
 async def user_is_active(db: AsyncSession, user_id: UUID) -> bool:
@@ -129,3 +137,11 @@ async def user_is_active(db: AsyncSession, user_id: UUID) -> bool:
     return bool(
         (await db.execute(select(User.active).where(User.id == user_id))).scalar_one_or_none()
     )
+
+
+async def live_persona_count(db: AsyncSession, conversation_id: UUID, user_id: UUID) -> int:
+    """How many of the conversation's selected personas the user can still reach (a turn is
+    chained only with two or more)."""
+    from backend.services import _supervisor
+
+    return len(await _supervisor.live_selection(db, conversation_id, user_id))

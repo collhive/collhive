@@ -257,6 +257,11 @@ async def _write_end(
                 "heartbeat_ended": True,
                 "turn_status": TurnStatus.ENDED.value,
                 "turn_wait_reason": None,
+                # The prompt no longer names a step in flight (a later writer must not
+                # inherit it). Paused and handed-back attempts keep it: they resume the
+                # step; so do the Stop-of-a-paused/queued-turn transitions, whose reply is
+                # stored right after and reads it - every attempt sets it again as it starts.
+                "chain_step": None,
             }
             if not keep_checkpoint:
                 # The attempt is over - its checkpoint is no

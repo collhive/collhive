@@ -427,6 +427,10 @@ async def load_history_for_llm(
             break
         skipped.extend(chunk_skipped)
         for role, sequence, content in chunk:
+            if role == "assistant" and not content.strip():
+                # The empty reply that closes a chained step (``chain_step`` set, no text):
+                # a blank assistant block is refused by some providers (Bedrock, Google).
+                continue
             newest_first.append({"role": role, "content": content})
             sequences_newest_first.append(sequence)
             chars += len(content)
@@ -1714,6 +1718,9 @@ async def persist_assistant_message(
         chain_step = (
             await db.execute(select(Message.chain_step).where(Message.id == prompt_id))
         ).scalar_one_or_none()
+        if not chain_step:
+            # Not on a later step of a chain: the turn stores what it always stored.
+            chain_persona_id = None
     next_seq = await _next_sequence(db, conversation.id)
     encrypted = await encrypt_message_content(db, content, conversation.user_id)
     # The secrets the turn minted (stashed on its prompt the moment they were

@@ -515,3 +515,40 @@ async def test_the_supervisor_reports_the_persona_it_picked_for_the_steps_own_wr
     chain = ChainRun(step=1, cap=3, answers=[_answer(a)], forced_persona_id=b.id)
     await _step(db, w, conversation, chain, router=None)
     assert chain.picked_persona_id == b.id
+
+
+@pytest.mark.asyncio
+async def test_the_empty_reply_that_closes_a_step_never_reaches_the_model_history(db):
+    from backend.agents._history import to_pydantic_ai_history
+    from backend.db.models.identity import User
+    from backend.services._conversations_persistence import (
+        create_conversation,
+        load_history_for_llm,
+        persist_assistant_message,
+        persist_user_message,
+    )
+
+    user = User(
+        email=f"u-{uuid.uuid4()}@test.com",
+        display_name="U",
+        sso_subject=f"s-{uuid.uuid4()}",
+        role="user",
+    )
+    db.add(user)
+    await db.flush()
+    conv = await create_conversation(db, user.id, title="Chained")
+    await persist_user_message(db, conv, "plan it and cost it")
+    await persist_assistant_message(db, conv, "the plan")
+    await persist_assistant_message(db, conv, "", chain_step=1)  # a step the router ended
+    await persist_user_message(db, conv, "and tomorrow?")
+    await db.commit()
+
+    history = await load_history_for_llm(db, conv.id, user.id)
+    assert [(m["role"], m["content"]) for m in history] == [
+        ("user", "plan it and cost it"),
+        ("assistant", "the plan"),
+        ("user", "and tomorrow?"),
+    ]
+    for message in to_pydantic_ai_history(history):
+        for part in message.parts:
+            assert str(getattr(part, "content", "x")).strip() != ""

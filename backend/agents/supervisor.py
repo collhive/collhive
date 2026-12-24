@@ -458,6 +458,16 @@ class Supervisor:
         # exactly as before chaining existed (a stored earlier answer changes nothing).
         chainable = chain_cap > 1 and len(selection) > 1 and skill_id is None
         if not chainable:
+            if chain is not None and chain.closing and chain.step >= 1:
+                # A later step of a chain that began, run again after the turn stopped being
+                # chainable (a persona deselected, the cap set to 1): it must not re-answer the
+                # whole request as a bubble; the step is closed.
+                return SupervisorResult(
+                    response=CHAIN_DONE_SUMMARY,
+                    chain_done=True,
+                    next_sequence=seq,
+                    usage=_aggregate_usage(usage_acc),
+                )
             chain = None
         step = chain.step if chain is not None else 0
         request_text = message

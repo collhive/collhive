@@ -44,13 +44,16 @@ class ChainRun:
     (when it is still reachable; else the router decides again). ``fresh`` is a step the
     router opened just now (not a Retry, Continue or resumed attempt of one): the chat-policy
     guard already screened the request at the first step. ``picked_persona_id`` is filled by
-    the Supervisor once the step's persona is known, for the step's own writers to read."""
+    the Supervisor once the step's persona is known, for the step's own writers to read.
+    ``closing``: the prompt has a stored later step; if the turn can no longer be chained (the
+    persona was deselected, the cap is 1), the step is closed, not answered again."""
 
     step: int = 0
     cap: int = 1
     answers: Sequence[ChainAnswer] = field(default_factory=tuple)
     forced_persona_id: UUID | None = None
     fresh: bool = False
+    closing: bool = False
     picked_persona_id: UUID | None = None
 
     @property
