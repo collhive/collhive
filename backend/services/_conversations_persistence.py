@@ -1100,15 +1100,18 @@ async def retry_eligibility(
     error_statuses = {AuditStatus.ERROR, AuditStatus.RBAC_DENIED}
     replies = (
         await db.execute(
-            select(Message.audit_event_id, AuditEvent.status, Message.cut_off, Message.chain_step)
+            select(
+                Message.audit_event_id,
+                AuditEvent.status,
+                Message.cut_off,
+                Message.chain_step,
+                Message.automation_run_id,
+            )
             .outerjoin(AuditEvent, AuditEvent.id == Message.audit_event_id)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
                 Message.sequence > message.sequence,
-                # The replies of turns: not an automation's delivery, nor a row no turn wrote.
-                Message.automation_run_id.is_(None),
-                Message.audit_event_id.is_not(None),
             )
             .order_by(Message.sequence)
         )
@@ -1122,11 +1125,17 @@ async def retry_eligibility(
     # A CHAINED turn (several personas answered in turn, ``chain_step``) is judged by its
     # LATEST reply alone: an earlier persona's good answer is no reason to refuse a
     # Retry of the step that failed after it.
-    if any(step is not None for _aid, _status, _cut, step in replies):
-        _aid, status, cut, _step = replies[-1]
+    if any(step is not None for _aid, _status, _cut, step, _run in replies):
+        # Judged by the latest reply of a TURN: an automation's delivery (a run id) or a row
+        # no turn wrote (no audit row) is none. A copied chain (a branch drops the audit ids)
+        # has no such reply, so its latest copied one is judged.
+        turn_replies = [r for r in replies if r.automation_run_id is None and r.audit_event_id]
+        _aid, status, cut, _step, _run = (turn_replies or replies)[-1]
         if status not in error_statuses and not cut:
             return refuse("the message already has an answer")
-    elif any(status not in error_statuses and not cut for _aid, status, cut, _step in replies):
+    elif any(
+        status not in error_statuses and not cut for _aid, status, cut, _step, _run in replies
+    ):
         return refuse("the message already has an answer")
 
     attempts = (
@@ -1201,12 +1210,12 @@ async def retry_eligibility(
 
     # --- the writes its attempts dispatched -------------------------------------
     audited = {row.id for row in attempts}
-    reply_audit_ids = {aid for aid, _status, _cut, _step in replies if aid is not None}
+    reply_audit_ids = {aid for aid, _status, _cut, _step, _run in replies if aid is not None}
     wrote_tools: list[str] | None
     if (
         not audited
         or (reply_audit_ids - audited)
-        or any(aid is None for aid, _s, _c, _st in replies)
+        or any(aid is None for aid, _s, _c, _st, _r in replies)
     ):
         wrote_tools = None
     else:

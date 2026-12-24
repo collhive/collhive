@@ -791,3 +791,49 @@ async def test_a_delivery_during_a_first_step_pause_does_not_make_a_second_step(
     async with session_factory() as s:
         state = await load_chain_state(s, conv.id, await s.get(Message, prompt.id), user.id)
     assert state.step == 0 and state.answers == ()
+
+
+async def _retry_allowed(user, conversation_id) -> bool:
+    detail = await _get_conversation_detail(user, conversation_id)
+    return [m for m in detail.messages if m.role == "user"][-1].retry.allowed
+
+
+@pytest.mark.asyncio
+async def test_a_single_persona_prompt_followed_by_a_delivery_still_refuses_retry(session_factory):
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    with patch("backend.api.chat.live_persona_count", AsyncMock(return_value=1)):
+        await _turn(
+            session_factory, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "an answer"))
+        )
+    await _deliver(session_factory, user.id, conv.id, real=True)
+    assert await _retry_allowed(user, conv.id) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chained", [False, True], ids=["single", "chained"])
+async def test_an_answered_prompt_copied_without_audit_rows_still_refuses_retry(
+    session_factory, chained
+):
+    """What a branch leaves: the copied replies carry no audit id."""
+    import sqlalchemy as sa
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    with patch("backend.api.chat.live_persona_count", AsyncMock(return_value=2 if chained else 1)):
+        await _turn(
+            session_factory,
+            user,
+            _frame(conv.id),
+            _Script(answer_as(A, "Alpha", "an answer", more=True), answer_as(B, "Beta", "more"))
+            if chained
+            else _Script(answer_as(A, "Alpha", "an answer")),
+        )
+    async with session_factory() as s:
+        await s.execute(
+            sa.update(Message)
+            .where(Message.conversation_id == conv.id, Message.role == "assistant")
+            .values(audit_event_id=None)
+        )
+        await s.commit()
+    assert await _retry_allowed(user, conv.id) is False
