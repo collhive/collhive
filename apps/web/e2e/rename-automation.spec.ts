@@ -94,7 +94,9 @@ test.describe("rename an automation", () => {
       const field = page.getByRole("textbox", { name: "Automation name" });
       await field.fill(`  ${renamedOwn}  `);
       await field.press("Enter");
-      await expect(page.getByText(renamedOwn, { exact: true })).toBeVisible();
+      await expect(
+        page.getByTestId("chat-panel-screen").getByText(renamedOwn, { exact: true })
+      ).toBeVisible();
       expect((await client.getAutomation(own.id)).display_name).toBe(renamedOwn);
       await page.getByRole("button", { name: /Back to chat/ }).click();
       // The sidebar shows it without a reload.
