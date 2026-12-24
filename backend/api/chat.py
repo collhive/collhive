@@ -249,6 +249,7 @@ from backend.services.chain_steps import (
     ChainState,
     live_persona_count,
     load_chain_state,
+    prompt_step_marker,
     user_is_active,
 )
 from backend.services.chat_turn import (
@@ -1541,12 +1542,15 @@ async def _process_turn_once(
         if db.in_transaction():
             await db.commit()
         if not chainable_turn and not chain_state.closing:
-            if resume_seed is not None and (user_message.chain_step or 0) >= 1:
+            marked_step = (
+                await prompt_step_marker(db, user_message.id) if resume_seed is not None else 0
+            )
+            if marked_step >= 1:
                 # A paused or failed later step answered after the turn stopped being chainable
                 # (the cap set to 1, a persona deselected): its stored replies hold no step yet
                 # to say so, but the prompt's marker (a pause keeps it) does - it is a later
                 # step of a chain that began, closed, not run as the first persona's answer.
-                chain_state = replace(chain_state, closing=True, step=user_message.chain_step)
+                chain_state = replace(chain_state, closing=True, step=marked_step)
             else:
                 chain_state = ChainState()
         chain_step_index = chain_state.step

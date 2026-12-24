@@ -90,6 +90,10 @@ async def load_chain_state(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
                 Message.sequence > prompt.sequence,
+                # A reply of a turn: not an automation's delivery, and no row written by no turn
+                # (every reply a turn stores carries its audit row).
+                Message.automation_run_id.is_(None),
+                Message.audit_event_id.is_not(None),
             )
             .order_by(Message.sequence)
         )
@@ -150,3 +154,16 @@ async def live_persona_count(db: AsyncSession, conversation_id: UUID, user_id: U
     from backend.services import _supervisor
 
     return len(await _supervisor.live_selection(db, conversation_id, user_id))
+
+
+async def prompt_step_marker(db: AsyncSession, prompt_id: UUID) -> int:
+    """The step a prompt's attempt is on (``messages.chain_step`` of the prompt; a pause keeps
+    it), read fresh from the database - never from an ORM row another read may have cached."""
+    value = (
+        await db.execute(
+            select(Message.chain_step)
+            .where(Message.id == prompt_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    return value or 0

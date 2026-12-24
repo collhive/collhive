@@ -668,3 +668,126 @@ async def test_a_reply_that_follows_a_prompt_with_only_a_delivery_after_it_is_no
     messages = await _fetch_messages(session_factory, conv.id)
     assert [m.chain_step for m in messages[1:]] == [None, None, None]
     assert messages[-1].chain_persona_id is None
+
+
+async def _deliver(maker, user_id, conversation_id, *, real: bool) -> None:
+    """An automation's delivery landing in the conversation: a reply carrying a real run id
+    (*real*), or the faked shape some tests use - no prompt, no run id, no audit row."""
+    from backend.db.constants import AutomationRunStatus, AutomationTrigger
+    from backend.db.models.automations import Automation, AutomationInstance, AutomationRun
+    from backend.services._conversations_persistence import (
+        load_conversation_owned_by,
+        persist_assistant_message,
+    )
+
+    async with maker() as s:
+        run_id = None
+        if real:
+            automation = Automation(display_name="Digest")
+            s.add(automation)
+            await s.flush()
+            instance = AutomationInstance(blueprint_id=automation.id, user_id=user_id)
+            s.add(instance)
+            await s.flush()
+            run = AutomationRun(
+                instance_id=instance.id,
+                trigger=AutomationTrigger.MANUAL,
+                status=AutomationRunStatus.SUCCESS,
+            )
+            s.add(run)
+            await s.flush()
+            run_id = run.id
+        conv = await load_conversation_owned_by(s, conversation_id, user_id)
+        await persist_assistant_message(s, conv, "your digest", automation_run_id=run_id)
+        await s.commit()
+
+
+async def _paused_second_step_world(maker):
+    """A turn whose first persona (A) answered and whose second (B) is paused."""
+    from backend.agents.resume import ResumeState
+
+    user = await _make_user(maker)
+    conv = await _make_conversation(maker, user.id)
+    await _turn(maker, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "alpha part")))
+    prompt = await _prompt_row(maker, conv.id)
+    claim = await _reclaim(maker, prompt.id)
+    await _mark_step(maker, prompt.id, 1)
+    paused_b = ResumeState(persona_id=B, skill_id=None, calls_made=1, calls=(), delivered_files=())
+    return user, conv, prompt, claim, paused_b
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("real", [True, False], ids=["real_run", "faked_shape"])
+async def test_a_delivery_landing_while_a_later_step_is_paused_is_no_reply_of_the_prompt(
+    session_factory, real
+):
+    user, conv, prompt, claim, paused_b = await _paused_second_step_world(session_factory)
+    await _deliver(session_factory, user.id, conv.id, real=real)
+
+    async with session_factory() as s:
+        state = await load_chain_state(s, conv.id, await s.get(Message, prompt.id), user.id)
+    assert state.step == 1 and state.closing is False
+    assert [a.persona_id for a in state.answers] == [A] and state.used_persona_ids == {A}
+
+    seen: dict = {}
+
+    async def b_answers(**kwargs):
+        seen["chain"] = kwargs["chain"]
+        return await answer_as(B, "Beta", "beta part")(**kwargs)
+
+    # B answers the pause: the chain ends there - no third step, and A does not run again.
+    script = _Script(b_answers)
+    with _with_seed(paused_b):
+        ws = await _turn(session_factory, user, _queued_frame(conv.id, prompt.id, claim), script)
+    assert ws.frames_of_type("error") == []
+    assert len(script.calls) == 1
+    assert [a.persona_id for a in seen["chain"].answers] == [A] and seen["chain"].step == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_after_a_failed_later_step_leaves_the_retry_to_that_persona(
+    session_factory,
+):
+    user, conv, prompt = await _chain_with_failed_second_step(session_factory)
+    await _deliver(session_factory, user.id, conv.id, real=True)
+
+    async with session_factory() as s:
+        state = await load_chain_state(s, conv.id, await s.get(Message, prompt.id), user.id)
+    assert state.step == 1 and state.failed_persona_id == B
+    assert [a.persona_id for a in state.answers] == [A]
+    detail = await _get_conversation_detail(user, conv.id)
+    assert [m for m in detail.messages if m.role == "user"][-1].retry.allowed is True
+
+    seen: dict = {}
+
+    async def b_again(**kwargs):
+        seen["chain"] = kwargs["chain"]
+        return await answer_as(B, "Beta", "beta part")(**kwargs)
+
+    await _turn(session_factory, user, _frame(conv.id, retry_of=str(prompt.id)), _Script(b_again))
+    assert seen["chain"].forced_persona_id == B and seen["chain"].step == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_during_a_first_step_pause_does_not_make_a_second_step(session_factory):
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    await _turn(
+        session_factory, user, _frame(conv.id), _Script(answer_as(A, "Alpha", "alpha part"))
+    )
+    prompt = await _prompt_row(session_factory, conv.id)
+    async with session_factory() as s:
+        # Remove the turn's own reply: the prompt is paused in step 0 with only the delivery
+        # after it.
+        import sqlalchemy as sa
+
+        await s.execute(
+            sa.delete(Message).where(
+                Message.conversation_id == conv.id, Message.role == "assistant"
+            )
+        )
+        await s.commit()
+    await _deliver(session_factory, user.id, conv.id, real=True)
+    async with session_factory() as s:
+        state = await load_chain_state(s, conv.id, await s.get(Message, prompt.id), user.id)
+    assert state.step == 0 and state.answers == ()

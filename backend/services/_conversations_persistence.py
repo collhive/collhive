@@ -1106,6 +1106,9 @@ async def retry_eligibility(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
                 Message.sequence > message.sequence,
+                # The replies of turns: not an automation's delivery, nor a row no turn wrote.
+                Message.automation_run_id.is_(None),
+                Message.audit_event_id.is_not(None),
             )
             .order_by(Message.sequence)
         )
