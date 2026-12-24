@@ -43,9 +43,18 @@ export async function selectPersona(page: Page, personaName: string): Promise<vo
  * skills, so this is safe while other persona cards are open too.
  */
 export async function expandWorkforcePersona(page: Page, personaName: string): Promise<void> {
-  const expandButton = page.getByRole("button", { name: `Expand persona ${personaName}` });
-  const collapseButton = page.getByRole("button", { name: `Collapse persona ${personaName}` });
-  const teachAction = page.getByRole("button", { name: `Teach ${personaName} a skill` });
+  const expandButton = page.getByRole("button", {
+    name: `Expand persona ${personaName}`,
+    exact: true,
+  });
+  const collapseButton = page.getByRole("button", {
+    name: `Collapse persona ${personaName}`,
+    exact: true,
+  });
+  const teachAction = page.getByRole("button", {
+    name: `Teach ${personaName} a skill`,
+    exact: true,
+  });
   await expect(async () => {
     if (await expandButton.isVisible()) await expandButton.click({ timeout: 2000 });
     await expect(collapseButton).toBeVisible({ timeout: 2000 });
