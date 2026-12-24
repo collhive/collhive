@@ -184,6 +184,23 @@ async def write_turn_checkpoint(
         return not await _superseded(db, message_id, claim)
 
 
+async def clear_turn_checkpoint(message_id: UUID, claim: UUID) -> None:
+    """Drop the per-call checkpoint of the attempt holding *message_id*'s *claim*: the next
+    step of a chained turn starts from nothing, and must never replay the calls the step
+    before it left there. Own short session, committed at once, guarded by the claim."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            sa.update(Message)
+            .where(
+                Message.id == message_id,
+                Message.heartbeat_claim == claim,
+                Message.heartbeat_ended.is_(False),
+            )
+            .values(turn_checkpoint=None)
+        )
+        await db.commit()
+
+
 async def pause_turn_attempt(
     message_id: UUID, claim: UUID, user_id: UUID, state_json: str, reason: TurnWaitReason
 ) -> bool:

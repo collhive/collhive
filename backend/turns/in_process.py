@@ -200,6 +200,10 @@ class _Turn:
         consulted persona's text, is never published, so is never kept - and a
         `stream_reset` discards it, as it discards the client's."""
         kind = frame.get("type")
+        if kind == "chain_step":
+            # The next persona of a chained turn: a new bubble, its own text and line.
+            self.text_so_far = ""
+            self.progress = None
         if kind == "text_chunk":
             self.text_so_far += str(frame.get("content") or "")
         elif kind == "stream_reset":
@@ -244,6 +248,10 @@ class _Turn:
             self.read_outcome = True
         else:
             self.outcome = activity
+
+    def begin_step(self) -> None:
+        self._finishing = False
+        self.stop_pending = False
 
     def begin_finishing(self) -> None:
         self._finishing = True

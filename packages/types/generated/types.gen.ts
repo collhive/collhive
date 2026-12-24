@@ -7843,6 +7843,10 @@ export type MessageOut = {
      * Tool Results Compacted
      */
     tool_results_compacted?: boolean;
+    /**
+     * Chain Step
+     */
+    chain_step?: number | null;
     usage?: UsageOut | null;
     /**
      * Summary Note
@@ -15977,6 +15981,55 @@ export type ToolConfirmPayload = {
 export type AgentAction = NavigateTo | FocusElement | PrefillApiOperations;
 
 /**
+ * ChainDoneFrame
+ *
+ * The router decided no other persona is needed: the pending bubble a ``chain_step``
+ * opened (still showing "Choosing the next persona…") goes away, and the turn ends.
+ */
+export type ChainDoneFrame = {
+    /**
+     * Type
+     */
+    type?: 'chain_done';
+    /**
+     * Turn Id
+     */
+    turn_id?: string | null;
+};
+
+/**
+ * ChainStepFrame
+ *
+ * A chained turn's next persona is about to answer: a new bubble begins.
+ *
+ * Sent first thing when a turn goes on to another persona after one answered (the
+ * conversation's router decides, see ``chat_max_personas_per_turn``), whatever the
+ * Detailed view setting. ``turn_id`` is the NEW step's id - the frames that follow
+ * (``progress`` "Choosing the next persona…", ``routed``, ``text_chunk``, ``response``)
+ * carry it, and the previous bubble's frames are over. The client opens a pending bubble
+ * under the prompt for it; ``chain_done`` takes it away again when the router decides no
+ * other persona is needed. ``step`` is 1 for the second persona, 2 for the third.
+ */
+export type ChainStepFrame = {
+    /**
+     * Type
+     */
+    type?: 'chain_step';
+    /**
+     * Turn Id
+     */
+    turn_id?: string | null;
+    /**
+     * Step
+     */
+    step: number;
+    /**
+     * User Message Id
+     */
+    user_message_id?: string | null;
+};
+
+/**
  * ConversationActivityFrame
  *
  * User channel: a conversation's sidebar dot
@@ -16340,7 +16393,7 @@ export type ProgressFrame = {
     /**
      * Kind
      */
-    kind: 'routing' | 'thinking' | 'using_tool' | 'reading_results' | 'consulting';
+    kind: 'routing' | 'routing_next' | 'thinking' | 'using_tool' | 'reading_results' | 'consulting';
     /**
      * Server Name
      */
@@ -16758,7 +16811,7 @@ export type TurnProgress = {
     /**
      * Kind
      */
-    kind: 'routing' | 'thinking' | 'using_tool' | 'reading_results' | 'consulting';
+    kind: 'routing' | 'routing_next' | 'thinking' | 'using_tool' | 'reading_results' | 'consulting';
     /**
      * Server Name
      */
@@ -16885,6 +16938,10 @@ export type ChatFrame = ({
 } & RecoveryFrame) | ({
     type: 'progress';
 } & ProgressFrame) | ({
+    type: 'chain_step';
+} & ChainStepFrame) | ({
+    type: 'chain_done';
+} & ChainDoneFrame) | ({
     type: 'environment_status';
 } & EnvironmentStatusFrame) | ({
     type: 'stream_reset';

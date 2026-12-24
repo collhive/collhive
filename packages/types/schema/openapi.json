@@ -28898,6 +28898,17 @@
             "title": "Tool Results Compacted",
             "default": false
           },
+          "chain_step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Step"
+          },
           "usage": {
             "anyOf": [
               {
@@ -43233,6 +43244,76 @@
           }
         ]
       },
+      "ChainDoneFrame": {
+        "description": "The router decided no other persona is needed: the pending bubble a ``chain_step``\nopened (still showing \"Choosing the next persona\u2026\") goes away, and the turn ends.",
+        "properties": {
+          "type": {
+            "const": "chain_done",
+            "default": "chain_done",
+            "title": "Type",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          }
+        },
+        "title": "ChainDoneFrame",
+        "type": "object"
+      },
+      "ChainStepFrame": {
+        "description": "A chained turn's next persona is about to answer: a new bubble begins.\n\nSent first thing when a turn goes on to another persona after one answered (the\nconversation's router decides, see ``chat_max_personas_per_turn``), whatever the\nDetailed view setting. ``turn_id`` is the NEW step's id - the frames that follow\n(``progress`` \"Choosing the next persona\u2026\", ``routed``, ``text_chunk``, ``response``)\ncarry it, and the previous bubble's frames are over. The client opens a pending bubble\nunder the prompt for it; ``chain_done`` takes it away again when the router decides no\nother persona is needed. ``step`` is 1 for the second persona, 2 for the third.",
+        "properties": {
+          "type": {
+            "const": "chain_step",
+            "default": "chain_step",
+            "title": "Type",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "user_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Message Id"
+          }
+        },
+        "required": [
+          "step"
+        ],
+        "title": "ChainStepFrame",
+        "type": "object"
+      },
       "ConversationActivityFrame": {
         "description": "User channel: a conversation's sidebar dot\nchanged. Sent to every chat socket of the owner (and no one else) on every\nturn transition - queued/running (``busy``), paused (``needs_input``), ended\n(``ready``, ``failed``, ``stopped``). ``activity`` is null when the\nconversation has no dot. No message content.",
         "properties": {
@@ -43762,6 +43843,7 @@
           "kind": {
             "enum": [
               "routing",
+              "routing_next",
               "thinking",
               "using_tool",
               "reading_results",
@@ -44421,6 +44503,7 @@
           "kind": {
             "enum": [
               "routing",
+              "routing_next",
               "thinking",
               "using_tool",
               "reading_results",
@@ -44612,6 +44695,8 @@
       "ChatFrame": {
         "discriminator": {
           "mapping": {
+            "chain_done": "#/components/schemas/ChainDoneFrame",
+            "chain_step": "#/components/schemas/ChainStepFrame",
             "conversation_activity": "#/components/schemas/ConversationActivityFrame",
             "conversation_added": "#/components/schemas/ConversationAddedFrame",
             "conversation_created": "#/components/schemas/ConversationCreatedFrame",
@@ -44659,6 +44744,12 @@
           },
           {
             "$ref": "#/components/schemas/ProgressFrame"
+          },
+          {
+            "$ref": "#/components/schemas/ChainStepFrame"
+          },
+          {
+            "$ref": "#/components/schemas/ChainDoneFrame"
           },
           {
             "$ref": "#/components/schemas/EnvironmentStatusFrame"

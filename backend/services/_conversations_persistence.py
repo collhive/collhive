@@ -1096,13 +1096,14 @@ async def retry_eligibility(
     error_statuses = {AuditStatus.ERROR, AuditStatus.RBAC_DENIED}
     replies = (
         await db.execute(
-            select(Message.audit_event_id, AuditEvent.status, Message.cut_off)
+            select(Message.audit_event_id, AuditEvent.status, Message.cut_off, Message.chain_step)
             .outerjoin(AuditEvent, AuditEvent.id == Message.audit_event_id)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
                 Message.sequence > message.sequence,
             )
+            .order_by(Message.sequence)
         )
     ).all()
     # An answer cut off by the model's output limit is not a
@@ -1110,7 +1111,15 @@ async def retry_eligibility(
     # like a failed attempt's error reply, and Continue is the other way out).
     # Only while the LATEST reply is still cut off: a Continue that finished it
     # has made it an answer.
-    if any(status not in error_statuses and not cut for _aid, status, cut in replies):
+    #
+    # A CHAINED turn (several personas answered in turn, ``chain_step``) is judged by its
+    # LATEST reply alone: an earlier persona's good answer is no reason to refuse a
+    # Retry of the step that failed after it.
+    if any(step is not None for _aid, _status, _cut, step in replies):
+        _aid, status, cut, _step = replies[-1]
+        if status not in error_statuses and not cut:
+            return refuse("the message already has an answer")
+    elif any(status not in error_statuses and not cut for _aid, status, cut, _step in replies):
         return refuse("the message already has an answer")
 
     attempts = (
@@ -1185,9 +1194,13 @@ async def retry_eligibility(
 
     # --- the writes its attempts dispatched -------------------------------------
     audited = {row.id for row in attempts}
-    reply_audit_ids = {aid for aid, _status, _cut in replies if aid is not None}
+    reply_audit_ids = {aid for aid, _status, _cut, _step in replies if aid is not None}
     wrote_tools: list[str] | None
-    if not audited or (reply_audit_ids - audited) or any(aid is None for aid, _s, _c in replies):
+    if (
+        not audited
+        or (reply_audit_ids - audited)
+        or any(aid is None for aid, _s, _c, _st in replies)
+    ):
         wrote_tools = None
     else:
         calls = (
@@ -1688,7 +1701,11 @@ async def persist_assistant_message(
     user_choices: list[dict] | None = None,
     tool_results_compacted: bool = False,
     prompt_id: UUID | None = None,
+    chain_step: int | None = None,
 ) -> Message:
+    """Store an assistant message. *chain_step*: which step of a chained turn it is
+    (1 for the second persona's bubble); ``None`` or 0 for the first bubble of a turn,
+    which stores NULL like every message before chaining."""
     next_seq = await _next_sequence(db, conversation.id)
     encrypted = await encrypt_message_content(db, content, conversation.user_id)
     # The secrets the turn minted (stashed on its prompt the moment they were
@@ -1730,6 +1747,7 @@ async def persist_assistant_message(
         cut_off_reason=cut_off_reason,
         # The run replaced some earlier tool results with stubs.
         tool_results_compacted=tool_results_compacted,
+        chain_step=chain_step or None,
     )
     db.add(msg)
     conversation.message_count += 1

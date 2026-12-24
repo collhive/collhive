@@ -313,7 +313,9 @@ class RecoveryFrame(BaseModel):
 
 
 # Mirrors `backend.telemetry.progress.ProgressKind` (pinned by a unit test).
-ProgressKindName = Literal["routing", "thinking", "using_tool", "reading_results", "consulting"]
+ProgressKindName = Literal[
+    "routing", "routing_next", "thinking", "using_tool", "reading_results", "consulting"
+]
 
 
 class ProgressFrame(BaseModel):
@@ -709,6 +711,32 @@ class ResyncFrame(BaseModel):
     conversation_id: UUID | None = None
 
 
+class ChainStepFrame(BaseModel):
+    """A chained turn's next persona is about to answer: a new bubble begins.
+
+    Sent first thing when a turn goes on to another persona after one answered (the
+    conversation's router decides, see ``chat_max_personas_per_turn``), whatever the
+    Detailed view setting. ``turn_id`` is the NEW step's id - the frames that follow
+    (``progress`` "Choosing the next persona…", ``routed``, ``text_chunk``, ``response``)
+    carry it, and the previous bubble's frames are over. The client opens a pending bubble
+    under the prompt for it; ``chain_done`` takes it away again when the router decides no
+    other persona is needed. ``step`` is 1 for the second persona, 2 for the third."""
+
+    type: Literal["chain_step"] = "chain_step"
+    turn_id: str | None = None
+    step: int
+    # The employee's prompt the chain answers (what a Retry names).
+    user_message_id: UUID | None = None
+
+
+class ChainDoneFrame(BaseModel):
+    """The router decided no other persona is needed: the pending bubble a ``chain_step``
+    opened (still showing "Choosing the next persona…") goes away, and the turn ends."""
+
+    type: Literal["chain_done"] = "chain_done"
+    turn_id: str | None = None
+
+
 class TurnAliveFrame(BaseModel):
     """Server -> client: the turn is still being run.
     The process running a turn sends one on the conversation's channel with every
@@ -729,6 +757,8 @@ ChatFrame = Annotated[
     | NeedsCredentialFrame
     | RecoveryFrame
     | ProgressFrame
+    | ChainStepFrame
+    | ChainDoneFrame
     | EnvironmentStatusFrame
     | StreamResetFrame
     | SummarisedFrame

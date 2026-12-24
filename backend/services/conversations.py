@@ -697,6 +697,7 @@ async def get_conversation_detail(
                     run_retry=run_retry_by_message.get(m.id),
                     cut_off=bool(m.cut_off),
                     cut_off_reason=m.cut_off_reason if m.cut_off else None,
+                    chain_step=m.chain_step,
                     tool_results_compacted=bool(m.tool_results_compacted),
                     summary_note=(
                         conv.rolling_summary is not None

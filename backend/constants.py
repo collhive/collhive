@@ -2225,6 +2225,9 @@ CHAT_USER_RUNNING_TURNS_LIMIT_MAX = 100
 DEFAULT_CHAT_MAX_PERSONAS_PER_TURN = 3
 CHAT_MAX_PERSONAS_PER_TURN_MIN = 1
 CHAT_MAX_PERSONAS_PER_TURN_MAX = 10
+# How much of each earlier persona's answer the router reads when it decides whether another
+# persona is needed (characters; a longer answer is cut, its start and end kept apart by a mark).
+CHAIN_ROUTER_ANSWER_MAX_CHARS = 4000
 
 # How long the process shutdown waits for running chat turns to
 # save their answer (the telemetry writer's drain pattern) before cancelling

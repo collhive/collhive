@@ -264,6 +264,11 @@ class MessageOut(BaseModel):
     # it ("Some earlier tool results were compacted to make room."). Stored on
     # the message when the turn ends.
     tool_results_compacted: bool = False
+    # Which step of a CHAINED turn this assistant message is: 1 for the second persona's
+    # bubble, 2 for the third. Null on the first bubble of every turn. A reload draws a
+    # message whose step is higher than the one before it as a new bubble, never as a
+    # retry of the earlier answer (a retry repeats the step it re-runs).
+    chain_step: int | None = None
     # The tokens and estimated cost of this assistant answer, set
     # only when the caller's setting (or DEBUG grant) allows it - the server
     # leaves it null otherwise, and the cost fields out for "tokens only".

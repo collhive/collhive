@@ -22,7 +22,10 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from backend.constants import DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT
+from backend.constants import (
+    DEFAULT_CHAT_MAX_PERSONAS_PER_TURN,
+    DEFAULT_CHAT_USER_RUNNING_TURNS_LIMIT,
+)
 from backend.db.constants import DetailedViewMode
 from backend.db.models.platform import SystemConfig
 from backend.db.models.tenant import TenantConfig
@@ -110,6 +113,16 @@ async def get_detailed_view_mode() -> str:
         result = await db.execute(select(TenantConfig).limit(1))
         cfg = result.scalar_one_or_none()
         return cfg.detailed_view_mode if cfg else DetailedViewMode.DEFAULT_OFF
+
+
+async def get_chat_max_personas_per_turn() -> int:
+    """``system_config.chat_max_personas_per_turn``: the most personas that may answer one
+    chat turn (1 = chaining off). The default when the singleton row is missing."""
+    async with session() as db:
+        value = (
+            await db.execute(select(SystemConfig.chat_max_personas_per_turn).limit(1))
+        ).scalar_one_or_none()
+        return value if value is not None else DEFAULT_CHAT_MAX_PERSONAS_PER_TURN
 
 
 async def get_user_running_turns_limit() -> int:
