@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedConversation } from "./fixtures/seedConversation";
 import { seedDeliveryForDevAdmin } from "./fixtures/seedDelivery";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
@@ -42,15 +43,7 @@ test.describe("persona card: automations with their result threads", () => {
 
       await page.reload();
       await waitForChatReady(page);
-      const expand = page.getByRole("button", {
-        name: `Expand persona ${seededPersona.personaName}`,
-      });
-      await expect(async () => {
-        if (await expand.isVisible()) await expand.click({ timeout: 2000 });
-        await expect(page.getByTestId("workforce-automations-toggle")).toBeVisible({
-          timeout: 2000,
-        });
-      }).toPass({ timeout: 15000 });
+      await expandWorkforcePersona(page, seededPersona.personaName);
 
       // Recent conversations: the plain chat, not the delivery thread (an
       // untitled conversation reads "Conversation from ...").

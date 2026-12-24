@@ -3,6 +3,7 @@ import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { psql } from "../../admin/e2e/fixtures/db";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
 /**
@@ -68,15 +69,7 @@ test.describe("rename an automation", () => {
 
       await page.reload();
       await waitForChatReady(page);
-      const expand = page.getByRole("button", {
-        name: `Expand persona ${seededPersona.personaName}`,
-      });
-      await expect(async () => {
-        if (await expand.isVisible()) await expand.click({ timeout: 2000 });
-        await expect(page.getByTestId("workforce-automations-toggle")).toBeVisible({
-          timeout: 2000,
-        });
-      }).toPass({ timeout: 15000 });
+      await expandWorkforcePersona(page, seededPersona.personaName);
       const running = page.getByTestId("workforce-automations-list");
       await expect(
         running.getByRole("button", { name: `Open automation ${ownName}` })

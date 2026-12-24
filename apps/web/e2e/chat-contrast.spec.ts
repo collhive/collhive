@@ -175,9 +175,7 @@ for (const theme of ["dark", "light"] as const) {
       await debugSwitchEarly.click();
     }
     await expect(debugSwitchEarly).toHaveAttribute("aria-checked", "true");
-    await page
-      .getByRole("button", { name: `Expand persona ${restrictedPersona.personaName}` })
-      .click();
+    await expandWorkforcePersona(page, restrictedPersona.personaName);
     // Both Contrast A (selected, its card is open) and Contrast R attach a
     // server, so two cards render a Tools section: expand and sample every one.
     const toolsToggles = page.getByTestId("workforce-tools-toggle");

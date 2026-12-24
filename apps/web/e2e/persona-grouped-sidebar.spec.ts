@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedConversation } from "./fixtures/seedConversation";
 import { devAdminUserId, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
@@ -77,8 +78,7 @@ test.describe("persona-grouped conversation sidebar", () => {
       // Persona A's card: one "Recent conversations" list, no inner
       // label. The group's first page carries its pin on top of 10 unpinned rows;
       // the list shows the first 10 of them, "Show all" the rest.
-      const expandA = page.getByRole("button", { name: `Expand persona ${personaA.personaName}` });
-      if (await expandA.isVisible()) await expandA.click();
+      await expandWorkforcePersona(page, personaA.personaName);
       const recent = page.getByTestId("workforce-recent");
       await expect(page.getByTestId("workforce-recent-toggle")).toHaveAttribute(
         "aria-expanded",

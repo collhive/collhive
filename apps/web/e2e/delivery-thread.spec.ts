@@ -9,6 +9,7 @@ import {
   pointModelAtMockLlm,
 } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedDeliveryForDevAdmin } from "./fixtures/seedDelivery";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
@@ -75,9 +76,7 @@ test.describe("delivery thread", () => {
       await page.reload();
       await waitForChatReady(page);
 
-      await page
-        .getByRole("button", { name: `Expand persona ${seededPersona.personaName}` })
-        .click();
+      await expandWorkforcePersona(page, seededPersona.personaName);
       // The delivery thread is reached from the persona card's Automations
       // list (the sidebar's Deliveries section was).
       const deliveryRow = page

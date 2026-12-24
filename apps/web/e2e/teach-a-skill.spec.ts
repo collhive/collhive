@@ -56,7 +56,7 @@ test.describe("Teach a skill", () => {
       // The only persona is pre-selected, which default-
       // expands its Workforce card.
       await expandWorkforcePersona(page, personaName);
-      await page.getByRole("button", { name: /^Teach .+ a skill$/ }).click();
+      await page.getByRole("button", { name: `Teach ${personaName} a skill`, exact: true }).click();
 
       await expect(page.getByText(`Teach ${personaName} a skill`)).toBeVisible();
       // The screen says where the skill will live.

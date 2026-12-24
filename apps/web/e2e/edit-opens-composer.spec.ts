@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { adminApiClient } from "../../admin/e2e/fixtures/adminApi";
 import { setUpMockLlmProvider } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
+import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
 
 /**
@@ -43,15 +44,7 @@ test.describe("own automation page: Edit opens the composer", () => {
 
       await page.reload();
       await waitForChatReady(page);
-      const expand = page.getByRole("button", {
-        name: `Expand persona ${seededPersona.personaName}`,
-      });
-      await expect(async () => {
-        if (await expand.isVisible()) await expand.click({ timeout: 2000 });
-        await expect(page.getByTestId("workforce-automations-toggle")).toBeVisible({
-          timeout: 2000,
-        });
-      }).toPass({ timeout: 15000 });
+      await expandWorkforcePersona(page, seededPersona.personaName);
 
       // Hold the list fetch: the Automations list must never show on the way in.
       let release: () => void = () => {};
