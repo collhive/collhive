@@ -112,6 +112,8 @@ dev = [
   # backend.worker. Runs via `npm run lint:imports` (a pre-commit hook,
   # fast stage) — see docs/claude-roles/CLAUDE-CODER.md.
   "import-linter>=2.0",
+  # Repo-wide dead-code report over backend/ (report-only): `npm run lint:deadcode:py`.
+  "vulture>=2.14",
 ]
 
 # This repo is deliberately NOT an installable package — no
@@ -161,3 +163,25 @@ timeout = 600
 timeout_method = "signal"
 faulthandler_timeout = 900
 faulthandler_exit_on_timeout = true
+
+# Dead-code scan (report-only): `npm run lint:deadcode:py` -> scripts/check-deadcode-py.py.
+# 60 is vulture's floor and the only level that reports unused functions, classes
+# and variables (80+ finds only unused imports/arguments and unreachable code).
+# The tests stay in the scan as users: a helper only a test calls is not reported.
+[tool.vulture]
+paths = ["backend", "scripts/vulture_whitelist.py"]
+exclude = ["backend/db/migrations/", "backend/tests/fixtures/"]
+min_confidence = 60
+ignore_decorators = [
+  "@admin_tool",                       # Studio Assistant tools: registered, called by name
+  "@*router.*",                       # FastAPI route handlers
+  "@app.*",                            # FastAPI app-level handlers, middleware, exception handlers
+  "@pytest.*",                         # pytest fixtures and marks
+  "@*validator",                       # pydantic validators (field_validator, model_validator, ...)
+  "@model_serializer",                 # pydantic serialisers
+  "@field_serializer",
+  "@computed_field",                   # pydantic serialised property
+  "@event.listens_for",                # SQLAlchemy event hooks
+  "@hybrid_property",                  # SQLAlchemy
+]
+ignore_names = ["model_config", "test_*", "Test*"]

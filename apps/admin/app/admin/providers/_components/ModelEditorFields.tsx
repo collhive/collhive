@@ -145,8 +145,7 @@ function discoverErrorMessage(err: DiscoveryError): string {
  * The model editor: four tabs — General, Limits & cost,
  * Reasoning & inputs, Retries — over ONE form (`form`/`onChange`). Every
  * tab panel stays mounted (`hidden` when not selected), so a value survives a
- * tab switch and a field is still reachable by id (the Admin Assistant's
- * `prefill_field`) while its tab is not selected. Below, the original note on
+ * tab switch and a field is still reachable by id while its tab is not selected. Below, the original note on
  * the field controls for `AddEditModelModal`'s replacement — the design's
  * `InlineEditorBand` wraps `children` in a fixed 220px
  * column (the design's `.editorband`, sized for a

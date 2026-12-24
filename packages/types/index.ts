@@ -22,7 +22,7 @@ export type ModelListEntry = ModelListModelEntry | ModelListChainEntry;
 // AgentAction — discriminated union
 // ---------------------------------------------------------------------------
 // The canonical AgentAction union and all its member types (NavigateTo,
-// HighlightElement, OpenDrawer, PrefillField, FocusElement) are generated
+// FocusElement, PrefillApiOperations) are generated
 // from the Pydantic models in backend/admin_agent/actions.py and re-exported
 // above.
 //

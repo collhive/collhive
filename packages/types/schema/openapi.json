@@ -41938,25 +41938,6 @@
         "title": "FocusElement",
         "type": "object"
       },
-      "HighlightElement": {
-        "properties": {
-          "action_type": {
-            "const": "highlight_element",
-            "default": "highlight_element",
-            "title": "Action Type",
-            "type": "string"
-          },
-          "selector": {
-            "title": "Selector",
-            "type": "string"
-          }
-        },
-        "required": [
-          "selector"
-        ],
-        "title": "HighlightElement",
-        "type": "object"
-      },
       "NavigateTo": {
         "properties": {
           "action_type": {
@@ -41974,25 +41955,6 @@
           "route"
         ],
         "title": "NavigateTo",
-        "type": "object"
-      },
-      "OpenDrawer": {
-        "properties": {
-          "action_type": {
-            "const": "open_drawer",
-            "default": "open_drawer",
-            "title": "Action Type",
-            "type": "string"
-          },
-          "drawer_id": {
-            "title": "Drawer Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "drawer_id"
-        ],
-        "title": "OpenDrawer",
         "type": "object"
       },
       "PrefillApiOperations": {
@@ -42018,29 +41980,6 @@
         "title": "PrefillApiOperations",
         "type": "object"
       },
-      "PrefillField": {
-        "properties": {
-          "action_type": {
-            "const": "prefill_field",
-            "default": "prefill_field",
-            "title": "Action Type",
-            "type": "string"
-          },
-          "field_id": {
-            "title": "Field Id",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value"
-          }
-        },
-        "required": [
-          "field_id",
-          "value"
-        ],
-        "title": "PrefillField",
-        "type": "object"
-      },
       "AdminAgentResponse": {
         "properties": {
           "text": {
@@ -42053,15 +41992,6 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/NavigateTo"
-                },
-                {
-                  "$ref": "#/components/schemas/HighlightElement"
-                },
-                {
-                  "$ref": "#/components/schemas/OpenDrawer"
-                },
-                {
-                  "$ref": "#/components/schemas/PrefillField"
                 },
                 {
                   "$ref": "#/components/schemas/FocusElement"
@@ -43071,15 +43001,6 @@
         "anyOf": [
           {
             "$ref": "#/components/schemas/NavigateTo"
-          },
-          {
-            "$ref": "#/components/schemas/HighlightElement"
-          },
-          {
-            "$ref": "#/components/schemas/OpenDrawer"
-          },
-          {
-            "$ref": "#/components/schemas/PrefillField"
           },
           {
             "$ref": "#/components/schemas/FocusElement"

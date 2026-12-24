@@ -1,0 +1,27 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": false,
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.{mjs,cjs,js}"],
+      "project": ["scripts/**", "e2e/**", "*.ts"],
+      "ignoreDependencies": ["@biomejs/biome"]
+    },
+    "apps/admin": {
+      "entry": ["scripts/*.cjs"],
+      "project": ["**/*.{ts,tsx,cjs,mjs}"],
+      "ignoreDependencies": ["tailwindcss"]
+    },
+    "apps/web": {
+      "project": ["**/*.{ts,tsx,cjs,mjs}"],
+      "ignoreDependencies": ["tailwindcss"]
+    },
+    "packages/*": {
+      "project": ["**/*.{ts,tsx,cjs,mjs}"]
+    },
+    "packages/types": {
+      "project": ["*.{ts,mjs}"]
+    }
+  },
+  "ignoreBinaries": ["psql", "tsc", "lint-imports"]
+}

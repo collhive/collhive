@@ -84,6 +84,17 @@ A segment-level `not-found.tsx` is necessary but not sufficient for "catch every
 
 As of 2026-06-19 this is **report-only** — no failing threshold, exits 0 regardless, and is **not** wired into `turbo`, pre-commit, or CI. It's a visibility tool: run it when you're refactoring or suspect copy-paste, and prefer extracting a shared component/hook/util over duplicating. Baseline at introduction: **69 clones, ~5% duplicated lines** (mostly `.tsx`). Turning it into a CI gate (and the min-tokens threshold) is a deferred decision — don't add a gate without the maintainer's sign-off.
 
+### Dead-code detection (knip + vulture)
+
+Two **report-only** commands (exit 0, not in `turbo`, pre-commit or CI; a CI gate needs the maintainer's sign-off) find what ruff's per-file F rules cannot: a file, export or symbol nothing else uses.
+
+- `npm run lint:deadcode` runs **knip** over `apps/{admin,web}` and `packages/*`, driven by `knip.json` (Next.js, vitest and Playwright entry points are detected; only `scripts/*` is an explicit entry, so an orphan helper under `e2e/` or `test-support/` is reported; `packages/types/generated` counts as a user but is never a target). It reports unused files, exports, types, dependencies and unlisted dependencies/binaries.
+- `npm run lint:deadcode:py` runs **vulture** over `backend/` through `scripts/check-deadcode-py.py`, configured by `[tool.vulture]` in `pyproject.toml`. The floor is confidence 60, the only level that reports unused functions, classes and variables (80+ finds only unused imports, arguments and unreachable code). Tests are scanned as users but never reported. The script skips the fields, columns and members of pydantic, SQLAlchemy and Enum classes, since those are read by reflection; Alembic migrations are excluded; route handlers, `@admin_tool`, validators and pytest fixtures are covered by `ignore_decorators`.
+- **Whitelist rule:** `scripts/vulture_whitelist.py` lists the rest that a framework reaches by name or callback signature. Every entry (or group) carries a reason. Never whitelist a name just to quiet the report; a symbol nothing reaches is deleted, not listed. The same goes for `knip.json`: fix a wrongly reported file by configuring the entry point, not by ignoring the finding.
+- Remaining `knip.json` ignores, with the reason: `@biomejs/biome` (run through `npx` in pre-commit, never imported); `tailwindcss` in `apps/{admin,web}` (reached only through CSS `@import`); binaries `psql` (e2e fixtures), `tsc`, `lint-imports` (Python tool) are not npm packages.
+- `lint:deadcode:py` needs the venv with the dev lock (vulture): the npm script prefers `.venv/bin/python` when it exists, else `python3`.
+- Baseline when introduced (2026-12): the unused-file count is zero; export/symbol findings are tracked, not yet removed. Don't add new unused files.
+
 ### Frontend testing — sociable strategy (vitest)
 
 Frontend tests use **vitest + @testing-library** (harness; per-package `vitest.config.ts`, run via `npm run test` → `turbo run test`, which also gates the `turbo-test` pre-commit hook + CI). Write **sociable** tests, not solitary ones:

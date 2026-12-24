@@ -54,6 +54,16 @@ describe("useAgentActions — navigate_to", () => {
     expect(push).not.toHaveBeenCalled();
     expect(fired).toBe(false);
   });
+
+  it("ignores a removed action type: no throw, no navigation", () => {
+    const { result } = renderHook(() => useAgentActions());
+    expect(() =>
+      act(() => {
+        result.current.executeAll([{ action_type: "highlight_element" } as unknown as AgentAction]);
+      })
+    ).not.toThrow();
+    expect(push).not.toHaveBeenCalled();
+  });
 });
 
 describe("useAgentActions — executeAll: the real production turn shape (.1)", () => {

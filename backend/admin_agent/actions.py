@@ -14,22 +14,6 @@ class NavigateTo(BaseModel):
     route: str
 
 
-class HighlightElement(BaseModel):
-    action_type: Literal["highlight_element"] = "highlight_element"
-    selector: str
-
-
-class OpenDrawer(BaseModel):
-    action_type: Literal["open_drawer"] = "open_drawer"
-    drawer_id: str
-
-
-class PrefillField(BaseModel):
-    action_type: Literal["prefill_field"] = "prefill_field"
-    field_id: str
-    value: Any
-
-
 class FocusElement(BaseModel):
     action_type: Literal["focus_element"] = "focus_element"
     selector: str
@@ -40,6 +24,4 @@ class PrefillApiOperations(BaseModel):
     operations: list[dict[str, Any]]
 
 
-AgentAction = (
-    NavigateTo | HighlightElement | OpenDrawer | PrefillField | FocusElement | PrefillApiOperations
-)
+AgentAction = NavigateTo | FocusElement | PrefillApiOperations
