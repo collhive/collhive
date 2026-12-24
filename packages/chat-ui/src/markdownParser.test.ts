@@ -179,8 +179,9 @@ describe("createMarkdownParser", () => {
   });
 
   it("a 200 KB text of tiny fences costs the UI thread next to nothing per frame", () => {
+    vi.useRealTimers(); // fake timers freeze performance.now(); the restore is in afterEach
     const parser = createMarkdownParser(() => new FakeWorker());
-    const text = "```\na\n```\n".repeat(20_000);
+    const text = "```\na\n```\n".repeat(19_990); // just under the size limit, so each frame is scanned in full
     const times: number[] = [];
     for (let i = 0; i < 9; i++) {
       const t = performance.now();

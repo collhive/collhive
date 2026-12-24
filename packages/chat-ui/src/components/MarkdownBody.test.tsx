@@ -155,13 +155,25 @@ describe("when drawing fails", () => {
     }
   });
 
-  it("shows nesting no real answer has as plain text, without throwing", () => {
+  it("with no worker registered, a large text no real answer has stays plain (nothing is parsed on the UI thread)", () => {
     const nasty = `${"> ".repeat(20000)}x`;
     const { container } = render(<MarkdownBody text={nasty} />);
     expect(container.textContent).toBe(nasty);
     const stars = "*".repeat(10_000);
     const r2 = render(<MarkdownBody text={stars} />);
     expect(r2.container.textContent).toBe(stars);
+  });
+
+  it("a small text no real answer has is refused on the UI thread by the parse itself, and stays plain", () => {
+    const nasty = `${"> ".repeat(500)}x`;
+    expect(nasty.length).toBeLessThan(2048);
+    const { container } = render(<MarkdownBody text={nasty} />);
+    expect(container.textContent).toBe(nasty);
+    expect(container.querySelector("blockquote")).toBeNull();
+    const stars = "*".repeat(1500);
+    const r2 = render(<MarkdownBody text={stars} />);
+    expect(r2.container.textContent).toBe(stars);
+    expect(r2.container.querySelector("em, strong")).toBeNull();
   });
 });
 
