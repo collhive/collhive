@@ -53,6 +53,7 @@ const BASE = {
   profile_precedence: 1,
   debug_enabled: false,
   usage: { model: false, tokens: false, cost: false },
+  detail_level: null,
   members_are_admins: false,
   created_at: "2026-11-01T00:00:00Z",
   updated_at: "2026-11-01T00:00:00Z",
@@ -68,6 +69,7 @@ const FINANCE = {
   security_profile_name: "Contractors",
   debug_enabled: true,
   usage: { model: false, tokens: true, cost: false },
+  detail_level: "balanced",
   members_are_admins: true,
 };
 const SUPPORT = { ...BASE, id: "g-sup", name: "Support", member_count: 1, persona_count: 0 };
@@ -115,6 +117,7 @@ const PREVIEW = {
   debug_lost_members: 0,
   usage_visibility_reduced_members: 0,
   admin_lost_members: 2,
+  detail_level_changed_members: 0,
   would_leave_no_admin: false,
   would_remove_own_admin: false,
 };
@@ -277,6 +280,7 @@ describe("GroupsPageInner — list and order", () => {
     expect(screen.getByText("Profile: Contractors")).toBeInTheDocument();
     expect(screen.getByText("DEBUG")).toBeInTheDocument();
     expect(screen.getByText("Show usage: tokens")).toBeInTheDocument();
+    expect(screen.getByText("Detail: Balanced")).toBeInTheDocument();
     expect(screen.getByText("Members are admins")).toBeInTheDocument();
     expect(screen.getAllByText("No settings")).toHaveLength(2);
     expect(screen.getByText(/The order is the precedence/)).toBeInTheDocument();
@@ -485,6 +489,42 @@ describe("GroupsPageInner — editor", () => {
     });
   });
 
+  it("the answer detail level shows the group's value and sets or clears it through its endpoint", async () => {
+    const { user, panel } = await openEditor();
+    const select = within(panel).getByLabelText("Answer detail level");
+    expect(select).toHaveValue("balanced");
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((o) => o.textContent)
+    ).toEqual(["Not set", "Plain", "Balanced", "Technical"]);
+
+    await user.selectOptions(select, "Technical");
+    await waitFor(() =>
+      expect(callsTo("/api/admin/groups/g-fin/detail-level", "PATCH")).toHaveLength(1)
+    );
+    expect(bodyOf(callsTo("/api/admin/groups/g-fin/detail-level", "PATCH")[0])).toEqual({
+      detail_level: "technical",
+    });
+
+    await user.selectOptions(select, "Not set");
+    await waitFor(() =>
+      expect(callsTo("/api/admin/groups/g-fin/detail-level", "PATCH")).toHaveLength(2)
+    );
+    expect(bodyOf(callsTo("/api/admin/groups/g-fin/detail-level", "PATCH")[1])).toEqual({
+      detail_level: null,
+    });
+  });
+
+  it("a refused detail-level change shows its message", async () => {
+    const { user, panel } = await openEditor();
+    overrides.set("PATCH /api/admin/groups/g-fin/detail-level", () =>
+      jsonResponse({ detail: "Not a level." }, 422)
+    );
+    await user.selectOptions(within(panel).getByLabelText("Answer detail level"), "Plain");
+    expect(await within(panel).findByText("Not a level.")).toBeInTheDocument();
+  });
+
   it("unmarking admin that would leave no admin shows the 409 message", async () => {
     const { user, panel } = await openEditor();
     overrides.set("PATCH /api/admin/groups/g-fin/admin-flag", () =>
@@ -508,6 +548,35 @@ describe("GroupsPageInner — editor", () => {
     await user.click(within(panel).getByRole("button", { name: "Rename" }));
     await waitFor(() => expect(callsTo("/api/admin/groups/g-fin", "PATCH")).toHaveLength(1));
     expect(bodyOf(callsTo("/api/admin/groups/g-fin", "PATCH")[0])).toEqual({ name: "Inventory" });
+  });
+});
+
+describe("GroupsPageInner — delete preview detail level line", () => {
+  it.each([
+    [1, "1 gets a different answer detail level."],
+    [3, "3 get a different answer detail level."],
+  ])("says how many members' level would change (%s)", async (count, line) => {
+    const user = userEvent.setup({ delay: null });
+    route();
+    renderPage();
+    await screen.findByText("12 members");
+    overrides.set("GET /api/admin/groups/g-fin/delete-preview", () =>
+      jsonResponse({ ...PREVIEW, detail_level_changed_members: count })
+    );
+    await openMenu(user, "Finance", "Delete");
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(line)).toBeInTheDocument();
+  });
+
+  it("lists no detail-level line when nobody's level would change", async () => {
+    const user = userEvent.setup({ delay: null });
+    route();
+    renderPage();
+    await screen.findByText("12 members");
+    await openMenu(user, "Finance", "Delete");
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("12 members, 3 inactive.");
+    expect(within(dialog).queryByText(/answer detail level/)).not.toBeInTheDocument();
   });
 });
 

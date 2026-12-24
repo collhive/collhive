@@ -146,7 +146,7 @@ class AdminGroupDeletePreview(BaseModel):
     admin_lost_members: int
     # Members whose effective answer detail level would change (a level replaced by another,
     # or lost altogether).
-    detail_level_changed_members: int = 0
+    detail_level_changed_members: int
     # True when the delete would be refused: it would leave no active admin able to sign in.
     would_leave_no_admin: bool
     # True when the delete would be refused for the acting admin: it would remove their own

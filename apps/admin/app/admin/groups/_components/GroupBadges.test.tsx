@@ -34,3 +34,24 @@ describe("GroupBadges - Show usage", () => {
     expect(screen.getByText("No settings")).toBeInTheDocument();
   });
 });
+
+describe("GroupBadges - answer detail level", () => {
+  it.each([
+    ["plain", "Detail: Plain"],
+    ["balanced", "Detail: Balanced"],
+    ["technical", "Detail: Technical"],
+  ] as const)("shows the %s level as a pill", (level, label) => {
+    render(
+      <GroupBadges
+        group={{ ...group({ model: false, tokens: false, cost: false }), detail_level: level }}
+      />
+    );
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText("No settings")).not.toBeInTheDocument();
+  });
+
+  it("shows no pill when the level is not set", () => {
+    render(<GroupBadges group={group({ model: false, tokens: false, cost: false })} />);
+    expect(screen.queryByText(/^Detail:/)).not.toBeInTheDocument();
+  });
+});

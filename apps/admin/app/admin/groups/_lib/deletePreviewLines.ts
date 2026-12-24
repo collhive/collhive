@@ -48,6 +48,13 @@ export function deletePreviewLines(p: AdminGroupDeletePreview): string[] {
       } less usage.`
     );
   }
+  if (p.detail_level_changed_members > 0) {
+    lines.push(
+      `${p.detail_level_changed_members} ${
+        p.detail_level_changed_members === 1 ? "gets" : "get"
+      } a different answer detail level.`
+    );
+  }
   if (p.admin_lost_members > 0) lines.push(`${lose(p.admin_lost_members)} admin.`);
   return lines;
 }

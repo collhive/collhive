@@ -16,6 +16,7 @@ import { useClient } from "@/lib/client";
 import { Btn } from "../_components/Btn";
 import type { DataTableColumn } from "../_components/DataTable";
 import { DataTable } from "../_components/DataTable";
+import { DetailLevelSelect } from "../_components/DetailLevelSelect";
 import { FilterRow } from "../_components/FilterRow";
 import { fieldControlStyle } from "../_components/fieldControlStyle";
 import { InlineEditorBand } from "../_components/InlineEditorBand";
@@ -27,8 +28,10 @@ import { rowMenuTriggerId } from "../_components/RowMenu";
 import { SegmentedControl } from "../_components/SegmentedControl";
 import { Select } from "../_components/Select";
 import { USAGE_BOXES, UsageBoxesField } from "../_components/UsageBoxesField";
+import { type DetailLevel, detailLevelLabel } from "../_lib/detailLevel";
 import { DeactivateUserModal } from "./_components/DeactivateUserModal";
 import { DeleteUserModal } from "./_components/DeleteUserModal";
+import { EffectiveDetailLevel } from "./_components/EffectiveDetailLevel";
 import { EffectiveLine } from "./_components/EffectiveLine";
 import { ReactivateUserModal } from "./_components/ReactivateUserModal";
 import { ResetCredentialModal } from "./_components/ResetCredentialModal";
@@ -282,6 +285,8 @@ export function UsersPageInner() {
   const [draftDebug, setDraftDebug] = useState(false);
   // What the user is shown of their answers' tokens and cost.
   const [draftUsage, setDraftUsage] = useState<UsageBoxesOut>(NO_USAGE_BOXES);
+  // How technical this user's answers read (null = not set).
+  const [draftDetailLevel, setDraftDetailLevel] = useState<DetailLevel>(null);
   const [savingAdvanced, setSavingAdvanced] = useState(false);
   const [advancedError, setAdvancedError] = useState<string | null>(null);
 
@@ -539,6 +544,7 @@ export function UsersPageInner() {
     setAdvancedRowId(user.id);
     setDraftDebug(user.debug_enabled);
     setDraftUsage(user.usage ?? NO_USAGE_BOXES);
+    setDraftDetailLevel(user.detail_level ?? null);
     setAdvancedError(null);
   }
 
@@ -554,7 +560,8 @@ export function UsersPageInner() {
   async function saveAdvanced(user: UserAdminResponse) {
     const debugChanged = draftDebug !== user.debug_enabled;
     const usageChanged = !sameUsage(draftUsage, user.usage ?? NO_USAGE_BOXES);
-    if (!debugChanged && !usageChanged) {
+    const detailLevelChanged = draftDetailLevel !== (user.detail_level ?? null);
+    if (!debugChanged && !usageChanged && !detailLevelChanged) {
       cancelAdvanced();
       return;
     }
@@ -566,6 +573,9 @@ export function UsersPageInner() {
       }
       if (usageChanged) {
         await client.admin.setUserUsageVisibility(user.id, draftUsage);
+      }
+      if (detailLevelChanged) {
+        await client.admin.setUserDetailLevel(user.id, { detail_level: draftDetailLevel });
       }
       await load();
       setAdvancedRowId(null);
@@ -932,6 +942,26 @@ export function UsersPageInner() {
                 )
               }
             />
+            <DetailLevelSelect
+              id={`user-detail-level-${u.id}`}
+              value={draftDetailLevel}
+              onChange={setDraftDetailLevel}
+              helper="How technical this user's answers read. Plain avoids raw data and codes, Technical keeps exact names and output. Failed tool calls are always reported. The user's own level wins over their groups'."
+            />
+            {u.effective_access && (
+              <>
+                <EffectiveDetailLevel
+                  effective={u.effective_access}
+                  agentId={`user-detail-level-effective-${u.id}`}
+                />
+                {u.detail_level && !draftDetailLevel && u.effective_access.group_detail_level && (
+                  <StillThroughNote
+                    what={`${detailLevelLabel(u.effective_access.group_detail_level.level)} would apply`}
+                    sources={[u.effective_access.group_detail_level.source]}
+                  />
+                )}
+              </>
+            )}
             {advancedError && (
               <p role="alert" className="text-xs" style={{ color: "var(--color-error)" }}>
                 {advancedError}

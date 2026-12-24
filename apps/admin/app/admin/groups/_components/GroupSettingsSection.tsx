@@ -3,6 +3,7 @@
 import type { AdminGroupResponse, SecurityProfileListItem } from "@collhive/types";
 import { useEffect, useState } from "react";
 import { useClient } from "@/lib/client";
+import { DetailLevelSelect } from "../../_components/DetailLevelSelect";
 import { Select } from "../../_components/Select";
 import { UsageBoxesField } from "../../_components/UsageBoxesField";
 import { CheckboxField } from "../../tools/environments/_components/CheckboxField";
@@ -10,7 +11,7 @@ import { apiErrorText } from "../_lib/apiErrorText";
 import { GroupSectionHeading } from "./GroupSectionHeading";
 
 /**
- * A group's settings: security profile, DEBUG, Show usage and
+ * A group's settings: security profile, DEBUG, Show usage, the answer detail level and
  * "Members are admins". Each change saves at once; a refused one (the 409 from
  * the last-admin guard) shows its message under the setting and changes
  * nothing. The helper text says how each combines with a user's own setting.
@@ -100,6 +101,18 @@ export function GroupSettingsSection({
             )
           }
           helper="What members see of their own answers: the models used, the token count and the estimated cost. A user gets each box that is on in their own setting or in any of their groups."
+        />
+        <DetailLevelSelect
+          id={`group-detail-level-${id}`}
+          value={group.detail_level ?? null}
+          disabled={busy}
+          onChange={(next) =>
+            save(
+              () => client.admin.setGroupDetailLevel(id, { detail_level: next }),
+              "Failed to change the answer detail level"
+            )
+          }
+          helper="How technical members' answers read. A user's own level always wins; with several groups, the topmost group that sets one applies (set the order on the list)."
         />
         <CheckboxField
           id={`group-admin-${id}`}

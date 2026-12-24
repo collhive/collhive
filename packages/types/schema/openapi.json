@@ -14720,6 +14720,65 @@
         }
       }
     },
+    "/api/admin/users/{user_id}/detail-level": {
+      "patch": {
+        "tags": [
+          "admin-users"
+        ],
+        "summary": "Set User Detail Level",
+        "description": "Set or clear (``null``) how technical the user's answers read: ``plain``, ``balanced``\nor ``technical``. The user's own level wins over their groups'; an admin may set it on\ntheir own account.",
+        "operationId": "set_user_detail_level_api_admin_users__user_id__detail_level_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetailLevelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserAdminResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/users/{user_id}/personas": {
       "get": {
         "tags": [
@@ -16252,6 +16311,65 @@
         }
       }
     },
+    "/api/admin/groups/{group_id}/detail-level": {
+      "patch": {
+        "tags": [
+          "admin-groups"
+        ],
+        "summary": "Set Detail Level",
+        "description": "Set or clear (``null``) how technical members' answers read: ``plain``, ``balanced``\nor ``technical``. A member's own level wins; otherwise the level of their\nhighest-precedence group that has one.",
+        "operationId": "set_detail_level_api_admin_groups__group_id__detail_level_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetailLevelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminGroupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/groups/{group_id}/admin-flag": {
       "patch": {
         "tags": [
@@ -17051,6 +17169,10 @@
             "type": "integer",
             "title": "Admin Lost Members"
           },
+          "detail_level_changed_members": {
+            "type": "integer",
+            "title": "Detail Level Changed Members"
+          },
           "would_leave_no_admin": {
             "type": "boolean",
             "title": "Would Leave No Admin"
@@ -17073,6 +17195,7 @@
           "debug_lost_members",
           "usage_visibility_reduced_members",
           "admin_lost_members",
+          "detail_level_changed_members",
           "would_leave_no_admin"
         ],
         "title": "AdminGroupDeletePreview",
@@ -17130,6 +17253,22 @@
           },
           "usage": {
             "$ref": "#/components/schemas/UsageBoxesOut"
+          },
+          "detail_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "balanced",
+                  "technical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Level"
           },
           "members_are_admins": {
             "type": "boolean",
@@ -17404,6 +17543,22 @@
           },
           "usage": {
             "$ref": "#/components/schemas/UsageBoxesOut"
+          },
+          "detail_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "balanced",
+                  "technical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Level"
           },
           "members_are_admins": {
             "type": "boolean",
@@ -23154,6 +23309,32 @@
         "title": "DeleteGroupResult",
         "description": "Response of ``DELETE /api/conversations/groups/{key}``:\nhow many conversations the group delete removed and which \u2014 the client\ndrops the open conversation if it was one of them."
       },
+      "DetailLevelRequest": {
+        "properties": {
+          "detail_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "balanced",
+                  "technical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail_level"
+        ],
+        "title": "DetailLevelRequest",
+        "description": "Body of ``PATCH /api/admin/users/{id}/detail-level`` and\n``PATCH /api/admin/groups/{id}/detail-level``: the level to set, or ``null`` to clear it\n(the field itself is required)."
+      },
       "DetailedViewMode": {
         "type": "string",
         "enum": [
@@ -23460,6 +23641,29 @@
           "mcp_tool"
         ],
         "title": "DraftDescriptionRequest"
+      },
+      "EffectiveDetailLevelOut": {
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "plain",
+              "balanced",
+              "technical"
+            ],
+            "title": "Level"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AccessSourceOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "level",
+          "source"
+        ],
+        "title": "EffectiveDetailLevelOut",
+        "description": "The answer detail level in force and the source it comes from (the user's own wins,\nelse the highest-precedence group that has one)."
       },
       "EffectivePersonaOut": {
         "properties": {
@@ -40286,6 +40490,22 @@
           "usage": {
             "$ref": "#/components/schemas/UsageBoxesOut"
           },
+          "detail_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "balanced",
+                  "technical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Level"
+          },
           "effective_access": {
             "anyOf": [
               {
@@ -40548,6 +40768,26 @@
           },
           "group_usage_sources": {
             "$ref": "#/components/schemas/UsageSourcesOut"
+          },
+          "detail_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EffectiveDetailLevelOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "group_detail_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EffectiveDetailLevelOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -40658,6 +40898,22 @@
           },
           "usage": {
             "$ref": "#/components/schemas/UsageBoxesOut"
+          },
+          "detail_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plain",
+                  "balanced",
+                  "technical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Level"
           },
           "effective_access": {
             "anyOf": [
