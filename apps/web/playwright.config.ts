@@ -4,10 +4,10 @@ import { defineConfig, devices } from "@playwright/test";
  * Browser-level e2e harness for the employee chat shell. Mirrors `apps/admin/playwright.config.ts` (the admin
  * portal's harness) as closely as the two apps' auth models
  * allow — same one-worker/no-parallel-files posture, same `globalSetup`
- * reachability-first-fail-fast shape, same local-only status: NOT wired into
- * `turbo test`, the pre-commit/pre-push hooks (beyond the `tsc-e2e`
- * typecheck-only gate — see `.pre-commit-config.yaml`), or CI (still
- * dark). Run it by hand:
+ * reachability-first-fail-fast shape, same status: NOT wired into
+ * `turbo test` or the pre-commit/pre-push hooks (beyond the `tsc-e2e`
+ * typecheck-only gate — see `.pre-commit-config.yaml`); it runs in CI as its own
+ * non-blocking workflow (`.github/workflows/e2e.yml`). Run it by hand:
  *
  *   npm run test:e2e --workspace apps/web
  *   (or: npm run test:e2e:web   — root alias)
@@ -59,7 +59,10 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  reporter: [["list"]],
+  // A committed test.only must fail the CI run, not silently skip the rest.
+  forbidOnly: !!process.env.CI,
+  // CI adds the HTML report (uploaded with the traces when a run fails).
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   globalSetup: require.resolve("./e2e/globalSetup.ts"),
   globalTeardown: require.resolve("./e2e/globalTeardown.ts"),
   use: {

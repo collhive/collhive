@@ -1,8 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * Browser-level e2e harness for the admin portal. Local-only — scoped to `apps/admin`;
- * it is deliberately not wired into a CI job, so it is NOT part of
+ * Browser-level e2e harness for the admin portal. Scoped to `apps/admin`. It runs in CI
+ * as its own non-blocking workflow (`.github/workflows/e2e.yml`), and is NOT part of
  * `turbo test` or the pre-commit/pre-push hooks. Run it by hand:
  *
  *   npm run test:e2e --workspace apps/admin
@@ -31,7 +31,10 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   retries: 0,
-  reporter: [["list"]],
+  // A committed test.only must fail the CI run, not silently skip the rest.
+  forbidOnly: !!process.env.CI,
+  // CI adds the HTML report (uploaded with the traces when a run fails).
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   globalSetup: require.resolve("./e2e/globalSetup.ts"),
   globalTeardown: require.resolve("./e2e/globalTeardown.ts"),
   use: {

@@ -18,7 +18,8 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
  * expects the backend to be started with.
  *
  * Uses `psql` directly (no new npm dependency) against the e2e database —
- * this harness is local-only and already assumes a local Postgres.
+ * it reaches Postgres through the standard PG* variables (a local socket
+ * when unset, TCP with a password in CI).
  */
 
 export const E2E_DB = process.env.E2E_DATABASE ?? "collhive_e2e";

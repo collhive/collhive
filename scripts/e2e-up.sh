@@ -46,7 +46,7 @@ cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/e2e-env.sh"
 
 E2E_DIR="$REPO_ROOT/.e2e"
-mkdir -p "$E2E_DIR"
+mkdir -p "$E2E_DIR" "$BLOB_DIR"
 
 NEXT_BIN="$REPO_ROOT/node_modules/.bin/next"
 
