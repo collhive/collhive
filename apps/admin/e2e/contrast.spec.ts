@@ -141,7 +141,7 @@ async function sample(page: Page, label: string, failures: ContrastFailure[]) {
 }
 
 /**
- * The `/admin/tools/mcp-servers/new` route's three kind cards (replaces
+ * The `/admin/tools/mcp-servers/new` route's kind cards (Native and API Wrapper while local servers are parked; replaces
  * the old kind-picker/embedded-create-view flow this function
  * used to walk; api-wrappers/** is the API Wrapper's own larger form below
  * the cards, and the Local card is absent while local servers are parked). A client-side-only flow, no mutation.
@@ -149,7 +149,7 @@ async function sample(page: Page, label: string, failures: ContrastFailure[]) {
 async function visitMcpServerNewFlow(page: Page, failures: ContrastFailure[]) {
   // Local servers are parked: once the features answer has arrived the page
   // offers Native and API Wrapper only, so there is no Local form to sample.
-  const features = page.waitForResponse("**/api/admin/system/features");
+  const features = page.waitForResponse("**/api/admin/system/features", { timeout: 60_000 });
   await page.goto("/admin/tools/mcp-servers/new");
   await features;
   await settle(page);
@@ -511,7 +511,8 @@ for (const theme of ["dark", "light"] as const) {
           await expect(page.getByText("Error", { exact: true })).toBeVisible();
         }
         if (route === "/admin/audit") {
-          expect(await page.locator("tbody tr").count()).toBeGreaterThanOrEqual(2);
+          // The rows arrive after the route renders: poll, do not count once.
+          await expect.poll(() => page.locator("tbody tr").count()).toBeGreaterThanOrEqual(2);
         }
         await sample(page, route, failures);
       }

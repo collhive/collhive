@@ -91,8 +91,8 @@ test.describe("the model suggests the employee's next message", () => {
       // conversation's latest message).
       await page.reload();
       // Not waitForChatReady: the composer's placeholder is the stored suggestion
-      // as soon as it loads, which that helper does not list, so it could wait
-      // forever. The placeholder assertion below is the readiness check.
+      // as soon as it loads, which that helper does not list, so the helper
+      // would only time out. The placeholder assertion below is the readiness check.
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
       await expect(page.locator("textarea.chat-input")).toHaveAttribute("placeholder", suggestion, {
         timeout: 15000,
@@ -105,8 +105,8 @@ test.describe("the model suggests the employee's next message", () => {
       await expect(page.getByTestId("suggestion-key-hint")).toHaveCount(0);
       await page.reload();
       // Not waitForChatReady: the composer's placeholder is the stored suggestion
-      // as soon as it loads, which that helper does not list, so it could wait
-      // forever. The placeholder assertion below is the readiness check.
+      // as soon as it loads, which that helper does not list, so the helper
+      // would only time out. The placeholder assertion below is the readiness check.
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
       await expect(page.locator("textarea.chat-input")).toHaveAttribute("placeholder", suggestion, {
         timeout: 15000,

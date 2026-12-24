@@ -85,5 +85,5 @@ export const CONNECTED_COMPOSER_PLACEHOLDER = new RegExp(
  * the spec needs a persona actually selected (i.e. sending is possible).
  */
 export async function waitForChatReady(page: Page): Promise<void> {
-  await page.getByPlaceholder(CONNECTED_COMPOSER_PLACEHOLDER).waitFor();
+  await page.getByPlaceholder(CONNECTED_COMPOSER_PLACEHOLDER).waitFor({ timeout: 60_000 });
 }
