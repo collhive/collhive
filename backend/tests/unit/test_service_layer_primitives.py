@@ -135,6 +135,7 @@ class _User:
         sso_subject: str | None = None,
         debug_enabled: bool = False,
         usage_show_tokens: bool = False,
+        detail_level: str | None = None,
     ) -> None:
         self.id = uuid4()
         self.email = "dev@collhive.local"
@@ -145,6 +146,7 @@ class _User:
         self.usage_show_model = False
         self.usage_show_tokens = usage_show_tokens
         self.usage_show_cost = True
+        self.detail_level = detail_level
 
 
 def test_actor_from_user_copies_the_identity_fields() -> None:
@@ -180,6 +182,13 @@ def test_actor_carries_the_usage_boxes() -> None:
     assert Actor.from_user(_User(role="user")).usage == UsageBoxes(cost=True)  # type: ignore[arg-type]
     actor = Actor.from_user(_User(role="user", usage_show_tokens=True))  # type: ignore[arg-type]
     assert actor.usage == UsageBoxes(tokens=True, cost=True)
+
+
+def test_actor_carries_the_detail_level() -> None:
+    """``detail_level`` copies ``users.detail_level``; unset stays ``None``."""
+    assert Actor.from_user(_User(role="user")).detail_level is None  # type: ignore[arg-type]
+    actor = Actor.from_user(_User(role="user", detail_level="plain"))  # type: ignore[arg-type]
+    assert actor.detail_level == "plain"
 
 
 def test_actor_is_frozen() -> None:

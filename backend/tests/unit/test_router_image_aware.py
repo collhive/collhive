@@ -108,7 +108,7 @@ async def test_routing_input_carries_the_marker_and_no_binary_content():
     run_kwargs: dict[str, Any] = {}
 
     class _FakeSubagent:
-        def __init__(self, persona_id: Any, skill_id: Any) -> None:
+        def __init__(self, persona_id: Any, skill_id: Any, detail_level: Any = None) -> None:
             run_kwargs["persona_id"] = persona_id
             run_kwargs["skill_id"] = skill_id
 
