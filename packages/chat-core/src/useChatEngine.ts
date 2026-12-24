@@ -597,6 +597,16 @@ export function buildHydratedTurns(
       messages[i]?.automation_run_id == null
     ) {
       const step = messages[i].chain_step ?? 0;
+      if (
+        step > 0 &&
+        messages[i].content === "" &&
+        !messages[i].is_error &&
+        !messages[i].unreadable
+      ) {
+        // A step the router ended after a Retry: stored only to end the Retry, no bubble.
+        i++;
+        continue;
+      }
       if (step > highestStep) {
         highestStep = step;
         turns.push(hydratedTurn(userMsg, messages[i], false, step));
@@ -1703,7 +1713,14 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         const stepId = frame.turn_id;
         if (stepId && currentTurnIdRef.current === stepId) currentTurnIdRef.current = null;
         setTurns((prev) =>
-          prev.filter((t) => !(t.id === stepId && t.chainStep !== undefined && !t.responseText))
+          prev.filter(
+            (t) =>
+              !(
+                t.id === stepId &&
+                !t.responseText &&
+                (t.chainStep !== undefined || t.isRetry === true)
+              )
+          )
         );
         optsRef.current?.onTurnComplete?.();
         return;

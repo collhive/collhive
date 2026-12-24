@@ -243,6 +243,19 @@ describe("a chained turn, reloaded", () => {
     expect(turns.map((t) => (t.isRetry ? "retry" : (t.chainStep ?? 0)))).toEqual([0, "retry", 1]);
   });
 
+  it("draws no bubble for a step the router ended after a Retry", () => {
+    const turns = buildHydratedTurns([
+      msg({ sequence: 1, role: "user", id: "msg-1" }),
+      msg({ sequence: 2, role: "assistant", content: "from A" }),
+      msg({ sequence: 3, role: "assistant", is_error: true, content: "busy", chain_step: 1 }),
+      msg({ sequence: 4, role: "assistant", content: "", chain_step: 1 }),
+    ]);
+    expect(turns.map((t) => [t.chainStep ?? 0, t.status])).toEqual([
+      [0, "done"],
+      [1, "error"],
+    ]);
+  });
+
   it("a plain turn with no chained step hydrates exactly as before", () => {
     const [turn] = buildHydratedTurns([
       msg({ sequence: 1, role: "user" }),

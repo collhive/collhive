@@ -513,7 +513,7 @@ The events a chat turn can write:
 | `output_validation_retry` | `llm.py:558` | `agent_purpose`, `attempt`, `rejected`, `feedback` | |
 | `rbac_check` | `supervisor.py:464` (the persona), `groups/base.py:3042`, `3325` (each call) | `persona_name` and `granted`; on the skill path `skill_name` and `granted` (`groups/base.py:3045`) | |
 | `rbac_denied` | `supervisor.py:449`, `groups/base.py` | `persona_name`, `reason`, … (never a skill name on a denial) | |
-| `group_routed` | `supervisor.py:486` | `persona_id`, `persona_name`, `persona_icon_url`, `reason` (`single_persona`, `routed`, `skill_invoked`), `skill_id` when invoked | `routed` |
+| `group_routed` | `supervisor.py:486` | `persona_id`, `persona_name`, `persona_icon_url`, `reason` (`single_persona`, `routed`, `skill_invoked`, `chained`), `skill_id` when invoked | `routed` |
 | `tool_selected` | `groups/base.py:3316` | `persona_name`, `mcp_server`, `mcp_tool` | |
 | `skill_selected` | `groups/base.py:3033` | `skill_name` | |
 | `identity_proxied` | `groups/base.py:3941` | `integration`, `auth_type`, `per_user_identity` | |

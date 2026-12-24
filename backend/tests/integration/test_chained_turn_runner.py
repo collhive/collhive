@@ -262,3 +262,124 @@ async def test_stop_at_the_second_step_keeps_the_first_bubble_and_a_retry_runs_t
     assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
     assert await persona_of(session_factory, messages[3]) == w.beta.id
     assert retry_viewer.of_type("response")[0]["content"] == DONE
+
+
+async def _paused_at_beta(runner, w, router, alpha, loop, dispatches, viewer, maker):
+    p1, p2, p3 = patches(w, router, alpha, loop, dispatches)
+    with p1, p2, p3:
+        start(runner, maker, w.user, w.conv.id, viewer)
+        await until(lambda: viewer.of_type("tool_limit_prompt") != [])
+        await idle(runner)
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_step_paused_after_the_first_stays_in_that_steps_bubble(
+    session_factory, runner
+):
+    from backend.api.chat_pauses import stop_paused_turn
+    from backend.services._conversations_persistence import retry_eligibility
+    from backend.services.actor import Actor
+
+    w = await chain_world(session_factory)
+    router, alpha, loop, dispatches = Router(w), Alpha(), Loop(calls=3), Dispatches()
+    viewer = Viewer()
+    await _paused_at_beta(runner, w, router, alpha, loop, dispatches, viewer, session_factory)
+
+    actor = Actor(id=w.user.id, email=w.user.email, display_name="x", role="user")
+    frames = await stop_paused_turn(runner, actor, w.conv.id)
+    await finish(runner)
+    assert frames[0]["code"] == "stopped" and frames[0]["retryable"] is True
+
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    # Beta's stopped reply is Beta's bubble, not a retry variant of Alpha's.
+    assert [m.chain_step for m in messages[1:]] == [None, 1]
+    assert messages[2].chain_persona_id == w.beta.id
+    prompt = await prompt_row(session_factory, w.conv.id)
+    async with session_factory() as s:
+        state = await load_chain_state(s, w.conv.id, prompt, w.user.id)
+        eligibility = await retry_eligibility(s, w.conv.id, prompt)
+    # The chain stands at Beta's step with Alpha's answer kept; Retry and Continue are offered.
+    assert state.step == 1 and state.failed_persona_id == w.beta.id
+    assert [a.persona_id for a in state.answers] == [w.alpha.id]
+    assert eligibility.allowed is True and eligibility.can_resume is True
+    # The reload groups it as a chained step (the client's rule: a step past the first).
+    assert [m.chain_step for m in messages if m.role == "assistant"] == [None, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_between_two_steps_ends_the_chain_with_the_first_bubble(
+    session_factory, runner
+):
+    import backend.api.chat as chat_module
+
+    w = await chain_world(session_factory)
+    router, alpha, loop, dispatches = Router(w), Alpha(), Loop(calls=0), Dispatches()
+    real_mark = chat_module.mark_chain_step
+
+    async def stop_then_mark(*args, **kwargs):
+        # Alpha's answer is stored and the turn is closing it down: Stop lands now.
+        await runner.stop(TurnAddress(w.conv.id), requested_by=w.user.id)
+        return await real_mark(*args, **kwargs)
+
+    p1, p2, p3 = patches(w, router, alpha, loop, dispatches)
+    viewer = Viewer()
+    with p1, p2, p3, patch.object(chat_module, "mark_chain_step", stop_then_mark):
+        start(runner, session_factory, w.user, w.conv.id, viewer)
+        await until(lambda: viewer.of_type("response") != [])
+        await finish(runner)
+
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    assert [m.role for m in messages] == ["user", "assistant"]
+    assert viewer.of_type("chain_step") == [] and viewer.of_type("error") == []
+    assert router.next == 0 and loop.n == 0
+    prompt = await prompt_row(session_factory, w.conv.id)
+    assert prompt.heartbeat_ended is True and prompt.turn_status == "ended"
+
+
+@pytest.mark.asyncio
+async def test_continue_of_a_stopped_second_step_resumes_that_persona_only(session_factory, runner):
+    w = await chain_world(session_factory, soft=50, hard=60)
+    router, alpha, dispatches = Router(w), Alpha(), Dispatches()
+    in_tool = asyncio.Event()
+    real_call = dispatches.call_tool
+
+    async def slow(base_url, server_name, tool_name, arguments, **kwargs):
+        result = await real_call(base_url, server_name, tool_name, arguments, **kwargs)
+        if arguments["n"] == 1:
+            in_tool.set()
+            await asyncio.sleep(60)
+        return result
+
+    loop = Loop(calls=2)
+    p1, p2, _ = patches(w, router, alpha, loop, dispatches)
+    viewer = Viewer()
+    with p1, p2, patch("backend.agents.groups.base.mcp_client.call_tool", side_effect=slow):
+        start(runner, session_factory, w.user, w.conv.id, viewer)
+        await in_tool.wait()
+        assert await runner.stop(TurnAddress(w.conv.id), requested_by=w.user.id) is True
+        await finish(runner)
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1]
+    [error] = viewer.of_type("error")
+    assert error["code"] == "stopped" and error["can_continue"] is True
+
+    resumed = Viewer()
+    q1, q2, q3 = patches(w, router, alpha, Loop(calls=0), dispatches)
+    with q1, q2, q3:
+        start(
+            runner,
+            session_factory,
+            w.user,
+            w.conv.id,
+            resumed,
+            {"message": "", "conversation_id": str(w.conv.id), "resume_of": str(messages[0].id)},
+        )
+        await until(lambda: resumed.of_type("response") != [])
+        await finish(runner)
+    # Alpha and the router are not asked again; the stopped call is not dispatched twice.
+    assert (alpha.runs, router.first, router.next) == (1, 1, 1)
+    assert dispatches.args.count(1) == 1
+    messages = await _fetch_messages(session_factory, w.conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
+    assert messages[3].chain_persona_id == w.beta.id
+    assert resumed.of_type("response")[0]["content"] == DONE

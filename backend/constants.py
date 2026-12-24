@@ -2228,6 +2228,10 @@ CHAT_MAX_PERSONAS_PER_TURN_MAX = 10
 # How much of each earlier persona's answer the router reads when it decides whether another
 # persona is needed (characters; a longer answer is cut, its start and end kept apart by a mark).
 CHAIN_ROUTER_ANSWER_MAX_CHARS = 4000
+# A chained turn starts no new step once the turn has been running this long (seconds, measured
+# from the turn's start on the process running it); the chain then ends as if the router had
+# said done, with the bubbles already written kept.
+CHAT_CHAIN_MAX_SECONDS = 1800
 
 # How long the process shutdown waits for running chat turns to
 # save their answer (the telemetry writer's drain pattern) before cancelling

@@ -30,19 +30,28 @@ _ANSWER_HEADING = "[{name}]"
 _UNNAMED_PERSONA = "another persona"
 
 
-@dataclass(frozen=True)
+# What the audit row of a step the router ended says.
+CHAIN_DONE_SUMMARY = "No further persona was needed."
+
+
+@dataclass
 class ChainRun:
     """The chain a ``Supervisor`` run is a step of.
 
     ``step`` is 0 for the first persona and 1, 2, ... for the next; ``cap`` is the admin's
     most personas per turn; ``answers`` are the finished steps before this one;
     ``forced_persona_id`` is the persona a failed step had routed to, run again by a Retry
-    (when it is still reachable; else the router decides again)."""
+    (when it is still reachable; else the router decides again). ``fresh`` is a step the
+    router opened just now (not a Retry, Continue or resumed attempt of one): the chat-policy
+    guard already screened the request at the first step. ``picked_persona_id`` is filled by
+    the Supervisor once the step's persona is known, for the step's own writers to read."""
 
     step: int = 0
     cap: int = 1
     answers: Sequence[ChainAnswer] = field(default_factory=tuple)
     forced_persona_id: UUID | None = None
+    fresh: bool = False
+    picked_persona_id: UUID | None = None
 
     @property
     def used_persona_ids(self) -> frozenset[UUID]:

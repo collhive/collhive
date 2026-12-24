@@ -406,3 +406,112 @@ async def _step_without_router_patch(db, w, conversation, persona, earlier):
     return await _run(
         db, w, conversation.id, chain_cap=3, chain=chain, prompt_sequence=1, message="go"
     )
+
+
+async def _single_persona_run(db, w, persona, conversation, chain):
+    """One selected persona answering with *chain* given: what its model is sent, and the
+    tool-call limits its run is held to."""
+    seen: list = []
+    limits: list = []
+    from backend.agents import supervisor as sup_module
+
+    real = sup_module.effective_tool_call_limits
+
+    def _spy(items):
+        listed = list(items)
+        limits.append(sorted(i.hard or 0 for i in listed))
+        return real(listed)
+
+    async def _persona_resolve(model_id, _db):
+        def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen.append(messages)
+            return ModelResponse(parts=[TextPart(content="solo answer")])
+
+        return FunctionModel(fn)
+
+    with (
+        patch("backend.agents.supervisor.effective_tool_call_limits", side_effect=_spy),
+        patch("backend.agents.supervisor.resolve_model", side_effect=_forbidden_supervisor),
+        patch("backend.agents.groups.base.resolve_model", side_effect=_persona_resolve),
+    ):
+        result = await _run(
+            db,
+            w,
+            conversation.id,
+            chain_cap=3,
+            chain=chain,
+            prompt_sequence=1,
+            message="what is my balance?",
+        )
+    return result, seen, limits
+
+
+@pytest.mark.asyncio
+async def test_one_selected_persona_ignores_a_stored_chain_and_runs_as_it_always_did(db):
+    w = await _world(db)
+    persona = await _make_persona(db, w.model.id, f"solo-{uuid.uuid4().hex[:6]}")
+    persona.tool_call_hard_limit = 9
+    await connect(db, w.user.id, persona.id)
+    await db.flush()
+    conversation = await conversation_selecting(db, w.user.id, persona.id)
+
+    plain, plain_seen, plain_limits = await _single_persona_run(
+        db, w, persona, conversation, chain=None
+    )
+    # A prompt re-run after its answer was stored (a requeue between the store and the end of
+    # the attempt) finds one earlier answer: it must make no difference with one persona.
+    stale = ChainRun(step=1, cap=3, answers=[_answer(persona)])
+    again, again_seen, again_limits = await _single_persona_run(
+        db, w, persona, conversation, chain=stale
+    )
+    assert again.response == plain.response == "solo answer"
+    assert again.chain_done is False and again.chain_more is False
+    # (the messages carry run-specific ids and timestamps: compare what the model reads)
+    assert _texts(again_seen[0]) == _texts(plain_seen[0])
+    assert "what is my balance?" in " ".join(_texts(again_seen[0]))
+    assert "already been answered" not in " ".join(_texts(again_seen[0]))
+    assert again_limits == plain_limits
+
+
+def _texts(messages) -> list[str]:
+    return [
+        str(p.content)
+        for m in messages
+        if isinstance(m, ModelRequest | ModelResponse)
+        for p in m.parts
+        if hasattr(p, "content")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_policy_guard_screens_a_retried_step_but_not_a_fresh_one(db):
+    from unittest.mock import AsyncMock
+
+    w = await _world(db)
+    (a, b), conversation = await _two_personas(db, w)
+    for fresh, screened in ((True, 0), (False, 1)):
+        policy = AsyncMock(return_value=None)
+        with patch("backend.agents.supervisor.resolve_effective_policy", policy):
+            await _step(
+                db,
+                w,
+                conversation,
+                ChainRun(
+                    step=1,
+                    cap=3,
+                    answers=[_answer(a)],
+                    forced_persona_id=b.id,
+                    fresh=fresh,
+                ),
+                router=None,
+            )
+        assert policy.await_count == screened, f"fresh={fresh}"
+
+
+@pytest.mark.asyncio
+async def test_the_supervisor_reports_the_persona_it_picked_for_the_steps_own_writers(db):
+    w = await _world(db)
+    (a, b), conversation = await _two_personas(db, w)
+    chain = ChainRun(step=1, cap=3, answers=[_answer(a)], forced_persona_id=b.id)
+    await _step(db, w, conversation, chain, router=None)
+    assert chain.picked_persona_id == b.id

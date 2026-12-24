@@ -2,9 +2,9 @@
 
 A chat turn can be answered by several of the conversation's personas in turn, each in its own
 assistant message (``messages.chain_step``: NULL for the first bubble, 1, 2, ... for the
-next). Nothing about the chain lives anywhere but those messages and the trace rows of the
-steps that wrote them, so a Retry, a Continue, an answered pause and a runner that took the turn
-over all find where the chain stands the same way: ``load_chain_state``.
+next). Nothing about the chain lives anywhere but those messages (and ``messages.chain_persona_id``,
+the persona that wrote each), so a Retry, a Continue, an answered pause and a runner that took
+the turn over all find where the chain stands the same way: ``load_chain_state``.
 """
 
 from __future__ import annotations
@@ -16,9 +16,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.constants import AuditStatus, TraceEventType
+from backend.db.constants import AuditStatus
 from backend.db.models.conversations import Message
-from backend.db.models.governance import AgentTraceEvent, AuditEvent
+from backend.db.models.governance import AuditEvent
+from backend.db.models.identity import User
+from backend.db.models.personas import Persona
 from backend.services._conversations_crypto import try_decrypt_message_content
 
 logger = logging.getLogger(__name__)
@@ -58,33 +60,6 @@ class ChainState:
         return frozenset(a.persona_id for a in self.answers if a.persona_id is not None)
 
 
-async def _routed_personas(
-    db: AsyncSession, audit_event_ids: list[UUID]
-) -> dict[UUID, tuple[UUID | None, str | None]]:
-    """Each audit event's routed persona ``(id, name)`` (its ``group_routed`` row)."""
-    if not audit_event_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(AgentTraceEvent.audit_event_id, AgentTraceEvent.payload)
-            .where(
-                AgentTraceEvent.audit_event_id.in_(audit_event_ids),
-                AgentTraceEvent.event_type == TraceEventType.GROUP_ROUTED.value,
-            )
-            .order_by(AgentTraceEvent.sequence)
-        )
-    ).all()
-    out: dict[UUID, tuple[UUID | None, str | None]] = {}
-    for audit_id, payload in rows:
-        payload = payload or {}
-        try:
-            persona_id = UUID(str(payload["persona_id"])) if payload.get("persona_id") else None
-        except ValueError:
-            persona_id = None
-        out[audit_id] = (persona_id, payload.get("persona_name"))
-    return out
-
-
 async def load_chain_state(
     db: AsyncSession, conversation_id: UUID, prompt: Message, user_id: UUID
 ) -> ChainState:
@@ -98,9 +73,12 @@ async def load_chain_state(
                 Message.content,
                 Message.cut_off,
                 Message.audit_event_id,
+                Message.chain_persona_id,
                 AuditEvent.status,
+                Persona.name.label("persona_name"),
             )
             .outerjoin(AuditEvent, AuditEvent.id == Message.audit_event_id)
+            .outerjoin(Persona, Persona.id == Message.chain_persona_id)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
@@ -120,9 +98,6 @@ async def load_chain_state(
     last_failed = last.status in _FAILED_STATUSES or bool(last.cut_off)
     step = last_step if last_failed else last_step + 1
     finished = [latest[s] for s in sorted(latest) if s < step]
-    personas = await _routed_personas(
-        db, [r.audit_event_id for r in [*finished, last] if r.audit_event_id is not None]
-    )
     answers: list[ChainAnswer] = []
     for reply in finished:
         if reply.status in _FAILED_STATUSES:
@@ -133,15 +108,24 @@ async def load_chain_state(
                 "A step answer of conversation %s can no longer be read", conversation_id
             )
             continue
-        persona_id, persona_name = personas.get(reply.audit_event_id, (None, None))
+        if not text:
+            continue  # a step the router ended (stored only to end a Retry): no answer
         answers.append(
             ChainAnswer(
                 step=reply.chain_step or 0,
-                persona_id=persona_id,
-                persona_name=persona_name,
+                persona_id=reply.chain_persona_id,
+                persona_name=reply.persona_name,
                 text=text,
                 sequence=reply.sequence,
             )
         )
-    failed_persona = personas.get(last.audit_event_id, (None, None))[0] if last_failed else None
+    failed_persona = last.chain_persona_id if last_failed else None
     return ChainState(step=step, answers=tuple(answers), failed_persona_id=failed_persona)
+
+
+async def user_is_active(db: AsyncSession, user_id: UUID) -> bool:
+    """Whether the user may still use CollHive (a chain checks it before each step: an employee
+    deactivated while a chained turn runs gets no further persona's answer)."""
+    return bool(
+        (await db.execute(select(User.active).where(User.id == user_id))).scalar_one_or_none()
+    )

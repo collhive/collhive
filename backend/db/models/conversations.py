@@ -283,8 +283,16 @@ class Message(Base):
     # the third. NULL on the first bubble of every turn and on every message written before
     # chaining, so a single-persona turn stores exactly what it always did. A reload tells a
     # chained step (a new bubble) from a retry of the same step (same value, or NULL again)
-    # by it.
+    # by it. On a PROMPT (user message) it is the step the turn is running now (written when a
+    # step starts), read by the writers that store a reply outside the turn's own run.
     chain_step = sa.Column(sa.SmallInteger, nullable=True)
+    # Migration 0214: the persona a chained turn's step was written by (a reply's own, error
+    # replies included). SET NULL when the persona is deleted.
+    chain_persona_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("personas.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     # Migration 0212: on a message COPIED by a branch, the state its source reply had
     # (`error` | `clarification`), kept here because the live markers come from the
     # audit row, which a copy never carries. NULL on every other message.

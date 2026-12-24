@@ -161,3 +161,22 @@ def test_the_admin_assistant_tool_describes_it():
     tool = get_admin_tool("update_system_config")
     assert tool is not None
     assert _FIELD in tool.description and "1 to 10" in tool.description
+
+
+@pytest.mark.asyncio
+async def test_a_change_is_audited_with_the_new_value(db):
+    from unittest.mock import patch
+
+    recorded: list[dict] = []
+    admin = await make_user(db, is_admin=True)
+    with patch(
+        "backend.services.system_config.write_admin_action",
+        side_effect=lambda **kw: recorded.append(kw),
+    ):
+        async with _client(admin) as client:
+            response = await client.patch("/api/admin/system/config", json={_FIELD: 7})
+    assert response.status_code == 200
+    assert len(recorded) == 1
+    assert recorded[0]["admin_user_id"] == admin.id
+    assert recorded[0]["confirmed_payload"][_FIELD] == 7
+    assert recorded[0]["tables_written"] == ["system_config"]

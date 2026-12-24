@@ -136,6 +136,7 @@ from backend.constants import (
     CALL_DESKTOP_LOST_RESULT,
     CALL_LOST_RESULT,
     CALL_STOPPED_RESULT,
+    CHAT_CHAIN_MAX_SECONDS,
     CLIENT_TURN_ID_MAX_LEN,
     CONTENT_FILTERED_DETAIL,
     CONTEXT_TOO_LONG_DETAIL,
@@ -244,7 +245,7 @@ from backend.services.attachment_uploads import (
     sandbox_only_in,
     validate_pending_uploads,
 )
-from backend.services.chain_steps import ChainState, load_chain_state
+from backend.services.chain_steps import ChainState, load_chain_state, user_is_active
 from backend.services.chat_turn import (
     conversation_files_allowed,
     get_answering_modalities,
@@ -271,10 +272,10 @@ from backend.services.mcp_credentials import CredentialRefused, CredentialRequir
 from backend.services.paused_turns import is_still_paused
 from backend.services.turn_heartbeat import (
     claim_superseded,
-    clear_turn_checkpoint,
     end_turn_attempt,
     hand_back_attempt,
     holds_claim,
+    mark_chain_step,
     pause_turn_attempt,
     set_turn_frame_id,
     set_turn_status,
@@ -396,6 +397,11 @@ class _ChainContinue:
     conversation_id: UUID
     message_id: UUID
     claim: UUID
+
+
+def _step_persona(chain: ChainRun | None) -> UUID | None:
+    """The persona the Supervisor picked for the step (a reply the step stores on failing)."""
+    return chain.picked_persona_id if chain is not None else None
 
 
 class _ChainEnded(Exception):
@@ -814,10 +820,12 @@ async def _process_turn(
         ctx = _NullTurnContext(websocket, pending_replies)
     pending: _ChainContinue | None = None
     step_data = data
+    chain_started = time.monotonic()
     try:
         while True:
-            pending = None
-            pending = await _process_turn_once(
+            # The claim stays in `pending` until the step returns: a step that leaves early
+            # (a refusal before it stored anything) or is cancelled must not leak it.
+            returned = await _process_turn_once(
                 websocket,
                 user_row,
                 db,
@@ -827,11 +835,23 @@ async def _process_turn(
                 intake=intake,
                 actor=actor,
             )
-            if pending is None:
+            if returned is None:
+                # The step ended or paused the attempt itself, or left early without doing
+                # either: the end below only touches an attempt still marked running.
                 return
+            pending = returned
+            if not await user_is_active(db, actor.id):
+                return  # the employee was deactivated meanwhile: the chain ends here
             if ctx.stop_pending or ctx.stop_requested:
                 # A Stop that arrived while the step stored its outcome ends the chain here.
                 return
+            if time.monotonic() - chain_started > CHAT_CHAIN_MAX_SECONDS:
+                # No new step starts once the turn has run this long; the answers written stay.
+                return
+            # The next step is begun in the SAME breath as the Stop check above (no await
+            # between): a Stop that lands from here on cancels the step instead of being
+            # remembered and then cleared.
+            ctx.begin_step()
             step_data = {
                 "message": "",
                 "conversation_id": str(pending.conversation_id),
@@ -846,7 +866,9 @@ async def _process_turn(
             intake = None
     finally:
         if pending is not None:
-            await end_turn_attempt(pending.message_id, pending.claim)
+            # The claim of the step before, ended unless the step ended or paused it itself
+            # (guarded by the claim and by the attempt still running).
+            await end_turn_attempt(pending.message_id, pending.claim, only_if_running=True)
 
 
 async def _process_turn_once(
@@ -1415,18 +1437,6 @@ async def _process_turn_once(
         # `retry_of`.
         user_message_id: UUID = user_message.id
         user_message_sequence: int = user_message.sequence
-        # Where a chained turn stands: which step this run is, the answers before it, and
-        # (a Retry of a failed step) the persona it had routed to. A prompt with no reply
-        # yet - every single-persona turn - is step 0.
-        chain_state = (
-            await load_chain_state(db, conv_id, user_message, actor.id)
-            if retry_of is not None
-            else ChainState()
-        )
-        chain_step_index = chain_state.step
-        # The admin's most personas per turn; 1 = a turn is answered by one persona.
-        chain_cap = await get_chat_max_personas_per_turn()
-
         # --- the receiving process queues the attempt and is done --------
         if intake is not None:
             assert claim is not None
@@ -1466,6 +1476,30 @@ async def _process_turn_once(
                 )
                 await _safe_send(websocket, error)
             return  # outer finally ends the attempt that was not queued
+
+        # Where a chained turn stands: which step this run is, the answers before it, and
+        # (a Retry of a failed step) the persona it had routed to. A prompt with no reply
+        # yet - every single-persona turn - is step 0.
+        chain_state = (
+            await load_chain_state(db, conv_id, user_message, actor.id)
+            if retry_of is not None
+            else ChainState()
+        )
+        chain_step_index = chain_state.step
+        # The admin's most personas per turn; 1 = a turn is answered by one persona.
+        chain_cap = await get_chat_max_personas_per_turn()
+        # What the step's own writers read: the persona the Supervisor picked.
+        chain_run = (
+            ChainRun(
+                step=chain_state.step,
+                cap=chain_cap,
+                answers=chain_state.answers,
+                forced_persona_id=chain_state.failed_persona_id,
+                fresh=is_chain_step,
+            )
+            if chain_cap > 1
+            else None
+        )
 
         # --- build BinaryContent list for the LLM --------------------------------
         # current-turn attachments only (history replay is deferred).
@@ -1723,12 +1757,15 @@ async def _process_turn_once(
                 raise asyncio.CancelledError
 
         gathered_turn.checkpoint_cb = _write_checkpoint
-        if is_chain_step:
-            # The step before left its calls as the checkpoint; this one starts from none.
+        if chain_step_index > 0:
+            # The prompt names the step it is on, for the writers outside this run (a Stop of
+            # a paused step); a fresh step also starts from no checkpoint.
             try:
-                await clear_turn_checkpoint(user_message_id, claim[1])
+                await mark_chain_step(
+                    user_message_id, claim[1], chain_step_index, clear_checkpoint=is_chain_step
+                )
             except Exception:
-                logger.warning("Clearing the previous step's checkpoint failed", exc_info=True)
+                logger.warning("Marking the chain step failed", exc_info=True)
 
         def _tool_round() -> None:
             # A model response started a tool call: the text it streamed before
@@ -1775,7 +1812,8 @@ async def _process_turn_once(
         try:
             # Wait here, status `queued`, until the
             # process has a free slot and the user is under their limit.
-            ctx.begin_step()
+            if not is_chain_step:
+                ctx.begin_step()
             if is_chain_step:
                 # The turn already holds its slot; the client opens the next bubble.
                 slot_acquired = True
@@ -1817,16 +1855,7 @@ async def _process_turn_once(
                     resume=resume_seed,
                     prompt_id=user_message_id,
                     chain_cap=chain_cap,
-                    chain=(
-                        ChainRun(
-                            step=chain_state.step,
-                            cap=chain_cap,
-                            answers=chain_state.answers,
-                            forced_persona_id=chain_state.failed_persona_id,
-                        )
-                        if chain_state.step >= 1
-                        else None
-                    ),
+                    chain=chain_run,
                     prompt_sequence=user_message_sequence,
                     # The soft tool-call limit's pause asks over this
                     # socket; without a reply registry (a direct call) nobody is
@@ -1842,6 +1871,18 @@ async def _process_turn_once(
             if sup_result.chain_done:
                 # The router decided no other persona is needed: this step has no answer.
                 status = AuditStatus.SUCCESS
+                if not is_chain_step:
+                    # A Retry, Continue or resumed attempt of a step that failed: the failed
+                    # reply would stay the latest and offer Retry forever. An empty reply of
+                    # the step ends it (the thread shows no bubble for it).
+                    await persist_assistant_message(
+                        db,
+                        conversation,
+                        "",
+                        audit_event_id=audit_event_id,
+                        prompt_id=user_message_id,
+                        chain_step=chain_step_index,
+                    )
                 raise _ChainEnded
             if sup_result.policy_blocked:
                 status = AuditStatus.POLICY_BLOCKED
@@ -1875,6 +1916,9 @@ async def _process_turn_once(
                 tool_results_compacted=gathered_turn.tool_results_compacted,
                 prompt_id=user_message_id,
                 chain_step=chain_step_index,
+                chain_persona_id=(
+                    sup_result.persona_id if chain_cap > 1 and sup_result.persona_id else None
+                ),
             )
             answer_stored = True
             # The secrets a built-in handler minted this turn (never
@@ -2339,6 +2383,7 @@ async def _process_turn_once(
                         tool_results_compacted=gathered_turn.tool_results_compacted,
                         prompt_id=user_message_id,
                         chain_step=chain_step_index,
+                        chain_persona_id=_step_persona(chain_run),
                     )
                     stopped_message_id = stopped_message.id
                     answer_stored = True
@@ -2474,6 +2519,7 @@ async def _process_turn_once(
                                 resume_state=resume_json,
                                 prompt_id=user_message_id,
                                 chain_step=chain_step_index,
+                                chain_persona_id=_step_persona(chain_run),
                             )
                         except Exception:
                             if resume_json is None:
@@ -2495,6 +2541,7 @@ async def _process_turn_once(
                                 audit_event_id=audit_event_id,
                                 prompt_id=user_message_id,
                                 chain_step=chain_step_index,
+                                chain_persona_id=_step_persona(chain_run),
                             )
                         resume_stored = resume_json is not None
                         reply_secrets_out = (
@@ -2623,6 +2670,14 @@ async def _process_turn_once(
                     # Another persona may answer next: the prompt stays claimed (no other
                     # attempt can start between the steps); `_process_turn` runs the next.
                     chain_next = _ChainContinue(conv_id, *ended)
+                    try:
+                        # The step before leaves no calls behind for the next one to replay,
+                        # and the prompt names the step that starts next.
+                        await mark_chain_step(
+                            ended[0], ended[1], chain_step_index + 1, clear_checkpoint=True
+                        )
+                    except Exception:
+                        logger.warning("Marking the next chain step failed", exc_info=True)
                 elif abandoned and ctx.hands_back:
                     # A turn a runner claimed from the queue,
                     # cancelled because the runner is shutting down, goes back on

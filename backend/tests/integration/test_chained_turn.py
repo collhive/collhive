@@ -31,10 +31,12 @@ from backend.db.models.platform import SystemConfig
 from backend.services._conversations_crypto import decrypt_message_content
 from backend.services.chain_steps import load_chain_state
 from backend.telemetry.writer import drain_pending_writes, write_trace_event
+from backend.tests.fixtures.persona_access import ensure_model_id, make_persona
 from backend.tests.integration.test_failed_turn_persistence import (
     FakeWebSocket,
     _drain_background_tasks,
     _fetch_messages,
+    _get_conversation_detail,
     _make_conversation,
     _make_user,
 )
@@ -142,6 +144,18 @@ def _types(ws: FakeWebSocket) -> list[str]:
 A, B = uuid.uuid4(), uuid.uuid4()
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _two_personas(session_factory):
+    """Two stored personas for the steps' replies to name (``messages.chain_persona_id``)."""
+    global A, B
+    async with session_factory() as s:
+        model_id = await ensure_model_id(s)
+        first = await make_persona(s, model_id=model_id, name=f"Alpha {uuid.uuid4().hex[:6]}")
+        second = await make_persona(s, model_id=model_id, name=f"Beta {uuid.uuid4().hex[:6]}")
+        await s.commit()
+        A, B = first.id, second.id
+
+
 @pytest.mark.asyncio
 async def test_two_personas_answer_in_two_bubbles_under_their_own_turn_ids(session_factory):
     user = await _make_user(session_factory)
@@ -167,7 +181,7 @@ async def test_two_personas_answer_in_two_bubbles_under_their_own_turn_ids(sessi
     assert ws.frames_of_type("text_chunk")[1]["turn_id"] == step["turn_id"]
     # The second step was told where the chain stands.
     first_call, second_call = script.calls
-    assert first_call["chain"] is None and first_call["chain_cap"] == 3
+    assert first_call["chain"].step == 0 and first_call["chain_cap"] == 3
     assert second_call["chain"].step == 1
     assert [a.text for a in second_call["chain"].answers] == ["alpha part"]
     assert second_call["chain"].answers[0].persona_id == A
@@ -180,6 +194,8 @@ async def test_two_personas_answer_in_two_bubbles_under_their_own_turn_ids(sessi
             .all()
         )
     assert len(audits) == 2 and {a.id for a in audits} == {m.audit_event_id for m in messages[1:]}
+    # The persona of each step is stored on its reply, not read back from the trace.
+    assert [m.chain_persona_id for m in messages[1:]] == [A, B]
     prompt = await _prompt_row(session_factory, conv.id)
     assert prompt.heartbeat_ended is True
 
@@ -230,6 +246,7 @@ async def test_a_failed_step_keeps_the_earlier_bubble_and_a_retry_runs_that_step
             "supervisor",
             {"persona_id": str(B), "persona_name": "Beta", "reason": "chained"},
         )
+        kwargs["chain"].picked_persona_id = B
         raise LLMTransientError("busy", error_kind="transient")
 
     script = _Script(answer_as(A, "Alpha", "alpha part", more=True), fails_after_routing)
@@ -276,3 +293,107 @@ async def test_retry_after_a_chain_that_ended_normally_is_refused(session_factor
     ws = await _turn(session_factory, user, _frame(conv.id, retry_of=str(prompt.id)), retry)
     assert ws.frames_of_type("error")[0]["code"] == "retry_not_allowed"
     assert retry.calls == []
+
+
+async def _deactivate(maker, user_id) -> None:
+    from backend.db.models.identity import User
+
+    async with maker() as s:
+        row = await s.get(User, user_id)
+        row.active = False
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_leaves_before_it_starts_does_not_leak_the_claim(session_factory):
+    from unittest.mock import AsyncMock
+
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    # Every persona is disconnected while the first one answers: the next step is refused
+    # (persona_required) before it holds anything.
+    answers = iter(["live", "dropped_out"])
+    script = _Script(answer_as(A, "Alpha", "alpha part", more=True))
+    with patch(
+        "backend.api.chat.selection_state",
+        AsyncMock(side_effect=lambda *_a, **_k: next(answers, "dropped_out")),
+    ):
+        ws = await _turn(session_factory, user, _frame(conv.id), script)
+
+    assert [f["code"] for f in ws.frames_of_type("error")] == ["persona_required"]
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.role for m in messages] == ["user", "assistant"]
+    prompt = await _prompt_row(session_factory, conv.id)
+    assert prompt.heartbeat_ended is True and prompt.turn_status == "ended"
+
+
+@pytest.mark.asyncio
+async def test_no_new_step_starts_once_the_turn_has_run_past_the_chain_limit(session_factory):
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    script = _Script(answer_as(A, "Alpha", "alpha part", more=True))
+    with patch("backend.api.chat.CHAT_CHAIN_MAX_SECONDS", -1):
+        ws = await _turn(session_factory, user, _frame(conv.id), script)
+    assert len(script.calls) == 1
+    assert ws.frames_of_type("chain_step") == [] and ws.frames_of_type("error") == []
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.role for m in messages] == ["user", "assistant"]
+    prompt = await _prompt_row(session_factory, conv.id)
+    assert prompt.heartbeat_ended is True and prompt.turn_status == "ended"
+
+
+@pytest.mark.asyncio
+async def test_an_employee_deactivated_between_steps_gets_no_further_answer(session_factory):
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    inner = answer_as(A, "Alpha", "alpha part", more=True)
+
+    async def answer_then_leave(**kwargs):
+        result = await inner(**kwargs)
+        await _deactivate(session_factory, user.id)
+        return result
+
+    script = _Script(answer_then_leave)
+    await _turn(session_factory, user, _frame(conv.id), script)
+    assert len(script.calls) == 1
+    prompt = await _prompt_row(session_factory, conv.id)
+    assert prompt.heartbeat_ended is True and prompt.turn_status == "ended"
+
+
+@pytest.mark.asyncio
+async def test_a_retried_step_the_router_ends_is_closed_and_offers_no_retry_again(
+    session_factory,
+):
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+
+    async def fails(**kwargs):
+        kwargs["chain"].picked_persona_id = B
+        raise LLMTransientError("busy", error_kind="transient")
+
+    await _turn(
+        session_factory,
+        user,
+        _frame(conv.id),
+        _Script(answer_as(A, "Alpha", "alpha part", more=True), fails),
+    )
+    prompt = await _prompt_row(session_factory, conv.id)
+
+    # The retry: B left the selection meanwhile and the router finds nobody else.
+    ws = await _turn(
+        session_factory, user, _frame(conv.id, retry_of=str(prompt.id)), _Script(router_done)
+    )
+    assert ws.frames_of_type("chain_done") and ws.frames_of_type("response") == []
+    messages = await _fetch_messages(session_factory, conv.id)
+    assert [m.chain_step for m in messages[1:]] == [None, 1, 1]
+    assert await _text(session_factory, user.id, messages[-1]) == ""
+    detail = await _get_conversation_detail(user, conv.id)
+    assert [m for m in detail.messages if m.role == "user"][-1].retry.allowed is False
+    # The audit row of the closed step says what happened, never an empty summary.
+    async with session_factory() as s:
+        audit = await s.get(AuditEvent, messages[-1].audit_event_id)
+    assert audit.status == "success" and audit.response_summary == "No further persona was needed."
+    # And a second Retry is refused.
+    again = _Script()
+    ws = await _turn(session_factory, user, _frame(conv.id, retry_of=str(prompt.id)), again)
+    assert ws.frames_of_type("error")[0]["code"] == "retry_not_allowed" and again.calls == []

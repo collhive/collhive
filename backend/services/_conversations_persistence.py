@@ -1702,10 +1702,18 @@ async def persist_assistant_message(
     tool_results_compacted: bool = False,
     prompt_id: UUID | None = None,
     chain_step: int | None = None,
+    chain_persona_id: UUID | None = None,
 ) -> Message:
     """Store an assistant message. *chain_step*: which step of a chained turn it is
-    (1 for the second persona's bubble); ``None`` or 0 for the first bubble of a turn,
-    which stores NULL like every message before chaining."""
+    (1 for the second persona's bubble); 0 for the first bubble of a turn, which stores NULL
+    like every message before chaining. ``None`` (a writer outside the turn's own run: a
+    Stop of a paused turn, a failed resume) reads the step the turn is running off its
+    prompt (*prompt_id*), so the reply lands in the right bubble. *chain_persona_id*: the
+    persona that wrote the step."""
+    if chain_step is None and prompt_id is not None:
+        chain_step = (
+            await db.execute(select(Message.chain_step).where(Message.id == prompt_id))
+        ).scalar_one_or_none()
     next_seq = await _next_sequence(db, conversation.id)
     encrypted = await encrypt_message_content(db, content, conversation.user_id)
     # The secrets the turn minted (stashed on its prompt the moment they were
@@ -1748,6 +1756,7 @@ async def persist_assistant_message(
         # The run replaced some earlier tool results with stubs.
         tool_results_compacted=tool_results_compacted,
         chain_step=chain_step or None,
+        chain_persona_id=chain_persona_id,
     )
     db.add(msg)
     conversation.message_count += 1
@@ -2115,7 +2124,7 @@ async def copy_messages_into(
             if m.role != "assistant":
                 continue
             pid = routed.get(m.audit_event_id) if m.audit_event_id is not None else None
-            pid = pid or m.copied_persona_id
+            pid = pid or m.chain_persona_id or m.copied_persona_id
             if pid is not None:
                 wanted[m.id] = pid
         if wanted:
@@ -2143,6 +2152,10 @@ async def copy_messages_into(
             new_msg.user_choices = src_msg.user_choices
             new_msg.copied_answer_status = kept_status.get(src_msg.id)
             new_msg.copied_persona_id = persona_of.get(src_msg.id)
+            if src_msg.role == "assistant":
+                # Which bubble of a chained turn it is: a reload of the branch must not
+                # read the later bubbles as retries of the first.
+                new_msg.chain_step = src_msg.chain_step
         copies[src_msg.id] = new_msg
         db.add(new_msg)
         await db.flush()  # assign new_msg.id for attachment FKs

@@ -57,6 +57,7 @@ def test_up_down_up_adds_the_cap_with_default_3_and_a_nullable_step(migrated_db)
         assert cap["nullable"] is False
         step = _columns(engine, "messages")["chain_step"]
         assert step["nullable"] is True
+        assert _columns(engine, "messages")["chain_persona_id"]["nullable"] is True
         _system_row(engine)
         with engine.connect() as conn:
             assert (
@@ -67,9 +68,11 @@ def test_up_down_up_adds_the_cap_with_default_3_and_a_nullable_step(migrated_db)
         command.downgrade(db.cfg, "0213")
         assert "chat_max_personas_per_turn" not in _columns(engine, "system_config")
         assert "chain_step" not in _columns(engine, "messages")
+        assert "chain_persona_id" not in _columns(engine, "messages")
 
         command.upgrade(db.cfg, "0214")
         assert "chain_step" in _columns(engine, "messages")
+        assert "chain_persona_id" in _columns(engine, "messages")
     finally:
         engine.dispose()
 
@@ -88,5 +91,28 @@ def test_the_checks_hold_the_bounds(migrated_db):
         for bad in (0, -1):
             with pytest.raises(IntegrityError):
                 _message(engine, chain_step=bad)
+    finally:
+        engine.dispose()
+
+
+def test_a_deleted_persona_leaves_the_reply_with_no_persona(migrated_db):
+    db = migrated_db("0214")
+    engine = sqlalchemy.create_engine(db.sync_url)
+    try:
+        persona = uuid.uuid4()
+        with engine.begin() as conn:
+            conn.execute(
+                T("INSERT INTO personas (id, name) VALUES (:i, :n)"),
+                {"i": persona, "n": f"p-{persona}"},
+            )
+        _message(engine, chain_step=1, chain_persona_id=persona)
+        with engine.begin() as conn:
+            conn.execute(T("DELETE FROM personas WHERE id = :i"), {"i": persona})
+            assert (
+                conn.execute(
+                    T("SELECT chain_persona_id FROM messages WHERE chain_step = 1")
+                ).scalar_one()
+                is None
+            )
     finally:
         engine.dispose()

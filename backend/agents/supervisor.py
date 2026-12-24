@@ -29,7 +29,13 @@ from pydantic_ai.messages import BinaryContent
 
 from backend.agents._history import HistoryFit
 from backend.agents.backups import resolve_system_models
-from backend.agents.chain import ChainRun, router_digest, step_history, step_prompt
+from backend.agents.chain import (
+    CHAIN_DONE_SUMMARY,
+    ChainRun,
+    router_digest,
+    step_history,
+    step_prompt,
+)
 from backend.agents.chat_policy import (
     resolve_effective_policy,
     resolve_guard,
@@ -432,6 +438,27 @@ class Supervisor:
                 f"Conversation {conversation_id} has no selected persona the user can reach",
                 had_selection=await _supervisor.has_selection(db, conversation_id),
             )
+        if (
+            resume is not None
+            and chain is not None
+            and chain.step >= 1
+            and resume.persona_id in chain.used_persona_ids
+        ):
+            # A checkpoint left by an earlier step (a requeue between two steps): its persona
+            # has answered already, so it is not this step's run.
+            resume = None
+        if resume is not None:
+            # The attempt's own skill, whatever the frame says; the first row
+            # of the turn marks it as a resume (`retry_eligibility` reads it
+            # as an attempt of the prompt, unlike a Continue).
+            skill_id = resume.skill_id
+            paused_for = resume.pause.kind if resume.pause is not None else None
+        # A chained turn: the admin allows more than one persona per turn, the conversation
+        # selects more than one, and no skill was invoked. Anything else runs as one persona,
+        # exactly as before chaining existed (a stored earlier answer changes nothing).
+        chainable = chain_cap > 1 and len(selection) > 1 and skill_id is None
+        if not chainable:
+            chain = None
         step = chain.step if chain is not None else 0
         request_text = message
         base_history = message_history
@@ -443,11 +470,6 @@ class Supervisor:
                 message_history, request_text, chain.answers, prompt_sequence=prompt_sequence
             )
         if resume is not None:
-            # The attempt's own skill, whatever the frame says; the first row
-            # of the turn marks it as a resume (`retry_eligibility` reads it
-            # as an attempt of the prompt, unlike a Continue).
-            skill_id = resume.skill_id
-            paused_for = resume.pause.kind if resume.pause is not None else None
             # A turn paused on an `ask_user` question resumes with
             # that call completed - its result is the employee's answer (or
             # `{declined: true}`) - so the same run goes on from there.
@@ -577,8 +599,10 @@ class Supervisor:
         # on it anyway). So a single-persona turn never calls the premium
         # model. Nothing resolvable or any guard failure -> WARN + proceed
         # (fail-open).
-        # A later step of a chained turn skips it: the request was screened at the first.
-        effective_policy = await resolve_effective_policy(user_id, db) if step == 0 else None
+        # A later step of a chained turn skips it: the request was screened at the first. A
+        # retried, continued or resumed step is not that step - it screens the request again.
+        screened = step >= 1 and chain is not None and chain.fresh
+        effective_policy = None if screened else await resolve_effective_policy(user_id, db)
         if effective_policy is not None:
             guard_persona_row: Persona | None = None
             guard_skill_row: Any = None
@@ -601,7 +625,7 @@ class Supervisor:
                 if guard_model is None:
                     raise ValueError("No guard model could be resolved")
                 verdict = await run_policy_guard(
-                    message,
+                    request_text,
                     effective_policy,
                     guard_model,
                     audit_event_id=audit_event_id,
@@ -708,7 +732,7 @@ class Supervisor:
             )
             if chosen is None:
                 return SupervisorResult(
-                    response="",
+                    response=CHAIN_DONE_SUMMARY,
                     chain_done=True,
                     next_sequence=seq,
                     usage=_aggregate_usage(usage_acc),
@@ -774,6 +798,9 @@ class Supervisor:
             persona = fresh
             reason = "routed"
 
+        if chain is not None:
+            # Where the step's own writers (an error reply) read the persona of the step.
+            chain.picked_persona_id = persona.id
         write_trace_event(
             audit_event_id,
             seq,
@@ -820,7 +847,6 @@ class Supervisor:
         # A chained turn (two or more personas answer in turn) gives each persona's step the
         # limits of THAT persona; a turn answered by one persona is held to the lowest across
         # the selection, as it always was.
-        chainable = chain_cap > 1 and len(selection) > 1 and skill_id is None
         budget = ToolCallBudget(
             effective_tool_call_limits(
                 ToolCallLimits(
