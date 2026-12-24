@@ -50,7 +50,9 @@ test.describe("Tools → Built-in", () => {
       );
       await expect(serverRow).toContainText("Built-in");
       await serverRow.locator(`[data-agent-id="btn-attach-server-${builtin.server_id}"]`).click();
-      // An attach saves the explicit list of the server's current tools.
+      // An attach saves the explicit list of the server's current tools; the
+      // row shows the count once the save landed, so read the API only then.
+      await expect(serverRow).toContainText(/Built-in · \d+ of \d+ tools/);
       const attached = (await client.admin.listPersonaServers(persona.id))[0].tool_names;
       expect(attached).toContain("download_file");
       expect(attached).toEqual(expect.arrayContaining(builtin.tools.map((t) => t.name)));

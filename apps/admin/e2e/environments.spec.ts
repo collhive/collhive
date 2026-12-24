@@ -66,7 +66,7 @@ test.describe("Environments", () => {
         timeout: 30_000,
       });
       await expect(slot.getByTestId("environment-latest-build")).toContainText(
-        "The sandbox runner is not configured on this deployment"
+        "No sandbox runner is configured on this deployment"
       );
       await expect(slot.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
       await expect(slot.getByTestId("environment-test-badge")).toHaveText("Untested");
