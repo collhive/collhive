@@ -15180,20 +15180,6 @@ export type FocusElement = {
 };
 
 /**
- * HighlightElement
- */
-export type HighlightElement = {
-    /**
-     * Action Type
-     */
-    action_type?: 'highlight_element';
-    /**
-     * Selector
-     */
-    selector: string;
-};
-
-/**
  * NavigateTo
  */
 export type NavigateTo = {
@@ -15205,20 +15191,6 @@ export type NavigateTo = {
      * Route
      */
     route: string;
-};
-
-/**
- * OpenDrawer
- */
-export type OpenDrawer = {
-    /**
-     * Action Type
-     */
-    action_type?: 'open_drawer';
-    /**
-     * Drawer Id
-     */
-    drawer_id: string;
 };
 
 /**
@@ -15238,24 +15210,6 @@ export type PrefillApiOperations = {
 };
 
 /**
- * PrefillField
- */
-export type PrefillField = {
-    /**
-     * Action Type
-     */
-    action_type?: 'prefill_field';
-    /**
-     * Field Id
-     */
-    field_id: string;
-    /**
-     * Value
-     */
-    value: unknown;
-};
-
-/**
  * AdminAgentResponse
  */
 export type AdminAgentResponse = {
@@ -15266,7 +15220,7 @@ export type AdminAgentResponse = {
     /**
      * Actions
      */
-    actions?: Array<NavigateTo | HighlightElement | OpenDrawer | PrefillField | FocusElement | PrefillApiOperations>;
+    actions?: Array<NavigateTo | FocusElement | PrefillApiOperations>;
     /**
      * Cut Off
      */
@@ -15906,7 +15860,7 @@ export type ToolConfirmPayload = {
     outcome: 'approved' | 'approved_dont_ask_again' | 'declined' | 'expired' | 'stopped' | 'not_preapproved';
 };
 
-export type AgentAction = NavigateTo | HighlightElement | OpenDrawer | PrefillField | FocusElement | PrefillApiOperations;
+export type AgentAction = NavigateTo | FocusElement | PrefillApiOperations;
 
 /**
  * ConversationActivityFrame

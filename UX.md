@@ -875,12 +875,9 @@ Discriminated union emitted by the Studio Assistant. Defined in `packages/types/
 | Action | Renderer behaviour |
 |---|---|
 | `navigate_to` | Push the named route |
-| `highlight_element` | Adds a 2px gold ring + pointing callout label to the element by `data-agent-id`. Auto-clears after 3s or on next action. |
 | `focus_element` | Sets DOM focus on the named field — does not modify its value. Best-effort: see below. |
-| `prefill_field` | Sets the value of the named form field. The form's own validation rules apply; user can edit before submitting. |
-| `open_drawer` | Opens the named modal/drawer (e.g. "New Skill"). Does not submit anything. |
 
-Element targeting is UUID-driven end to end, not a static id map: `focus_element`/`highlight_element` selectors are built server-side from the runtime entity's own UUID (`[data-agent-id="{uuid}"]`, `backend/admin_agent/tools/wrapper.py`). The backend deliberately stays convention-free here — it emits only the UUID it already has, never a frontend-specific element-id naming scheme (that coupling was chose not to rebuild it in the other direction).
+Element targeting is UUID-driven end to end, not a static id map: `focus_element` selectors are built server-side from the runtime entity's own UUID (`[data-agent-id="{uuid}"]`, `backend/admin_agent/tools/wrapper.py`). The backend deliberately stays convention-free here — it emits only the UUID it already has, never a frontend-specific element-id naming scheme (that coupling was chose not to rebuild it in the other direction).
 
 **`focus_element` is best-effort, not guaranteed**. Two backend bugs and one frontend bug had to be fixed, and one class of failure is documented rather than fixed:
 
@@ -891,7 +888,7 @@ Element targeting is UUID-driven end to end, not a static id map: `focus_element
 
 **Same-route reload is now shared, not blocks-only.** The `AGENT_NAVIGATE_EVENT` listener described above was, at first, wired only into the blocks page (`AutomationsPageInner.tsx`) — the other five assistant-reachable destinations (`providers`, `mcp-servers`, `access`, `automations/skills`, `system`, `branding`) left a stale list or a stale form behind when the admin was already on the page the assistant navigated to. The listener was then extracted into a shared `apps/admin/hooks/useAgentNavigateReload.ts` (subscribes on mount, calls the caller's `reload`/`load` on a matching-route event, unsubscribes on unmount, always resolves the *latest* `reload` via a ref rather than resubscribing per render) and wired all seven assistant destinations to it (the blocks page was switched to the shared hook too, not left on its own copy). `system`/`branding` reload their config **draft** on the event (re-syncing the on-screen form to whatever the assistant just changed), not just a list — the same mechanism, applied to a singleton-config page instead of a list page. The event's shape (`{ route: string }`, filtered by each page's own `usePathname()`) is unchanged; the change only consolidated *who listens*. The skills-collapsed-by-default case in (a) above remains open and is unrelated to this fix — extending the event to carry the created entity's id so a page could auto-expand/select it was explicitly deferred.
 
-`highlight_element` is still emitted by nothing — `_resolve_ui_effect` maps only `navigate` and `focus` (`prefill_api_operations` is also produced, by `backend/services/api_wrappers.py`, outside this wrapper). `open_drawer` and `prefill_field` are likewise unproduced. All three (`highlight_element`, `open_drawer`, `prefill_field`) are `AgentAction` union members with live frontend renderer code in `useAgentActions.ts` that no backend call site ever reaches — removing them is a Pydantic-schema change with codegen and `apps/admin` consequences, left as a separate decision.
+The union has three members: `navigate_to`, `focus_element` and `prefill_api_operations` (the last is produced by `backend/services/api_wrappers.py`, outside `wrapper.py`). `highlight_element`, `open_drawer` and `prefill_field` were removed (decision 2026-12-24): no backend call site ever emitted them.
 
 `focus_element` resolving to a real focused row now has e2e coverage (`apps/admin/e2e/focus-element.spec.ts`) — it injects the WS `action` frame directly (no LLM in the harness) and asserts `document.activeElement`, without which the two bugs above would have shipped invisibly the same way they did the first time.
 

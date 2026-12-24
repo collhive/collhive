@@ -16,10 +16,7 @@ from pydantic import TypeAdapter  # noqa: E402
 from backend.admin_agent.actions import (  # noqa: E402
     AgentAction,
     FocusElement,
-    HighlightElement,
     NavigateTo,
-    OpenDrawer,
-    PrefillField,
 )
 from backend.admin_agent.agent import AdminAgentResponse  # noqa: E402
 from backend.api.schemas.chat import (  # noqa: E402
@@ -66,9 +63,6 @@ _REF_TEMPLATE = "#/components/schemas/{model}"
 _extra_models: list[type] = [
     AdminAgentResponse,
     NavigateTo,
-    HighlightElement,
-    OpenDrawer,
-    PrefillField,
     FocusElement,
     ChatIncomingMessage,
     ToolLimitReply,
