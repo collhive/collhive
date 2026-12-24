@@ -3797,6 +3797,110 @@ export type CurrentStepOut = {
 };
 
 /**
+ * DashboardConversation
+ */
+export type DashboardConversation = {
+    conversation: ConversationSummary;
+    pause?: DashboardPause | null;
+};
+
+/**
+ * DashboardOut
+ */
+export type DashboardOut = {
+    /**
+     * Conversations
+     *
+     * The caller's recent conversations, newest first: every one with a dot (working, needs input, failed, results ready, stopped) and the rest for 'Recently'. A paused one carries its pause.
+     */
+    conversations: Array<DashboardConversation>;
+    /**
+     * Running Runs
+     */
+    running_runs?: Array<DashboardRun>;
+    /**
+     * Recent Runs
+     */
+    recent_runs?: Array<DashboardRun>;
+};
+
+/**
+ * DashboardPause
+ *
+ * Why a conversation's latest turn is paused (``needs_input``).
+ */
+export type DashboardPause = {
+    /**
+     * Reason
+     *
+     * tool_confirm | tool_limit | user_choice | desktop - the turn's wait reason.
+     */
+    reason: string;
+    /**
+     * Turn Id
+     */
+    turn_id?: string | null;
+    /**
+     * The stored tool card of a turn paused for tool_confirm - the same tool, server and arguments the conversation shows. Approve / Decline answer it with the ordinary tool_confirm_reply frame.
+     */
+    confirm?: ActiveTurnConfirmOut | null;
+};
+
+/**
+ * DashboardRun
+ *
+ * One automation run of the caller's own instances.
+ */
+export type DashboardRun = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Automation Id
+     *
+     * The blueprint id the automation's page is keyed by.
+     */
+    automation_id: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Persona Id
+     */
+    persona_id?: string | null;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Trigger
+     */
+    trigger: string;
+    /**
+     * Started At
+     */
+    started_at: string;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    /**
+     * Conversation Id
+     */
+    conversation_id?: string | null;
+    /**
+     * Token Usage
+     *
+     * Only when the caller's Show usage settings include tokens.
+     */
+    token_usage?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+/**
  * DatabaseActivity
  */
 export type DatabaseActivity = {
@@ -19256,6 +19360,22 @@ export type UploadAttachmentApiConversationsConversationIdAttachmentsPostRespons
 };
 
 export type UploadAttachmentApiConversationsConversationIdAttachmentsPostResponse = UploadAttachmentApiConversationsConversationIdAttachmentsPostResponses[keyof UploadAttachmentApiConversationsConversationIdAttachmentsPostResponses];
+
+export type GetDashboardApiDashboardGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/dashboard';
+};
+
+export type GetDashboardApiDashboardGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: DashboardOut;
+};
+
+export type GetDashboardApiDashboardGetResponse = GetDashboardApiDashboardGetResponses[keyof GetDashboardApiDashboardGetResponses];
 
 export type ListRelayTargetsApiLocalMcpServersRelayTargetsGetData = {
     body?: never;
