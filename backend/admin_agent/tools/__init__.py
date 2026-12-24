@@ -48,6 +48,8 @@ from backend.admin_agent.tools import (
 from backend.admin_agent.tools import (
     execution_environments_write as execution_environments_write,  # noqa: F401
 )
+from backend.admin_agent.tools import groups as groups  # noqa: F401
+from backend.admin_agent.tools import groups_write as groups_write  # noqa: F401
 from backend.admin_agent.tools import llm_models as llm_models  # noqa: F401
 from backend.admin_agent.tools import llm_models_write as llm_models_write  # noqa: F401
 from backend.admin_agent.tools import local_mcp_servers as local_mcp_servers  # noqa: F401

@@ -50,7 +50,11 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from backend.constants import GROUP_PRECEDENCE_LOCK_KEY
+from backend.constants import (
+    GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT,
+    GROUP_MEMBER_CANDIDATES_MAX_LIMIT,
+    GROUP_PRECEDENCE_LOCK_KEY,
+)
 from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
@@ -341,7 +345,7 @@ async def get_group(group_id: UUID) -> AdminGroupResponse:
 
 
 async def member_candidates(
-    group_id: UUID, *, search: str | None = None, limit: int = 50
+    group_id: UUID, *, search: str | None = None, limit: int = GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT
 ) -> list[MemberCandidate]:
     """Users who could be added to the group: not already members, never the dev-bypass seed
     user. Deactivated users are listed (``active=False``): they may be added. ``search``
@@ -357,7 +361,7 @@ async def member_candidates(
                 ),
             )
             .order_by(User.display_name, User.email)
-            .limit(max(1, min(limit, 200)))
+            .limit(max(1, min(limit, GROUP_MEMBER_CANDIDATES_MAX_LIMIT)))
         )
         if search and search.strip():
             term = f"%{search.strip()}%"

@@ -17,6 +17,10 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, status
 
 from backend.api.admin.deps import AdminActor
+from backend.constants import (
+    GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT,
+    GROUP_MEMBER_CANDIDATES_MAX_LIMIT,
+)
 from backend.schemas.groups import (
     AdminGroupAdminFlagRequest,
     AdminGroupCreateRequest,
@@ -122,7 +126,9 @@ async def member_candidates(
     group_id: UUID,
     admin: AdminActor,
     search: str | None = None,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(
+        GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT, ge=1, le=GROUP_MEMBER_CANDIDATES_MAX_LIMIT
+    ),
 ) -> list[MemberCandidate]:
     """Users who can be added: not already members; never the dev-bypass seed user."""
     try:

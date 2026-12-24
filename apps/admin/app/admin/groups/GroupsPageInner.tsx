@@ -2,6 +2,7 @@
 
 import type { AdminGroupListItem } from "@collhive/types";
 import { Plus } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { useClient } from "@/lib/client";
@@ -19,6 +20,9 @@ import { GroupOrderButtons } from "./_components/GroupOrderButtons";
 import { NewGroupPanel } from "./_components/NewGroupPanel";
 import { apiErrorText } from "./_lib/apiErrorText";
 
+/** `?group=<id>` opens that group's edit panel (the Studio Assistant links to it). */
+const GROUP_QUERY_PARAM = "group";
+
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -34,11 +38,13 @@ function plural(n: number, one: string, many: string): string {
  */
 export function GroupsPageInner() {
   const client = useClient();
+  const searchParams = useSearchParams();
   const [groups, setGroups] = useState<AdminGroupListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<AdminGroupListItem | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -66,7 +72,34 @@ export function GroupsPageInner() {
     loadWithError().finally(() => setLoading(false));
   }, [loadWithError]);
 
-  useAgentNavigateReload(load);
+  // The group a `?group=` link has already opened, so closing its panel is not undone by the
+  // next reload. A navigation the assistant makes clears it, so the same link opens it again.
+  const openedFromLink = useRef<string | null>(null);
+  // Bumped on every assistant navigation: the open editor remounts and refetches its group, so
+  // it never keeps (and saves back) values the assistant just changed.
+  const [reloadCount, setReloadCount] = useState(0);
+  useAgentNavigateReload(() => {
+    openedFromLink.current = null;
+    setReloadCount((n) => n + 1);
+    return load();
+  });
+
+  const linkedGroupId = searchParams.get(GROUP_QUERY_PARAM);
+  useEffect(() => {
+    if (!linkedGroupId || loading || openedFromLink.current === linkedGroupId) return;
+    if (!groups.some((g) => g.id === linkedGroupId)) return;
+    openedFromLink.current = linkedGroupId;
+    setCreating(false);
+    setEditingId(linkedGroupId);
+    setScrollTo(linkedGroupId);
+  }, [linkedGroupId, groups, loading]);
+
+  // After the editor has rendered, bring its row into view.
+  useEffect(() => {
+    if (!scrollTo || editingId !== scrollTo) return;
+    setScrollTo(null);
+    document.querySelector(`[data-agent-id="${scrollTo}"]`)?.scrollIntoView?.({ block: "center" });
+  }, [scrollTo, editingId]);
 
   // After a move the row has a new place: put focus back on the button that was used.
   useEffect(() => {
@@ -279,6 +312,7 @@ export function GroupsPageInner() {
         renderBelowRow={(g) =>
           editingId === g.id ? (
             <EditGroupPanel
+              key={`${g.id}-${reloadCount}`}
               groupId={g.id}
               groupName={g.name}
               onChanged={() => load().catch(() => {})}
