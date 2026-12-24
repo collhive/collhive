@@ -8,7 +8,9 @@ import {
   canResumeTurn,
   conversationPersonaBlock,
   conversationPersonaBlockNotice,
+  type DashboardItem,
   defaultPersonaSelection,
+  deriveDashboard,
   dropComposerText,
   type EmployeeSkill,
   filterInvocable,
@@ -27,6 +29,7 @@ import {
   type UserChannelFrame,
   useAdapter,
   useConversationGroups,
+  useDashboard,
   useFileActions,
   useLastConversation,
   usePendingCardFocus,
@@ -69,6 +72,7 @@ import { ComposerSuggestionHint, SUGGESTION_HINT_ID } from "./ComposerSuggestion
 import ConversationsSidebar from "./ConversationsSidebar";
 import ConversationUsagePanel from "./ConversationUsagePanel";
 import { ConversationUsageContext } from "./conversationUsageContext";
+import DashboardScreen from "./DashboardScreen";
 import DeliveryThreadStrip from "./DeliveryThreadStrip";
 import DiscardChangesConfirm from "./DiscardChangesConfirm";
 import DraftDiscardedNotice from "./DraftDiscardedNotice";
@@ -255,17 +259,23 @@ export default function ChatScreen({
     onUserChannelFrame: (frame) => handleUserChannelFrame(frame),
     // Frames may have been missed (the server's bus
     // reconnected): read the list and its dots again.
-    onResync: () => void conversationsApi.refetch(),
+    onResync: () => {
+      void conversationsApi.refetch();
+      dashboardApi.noteChange();
+    },
     onTurnComplete: () => {
       // Only refresh the sidebar list. Do NOT clear conversationCreatedRef here —
       // clearing it would flip effectiveDetailId and trigger a detail re-fetch that
       // overwrites the live turns (including visible error turns) with persisted data.
       void conversationsApi.refetch();
+      dashboardApi.noteChange();
       focusComposerAfterTurn();
     },
   });
 
   const conversationsApi = useConversations(session.readyClient);
+  // The Dashboard's one read; the user-channel frames below tell it when to read again.
+  const dashboardApi = useDashboard(session.readyClient);
   // The sidebar's persona-partitioned conversation groups;
   // refetched whenever the flat conversation list changes.
   const groupsApi = useConversationGroups(session.readyClient, conversationsApi.version);
@@ -297,6 +307,7 @@ export default function ChatScreen({
   }
 
   function handleUserChannelFrame(frame: UserChannelFrame) {
+    dashboardApi.noteChange();
     if (
       frame.type === "conversation_activity" &&
       isEndActivity(frame.activity) &&
@@ -836,6 +847,8 @@ export default function ChatScreen({
     acceptSaveAs,
     dismissSaveAs,
     respondToolConfirm,
+    answerToolConfirmFor,
+    stopTurnFor,
     retryTurn,
     resumeTurn,
     continueTurn,
@@ -1118,6 +1131,7 @@ export default function ChatScreen({
   // The sidebar beside an open screen is live: a change made on
   // the screen shows in its Running rows and counts at once.
   function refetchAutomationState() {
+    dashboardApi.noteChange();
     void personasApi.refetch({ silent: true });
     void deliveriesApi.refetch();
   }
@@ -1163,6 +1177,24 @@ export default function ChatScreen({
       stick.focusKeepingPin(card);
     },
   });
+  const dashboardModel = deriveDashboard(dashboardApi.data, personasApi.personas);
+  function openDashboardItem(item: DashboardItem) {
+    const automationKinds = [
+      "automation_approval",
+      "automation_error",
+      "automation_reconsent",
+      "scheduled",
+      "run",
+      "run_running",
+    ];
+    if (automationKinds.includes(item.kind) && item.automationId) {
+      const automationId = item.automationId;
+      requestOpenScreen({ kind: "automationInstance", automationId });
+    } else if (item.conversationId) {
+      const id = item.conversationId;
+      requestShowChat(() => selectFromSidebar(id));
+    }
+  }
   let panelScreen: React.ReactNode = null;
   if (screenClient && panel.kind === "automations") {
     // Automations is a first-class destination, reached from the
@@ -1277,6 +1309,23 @@ export default function ChatScreen({
           // run's persona card History section is refetched too.
           setHistoryRefreshToken((n) => n + 1);
         }}
+      />
+    );
+  } else if (screenClient && panel.kind === "dashboard") {
+    // The Dashboard: one picture across every persona. Each item opens its
+    // conversation or automation page; Stop and Approve / Decline go over the
+    // chat socket exactly as in the conversation.
+    panelScreen = (
+      <DashboardScreen
+        key={panelKey}
+        model={dashboardModel}
+        loading={dashboardApi.loading}
+        personas={personasApi.personas}
+        canAct={wsStatus === "open"}
+        onClose={() => requestLeave(closePanel)}
+        onOpen={openDashboardItem}
+        onStop={stopTurnFor}
+        onAnswerConfirm={answerToolConfirmFor}
       />
     );
   } else if (screenClient && panel.kind === "teach") {
@@ -1416,6 +1465,12 @@ export default function ChatScreen({
           client={session.readyClient}
           historyRefreshToken={historyRefreshToken}
           onOpenHistoryConversation={(id) => requestShowChat(() => selectFromSidebar(id))}
+          dashboardActive={panel.kind === "dashboard"}
+          dashboardNeedsCount={dashboardModel.needsCount}
+          onOpenDashboard={() => {
+            requestOpenScreen({ kind: "dashboard" });
+            void dashboardApi.refetch();
+          }}
         />
       </ConversationUsageContext.Provider>
 

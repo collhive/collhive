@@ -40,6 +40,7 @@ import {
   setCachedDraft,
   setConversationCacheUser,
 } from "./conversationCache";
+import { confirmToPrompt } from "./dashboardModel";
 import { progressFromWire } from "./describeProgress";
 import {
   DRAFT_DISCARD_FAILED,
@@ -474,19 +475,7 @@ function adoptActiveTurn(
   // The tool card of a paused turn, stored with it.
   const confirm = active.status === "paused" ? active.confirm : null;
   const toolConfirmPrompt: Turn["toolConfirmPrompt"] = confirm
-    ? {
-        requestId: confirm.request_id,
-        tool: confirm.tool,
-        server: confirm.server,
-        arguments: (confirm.arguments ?? []).map((a) => ({
-          name: a.name,
-          value: a.value,
-          truncated: a.truncated === true,
-        })),
-        moreArguments: confirm.more_arguments ?? 0,
-        dontAskAgainOffered: confirm.dont_ask_again_offered === true,
-        destructive: confirm.destructive === true,
-      }
+    ? confirmToPrompt(confirm)
     : undefined;
   const toolLimitPrompt: Turn["toolLimitPrompt"] = question
     ? {
@@ -3186,6 +3175,47 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     );
   }
 
+  /**
+   * The Dashboard's Approve / Decline of a paused tool card in ANY of the
+   * employee's conversations: the same `tool_confirm_reply` frame, over the same
+   * socket, as `respondToolConfirm` - so the server's ownership and claim checks,
+   * the 24-hour expiry and the audit rows are the ones the conversation's own card
+   * goes through. The server also subscribes this socket to the resumed turn; for
+   * a conversation that is not the open one that subscription is dropped again
+   * (the sidebar dots arrive on the user channel regardless).
+   */
+  function answerToolConfirmFor(
+    conversationId: string,
+    requestId: string,
+    approved: boolean,
+    dontAskAgain = false
+  ) {
+    const conn = connectionRef.current;
+    try {
+      conn?.sendRaw({
+        type: "tool_confirm_reply",
+        request_id: requestId,
+        conversation_id: conversationId,
+        approved,
+        ...(approved && dontAskAgain ? { dont_ask_again: true } : {}),
+      });
+      if (conversationId !== conversationIdRef.current) {
+        conn?.sendRaw({ type: "unwatch", conversation_id: conversationId });
+      }
+    } catch {
+      // The socket is gone: the card stays stored, answerable on reconnect.
+    }
+  }
+
+  /** Stop for any of the employee's conversations - the frame `stopTurn` sends. */
+  function stopTurnFor(conversationId: string) {
+    try {
+      connectionRef.current?.sendRaw({ type: "stop", conversation_id: conversationId });
+    } catch {
+      // Not connected: the row's Stop shows only while the socket is open.
+    }
+  }
+
   function manualReconnect() {
     if (reconnectTimerRef.current !== null) {
       clearTimeout(reconnectTimerRef.current);
@@ -3483,6 +3513,8 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     acceptSaveAs,
     dismissSaveAs,
     respondToolConfirm,
+    answerToolConfirmFor,
+    stopTurnFor,
     stopTurn,
     canStop,
     markSeen,

@@ -55,6 +55,7 @@ import type {
   ConversationSummary,
   ConversationSummaryTextOut,
   ConversationUsageOut,
+  DashboardOut,
   DefinitionImportResponse,
   DefinitionPreviewResponse,
   DefinitionSettingsRequest,
@@ -1785,6 +1786,9 @@ export function createClient(config: ClientConfig) {
     // The caller's own chat-bound run deliveries, newest first — feeds the chat's delivery-thread strip.
     listAutomationDeliveries: (params?: { limit?: number }): Promise<AutomationDeliveryOut[]> =>
       http("GET", "/api/automations/deliveries", { query: params }),
+
+    // The employee chat's Dashboard: paused turns and automation runs across every persona, in one read.
+    getDashboard: (): Promise<DashboardOut> => http("GET", "/api/dashboard"),
 
     getAutomation: (id: string): Promise<AutomationOut> => http("GET", `/api/automations/${id}`),
 

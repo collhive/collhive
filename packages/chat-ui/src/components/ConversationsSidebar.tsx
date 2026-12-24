@@ -9,6 +9,7 @@ import { type Ref, useState } from "react";
 import { apiErrorMessage } from "../apiError";
 import type { ConversationGroupsView } from "../conversationGroupsView";
 import type { WorkforceOpenKeys } from "../hooks/useWorkforceOpenKeys";
+import DashboardEntry from "./DashboardEntry";
 import DeleteConversationModal from "./DeleteConversationModal";
 import DeleteGroupConfirmModal from "./DeleteGroupConfirmModal";
 import WorkforceSection from "./WorkforceSection";
@@ -64,6 +65,11 @@ interface Props {
   client: ReturnType<typeof createClient> | null;
   historyRefreshToken: number;
   onOpenHistoryConversation: (conversationId: string) => void;
+  /** The Dashboard entry above the personas: its screen is open, how many items need the
+   * employee, and the click. */
+  dashboardActive: boolean;
+  dashboardNeedsCount: number;
+  onOpenDashboard: () => void;
 }
 
 export default function ConversationsSidebar({
@@ -93,6 +99,9 @@ export default function ConversationsSidebar({
   client,
   historyRefreshToken,
   onOpenHistoryConversation,
+  dashboardActive,
+  dashboardNeedsCount,
+  onOpenDashboard,
 }: Props) {
   // The group whose delete-all confirm is open — kept by key, so the count the
   // dialog shows is always the live group's (it changes after a refused delete).
@@ -244,6 +253,11 @@ export default function ConversationsSidebar({
         </div>
 
         <div style={{ flex: 1, overflowY: "auto", padding: "4px 8px 8px" }}>
+          <DashboardEntry
+            active={dashboardActive}
+            needsCount={dashboardNeedsCount}
+            onOpen={onOpenDashboard}
+          />
           <WorkforceSection
             personas={personas}
             skills={skills}
