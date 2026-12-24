@@ -28,10 +28,13 @@ const fetchStub = vi.hoisted(() => {
   return stub;
 });
 
+const searchParamsGet = vi.hoisted(() => vi.fn((_name: string) => null as string | null));
+const searchParams = vi.hoisted(() => ({ get: searchParamsGet }));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/admin/groups",
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => searchParams,
 }));
 
 process.env.NEXT_PUBLIC_API_URL = "http://localhost:8000";
@@ -206,7 +209,28 @@ async function openMenu(user: ReturnType<typeof userEvent.setup>, group: string,
 beforeEach(() => {
   cleanup();
   fetchStub.mockReset();
+  searchParamsGet.mockReset();
+  searchParamsGet.mockReturnValue(null);
   localStorage.clear();
+});
+
+describe("GroupsPageInner — ?group= link", () => {
+  it("opens that group's editor once the list has loaded", async () => {
+    searchParamsGet.mockImplementation((name: string) => (name === "group" ? "g-fin" : null));
+    route();
+    renderPage();
+    const panel = await screen.findByRole("region", { name: "Edit Finance" });
+    await within(panel).findByRole("list", { name: "Members of Finance" });
+    expect(screen.queryByRole("region", { name: "Edit Support" })).not.toBeInTheDocument();
+  });
+
+  it("opens nothing for a group that does not exist", async () => {
+    searchParamsGet.mockImplementation((name: string) => (name === "group" ? "g-nope" : null));
+    route();
+    renderPage();
+    await screen.findByText("12 members");
+    expect(screen.queryByRole("region", { name: /^Edit / })).not.toBeInTheDocument();
+  });
 });
 
 describe("GroupsPageInner — list and order", () => {
