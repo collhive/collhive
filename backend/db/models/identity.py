@@ -7,6 +7,7 @@ from backend.db.base import Base
 from backend.db.constants import (
     NOW,
     AuthSource,
+    DetailLevel,
     SessionTransport,
     UserRole,
     sql_in,
@@ -55,6 +56,10 @@ class User(Base):
         sa.CheckConstraint(
             sql_in("role", UserRole),
             name="ck_users_role",
+        ),
+        sa.CheckConstraint(
+            f"detail_level IS NULL OR {sql_in('detail_level', DetailLevel)}",
+            name="ck_users_detail_level",
         ),
         # sso_subject is unique only among non-NULL values — a local-account
         # row (sso_subject IS NULL) never collides with another local row or
@@ -161,6 +166,11 @@ class User(Base):
     usage_show_cost = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # ---- Answer detail level (migration 0213) ----
+    # How technical this user's answers read (``DetailLevel``); NULL = not set. Set by an
+    # admin (``backend.services.admin_users.set_detail_level``); the user's own value wins
+    # over their groups' (``backend.services.effective_access``).
+    detail_level = sa.Column(sa.Text, nullable=True)
 
 
 class UserSetupToken(Base):

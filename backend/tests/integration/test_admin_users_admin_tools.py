@@ -326,6 +326,7 @@ def test_mutating_users_tools_are_registered_mutating():
         "change_user_role",
         "delete_user",
         "set_user_debug",
+        "set_user_detail_level",
         "set_user_usage_visibility",
     ):
         tool = get_admin_tool(name)
@@ -978,3 +979,66 @@ async def test_set_user_usage_visibility_tool_declined_changes_nothing(db):
     assert result.status == "declined"
     assert calls
     assert (await db.get(User, target.id)).usage_show_tokens is False
+
+
+# ---------------------------------------------------------------------------
+# set_user_detail_level - same service function as the endpoint
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_set_user_detail_level_tool_confirmed_executes_and_audits(session_factory):
+    admin = await _make_committed_local_admin_user(session_factory)
+    target = await _make_committed_local_user(session_factory, role="user")
+    tool = get_admin_tool("set_user_detail_level")
+
+    result = await _run_and_drain(
+        tool,
+        {"user_id": str(target.id), "detail_level": "technical"},
+        actor=admin,
+        audit_ctx=AdminToolAuditCtx(audit_event_id=uuid.uuid4()),
+        confirmed=True,
+    )
+
+    assert result.status == "success"
+    async with session_factory() as s:
+        assert (await s.get(User, target.id)).detail_level == "technical"
+        rows = (
+            (
+                await s.execute(
+                    select(AdminAction).where(
+                        AdminAction.admin_user_id == admin.id,
+                        AdminAction.action_type == AdminActionType.USER_DETAIL_LEVEL_CHANGED.value,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_set_user_detail_level_tool_declined_changes_nothing(db):
+    admin = await _make_admin_user(db)
+    target = await _make_local_user(db, role="user")
+    tool = get_admin_tool("set_user_detail_level")
+    calls: list = []
+
+    result = await _run_and_drain(
+        tool,
+        {"user_id": str(target.id), "detail_level": "plain"},
+        actor=admin,
+        audit_ctx=AdminToolAuditCtx(audit_event_id=uuid.uuid4()),
+        confirm_cb=_make_confirm_cb(False, calls),
+    )
+
+    assert result.status == "declined"
+    assert calls, "confirm_cb must have been consulted"
+    assert (await db.get(User, target.id)).detail_level is None
+    action_rows = (
+        (await db.execute(select(AdminAction).where(AdminAction.admin_user_id == admin.id)))
+        .scalars()
+        .all()
+    )
+    assert action_rows == []

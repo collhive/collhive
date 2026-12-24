@@ -875,3 +875,134 @@ async def test_users_list_effective_access_is_not_per_row(db, client):
     finally:
         sa.event.remove(conn, "before_cursor_execute", _count)
     assert many == few, f"{few} statements for the small list, {many} for the larger one"
+
+
+# ---------------------------------------------------------------------------
+# Answer detail level: set / clear / validate on a group and on a user, the effective value with
+# its source on the Users list and detail, and the delete preview.
+# ---------------------------------------------------------------------------
+
+
+def _level(level):
+    return {"detail_level": level}
+
+
+@pytest.mark.asyncio
+async def test_group_detail_level_set_clear_and_validate(db, client):
+    group = await _create(client, "Readers")
+    assert group["detail_level"] is None  # a new group sets nothing
+    base = f"/api/admin/groups/{group['id']}"
+    for level in ("plain", "balanced", "technical", None):
+        got = await client.patch(f"{base}/detail-level", json=_level(level))
+        assert got.status_code == 200, got.text
+        assert got.json()["detail_level"] == level
+        assert (await client.get(base)).json()["detail_level"] == level
+        listed = {g["id"]: g for g in (await client.get("/api/admin/groups")).json()}
+        assert listed[group["id"]]["detail_level"] == level
+    for bad in (
+        _level("loud"),
+        _level("Plain"),
+        _level(""),
+        {},
+        {"detail_level": 3},
+        {"level": "plain"},
+    ):
+        assert (await client.patch(f"{base}/detail-level", json=bad)).status_code == 422, bad
+
+
+@pytest.mark.asyncio
+async def test_user_detail_level_set_clear_and_validate(db, client):
+    user = await _user(db)
+    base = f"/api/admin/users/{user.id}"
+    assert (await client.get(base)).json()["detail_level"] is None
+    for level in ("plain", "balanced", "technical", None):
+        got = await client.patch(f"{base}/detail-level", json=_level(level))
+        assert got.status_code == 200, got.text
+        assert got.json()["detail_level"] == level
+        assert (await client.get(base)).json()["detail_level"] == level
+    for bad in (_level("loud"), _level(""), {}, {"detail_level": ["plain"]}):
+        assert (await client.patch(f"{base}/detail-level", json=bad)).status_code == 422, bad
+    missing = await client.patch(
+        f"/api/admin/users/{uuid.uuid4()}/detail-level", json=_level("plain")
+    )
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_non_admin_cannot_set_a_detail_level(db):
+    plain = await _user(db)
+    group = Group(name=f"g-{uuid.uuid4()}", profile_precedence=8_000_001)
+    db.add(group)
+    await db.flush()
+    async with _client(_app(plain, as_admin=False)) as c:
+        for url in (
+            f"/api/admin/groups/{group.id}/detail-level",
+            f"/api/admin/users/{plain.id}/detail-level",
+        ):
+            assert (await c.patch(url, json=_level("plain"))).status_code == 403
+    assert (await db.get(User, plain.id)).detail_level is None
+
+
+@pytest.mark.asyncio
+async def test_effective_detail_level_and_its_source_on_the_users_list_and_detail(db, client):
+    direct_user, group_user, bare = await _user(db), await _user(db), await _user(db)
+    top = await _create(client, "Top")
+    low = await _create(client, "Low")
+    for g, level in ((top, "plain"), (low, "technical")):
+        base = f"/api/admin/groups/{g['id']}"
+        await client.patch(f"{base}/detail-level", json=_level(level))
+        await client.post(
+            f"{base}/members", json={"user_ids": [str(direct_user.id), str(group_user.id)]}
+        )
+    # `top` precedes `low`: it wins for a member with no level of their own.
+    await client.patch(f"/api/admin/users/{direct_user.id}/detail-level", json=_level("balanced"))
+
+    items = {
+        i["id"]: i
+        for i in (await client.get("/api/admin/users", params={"limit": 200})).json()["items"]
+    }
+    via_top = {"kind": "group", "group_id": top["id"], "group_name": "Top"}
+    direct = {"kind": "direct", "group_id": None, "group_name": None}
+
+    ea = items[str(group_user.id)]["effective_access"]
+    assert ea["detail_level"] == {"level": "plain", "source": via_top}
+    assert items[str(group_user.id)]["detail_level"] is None  # the user's OWN value
+    ea = items[str(direct_user.id)]["effective_access"]
+    assert ea["detail_level"] == {"level": "balanced", "source": direct}
+    # What the groups alone would give if the direct level were cleared.
+    assert ea["group_detail_level"] == {"level": "plain", "source": via_top}
+    assert items[str(bare.id)]["effective_access"]["detail_level"] is None
+    assert items[str(bare.id)]["effective_access"]["group_detail_level"] is None
+
+    detail = (await client.get(f"/api/admin/users/{direct_user.id}")).json()
+    assert detail["effective_access"] == items[str(direct_user.id)]["effective_access"]
+    assert detail["detail_level"] == "balanced"
+
+
+@pytest.mark.asyncio
+async def test_delete_preview_counts_members_whose_detail_level_would_change(db, client):
+    u_only, u_falls_back, u_own, u_unset = [await _user(db) for _ in range(4)]
+    doomed = await _create(client, "Doomed")
+    fallback = await _create(client, "Fallback")
+    base = f"/api/admin/groups/{doomed['id']}"
+    for g, level in ((doomed, "plain"), (fallback, "technical")):
+        await client.patch(f"/api/admin/groups/{g['id']}/detail-level", json=_level(level))
+    await client.post(
+        f"{base}/members",
+        json={"user_ids": [str(u.id) for u in (u_only, u_falls_back, u_own)]},
+    )
+    await client.post(
+        f"/api/admin/groups/{fallback['id']}/members", json={"user_ids": [str(u_falls_back.id)]}
+    )
+    await client.patch(f"/api/admin/users/{u_own.id}/detail-level", json=_level("balanced"))
+
+    # u_only loses its level altogether, u_falls_back changes plain -> technical, u_own keeps its
+    # own, and a group with no level changes nobody's.
+    preview = (await client.get(f"{base}/delete-preview")).json()
+    assert preview["detail_level_changed_members"] == 2
+    levelless = await _create(client, "NoLevel")
+    await client.post(
+        f"/api/admin/groups/{levelless['id']}/members", json={"user_ids": [str(u_unset.id)]}
+    )
+    gone = (await client.get(f"/api/admin/groups/{levelless['id']}/delete-preview")).json()
+    assert gone["detail_level_changed_members"] == 0

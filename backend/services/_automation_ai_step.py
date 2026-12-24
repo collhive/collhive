@@ -21,10 +21,11 @@ from uuid import UUID
 from sqlalchemy import Row, select
 
 from backend.db.models.configuration import Skill
+from backend.db.models.identity import User
 from backend.db.models.personas import Persona, PersonaSkill
 from backend.db.models.platform import SystemConfig
 from backend.services._persona_scope import first_usable_persona as _first_usable_persona
-from backend.services.effective_access import connected_persona_ids
+from backend.services.effective_access import connected_persona_ids, effective_flags
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -109,3 +110,19 @@ async def first_usable_persona(db: AsyncSession, user_id: UUID) -> tuple[UUID, s
     as — ``_persona_scope.first_usable_persona``:
     their first connected, usable persona in picker order, fresh."""
     return await _first_usable_persona(db, user_id)
+
+
+async def owner_detail_level(db: AsyncSession, owner_id: UUID) -> str | None:
+    """The OWNER's effective answer detail level (their own, else their top group's; None =
+    not set) - what a step's answering prompts carry, resolved once per step. None too for an
+    owner who no longer exists (the step's own gates refuse that)."""
+    # A fresh read, not `db.get`: the session's identity map may hold a row loaded before an
+    # admin changed the level, and a later step of the run must see the change.
+    owner = (
+        await db.execute(
+            select(User).where(User.id == owner_id).execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if owner is None:
+        return None
+    return (await effective_flags(db, owner)).detail_level

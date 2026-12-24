@@ -365,7 +365,7 @@ async def test_single_selected_persona_runs_its_own_run_with_no_routing(db):
         )
 
     mock_agent_class.assert_not_called()
-    mock_subagent_cls.assert_called_once_with(persona.id, None)
+    mock_subagent_cls.assert_called_once_with(persona.id, None, None)
     assert result.persona_id == persona.id
     assert result.persona_name == "finance"
     assert result.response == "persona answer"
@@ -799,7 +799,7 @@ async def test_supervisor_fresh_gate_does_not_read_the_security_profile(db):
             conversation_id=conversation.id,
         )
 
-    mock_subagent_cls.assert_called_once_with(group_b.id, None)
+    mock_subagent_cls.assert_called_once_with(group_b.id, None, None)
 
 
 @pytest.mark.asyncio

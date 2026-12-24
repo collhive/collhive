@@ -38,6 +38,7 @@ from pydantic import BaseModel
 
 from backend.admin_agent.tools.navigation import ADMIN_PAGE_ROUTES, AdminPage
 from backend.admin_agent.tools.registry import Ref, UiEffect, admin_tool
+from backend.schemas.detail_level import DetailLevelRequest
 from backend.schemas.users import (
     SetupLinkResult,
     UserAdminResponse,
@@ -56,6 +57,7 @@ from backend.services.admin_users import delete_user as _delete_user
 from backend.services.admin_users import reactivate_user as _reactivate_user
 from backend.services.admin_users import reset_credential as _reset_credential
 from backend.services.admin_users import set_debug_enabled as _set_debug_enabled
+from backend.services.admin_users import set_detail_level as _set_detail_level
 from backend.services.admin_users import set_usage_boxes as _set_usage_visibility
 
 
@@ -84,6 +86,10 @@ class SetUserUsageVisibilityInput(BaseModel):
 
 
 class DeleteUserInput(BaseModel):
+    user_id: UUID
+
+
+class SetUserDetailLevelInput(DetailLevelRequest):
     user_id: UUID
 
 
@@ -206,6 +212,28 @@ async def change_user_role(args: ChangeUserRoleInput, *, actor: Actor) -> UserAd
 async def set_user_debug(args: SetUserDebugInput, *, actor: Actor) -> UserAdminResponse:
     return await _set_debug_enabled(
         actor, args.user_id, UserDebugRequest(debug_enabled=args.debug_enabled)
+    )
+
+
+@admin_tool(
+    name="set_user_detail_level",
+    mutating=True,
+    input_model=SetUserDetailLevelInput,
+    on_success_ui=UiEffect(navigate=ADMIN_PAGE_ROUTES[AdminPage.USERS]),
+    description=(
+        "Set how technical a user's answers read, by user id: detail_level is plain, "
+        "balanced or technical, or null to clear it (the field is required). The user's own "
+        "level wins over their groups'. Failed tool calls are always reported, whatever the "
+        "level. Takes effect on the user's next turn. "
+        "MUTATING — this call is blocked until the admin explicitly confirms "
+        "it in the panel; if declined, nothing is changed."
+    ),
+)
+async def set_user_detail_level(
+    args: SetUserDetailLevelInput, *, actor: Actor
+) -> UserAdminResponse:
+    return await _set_detail_level(
+        actor, args.user_id, DetailLevelRequest(detail_level=args.detail_level)
     )
 
 

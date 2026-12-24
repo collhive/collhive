@@ -66,6 +66,7 @@ import type {
   DefinitionUpdateResponse,
   DeleteAllResult,
   DeleteGroupResult,
+  DetailLevelRequest,
   DiscoveredModel,
   DiscoveredOperation,
   DraftDescriptionRequest,
@@ -1185,6 +1186,10 @@ export function createClient(config: ClientConfig) {
       setUserDebug: (userId: string, body: UserDebugRequest): Promise<UserAdminResponse> =>
         http("PATCH", `/api/admin/users/${userId}/debug`, { body }),
 
+      // How technical the user's answers read (null clears it).
+      setUserDetailLevel: (userId: string, body: DetailLevelRequest): Promise<UserAdminResponse> =>
+        http("PATCH", `/api/admin/users/${userId}/detail-level`, { body }),
+
       // What the user is shown of their answers' tokens and cost.
       setUserUsageVisibility: (
         userId: string,
@@ -1320,6 +1325,12 @@ export function createClient(config: ClientConfig) {
         body: AdminGroupUsageVisibilityRequest
       ): Promise<AdminGroupResponse> =>
         http("PATCH", `/api/admin/groups/${groupId}/usage-visibility`, { body }),
+
+      setGroupDetailLevel: (
+        groupId: string,
+        body: DetailLevelRequest
+      ): Promise<AdminGroupResponse> =>
+        http("PATCH", `/api/admin/groups/${groupId}/detail-level`, { body }),
 
       setGroupAdminFlag: (
         groupId: string,

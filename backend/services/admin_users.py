@@ -93,10 +93,12 @@ from backend.db.models.credentials import OauthToken
 from backend.db.models.governance import AdminAction, AuditEvent, AuditOauthEvent
 from backend.db.models.identity import User
 from backend.db.models.personas import Persona
+from backend.schemas.detail_level import DetailLevelRequest
 from backend.schemas.tenant import oidc_login_configured
 from backend.schemas.usage import UsageBoxesOut
 from backend.schemas.users import (
     AccessSourceOut,
+    EffectiveDetailLevelOut,
     EffectivePersonaOut,
     EffectiveProfileOut,
     SetupLinkResult,
@@ -127,6 +129,7 @@ from backend.services._dev_seed import (
 from backend.services._session import session
 from backend.services._tenant_config_urls import get_public_url
 from backend.services.actor import Actor
+from backend.services.detail_level import check_detail_level
 from backend.services.effective_access import (
     AccessSource,
     EffectiveAccess,
@@ -164,6 +167,11 @@ _DEV_SEED_USER_HIDDEN_DEBUG_MESSAGE = (
     "DEV_AUTH_BYPASS is off for this backend."
 )
 
+_DEV_SEED_USER_HIDDEN_DETAIL_LEVEL_MESSAGE = (
+    "Cannot change the dev-auth-bypass seed user's answer detail level while "
+    "DEV_AUTH_BYPASS is off for this backend."
+)
+
 _DEV_SEED_USER_HIDDEN_USAGE_MESSAGE = (
     "Cannot change the dev-auth-bypass seed user's usage visibility while "
     "DEV_AUTH_BYPASS is off for this backend."
@@ -194,6 +202,7 @@ def _user_fields(user: User, profile_name: str | None) -> dict[str, object]:
         security_profile_id=user.security_profile_id,
         security_profile_name=profile_name,
         debug_enabled=user.debug_enabled,
+        detail_level=user.detail_level,
         usage=UsageBoxesOut(
             model=user.usage_show_model, tokens=user.usage_show_tokens, cost=user.usage_show_cost
         ),
@@ -269,8 +278,16 @@ async def _effective_access_out(
             ),
             group_usage=_boxes_out(a.group_usage),
             group_usage_sources=_usage_sources_out(a.group_usage_sources),
+            detail_level=_level_out(a.detail_level, a.detail_level_source),
+            group_detail_level=_level_out(a.group_detail_level, a.group_detail_level_source),
         )
     return out
+
+
+def _level_out(level: str | None, source: AccessSource | None) -> EffectiveDetailLevelOut | None:
+    if level is None or source is None:
+        return None
+    return EffectiveDetailLevelOut(level=level, source=_source_out(source))
 
 
 def _boxes_out(boxes: UsageBoxes) -> UsageBoxesOut:
@@ -939,6 +956,53 @@ async def set_usage_boxes(
 
 def _boxes_payload(model: bool, tokens: bool, cost: bool) -> dict[str, bool]:
     return {"model": bool(model), "tokens": bool(tokens), "cost": bool(cost)}
+
+
+async def set_detail_level(
+    actor: Actor, user_id: UUID, body: DetailLevelRequest
+) -> UserAdminResponse:
+    """Set (or clear, ``null``) a user's own answer detail level (``users.detail_level``):
+    ``plain``, ``balanced`` or ``technical``. The user's own level wins over their groups'.
+    Shared by ``PATCH /api/admin/users/{id}/detail-level``.
+
+    Any user may be set, the caller's OWN account included. Writes one
+    ``user_detail_level_changed`` audit row (who, which user, old -> new); the same value
+    writes none. Takes effect on the user's next turn (the chat resolves it every turn, like
+    the debug grant).
+
+    Raises ``NotFoundError`` if the user doesn't exist, ``ConflictError`` (409) for the
+    dev-bypass seed user while ``DEV_AUTH_BYPASS`` is off (it is hidden then),
+    ``ValidationError`` (422) for a value that is not a level."""
+    value = check_detail_level(body.detail_level)
+    async with session() as db:
+        user = await _auth_shared.get_user(db, user_id)
+        if user is None:
+            raise NotFoundError("User not found")
+        if is_dev_seed_user(user) and not dev_auth_bypass_enabled():
+            raise ConflictError(_DEV_SEED_USER_HIDDEN_DETAIL_LEVEL_MESSAGE)
+
+        previous = user.detail_level
+        if previous == value:
+            return await _to_response(db, user)
+
+        user.detail_level = value
+        user.updated_at = func.now()
+        await db.commit()
+        await db.refresh(user)
+
+        write_admin_action(
+            admin_user_id=actor.id,
+            action_type=AdminActionType.USER_DETAIL_LEVEL_CHANGED,
+            status=AdminActionStatus.CONFIRMED,
+            confirmed_payload={
+                "user_id": str(user_id),
+                "email": user.email,
+                "previous_detail_level": previous,
+                "detail_level": value,
+            },
+            tables_written=["users"],
+        )
+        return await _to_response(db, user)
 
 
 async def delete_user(actor: Actor, user_id: UUID) -> None:

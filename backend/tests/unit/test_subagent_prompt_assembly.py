@@ -3,6 +3,8 @@ three-part assembly, including the consult_persona paragraph the
 integration tests (``test_persona_prompt_assembly.py``) don't reach.
 """
 
+import pytest
+
 from backend.agents.groups.base import (
     _CONSULT_RULES,
     _DEFAULT_FRAMING,
@@ -151,3 +153,106 @@ def test_no_answering_prompt_asks_for_plain_prose_or_forbids_code_fences():
     ):
         assert "code fences" not in rules
         assert "plain natural-language prose" not in rules
+
+
+# ---------------------------------------------------------------------------
+# The answer detail level: one fixed sentence per level, right before the Markdown rule,
+# exactly once; nothing at all when no level is set.
+# ---------------------------------------------------------------------------
+
+from backend.constants import DETAIL_LEVEL_INSTRUCTIONS  # noqa: E402
+
+LEVELS = ("plain", "balanced", "technical")
+
+
+def _subagent(**kw) -> str:
+    return assemble_subagent_system_prompt(
+        persona_prompt="Be Ada.",
+        skill_instructions="Instructions for this task:\nX",
+        consultable=True,
+        environments="ENV BLOCK",
+        **kw,
+    )
+
+
+def _tool_less(**kw) -> str:
+    return assemble_tool_less_system_prompt(
+        persona_prompt="Be Ada.",
+        task_prompt="TASK",
+        tools_unavailable=True,
+        attachments_visible=True,
+        **kw,
+    )
+
+
+def test_unset_level_is_byte_identical_to_the_prompt_without_the_argument():
+    assert _subagent(detail_level=None) == _subagent()
+    assert _tool_less(detail_level=None) == _tool_less()
+    # ... and to the prompts as they were before the level existed.
+    assert _subagent() == (
+        f"Be Ada.\n\nInstructions for this task:\nX\n\n{_TOOL_USE_RULES}\n\n{_CONSULT_RULES}"
+        f"\n\nENV BLOCK\n\n{MARKDOWN_FORMAT_INSTRUCTION}"
+    )
+    assert BASE_CONSULT_PROMPT == assemble_subagent_system_prompt(
+        persona_prompt="", skill_instructions="", consultable=True, detail_level=None
+    )
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_subagent_prompt_puts_the_level_after_the_tool_rules_before_the_markdown_rule(level):
+    sentence = DETAIL_LEVEL_INSTRUCTIONS[level]
+    prompt = _subagent(detail_level=level)
+    assert prompt == (
+        f"Be Ada.\n\nInstructions for this task:\nX\n\n{_TOOL_USE_RULES}\n\n{_CONSULT_RULES}"
+        f"\n\nENV BLOCK\n\n{sentence}\n\n{MARKDOWN_FORMAT_INSTRUCTION}"
+    )
+    assert prompt.count(sentence) == 1 and prompt.count(MARKDOWN_FORMAT_INSTRUCTION) == 1
+    # The other two levels' sentences never appear.
+    assert not any(DETAIL_LEVEL_INSTRUCTIONS[o] in prompt for o in LEVELS if o != level)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_legacy_framing_prompt_keeps_the_level_inside_the_rules(level):
+    sentence = DETAIL_LEVEL_INSTRUCTIONS[level]
+    prompt = assemble_subagent_system_prompt(
+        persona_prompt="", skill_instructions="", consultable=False, detail_level=level
+    )
+    assert prompt == (
+        f"{_DEFAULT_FRAMING} {_TOOL_USE_RULES}\n\n{sentence}\n\n{MARKDOWN_FORMAT_INSTRUCTION}"
+    )
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_tool_less_prompt_in_each_variant_ends_with_level_then_markdown_once(level):
+    sentence = DETAIL_LEVEL_INSTRUCTIONS[level]
+    for gathered in (False, True):
+        for unavailable in (False, True):
+            for visible in (False, True):
+                prompt = assemble_tool_less_system_prompt(
+                    persona_prompt="Be Ada.",
+                    task_prompt="",
+                    tools_unavailable=unavailable,
+                    attachments_visible=visible,
+                    gathered_results=gathered,
+                    detail_level=level,
+                )
+                assert prompt.endswith(f" {sentence} {MARKDOWN_FORMAT_INSTRUCTION}")
+                assert prompt.count(sentence) == 1
+                assert prompt.count(MARKDOWN_FORMAT_INSTRUCTION) == 1
+
+
+def test_a_continue_prompt_keeps_the_level_before_the_markdown_rule():
+    prompt = assemble_tool_less_system_prompt(
+        persona_prompt="Be Ada.",
+        task_prompt="",
+        tools_unavailable=False,
+        attachments_visible=False,
+        detail_level="plain",
+    )
+    full = f"{prompt} {CONTINUE_ANSWER_INSTRUCTION}"
+    plain = DETAIL_LEVEL_INSTRUCTIONS["plain"]
+    assert (
+        full.index(plain)
+        < full.index(MARKDOWN_FORMAT_INSTRUCTION)
+        < full.index(CONTINUE_ANSWER_INSTRUCTION)
+    )

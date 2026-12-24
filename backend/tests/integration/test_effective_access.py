@@ -288,3 +288,87 @@ async def test_group_only_values_are_empty_without_groups(db):
     acc = await effective_access(db, user)
     assert acc.group_profile_id is None and acc.group_profile_source is None
     assert acc.group_usage == NO_USAGE and not any(acc.group_usage_sources.values())
+
+
+# ---------------------------------------------------------------------------
+# Answer detail level: the user's own wins, else the group with the lowest precedence that
+# has one, else none - through the resolver, the batch form and the per-request flags.
+# ---------------------------------------------------------------------------
+
+
+async def _every_form(db, user):
+    """The level, its source and the groups-only level, from all three forms."""
+    from backend.services.effective_access import effective_access_batch, effective_flags
+
+    single = await effective_access(db, user)
+    batch = (await effective_access_batch(db, [user]))[user.id]
+    flags = await effective_flags(db, user)
+    assert (batch.detail_level, batch.detail_level_source) == (
+        single.detail_level,
+        single.detail_level_source,
+    )
+    assert (batch.group_detail_level, batch.group_detail_level_source) == (
+        single.group_detail_level,
+        single.group_detail_level_source,
+    )
+    assert flags.detail_level == single.detail_level
+    return single
+
+
+@pytest.mark.asyncio
+async def test_detail_level_unset_everywhere_is_none(db):
+    user = await make_user(db)
+    await _group(db, "NoLevel", user)
+    acc = await _every_form(db, user)
+    assert acc.detail_level is None and acc.detail_level_source is None
+    assert acc.group_detail_level is None and acc.group_detail_level_source is None
+
+
+@pytest.mark.asyncio
+async def test_detail_level_direct_wins_over_groups(db):
+    user = await make_user(db)
+    user.detail_level = "technical"
+    await db.flush()
+    group = await _group(db, "G", user, precedence=1, detail_level="plain")
+    acc = await _every_form(db, user)
+    assert acc.detail_level == "technical" and acc.detail_level_source.kind == SourceKind.DIRECT
+    # What the groups alone would give if the direct level were cleared.
+    assert acc.group_detail_level == "plain"
+    assert acc.group_detail_level_source.group_id == group.id
+
+
+@pytest.mark.asyncio
+async def test_detail_level_lowest_precedence_among_groups_with_a_level(db):
+    user = await make_user(db)
+    await _group(db, "NoLevelFirst", user, precedence=next(_precedence) - 5_000)
+    g_low = await _group(db, "Low", user, precedence=2_000_000, detail_level="technical")
+    g_top = await _group(db, "Top", user, precedence=1_500_000, detail_level="plain")
+    # A group the user is not in, with the best precedence of all, never applies.
+    await _group(db, "Out", precedence=1, detail_level="balanced")
+
+    acc = await _every_form(db, user)
+    assert acc.detail_level == "plain"
+    assert acc.detail_level_source.kind == SourceKind.GROUP
+    assert acc.detail_level_source.group_id == g_top.id and g_low.id != g_top.id
+    assert acc.group_detail_level == "plain"
+
+
+@pytest.mark.asyncio
+async def test_detail_level_stops_with_the_membership(db):
+    user = await make_user(db)
+    group = await _group(db, "G", user, detail_level="balanced")
+    assert (await _every_form(db, user)).detail_level == "balanced"
+    await db.execute(sa.delete(GroupMember).where(GroupMember.group_id == group.id))
+    assert (await _every_form(db, user)).detail_level is None
+
+
+@pytest.mark.asyncio
+async def test_detail_level_batch_excluding_a_group_is_what_deleting_it_leaves(db):
+    from backend.services.effective_access import effective_access_batch
+
+    user = await make_user(db)
+    top = await _group(db, "Top", user, precedence=1_000_001, detail_level="plain")
+    await _group(db, "Next", user, precedence=1_000_002, detail_level="technical")
+    before = (await effective_access_batch(db, [user]))[user.id]
+    after = (await effective_access_batch(db, [user], exclude_group_id=top.id))[user.id]
+    assert (before.detail_level, after.detail_level) == ("plain", "technical")

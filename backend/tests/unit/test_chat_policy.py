@@ -530,7 +530,7 @@ def _fake_subagent_cls(called: list[bool]):
     from backend.agents.groups.base import SubagentRunResult
 
     class _FakeSubagent:
-        def __init__(self, persona_id: Any, skill_id: Any) -> None:
+        def __init__(self, persona_id: Any, skill_id: Any, detail_level: Any = None) -> None:
             pass
 
         async def run(self, **kwargs: Any) -> SubagentRunResult:

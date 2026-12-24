@@ -462,3 +462,44 @@ async def test_delete_preview_says_when_it_would_remove_your_own_admin_rights(se
     assert (
         await svc.delete_preview(make_actor(extra_me), two_ways.id)
     ).would_remove_own_admin is False
+
+
+@pytest.mark.asyncio
+async def test_detail_level_changes_write_one_audit_row_each_and_a_repeat_none(session_factory):
+    from backend.schemas.detail_level import DetailLevelRequest
+    from backend.services import admin_users
+
+    async with session_factory() as s:
+        admin = await _committed_user(s, role="admin")
+        user = await _committed_user(s)
+        await s.commit()
+    actor = make_actor(admin)
+
+    before = asyncio.all_tasks()
+    g = await svc.create_group(actor, f"Levelled {uuid.uuid4().hex[:6]}")
+    await svc.set_detail_level(actor, g.id, "plain")
+    await svc.set_detail_level(actor, g.id, "plain")  # no-op: no row
+    await svc.set_detail_level(actor, g.id, None)
+    await svc.set_detail_level(actor, g.id, None)  # no-op: no row
+    await admin_users.set_detail_level(actor, user.id, DetailLevelRequest(detail_level="technical"))
+    await admin_users.set_detail_level(actor, user.id, DetailLevelRequest(detail_level="technical"))
+    await admin_users.set_detail_level(actor, user.id, DetailLevelRequest(detail_level=None))
+    await _settle(before)
+
+    rows = await _audit(session_factory, admin.id)
+    group_rows = [r for r in rows if r.action_type == "group_detail_level_changed"]
+    user_rows = [r for r in rows if r.action_type == "user_detail_level_changed"]
+    assert len(group_rows) == 2
+    assert {
+        (r.confirmed_payload["previous_detail_level"], r.confirmed_payload["detail_level"])
+        for r in group_rows
+    } == {(None, "plain"), ("plain", None)}
+    assert all(r.confirmed_payload["group_id"] == str(g.id) for r in group_rows)
+    assert all(r.tables_written == ["groups"] for r in group_rows)
+    assert len(user_rows) == 2
+    assert {
+        (r.confirmed_payload["previous_detail_level"], r.confirmed_payload["detail_level"])
+        for r in user_rows
+    } == {(None, "technical"), ("technical", None)}
+    assert all(r.confirmed_payload["user_id"] == str(user.id) for r in user_rows)
+    assert all(r.tables_written == ["users"] for r in user_rows)

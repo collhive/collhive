@@ -463,6 +463,10 @@ export type AdminGroupDeletePreview = {
      */
     admin_lost_members: number;
     /**
+     * Detail Level Changed Members
+     */
+    detail_level_changed_members: number;
+    /**
      * Would Leave No Admin
      */
     would_leave_no_admin: boolean;
@@ -509,6 +513,10 @@ export type AdminGroupListItem = {
      */
     debug_enabled: boolean;
     usage: UsageBoxesOut;
+    /**
+     * Detail Level
+     */
+    detail_level?: 'plain' | 'balanced' | 'technical' | null;
     /**
      * Members Are Admins
      */
@@ -680,6 +688,10 @@ export type AdminGroupResponse = {
      */
     debug_enabled: boolean;
     usage: UsageBoxesOut;
+    /**
+     * Detail Level
+     */
+    detail_level?: 'plain' | 'balanced' | 'technical' | null;
     /**
      * Members Are Admins
      */
@@ -4447,6 +4459,20 @@ export type DeleteGroupResult = {
 };
 
 /**
+ * DetailLevelRequest
+ *
+ * Body of ``PATCH /api/admin/users/{id}/detail-level`` and
+ * ``PATCH /api/admin/groups/{id}/detail-level``: the level to set, or ``null`` to clear it
+ * (the field itself is required).
+ */
+export type DetailLevelRequest = {
+    /**
+     * Detail Level
+     */
+    detail_level: 'plain' | 'balanced' | 'technical' | null;
+};
+
+/**
  * DetailedViewMode
  */
 export type DetailedViewMode = 'locked_on' | 'default_on' | 'default_off' | 'locked_off';
@@ -4617,6 +4643,20 @@ export type DraftDescriptionRequest = {
      * Mcp Tool
      */
     mcp_tool: string;
+};
+
+/**
+ * EffectiveDetailLevelOut
+ *
+ * The answer detail level in force and the source it comes from (the user's own wins,
+ * else the highest-precedence group that has one).
+ */
+export type EffectiveDetailLevelOut = {
+    /**
+     * Level
+     */
+    level: 'plain' | 'balanced' | 'technical';
+    source: AccessSourceOut;
 };
 
 /**
@@ -14244,6 +14284,10 @@ export type UserAdminResponse = {
      */
     debug_enabled: boolean;
     usage: UsageBoxesOut;
+    /**
+     * Detail Level
+     */
+    detail_level?: 'plain' | 'balanced' | 'technical' | null;
     effective_access?: UserEffectiveAccess | null;
 };
 
@@ -14414,6 +14458,8 @@ export type UserEffectiveAccess = {
     group_security_profile?: EffectiveProfileOut | null;
     group_usage: UsageBoxesOut;
     group_usage_sources: UsageSourcesOut;
+    detail_level?: EffectiveDetailLevelOut | null;
+    group_detail_level?: EffectiveDetailLevelOut | null;
 };
 
 /**
@@ -14515,6 +14561,10 @@ export type UserListItem = {
      */
     debug_enabled: boolean;
     usage: UsageBoxesOut;
+    /**
+     * Detail Level
+     */
+    detail_level?: 'plain' | 'balanced' | 'technical' | null;
     effective_access?: UserEffectiveAccess | null;
     /**
      * Is Last Admin
@@ -25791,6 +25841,36 @@ export type SetUserUsageVisibilityApiAdminUsersUserIdUsageVisibilityPatchRespons
 
 export type SetUserUsageVisibilityApiAdminUsersUserIdUsageVisibilityPatchResponse = SetUserUsageVisibilityApiAdminUsersUserIdUsageVisibilityPatchResponses[keyof SetUserUsageVisibilityApiAdminUsersUserIdUsageVisibilityPatchResponses];
 
+export type SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchData = {
+    body: DetailLevelRequest;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/admin/users/{user_id}/detail-level';
+};
+
+export type SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchError = SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchErrors[keyof SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchErrors];
+
+export type SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: UserAdminResponse;
+};
+
+export type SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchResponse = SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchResponses[keyof SetUserDetailLevelApiAdminUsersUserIdDetailLevelPatchResponses];
+
 export type ListUserPersonasApiAdminUsersUserIdPersonasGetData = {
     body?: never;
     path: {
@@ -26660,6 +26740,36 @@ export type SetUsageBoxesApiAdminGroupsGroupIdUsageVisibilityPatchResponses = {
 };
 
 export type SetUsageBoxesApiAdminGroupsGroupIdUsageVisibilityPatchResponse = SetUsageBoxesApiAdminGroupsGroupIdUsageVisibilityPatchResponses[keyof SetUsageBoxesApiAdminGroupsGroupIdUsageVisibilityPatchResponses];
+
+export type SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchData = {
+    body: DetailLevelRequest;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: string;
+    };
+    query?: never;
+    url: '/api/admin/groups/{group_id}/detail-level';
+};
+
+export type SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchError = SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchErrors[keyof SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchErrors];
+
+export type SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: AdminGroupResponse;
+};
+
+export type SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchResponse = SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchResponses[keyof SetDetailLevelApiAdminGroupsGroupIdDetailLevelPatchResponses];
 
 export type SetMembersAreAdminsApiAdminGroupsGroupIdAdminFlagPatchData = {
     body: AdminGroupAdminFlagRequest;

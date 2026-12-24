@@ -155,6 +155,23 @@ describe("group wrappers", () => {
     expect(s.call().url).toBe(`${BASE}/g1/usage-visibility`);
     expect(s.call().body).toEqual({ model: false, tokens: true, cost: true });
     s = setup();
+    await s.client.admin.setGroupDetailLevel("g1", { detail_level: "plain" });
+    expect(s.call()).toEqual({
+      url: `${BASE}/g1/detail-level`,
+      method: "PATCH",
+      body: { detail_level: "plain" },
+    });
+    s = setup();
+    await s.client.admin.setGroupDetailLevel("g1", { detail_level: null });
+    expect(s.call().body).toEqual({ detail_level: null });
+    s = setup();
+    await s.client.admin.setUserDetailLevel("u1", { detail_level: "technical" });
+    expect(s.call()).toEqual({
+      url: "http://localhost:8000/api/admin/users/u1/detail-level",
+      method: "PATCH",
+      body: { detail_level: "technical" },
+    });
+    s = setup();
     await s.client.admin.setGroupAdminFlag("g1", true);
     expect(s.call()).toEqual({
       url: `${BASE}/g1/admin-flag`,

@@ -87,6 +87,7 @@ from backend.constants import (
     MARKDOWN_FORMAT_INSTRUCTION,
     ROUTE_AGENT_PURPOSE,
     ROUTING_TEMPERATURE,
+    detail_level_instruction,
 )
 from backend.conversations.attachments import AttachmentRef
 from backend.db.constants import AuditStepStatus, Modality, SystemModelSetting, TraceEventType
@@ -335,6 +336,7 @@ class Supervisor:
         ask_to_continue: AskToContinue | None = None,
         resume: ResumeState | None = None,
         prompt_id: UUID | None = None,
+        detail_level: str | None = None,
     ) -> SupervisorResult:
         """Dispatch one turn to a persona and relay its answer.
 
@@ -784,7 +786,7 @@ class Supervisor:
             turn_record.skill_id = skill_id
             turn_record.budget = budget
             turn_record.choices = list(resume.choices) if resume is not None else []
-        subagent = PersonaSubagent(persona.id, skill_id)
+        subagent = PersonaSubagent(persona.id, skill_id, detail_level)
         # The persona's final answer reports an output-limit
         # cut-off here (a nested consult has its own watch).
         with watch_cut_off() as cut_off_watch:
@@ -857,6 +859,7 @@ class Supervisor:
                     failed_calls=subagent_result.failed_calls,
                     stopped_early=True,
                     stopped_by=stopped_by,
+                    detail_level=detail_level,
                     message_history=message_history or [],
                     audit_event_id=audit_event_id,
                     seq=seq_ref,
@@ -1053,6 +1056,7 @@ async def synthesise_tool_calls(
     backups: Sequence[Backup] = (),
     usage_out: list[dict] | None = None,
     actor: str = "supervisor",
+    detail_level: str | None = None,
 ) -> str:
     """Synthesise the final response from every tool call made this turn.
 
@@ -1118,8 +1122,10 @@ async def synthesise_tool_calls(
     # when the turn actually consulted someone.
     if any(c.skill_name == CONSULT_PERSONA_TOOL_NAME for c in calls):
         system_prompt += f" {CONSULT_RELAY_RULE}"
-    # The one fixed formatting rule closes the prompt, after the
-    # consult relay rule when that is present.
+    # The reader's detail level (nothing when unset), then the one fixed formatting rule,
+    # which closes the prompt, after the consult relay rule when that is present.
+    if detail_instruction := detail_level_instruction(detail_level):
+        system_prompt += f" {detail_instruction}"
     system_prompt += f" {MARKDOWN_FORMAT_INSTRUCTION}"
     if calls:
         rendered = "\n\n".join(

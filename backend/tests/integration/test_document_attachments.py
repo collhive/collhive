@@ -313,7 +313,7 @@ async def test_document_attachment_uses_generic_routing_marker():
         """The single selected persona's own run (no routing
         call) — records the message it is handed."""
 
-        def __init__(self, persona_id, skill_id):
+        def __init__(self, persona_id, skill_id, detail_level=None):
             pass
 
         async def run(self, **kwargs):
@@ -402,7 +402,7 @@ async def test_image_only_attachment_still_uses_image_routing_marker():
         """The single selected persona's own run (no routing
         call) — records the message it is handed."""
 
-        def __init__(self, persona_id, skill_id):
+        def __init__(self, persona_id, skill_id, detail_level=None):
             pass
 
         async def run(self, **kwargs):

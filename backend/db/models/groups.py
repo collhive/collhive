@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
 from backend.db.base import Base
-from backend.db.constants import NOW
+from backend.db.constants import NOW, DetailLevel, sql_in
 
 
 class Group(Base):
@@ -47,6 +47,8 @@ class Group(Base):
     usage_show_cost = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # Answer detail level (migration 0213, ``DetailLevel``); NULL = not set.
+    detail_level = sa.Column(sa.Text, nullable=True)
     members_are_admins = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
@@ -62,6 +64,10 @@ class Group(Base):
         ),
         sa.Index("uq_groups_name_lower", sa.text("lower(name)"), unique=True),
         sa.Index("ix_groups_security_profile_id", "security_profile_id"),
+        sa.CheckConstraint(
+            f"detail_level IS NULL OR {sql_in('detail_level', DetailLevel)}",
+            name="ck_groups_detail_level",
+        ),
     )
 
 

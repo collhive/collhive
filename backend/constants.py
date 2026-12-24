@@ -1677,6 +1677,33 @@ MARKDOWN_FORMAT_INSTRUCTION = (
     "Format answers with Markdown where it helps: headings for sections, tables "
     "for tabular data, lists for steps. Never use raw HTML or images."
 )
+# The answer detail level (``users.detail_level`` / ``groups.detail_level``): one fixed sentence
+# per level, added to an answering prompt right before MARKDOWN_FORMAT_INSTRUCTION (nothing when
+# no level is set, so an unset prompt is byte-identical). Keyed by ``DetailLevel`` value.
+DETAIL_LEVEL_INSTRUCTIONS: dict[str, str] = {
+    "plain": (
+        "Write for a reader who is not technical: use everyday words, summarise tool "
+        "results instead of quoting raw data, field names, codes or command output, and "
+        "explain any term you must use. Still say plainly when something failed or could "
+        "not be done."
+    ),
+    "balanced": (
+        "Write for a reader who is comfortable with some technical detail: lead with the "
+        "answer in plain words, then include the key technical specifics (names, values, "
+        "short output) where they help."
+    ),
+    "technical": (
+        "Write for a technical reader: include exact names, values, identifiers, error "
+        "messages and relevant command output, and skip basic explanations."
+    ),
+}
+
+
+def detail_level_instruction(level: str | None) -> str:
+    """The prompt sentence for an effective detail level; ``""`` when none is set."""
+    return DETAIL_LEVEL_INSTRUCTIONS[level] if level else ""
+
+
 # The user turn that follows the partial answer in a Continue call.
 CONTINUE_ANSWER_USER_TURN = "Continue exactly where you stopped."
 

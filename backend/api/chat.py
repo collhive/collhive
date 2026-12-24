@@ -1698,6 +1698,7 @@ async def _process_turn(
                     attachment_refs=attachment_refs or None,
                     conversation_id=conv_id,
                     skill_id=skill_id,
+                    detail_level=actor.detail_level,
                     resume=resume_seed,
                     prompt_id=user_message_id,
                     # The soft tool-call limit's pause asks over this
@@ -3010,7 +3011,7 @@ async def _process_continue(
                 await _reset("resumed", "same")
             continued = await _finishing(
                 ctx,
-                PersonaSubagent(persona_id, skill_id).continue_answer(
+                PersonaSubagent(persona_id, skill_id, actor.detail_level).continue_answer(
                     user_id=actor.id,
                     audit_event_id=audit_event_id,
                     sequence=seq,

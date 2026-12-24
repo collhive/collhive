@@ -91,10 +91,11 @@ class GetUserEffectiveAccessInput(BaseModel):
         "(`direct`, or a group's id and name): the personas they reach, the security profile "
         "in force (their own wins, else the highest-precedence group's) with "
         "group_security_profile — what would apply if the direct one were cleared — DEBUG, "
-        "the Show-usage boxes (usage, per box in usage_sources) and whether they are an "
-        "admin (admin_sources). Also returns the user's row (role, active, direct profile "
-        "and settings). Use it to answer 'why can this user…' and to see what a group change "
-        "does for them. Read-only."
+        "the Show-usage boxes (usage, per box in usage_sources), the answer detail level "
+        "(detail_level, with group_detail_level — what the groups alone give) and whether "
+        "they are an admin (admin_sources). Also returns the user's row (role, active, direct "
+        "profile and settings). Use it to answer 'why can this user…' and to see what a group "
+        "change does for them. Read-only."
     ),
 )
 async def get_user_effective_access(

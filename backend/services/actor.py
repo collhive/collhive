@@ -63,6 +63,9 @@ class Actor:
     # ``backend.services.usage_view.visibility_of``, which lets the DEBUG
     # grant override it. Rebuilt with the Actor every turn, like the grant.
     usage: UsageBoxes = NO_USAGE
+    # The effective answer detail level (``plain | balanced | technical``; None = not set),
+    # resolved with the other flags and carried down to every prompt the turn writes.
+    detail_level: str | None = None
 
     @classmethod
     def from_user(cls, user: User) -> Actor:
@@ -76,6 +79,7 @@ class Actor:
             is_dev_seed=is_dev_seed_user(user),
             debug_enabled=bool(user.debug_enabled),
             usage=boxes_of(user),
+            detail_level=user.detail_level,
         )
 
     @classmethod
@@ -91,4 +95,5 @@ class Actor:
             role=UserRole.ADMIN.value if flags.is_admin else base.role,
             debug_enabled=flags.debug,
             usage=flags.usage,
+            detail_level=flags.detail_level,
         )

@@ -25,6 +25,7 @@ from backend.admin_agent.tools.navigation import (
     AdminPage,
 )
 from backend.admin_agent.tools.registry import Ref, UiEffect, admin_tool
+from backend.schemas.detail_level import DetailLevelRequest
 from backend.schemas.groups import (
     MAX_GROUP_BATCH,
     AdminGroupDeletePreview,
@@ -88,6 +89,10 @@ class SetGroupDebugInput(BaseModel):
     debug_enabled: bool
 
 
+class SetGroupDetailLevelInput(DetailLevelRequest):
+    group_id: UUID
+
+
 class SetGroupUsageVisibilityInput(UsageBoxesIn):
     group_id: UUID
 
@@ -137,6 +142,13 @@ async def _delete_confirm_details(args: GroupIdInput, *, actor: Actor) -> Confir
             [
                 "Show usage",
                 f"{_plural(p.usage_visibility_reduced_members, 'member', 'members')} lose a box",
+            ]
+        )
+    if p.detail_level_changed_members:
+        rows.append(
+            [
+                "Answer detail level",
+                f"changes for {_plural(p.detail_level_changed_members, 'member', 'members')}",
             ]
         )
     if p.admin_lost_members:
@@ -369,6 +381,25 @@ async def reorder_groups(args: ReorderGroupsInput, *, actor: Actor) -> list[Admi
 )
 async def set_group_debug(args: SetGroupDebugInput, *, actor: Actor) -> AdminGroupResponse:
     return await svc.set_debug_enabled(actor, args.group_id, args.debug_enabled)
+
+
+@admin_tool(
+    name="set_group_detail_level",
+    mutating=True,
+    input_model=SetGroupDetailLevelInput,
+    on_success_ui=_OPEN_GROUP,
+    description=(
+        "(Groups page.) Set how technical the answers read for every member of a group "
+        "(group_id): detail_level is plain, balanced or technical, or null to clear it "
+        "(the field is required). A member's own level wins over their groups'; between "
+        "groups, the highest-precedence group that has a level applies. Failed tool calls "
+        "are always reported, whatever the level." + _MUTATING
+    ),
+)
+async def set_group_detail_level(
+    args: SetGroupDetailLevelInput, *, actor: Actor
+) -> AdminGroupResponse:
+    return await svc.set_detail_level(actor, args.group_id, args.detail_level)
 
 
 @admin_tool(

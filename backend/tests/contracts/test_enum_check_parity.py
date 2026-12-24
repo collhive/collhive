@@ -68,6 +68,7 @@ from backend.db.constants import (
     DefinitionImportAction,
     DefinitionKind,
     DetailedViewMode,
+    DetailLevel,
     EnvironmentBuildStatus,
     EnvironmentSessionEndReason,
     EnvironmentSessionStatus,
@@ -271,6 +272,9 @@ _ENUM_CHECK_MAP: dict[str, type] = {
     "ck_tenant_config_detailed_view_mode": DetailedViewMode,
     "ck_tenant_config_auth_sources": TenantAuthSources,
     "ck_users_auth_source": AuthSource,
+    # Migration 0213.
+    "ck_users_detail_level": DetailLevel,
+    "ck_groups_detail_level": DetailLevel,
     "ck_web_sessions_transport": SessionTransport,
     "api_wrappers_transport_check": WrapperTransport,
     # Not ORM-declared at all — `mcp_servers.kind`'s CHECK was created by a
