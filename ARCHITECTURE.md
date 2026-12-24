@@ -4958,7 +4958,7 @@ The resolution row of the old draft-and-Save flow — what the admin did with a 
 
 - **CAN** read platform configuration + governance tables for context: `skills`, `mcp_servers` (incl. cached `capability_manifest`s), `users`, `personas`, `security_profiles`, `llm_providers`, `llm_models`, `tenant_config`, `system_config`, and the `audit_*` tables.
 - **CAN** execute first-party admin-control tools — reads directly, mutations behind the confirm gate.
-- **CAN** drive the view plane (navigate, highlight, focus, prefill).
+- **CAN** drive the view plane (navigate, focus, prefill API operations).
 - **CANNOT** call external / employee MCP tools — the tool set is **first-party admin-control only**, closed by construction.
 - **CANNOT** read credential tables (`oauth_tokens`, `llm_provider_credentials`) — ciphertext is off-limits even though the agent runs server-side.
 - **CANNOT** modify the append-only governance tables (`audit_tool_calls`, `audit_trace_events`, `audit_admin_actions`, `audit_admin_action_resolutions`).

@@ -3,17 +3,16 @@
   "ignoreExportsUsedInFile": false,
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.{mjs,cjs,js}", "e2e/**/*.ts", "vitest.*.ts"],
+      "entry": ["scripts/*.{mjs,cjs,js}"],
       "project": ["scripts/**", "e2e/**", "*.ts"],
-      "ignoreDependencies": ["@biomejs/biome", "@hey-api/openapi-ts"]
+      "ignoreDependencies": ["@biomejs/biome"]
     },
     "apps/admin": {
-      "entry": ["e2e/**/*.ts", "scripts/*.cjs", "test-support/**"],
+      "entry": ["scripts/*.cjs"],
       "project": ["**/*.{ts,tsx,cjs,mjs}"],
       "ignoreDependencies": ["tailwindcss"]
     },
     "apps/web": {
-      "entry": ["e2e/**/*.ts"],
       "project": ["**/*.{ts,tsx,cjs,mjs}"],
       "ignoreDependencies": ["tailwindcss"]
     },

@@ -169,18 +169,19 @@ faulthandler_exit_on_timeout = true
 # and variables (80+ finds only unused imports/arguments and unreachable code).
 # The tests stay in the scan as users: a helper only a test calls is not reported.
 [tool.vulture]
-paths = ["backend", "backend/vulture_whitelist.py"]
+paths = ["backend", "scripts/vulture_whitelist.py"]
 exclude = ["backend/db/migrations/", "backend/tests/fixtures/"]
 min_confidence = 60
 ignore_decorators = [
   "@admin_tool",                       # Studio Assistant tools: registered, called by name
-  "@router.*",                         # FastAPI route handlers
+  "@*router.*",                       # FastAPI route handlers
   "@app.*",                            # FastAPI app-level handlers, middleware, exception handlers
   "@pytest.*",                         # pytest fixtures and marks
   "@*validator",                       # pydantic validators (field_validator, model_validator, ...)
+  "@model_serializer",                 # pydantic serialisers
+  "@field_serializer",
   "@computed_field",                   # pydantic serialised property
   "@event.listens_for",                # SQLAlchemy event hooks
   "@hybrid_property",                  # SQLAlchemy
-  "@asynccontextmanager",              # used via `async with`, name resolved elsewhere
 ]
 ignore_names = ["model_config", "test_*", "Test*"]

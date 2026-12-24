@@ -26,13 +26,12 @@
     "lint:radius": "npm run lint:radius --workspace apps/admin",
     "lint:duplication": "jscpd",
     "lint:deadcode": "knip --no-exit-code",
-    "lint:deadcode:py": "python3 scripts/check-deadcode-py.py",
+    "lint:deadcode:py": "$(test -x .venv/bin/python && echo .venv/bin/python || echo python3) scripts/check-deadcode-py.py",
     "lint:db-access": "python3 scripts/check-db-access.py",
     "lint:imports": "lint-imports --config .importlinter"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.15",
-    "@hey-api/openapi-ts": "^0.97.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",

@@ -8,8 +8,8 @@ flags every field of a pydantic model, SQLAlchemy model or enum, because those
 are read by reflection (serialisation, the ORM, `Enum(...)` lookups), never by
 name. Those declarations are skipped here, structurally, by `_REFLECTED_BASES`.
 Everything else vulture cannot see is listed, with a reason per group, in
-`backend/vulture_whitelist.py`. Decorators and paths: `[tool.vulture]` in
-pyproject.toml.
+`scripts/vulture_whitelist.py` (outside backend/, so it never ships in the image).
+Decorators and paths: `[tool.vulture]` in pyproject.toml.
 
 Run from the repo root. `--count` prints only the totals per kind.
 """
