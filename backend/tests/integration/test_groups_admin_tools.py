@@ -49,6 +49,7 @@ WRITE_TOOLS = (
     "set_group_security_profile",
     "reorder_groups",
     "set_group_debug",
+    "set_group_detail_level",
     "set_group_usage_visibility",
     "set_group_members_are_admins",
 )
@@ -273,6 +274,7 @@ async def test_every_write_tool_runs_only_when_confirmed(db, admin, audit):
         "set_group_security_profile": {"group_id": gid, "security_profile_id": str(profile.id)},
         "reorder_groups": {"group_ids": [other, gid]},
         "set_group_debug": {"group_id": gid, "debug_enabled": True},
+        "set_group_detail_level": {"group_id": gid, "detail_level": "plain"},
         "set_group_usage_visibility": {
             "group_id": gid,
             "model": True,
@@ -351,6 +353,13 @@ async def test_confirmed_calls_change_state_with_one_audit_row_each(db, admin, a
         actor,
         confirmed=True,
     )
+    leveled = await run_tool(
+        "set_group_detail_level",
+        {"group_id": gid, "detail_level": "technical"},
+        actor,
+        confirmed=True,
+    )
+    assert leveled.status == "success" and leveled.payload.detail_level == "technical"
     flagged = await run_tool(
         "set_group_members_are_admins",
         {"group_id": gid, "members_are_admins": True},
@@ -373,6 +382,7 @@ async def test_confirmed_calls_change_state_with_one_audit_row_each(db, admin, a
         T.GROUP_PRECEDENCE_CHANGED: 1,
         T.GROUP_DEBUG_ENABLED_CHANGED: 1,
         T.GROUP_USAGE_VISIBILITY_CHANGED: 1,
+        T.GROUP_DETAIL_LEVEL_CHANGED: 1,
         T.GROUP_ADMIN_FLAG_CHANGED: 1,
         T.GROUP_DELETED: 1,
     }
@@ -679,3 +689,41 @@ async def test_the_service_receives_the_confirming_admin_as_the_actor(db, admin,
     done = await run_tool("create_group", {"name": "Who did it"}, _actor(admin), confirmed=True)
     assert done.status == "success"
     assert [c["admin_user_id"] for c in audit.calls] == [admin.id]
+
+
+@pytest.mark.asyncio
+async def test_set_group_detail_level_rejects_a_bad_level_and_clears_with_null(db, admin, audit):
+    actor = _actor(admin)
+    gid = await _group(admin)
+    audit.calls.clear()
+    bad = await run_tool(
+        "set_group_detail_level", {"group_id": gid, "detail_level": "expert"}, actor, confirmed=True
+    )
+    assert bad.status == "error"
+    await run_tool(
+        "set_group_detail_level",
+        {"group_id": gid, "detail_level": "balanced"},
+        actor,
+        confirmed=True,
+    )
+    cleared = await run_tool(
+        "set_group_detail_level", {"group_id": gid, "detail_level": None}, actor, confirmed=True
+    )
+    assert cleared.status == "success" and cleared.payload.detail_level is None
+    assert len(audit.of(AdminActionType.GROUP_DETAIL_LEVEL_CHANGED)) == 2
+
+
+@pytest.mark.asyncio
+async def test_delete_card_shows_the_members_whose_detail_level_changes(db, admin, audit):
+    actor = _actor(admin)
+    member = await _user(db)
+    gid = await _group(admin, "Leveled")
+    await run_tool(
+        "add_group_members", {"group_id": gid, "user_ids": [str(member.id)]}, actor, confirmed=True
+    )
+    await run_tool(
+        "set_group_detail_level", {"group_id": gid, "detail_level": "plain"}, actor, confirmed=True
+    )
+    asked = Asked(answer=False)
+    await run_tool("delete_group", {"group_id": gid}, actor, confirm_cb=asked)
+    assert ["Answer detail level", "changes for 1 member"] in asked.cards[0].rows

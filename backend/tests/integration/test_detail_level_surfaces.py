@@ -540,10 +540,15 @@ async def test_an_owner_with_no_level_gets_the_unchanged_automation_prompt(db): 
 
 
 def test_the_studio_assistant_prompt_has_no_detail_level():
+    """The assistant's prompt and agent never carry the level. Only its tools (which let it set
+    the level for others) under ``admin_agent/tools`` may name it."""
     import pathlib
 
     root = pathlib.Path(__file__).resolve().parents[2] / "admin_agent"
+    tools = root / "tools"
     for path in root.rglob("*.py"):
+        if tools in path.parents:
+            continue
         text = path.read_text()
         assert "detail_level" not in text, path
         assert "DETAIL_LEVEL" not in text, path
