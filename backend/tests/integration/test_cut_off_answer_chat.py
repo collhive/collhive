@@ -68,9 +68,11 @@ class _Continue:
         self.outcomes = list(outcomes)
         self.calls: list[dict] = []
         self.constructed: list[tuple] = []
+        self.detail_levels: list[str | None] = []
 
-    def __call__(self, persona_id, skill_id=None):
+    def __call__(self, persona_id, skill_id=None, detail_level=None):
         self.constructed.append((persona_id, skill_id))
+        self.detail_levels.append(detail_level)
         return self
 
     async def continue_answer(self, **kwargs):
@@ -626,3 +628,50 @@ async def test_a_refused_continue_does_not_decide_the_prompts_retry(session_fact
     )
     detail = await _get_conversation_detail(user, conv.id)
     assert [m.retry for m in detail.messages if m.role == "user"][-1].allowed is True
+
+
+# --- the answer detail level reaches the turn and its Continue -------------------------
+
+
+async def _set_levels(maker, user, *, own: str | None, group: str | None):
+    """Commit *own* on the user and *group* on a group they are in (None = not set)."""
+    from sqlalchemy import update
+
+    from backend.db.models.groups import Group, GroupMember
+    from backend.db.models.identity import User
+
+    async with maker() as s:
+        await s.execute(update(User).where(User.id == user.id).values(detail_level=own))
+        g = Group(
+            name=f"levels-{uuid.uuid4()}",
+            profile_precedence=5_000_000 + uuid.uuid4().int % 10**6,
+            detail_level=group,
+        )
+        s.add(g)
+        await s.flush()
+        s.add(GroupMember(group_id=g.id, user_id=user.id))
+        await s.commit()
+    async with maker() as s:
+        return await s.get(User, user.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own", "group", "expected"),
+    [("technical", "plain", "technical"), (None, "plain", "plain"), (None, None, None)],
+)
+async def test_a_turn_and_its_continue_get_the_askers_effective_detail_level(
+    session_factory, own, group, expected
+):
+    user, conv, _ws, msgs = await _cut_off_conversation(session_factory)
+    _prompt, answer = msgs
+    user = await _set_levels(session_factory, user, own=own, group=group)
+
+    # A Continue is only allowed on the latest answer, so it goes before the next turn.
+    script = _Continue((REST, None))
+    await _continue(session_factory, user, conv.id, answer.id, script)
+    assert script.detail_levels == [expected]
+
+    recorder = _Recorder(_cut("The report covers"))
+    await _turn(session_factory, user, _frame(conv.id), recorder)
+    assert recorder.calls[-1]["detail_level"] == expected
