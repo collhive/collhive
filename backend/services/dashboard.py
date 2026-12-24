@@ -9,23 +9,25 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import aliased
 
 from backend.constants import (
     DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT,
+    DASHBOARD_CANDIDATES_LIMIT,
     DASHBOARD_PAUSES_LIMIT,
     DASHBOARD_RECENT_CONVERSATIONS_LIMIT,
     DASHBOARD_RECENT_RUNS_LIMIT,
     DASHBOARD_RUNNING_RUNS_LIMIT,
 )
-from backend.db.constants import AutomationRunStatus, ConversationActivity
+from backend.db.constants import AutomationRunStatus, ConversationActivity, TurnStatus
 from backend.db.models.automations import (
     Automation,
     AutomationInstance,
     AutomationRun,
     AutomationRunDelivery,
 )
-from backend.db.models.conversations import Conversation
+from backend.db.models.conversations import Conversation, Message
 from backend.schemas.dashboard import DashboardConversation, DashboardPause, DashboardRun
 from backend.services._persona_scope import blueprint_run_personas
 from backend.services._session import session
@@ -35,43 +37,88 @@ from backend.services.conversations import summaries_query
 from backend.services.paused_turns import active_confirm, read_paused_turns
 
 
-async def dashboard_conversations(user_id: UUID) -> list[DashboardConversation]:
-    """Every conversation of the caller with a dot (newest first, up to
-    ``DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT``) plus their newest few for
-    "Recently", newest first. A conversation paused for input carries its pause
-    (the reason of up to ``DASHBOARD_PAUSES_LIMIT`` of them, and the stored tool
-    card of a tool confirm), read in one batch."""
+def _candidates(user_id: UUID):
+    """The caller's conversations that MAY show a dot, by indexed predicates only:
+    a turn queued, running or paused (the partial turn indexes), or a newest chat
+    message newer than the owner's seen marker. Everything else has no dot, so
+    ``activities_for`` never classifies it."""
+    latest_seq = (
+        select(func.max(Message.sequence))
+        .where(Message.conversation_id == Conversation.id, Message.automation_run_id.is_(None))
+        .correlate(Conversation)
+        .scalar_subquery()
+    )
+    seen = aliased(Message)
+    seen_seq = (
+        select(seen.sequence)
+        .where(seen.id == Conversation.last_seen_message_id)
+        .correlate(Conversation)
+        .scalar_subquery()
+    )
+    turn_active = Conversation.id.in_(
+        select(Message.conversation_id).where(
+            Message.role == "user",
+            Message.turn_status.in_(
+                [TurnStatus.QUEUED.value, TurnStatus.RUNNING.value, TurnStatus.PAUSED.value]
+            ),
+        )
+    )
+    unseen = and_(
+        latest_seq.is_not(None),
+        or_(
+            Conversation.last_seen_message_id.is_(None),
+            seen_seq.is_(None),
+            latest_seq > seen_seq,
+        ),
+    )
+    return (
+        select(Conversation.id)
+        .where(Conversation.user_id == user_id, or_(turn_active, unseen))
+        .order_by(Conversation.last_message_at.desc(), Conversation.id)
+        .limit(DASHBOARD_CANDIDATES_LIMIT + 1)
+    )
+
+
+async def dashboard_conversations(user_id: UUID) -> tuple[list[DashboardConversation], bool]:
+    """(rows, truncated). Rows: the caller's conversations with a dot a section
+    shows (working, needs input, failed, results ready - not stopped), newest first,
+    at most ``DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT``, plus their newest few for
+    "Recently". ``truncated`` is true when more had a dot than the bounds let through,
+    so the counts are lower bounds. A conversation paused for input carries its pause
+    (the reason of up to ``DASHBOARD_PAUSES_LIMIT`` of them, and the stored tool card of
+    a tool confirm), read in one batch."""
     async with session() as db:
-        ids = list(
+        candidates = list((await db.execute(_candidates(user_id))).scalars().all())
+        cut = len(candidates) > DASHBOARD_CANDIDATES_LIMIT
+        candidates = candidates[:DASHBOARD_CANDIDATES_LIMIT]
+        newest = list(
             (
                 await db.execute(
                     select(Conversation.id)
-                    .where(Conversation.user_id == user_id)
-                    .order_by(Conversation.last_message_at.desc(), Conversation.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # An automation's own run log is no conversation of the employee's.
-        run_logs = set(
-            (
-                await db.execute(
-                    select(AutomationInstance.conversation_id).where(
-                        AutomationInstance.user_id == user_id,
-                        AutomationInstance.conversation_id.is_not(None),
+                    .where(
+                        Conversation.user_id == user_id,
+                        Conversation.id.not_in(
+                            select(AutomationInstance.conversation_id).where(
+                                AutomationInstance.user_id == user_id,
+                                AutomationInstance.conversation_id.is_not(None),
+                            )
+                        ),
                     )
+                    .order_by(Conversation.last_message_at.desc(), Conversation.id)
+                    .limit(DASHBOARD_RECENT_CONVERSATIONS_LIMIT)
                 )
             )
             .scalars()
             .all()
         )
-        activities = with_runner(user_id, await activities_for(db, user_id, ids))
-        active = [i for i in ids if activities.get(i) is not None][
-            :DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT
+        activities = with_runner(
+            user_id, await activities_for(db, user_id, list({*candidates, *newest}))
+        )
+        shown = [
+            i for i in candidates if activities.get(i) not in (None, ConversationActivity.STOPPED)
         ]
-        recent = [i for i in ids if i not in run_logs][:DASHBOARD_RECENT_CONVERSATIONS_LIMIT]
-        wanted = set(active) | set(recent)
+        truncated = cut or len(shown) > DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT
+        wanted = set(shown[:DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT]) | set(newest)
         summaries = await summaries_query(db, user_id, ids=list(wanted)) if wanted else []
 
     summaries.sort(key=lambda c: c.last_message_at, reverse=True)
@@ -88,7 +135,7 @@ async def dashboard_conversations(user_id: UUID) -> list[DashboardConversation]:
             else None
         )
         rows.append(DashboardConversation(conversation=summary, pause=pause))
-    return rows
+    return rows, truncated
 
 
 async def dashboard_runs(

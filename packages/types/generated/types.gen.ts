@@ -3815,6 +3815,12 @@ export type DashboardOut = {
      */
     conversations: Array<DashboardConversation>;
     /**
+     * Truncated
+     *
+     * More conversations had a dot than the bounds let through (200 shown, 1000 classified), so the per-section counts are lower bounds ('200+').
+     */
+    truncated?: boolean;
+    /**
      * Running Runs
      */
     running_runs?: Array<DashboardRun>;

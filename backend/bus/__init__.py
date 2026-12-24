@@ -92,6 +92,24 @@ async def start_bus(application_name: str | None = None) -> Bus:
     return bus
 
 
+def start_send_only_bus(application_name: str | None = None) -> Bus:
+    """Install a bus that only SENDS: no LISTEN connection, no ``start()``. For a
+    process that runs no chat but still tells users' sockets something (a worker's
+    scheduler or housekeeping announcing an automation run): a notification is one
+    autocommit ``pg_notify`` on a pooled connection, taken and returned at once.
+    Nothing is received here, so ``connected`` stays False and the frame layer
+    serves only this process's own (none) sockets directly."""
+    backend = resolve_bus_backend()
+    if backend == BusBackend.POSTGRES:
+        from backend.bus.postgres import PostgresBus
+
+        bus: Bus = PostgresBus(application_name=application_name)
+    else:  # pragma: no cover - the enum is closed
+        raise BusConfigError(f"no bus backend {backend!r}")
+    set_bus(bus)
+    return bus
+
+
 async def stop_bus() -> None:
     global _bus, _fallback_loop
     bus, _bus = _bus, None
@@ -115,6 +133,7 @@ __all__ = [
     "resolve_bus_backend",
     "set_bus",
     "start_bus",
+    "start_send_only_bus",
     "stop_bus",
     "user_channel",
 ]

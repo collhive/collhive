@@ -22090,6 +22090,12 @@
             "title": "Conversations",
             "description": "Every conversation of the caller with a dot (working, needs input, failed, results ready, stopped; up to a bound) plus their newest few for 'Recently', newest first. A paused one carries its pause."
           },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "More conversations had a dot than the bounds let through (200 shown, 1000 classified), so the per-section counts are lower bounds ('200+').",
+            "default": false
+          },
           "running_runs": {
             "items": {
               "$ref": "#/components/schemas/DashboardRun"

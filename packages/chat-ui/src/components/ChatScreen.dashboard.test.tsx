@@ -41,7 +41,7 @@ class FakeWebSocket {
 }
 
 let LIST: ConversationSummary[] = [];
-let DASH: DashboardOut = { conversations: [], running_runs: [], recent_runs: [] };
+let DASH: DashboardOut = { conversations: [], truncated: false, running_runs: [], recent_runs: [] };
 let AUTOMATIONS: Record<string, unknown>[] = [];
 let dashboardReads = 0;
 
@@ -230,6 +230,26 @@ describe("ChatScreen — the Dashboard", () => {
     expect(within(section).getAllByTestId("dashboard-item")[0].textContent).toContain("Chat r6");
     fireEvent.click(screen.getByTestId("dashboard-show-all-ready"));
     expect(within(section).getAllByTestId("dashboard-item")).toHaveLength(7);
+  });
+
+  it("prints the counts of a cut list as lower bounds, with the badge", async () => {
+    DASH = {
+      conversations: Array.from({ length: 6 }, (_, i) =>
+        row(conv(`f${i}`, { activity: "failed" }))
+      ),
+      truncated: true,
+      running_runs: [],
+      recent_runs: [],
+    };
+    await boot();
+    await openDashboard();
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-count-needs-you").textContent).toBe("6+")
+    );
+    expect(screen.getByTestId("dashboard-show-all-needs-you").textContent).toContain("6+");
+    expect(screen.getByTestId("sidebar-dashboard-badge").textContent).toBe("6+");
+    // Coming up is not fed by the cut list.
+    expect(screen.getByTestId("dashboard-count-coming-up").textContent).toBe("0");
   });
 
   it("Stop on a running chat turn sends the conversation's own stop frame", async () => {

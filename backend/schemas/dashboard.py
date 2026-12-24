@@ -61,5 +61,12 @@ class DashboardOut(BaseModel):
             "newest first. A paused one carries its pause."
         )
     )
+    truncated: bool = Field(
+        default=False,
+        description=(
+            "More conversations had a dot than the bounds let through (200 shown, 1000 "
+            "classified), so the per-section counts are lower bounds ('200+')."
+        ),
+    )
     running_runs: list[DashboardRun] = []
     recent_runs: list[DashboardRun] = []

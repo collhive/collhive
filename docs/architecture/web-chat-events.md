@@ -1030,7 +1030,7 @@ outbox, and one that is slow, dead or full is dropped. Models:
 | `conversation_renamed` | `conversation_id`, `title` | The owner renamed it (`PATCH /api/conversations/{id}`) |
 | `conversation_title_updated` | `conversation_id`, `title` | Its generated title is ready (beside the sending socket's `title_updated`) |
 | `conversation_deleted` | `conversation_id` | Deleted: one, all, or a group |
-| `automation_run_state` | `instance_id`, `run_id`, `status` | One of the owner's automation runs started (`running`) or finished (any terminal status). Published after the commit that makes the row visible (`_automations_engine._announce_run_state`); a rolled-back transaction publishes nothing. Ids and status only. The Dashboard reads again on it; the sidebar ignores it. A process that runs no bus (a worker) has nobody to tell, so a run started by one is announced only when its owner's process shares the bus |
+| `automation_run_state` | `instance_id`, `run_id`, `status` | One of the owner's automation runs started (`running`) or finished (any terminal status). Published after the commit that makes the row visible (`_automations_engine.announce_run_states`, a SQLAlchemy `after_commit` hook); a rolled-back transaction publishes nothing. Sent by whichever process runs the automation or reaps it (the reaper announces each stale run it closes as `error`): a `worker` with the scheduler or housekeeping role installs a send-only bus (`start_send_only_bus`: no LISTEN connection, `pg_notify` only), so the owner's open chat on any web process hears it. Ids and status only. The Dashboard reads again on it; the sidebar ignores it |
 
 ### `conversation_seen` (client to server)
 

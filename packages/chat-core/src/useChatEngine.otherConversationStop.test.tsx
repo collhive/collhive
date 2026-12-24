@@ -102,10 +102,13 @@ function wrapper(adapter: PlatformAdapter) {
   };
 }
 
-async function bootAndSend() {
-  const { result } = renderHook(() => useChatEngine(vi.fn(), { conversationId: "conv-1" }), {
-    wrapper: wrapper(makeAdapter()),
-  });
+async function bootAndSend(conversationId: string | undefined = "conv-1") {
+  const { result } = renderHook(
+    () => useChatEngine(vi.fn(), conversationId ? { conversationId } : {}),
+    {
+      wrapper: wrapper(makeAdapter()),
+    }
+  );
   await waitFor(() => expect(FakeWebSocket.lastInstance).not.toBeNull());
   const ws = FakeWebSocket.lastInstance as FakeWebSocket;
   await act(async () => {
@@ -193,5 +196,24 @@ describe("a Stop of another conversation", () => {
       });
     });
     expect(result.current.turns.find((t) => t.id === turnId)?.status).toBe("error");
+  });
+
+  it("also holds for a new chat whose conversation_created has not arrived yet", async () => {
+    const { result, ws, turnId } = await bootAndSend(undefined);
+    await act(async () => {
+      result.current.stopTurnFor("conv-2");
+      ws.triggerFrame({
+        type: "error",
+        conversation_id: "conv-2",
+        code: "stopped",
+        detail: "Stopped.",
+        retryable: true,
+      });
+    });
+    expect(result.current.turns.find((t) => t.id === turnId)?.status).not.toBe("error");
+    await act(async () => {
+      ws.triggerFrame({ type: "response", turn_id: turnId, content: "Shipped." });
+    });
+    expect(result.current.turns.find((t) => t.id === turnId)?.status).toBe("done");
   });
 });

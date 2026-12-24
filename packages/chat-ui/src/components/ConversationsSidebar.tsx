@@ -69,6 +69,7 @@ interface Props {
    * employee, and the click. */
   dashboardActive: boolean;
   dashboardNeedsCount: number;
+  dashboardCountsCut?: boolean;
   onOpenDashboard: () => void;
 }
 
@@ -101,6 +102,7 @@ export default function ConversationsSidebar({
   onOpenHistoryConversation,
   dashboardActive,
   dashboardNeedsCount,
+  dashboardCountsCut = false,
   onOpenDashboard,
 }: Props) {
   // The group whose delete-all confirm is open — kept by key, so the count the
@@ -256,6 +258,7 @@ export default function ConversationsSidebar({
           <DashboardEntry
             active={dashboardActive}
             needsCount={dashboardNeedsCount}
+            countCut={dashboardCountsCut}
             onOpen={onOpenDashboard}
           />
           <WorkforceSection

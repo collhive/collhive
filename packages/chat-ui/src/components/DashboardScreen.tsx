@@ -114,6 +114,7 @@ export default function DashboardScreen({
           >
             <DashboardSection
               id="needs-you"
+              cut={model.countsCut}
               title="Needs you"
               items={model.needsYou.items}
               emptyText="Nothing needs you"
@@ -121,6 +122,7 @@ export default function DashboardScreen({
             />
             <DashboardSection
               id="running"
+              cut={model.countsCut}
               title="Running now"
               items={model.running.items}
               emptyText="Nothing is running"
@@ -128,6 +130,7 @@ export default function DashboardScreen({
             />
             <DashboardSection
               id="ready"
+              cut={model.countsCut}
               title="Results ready"
               items={model.ready.items}
               emptyText="No new results"

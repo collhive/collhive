@@ -480,7 +480,7 @@ async def test_the_dashboard_carries_the_stored_card_exactly_as_the_conversation
     viewer, planner, dispatches = Viewer(), Planner([("transfer", TRANSFER)]), Dispatches()
     card = await asked(runner, session_factory, w.user, conv, viewer, planner, dispatches)
 
-    rows = await dashboard_conversations(w.user.id)
+    rows, _cut = await dashboard_conversations(w.user.id)
     [row] = [r for r in rows if r.conversation.id == conv.id]
     assert row.conversation.activity == "needs_input"
     assert row.pause is not None and row.pause.reason == "tool_confirm"

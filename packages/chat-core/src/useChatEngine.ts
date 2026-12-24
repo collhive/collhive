@@ -1493,11 +1493,12 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
       }
 
       // A closing frame that names another conversation (a Stop of one that is
-      // not open - the Dashboard sends those) is not this turn's.
+      // not open - the Dashboard sends those) is not this turn's. A new chat has no
+      // conversation yet, so any named one is another's: its own frames come after
+      // `conversation_created`.
       if (
         (frame.type === "error" || frame.type === "response") &&
         frame.conversation_id &&
-        conversationIdRef.current &&
         frame.conversation_id !== conversationIdRef.current
       ) {
         return;

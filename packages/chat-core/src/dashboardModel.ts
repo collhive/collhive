@@ -76,6 +76,14 @@ export interface DashboardModel {
   recentRuns: DashboardItem[];
   /** The badge: how many items need the employee. */
   needsCount: number;
+  /** The server cut the conversation list: the counts of the conversation-fed
+   * sections and the badge are lower bounds (shown "200+"). */
+  countsCut: boolean;
+}
+
+/** A count as the view prints it: "12", or "12+" when the list was cut. */
+export function countLabel(n: number, cut: boolean): string {
+  return cut ? `${n}+` : String(n);
 }
 
 function section(items: DashboardItem[]): DashboardSection {
@@ -218,5 +226,6 @@ export function deriveDashboard(
     recentConversations: recentConversations.slice(0, DASHBOARD_SECTION_LIMIT),
     recentRuns,
     needsCount: needs.length,
+    countsCut: data?.truncated === true,
   };
 }

@@ -108,7 +108,12 @@ async def _run(db: AsyncSession, user: User, name: str, status: AutomationRunSta
 @pytest.mark.asyncio
 async def test_an_empty_dashboard_for_a_user_with_nothing(db):
     body = await _get(await _user(db))
-    assert body == {"conversations": [], "running_runs": [], "recent_runs": []}
+    assert body == {
+        "conversations": [],
+        "truncated": False,
+        "running_runs": [],
+        "recent_runs": [],
+    }
 
 
 @pytest.mark.asyncio
@@ -130,7 +135,12 @@ async def test_another_users_items_never_appear(db):
     await _run(db, theirs, "Their finished digest", AutomationRunStatus.SUCCESS)
 
     body = await _get(mine)
-    assert body == {"conversations": [], "running_runs": [], "recent_runs": []}
+    assert body == {
+        "conversations": [],
+        "truncated": False,
+        "running_runs": [],
+        "recent_runs": [],
+    }
     # And the owner does see them, so the empty answer above is not vacuous.
     own = await _get(theirs)
     assert [c["conversation"]["id"] for c in own["conversations"]] == [str(conv.id)]
@@ -315,3 +325,62 @@ async def test_a_run_start_and_finish_are_announced_to_its_owner_only_after_the_
         "status": "error",
     }
     assert all(u != other.id for u, _ in spy.published)
+
+
+async def _paused_conversation(db, user, title: str):
+    conv = await create_conversation(db, user.id, title=title)
+    msg = await persist_user_message(db, conv, "hi")
+    await db.execute(
+        update(Message)
+        .where(Message.id == msg.id)
+        .values(
+            turn_status=TurnStatus.PAUSED.value,
+            heartbeat_claim=uuid.uuid4(),
+            turn_wait_reason=TurnWaitReason.TOOL_LIMIT.value,
+        )
+    )
+    return conv
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_when_it_was_cut(db, monkeypatch):
+    from backend.services import dashboard as svc
+
+    user = await _user(db)
+    for i in range(3):
+        await _paused_conversation(db, user, f"Waiting {i}")
+    assert (await _get(user))["truncated"] is False
+
+    monkeypatch.setattr(svc, "DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT", 2)
+    body = await _get(user)
+    assert body["truncated"] is True
+
+    monkeypatch.setattr(svc, "DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT", 200)
+    monkeypatch.setattr(svc, "DASHBOARD_CANDIDATES_LIMIT", 2)
+    assert (await _get(user))["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_conversation_is_not_a_dot_the_dashboard_lists(db):
+    """Stopped shows in no section, so it is no candidate for the dot lists (it can
+    still be one of the newest five for Recently)."""
+    from backend.db.models.conversations import Conversation as C
+    from backend.services._conversations_persistence import persist_assistant_message
+
+    user = await _user(db)
+    old = await create_conversation(db, user.id, title="Stopped long ago")
+    msg = await persist_user_message(db, old, "go")
+    await db.execute(
+        update(Message).where(Message.id == msg.id).values(turn_status=TurnStatus.ENDED.value)
+    )
+    reply = await persist_assistant_message(db, old, "Stopped.")
+    await db.execute(update(Message).where(Message.id == reply.id).values(cut_off_reason="stopped"))
+    await db.execute(
+        update(C)
+        .where(C.id == old.id)
+        .values(last_message_at=datetime.now(UTC) - timedelta(days=30))
+    )
+    for i in range(6):
+        await create_conversation(db, user.id, title=f"Newer {i}")
+    body = await _get(user)
+    assert str(old.id) not in [r["conversation"]["id"] for r in body["conversations"]]

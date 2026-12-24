@@ -69,6 +69,7 @@ export { CONVERSATION_TITLE_MAX_LENGTH, normalizeConversationTitle } from "./con
 // The Dashboard: its pure model and its read
 export {
   confirmToPrompt,
+  countLabel,
   DASHBOARD_COMING_UP_DAYS,
   DASHBOARD_SECTION_LIMIT,
   type DashboardItem,

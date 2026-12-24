@@ -1,4 +1,4 @@
-import { DASHBOARD_SECTION_LIMIT, type DashboardItem } from "@collhive/chat-core";
+import { countLabel, DASHBOARD_SECTION_LIMIT, type DashboardItem } from "@collhive/chat-core";
 import type { EmployeePersona } from "@collhive/types";
 import { useId, useState } from "react";
 import DashboardRow from "./DashboardRow";
@@ -8,6 +8,8 @@ interface Props {
   id: string;
   title: string;
   items: DashboardItem[];
+  /** The server cut the list this section is fed from: its count is a lower bound. */
+  cut?: boolean;
   /** Shown while the section has no items, e.g. "Nothing needs you". */
   emptyText: string;
   /** Show every item, with no "Show all" (a section that is capped by what it is). */
@@ -29,6 +31,7 @@ export default function DashboardSection({
   id,
   title,
   items,
+  cut = false,
   emptyText,
   showAllByDefault = false,
   personas,
@@ -58,7 +61,7 @@ export default function DashboardSection({
       >
         {title}{" "}
         <span data-testid={`dashboard-count-${id}`} style={{ color: "var(--color-accent-text)" }}>
-          {items.length}
+          {countLabel(items.length, cut)}
         </span>
       </h2>
       {items.length === 0 ? (
@@ -97,7 +100,7 @@ export default function DashboardSection({
             cursor: "pointer",
           }}
         >
-          {expanded ? "Show fewer" : `Show all (${items.length})`}
+          {expanded ? "Show fewer" : `Show all (${countLabel(items.length, cut)})`}
         </button>
       )}
     </section>

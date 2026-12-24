@@ -456,26 +456,46 @@ async def open_automation_run(
 async def _announce_run_state(
     db: AsyncSession, run_id: UUID, instance_id: UUID, status: str
 ) -> None:
-    """Tell the owner's chat sockets (the user channel) that a run started or
-    finished - ids and status only. Published AFTER the commit that makes the row
-    visible, so a client that reads on the frame sees it; a transaction that
-    rolls back publishes nothing. A process with no bus (a worker) has nobody to
-    tell and drops it."""
-    owner = (
-        await db.execute(
-            select(AutomationInstance.user_id).where(AutomationInstance.id == instance_id)
-        )
-    ).scalar_one_or_none()
-    if owner is None:
+    await announce_run_states(db, [(run_id, instance_id, status)])
+
+
+async def announce_run_states(db: AsyncSession, runs: list[tuple[UUID, UUID, str]]) -> None:
+    """Tell each run owner's chat sockets (the user channel) that a run started or
+    finished: ``(run_id, instance_id, status)`` each - ids and status only.
+
+    Published AFTER the commit of *db*'s transaction (a SQLAlchemy ``after_commit``
+    listener), so a client that reads on the frame sees the row; a transaction that
+    rolls back publishes nothing. It goes through the process's runner (the frame
+    bus, in order, one sequence per stream); a worker process installs a send-only
+    bus for it (``backend.bus.start_send_only_bus``). Where no bus exists at all
+    nobody is told - the Dashboard then shows the run at its next read."""
+    if not runs:
         return
+    owners = dict(
+        (
+            await db.execute(
+                select(AutomationInstance.id, AutomationInstance.user_id).where(
+                    AutomationInstance.id.in_({instance_id for _r, instance_id, _s in runs})
+                )
+            )
+        ).all()
+    )
     from backend.turns import get_turn_runner
     from backend.turns.frames import run_state_frame
 
-    frame = run_state_frame(instance_id, run_id, status)
+    frames = [
+        (owners[instance_id], run_state_frame(instance_id, run_id, status))
+        for run_id, instance_id, status in runs
+        if instance_id in owners
+    ]
+    if not frames:
+        return
 
     def publish(_session) -> None:
         try:
-            get_turn_runner().publish_user(owner, frame)
+            runner = get_turn_runner()
+            for owner, frame in frames:
+                runner.publish_user(owner, frame)
         except Exception:
             logger.debug("automation_run_state not published", exc_info=True)
 

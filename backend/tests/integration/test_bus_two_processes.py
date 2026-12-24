@@ -484,6 +484,36 @@ async def test_the_sidebar_dots_of_a_turn_on_a_reach_the_users_socket_on_b_only(
     assert dots(on_b) == ["busy", "ready"]
 
 
+@pytest.mark.asyncio
+async def test_a_send_only_bus_that_was_never_started_reaches_the_users_socket_on_another_process(
+    nodes, session_factory
+):
+    """A worker process (scheduler, housekeeping) installs a bus that only sends: no
+    LISTEN connection, never ``start()``ed. A frame published through its runner
+    still reaches the user's socket on the web process."""
+    (a, _b) = nodes
+    user = await _make_user(session_factory)
+    on_a = Viewer()
+    await a.runner.subscribe_user(user.id, on_a)
+
+    sender_bus = PostgresBus(ASYNC_URL, session_factory=session_factory)
+    sender = InProcessTurnRunner(1, bus=sender_bus)
+    try:
+        sender.publish_user(
+            user.id,
+            {
+                "type": "automation_run_state",
+                "instance_id": "i",
+                "run_id": "r",
+                "status": "running",
+            },
+        )
+        await until(lambda: len(on_a.of_type("automation_run_state")) == 1)
+        assert sender_bus.connected is False
+    finally:
+        await sender.shutdown(0.2)
+
+
 # --- the local relay ------------------------------------------------------------------
 
 

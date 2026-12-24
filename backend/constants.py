@@ -1193,6 +1193,10 @@ AUTOMATION_RUN_HISTORY_MAX_LIMIT = 100
 # dot (working, waiting, failed, results ready) up to this many - the Needs you /
 # Running / Results ready counts and the sidebar badge are true totals within it...
 DASHBOARD_ACTIVE_CONVERSATIONS_LIMIT = 200
+# ...of the candidates the cheap indexed predicates name (a turn queued, running or
+# paused, or a newest message the owner has not seen), newest first, at most this many
+# are classified; past it the dashboard says its counts are cut.
+DASHBOARD_CANDIDATES_LIMIT = 1000
 # ...plus the newest conversations for "Recently"...
 DASHBOARD_RECENT_CONVERSATIONS_LIMIT = 5
 # ...the automation runs in flight and the newest finished ones...

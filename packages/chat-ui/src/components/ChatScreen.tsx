@@ -1483,6 +1483,7 @@ export default function ChatScreen({
           onOpenHistoryConversation={(id) => requestShowChat(() => selectFromSidebar(id))}
           dashboardActive={panel.kind === "dashboard"}
           dashboardNeedsCount={dashboardModel.needsCount}
+          dashboardCountsCut={dashboardModel.countsCut}
           onOpenDashboard={() => {
             requestOpenScreen({ kind: "dashboard" });
             // Fresh on open: the read, and the persona list the automation sections use.

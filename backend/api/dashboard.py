@@ -23,6 +23,11 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 async def get_dashboard(
     user_id: CallerId, visibility: CallerUsageVisibility = NO_USAGE
 ) -> DashboardOut:
-    conversations = await svc.dashboard_conversations(user_id)
+    conversations, truncated = await svc.dashboard_conversations(user_id)
     running, recent = await svc.dashboard_runs(user_id, show_tokens=visibility.tokens)
-    return DashboardOut(conversations=conversations, running_runs=running, recent_runs=recent)
+    return DashboardOut(
+        conversations=conversations,
+        truncated=truncated,
+        running_runs=running,
+        recent_runs=recent,
+    )

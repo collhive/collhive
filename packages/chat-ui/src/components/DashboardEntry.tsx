@@ -1,14 +1,17 @@
+import { countLabel } from "@collhive/chat-core";
 import { LayoutDashboard } from "lucide-react";
 
 interface Props {
   active: boolean;
   /** How many items need the employee; the badge shows only above zero. */
   needsCount: number;
+  /** The count is a lower bound (the server cut the list): "200+". */
+  countCut?: boolean;
   onOpen: () => void;
 }
 
 /** The sidebar's Dashboard entry, above the personas, with its live "Needs you" count. */
-export default function DashboardEntry({ active, needsCount, onOpen }: Props) {
+export default function DashboardEntry({ active, needsCount, countCut = false, onOpen }: Props) {
   return (
     <button
       type="button"
@@ -40,7 +43,7 @@ export default function DashboardEntry({ active, needsCount, onOpen }: Props) {
         <span
           data-testid="sidebar-dashboard-badge"
           role="img"
-          aria-label={`${needsCount} ${needsCount === 1 ? "item needs" : "items need"} you`}
+          aria-label={`${countLabel(needsCount, countCut)} ${needsCount === 1 && !countCut ? "item needs" : "items need"} you`}
           style={{
             minWidth: 18,
             padding: "1px 6px",
@@ -52,7 +55,7 @@ export default function DashboardEntry({ active, needsCount, onOpen }: Props) {
             background: "var(--color-warm-authority)",
           }}
         >
-          {needsCount}
+          {countLabel(needsCount, countCut)}
         </span>
       )}
     </button>
