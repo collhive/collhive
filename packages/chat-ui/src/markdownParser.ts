@@ -1,9 +1,4 @@
-import {
-  isPathologicalMarkdown,
-  MAX_MARKDOWN_CHARS,
-  type MdDocument,
-  parseMarkdown,
-} from "@collhive/chat-core";
+import { MAX_MARKDOWN_CHARS, type MdDocument, parseMarkdown } from "@collhive/chat-core";
 
 // Where an answer's Markdown is parsed. micromark cannot
 // be interrupted and a few inputs make it take seconds, so anything beyond a
@@ -35,7 +30,7 @@ export interface MarkdownParseOptions {
 export interface MarkdownParser {
   /**
    * The result now, when it is cheap or known: a small text, a cached one, one
-   * the pre-checks refuse (`null`, shown plain). `undefined` means "ask `parse`".
+   * the pre-checks refuse (`null`, shown plain; only a small text is checked here). `undefined` means "ask `parse`".
    */
   parseSync?(text: string, options: MarkdownParseOptions): MdDocument | null | undefined;
   /** The parsed tree, or `null` (show the text plain). Never rejects, never blocks. */
@@ -240,9 +235,11 @@ export function createMarkdownParser(createWorker: (() => WorkerLike) | null): M
   const parseSync = (text: string, options: MarkdownParseOptions) => {
     if (text.length > MAX_MARKDOWN_CHARS) return null;
     if (!options.streaming && cache.has(text)) return cache.get(text) ?? null;
-    if (isPathologicalMarkdown(text)) return null;
     if (isTooSlow(text, options.streaming)) return null;
     if (text.length <= MARKDOWN_SYNC_LIMIT_CHARS && lineCount(text) <= MARKDOWN_SYNC_LIMIT_LINES) {
+      // parseMarkdown refuses pathological text itself (null, shown plain). A larger text
+      // is not scanned here: the scan is linear in its length and would run on the UI
+      // thread every frame; the worker's parseMarkdown refuses it the same way.
       return parseMarkdown(text, { streaming: false });
     }
     return broken ? null : undefined;

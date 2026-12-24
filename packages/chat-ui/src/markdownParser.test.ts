@@ -1,5 +1,13 @@
-import type { MdDocument } from "@collhive/chat-core";
+import { isPathologicalMarkdown, type MdDocument, parseMarkdown } from "@collhive/chat-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Counts the pre-check calls made by the parser module itself (parseMarkdown
+// calls its own binding inside chat-core, which this wrapper does not see).
+vi.mock("@collhive/chat-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@collhive/chat-core")>();
+  return { ...actual, isPathologicalMarkdown: vi.fn(actual.isPathologicalMarkdown) };
+});
+
 import {
   createMarkdownParser,
   MARKDOWN_SYNC_LIMIT_CHARS,
@@ -145,10 +153,43 @@ describe("createMarkdownParser", () => {
     await expect(waiting).resolves.toEqual(doc("w"));
   });
 
-  it("pre-check-refused text never reaches the worker", async () => {
+  it("unsafe text under the sync limit is refused on the spot; above it the worker refuses it", async () => {
     const parser = createMarkdownParser(() => new FakeWorker());
-    expect(parser.parseSync?.("*".repeat(10_000), { streaming: false })).toBeNull();
+    const small = "*".repeat(MARKDOWN_SYNC_LIMIT_CHARS - 10);
+    expect(parser.parseSync?.(small, { streaming: false })).toBeNull();
     expect(FakeWorker.all).toHaveLength(0);
+
+    const large = "*".repeat(10_000);
+    expect(parser.parseSync?.(large, { streaming: false })).toBeUndefined();
+    const p = parser.parse(large, { streaming: false });
+    expect(FakeWorker.all).toHaveLength(1);
+    // The real worker answers with parseMarkdown, which refuses the same text.
+    FakeWorker.all[0].reply(0, parseMarkdown(large, { streaming: false }));
+    await expect(p).resolves.toBeNull();
+  });
+
+  it("a large streaming text is not scanned by the pre-check on the UI thread", () => {
+    const parser = createMarkdownParser(() => new FakeWorker());
+    const spy = vi.mocked(isPathologicalMarkdown);
+    spy.mockClear();
+    const text = "```\na\n```\n".repeat(20_000);
+    expect(parser.parseSync?.(text, { streaming: true })).toBeUndefined();
+    void parser.parse(text, { streaming: true });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a 200 KB text of tiny fences costs the UI thread next to nothing per frame", () => {
+    vi.useRealTimers(); // fake timers freeze performance.now(); the restore is in afterEach
+    const parser = createMarkdownParser(() => new FakeWorker());
+    const text = "```\na\n```\n".repeat(19_990); // just under the size limit, so each frame is scanned in full
+    const times: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const t = performance.now();
+      parser.parseSync?.(`${text}${i}`, { streaming: true });
+      times.push(performance.now() - t);
+    }
+    times.sort((a, b) => a - b);
+    expect(times[4]).toBeLessThan(5);
   });
 
   it("without a Worker: small texts parse, large ones stay plain, nothing blocks", async () => {
