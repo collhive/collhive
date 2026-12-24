@@ -19,6 +19,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT_NAVIGATE_EVENT } from "@/lib/agentEvents";
 import { AuthProvider } from "@/lib/auth";
 import { GroupsPageInner } from "./GroupsPageInner";
 
@@ -222,6 +223,38 @@ describe("GroupsPageInner — ?group= link", () => {
     const panel = await screen.findByRole("region", { name: "Edit Finance" });
     await within(panel).findByRole("list", { name: "Members of Finance" });
     expect(screen.queryByRole("region", { name: "Edit Support" })).not.toBeInTheDocument();
+  });
+
+  it("scrolls the group's row into view once the editor is open", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    searchParamsGet.mockImplementation((name: string) => (name === "group" ? "g-fin" : null));
+    route();
+    renderPage();
+    await screen.findByRole("region", { name: "Edit Finance" });
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+  });
+
+  it("an assistant navigation refetches the open group and shows what changed", async () => {
+    searchParamsGet.mockImplementation((name: string) => (name === "group" ? "g-fin" : null));
+    route();
+    renderPage();
+    const panel = await screen.findByRole("region", { name: "Edit Finance" });
+    await within(panel).findByRole("list", { name: "Members of Finance" });
+    expect(callsTo("/api/admin/groups/g-fin", "GET")).toHaveLength(1);
+
+    overrides.set("GET /api/admin/groups/g-fin", () =>
+      jsonResponse({ ...DETAIL, name: "Finance (renamed)" })
+    );
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(AGENT_NAVIGATE_EVENT, { detail: { route: "/admin/groups?group=g-fin" } })
+      );
+    });
+    expect(
+      await screen.findByRole("region", { name: "Edit Finance (renamed)" })
+    ).toBeInTheDocument();
+    expect(callsTo("/api/admin/groups/g-fin", "GET")).toHaveLength(2);
   });
 
   it("opens nothing for a group that does not exist", async () => {

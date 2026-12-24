@@ -13,6 +13,10 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from backend.admin_agent.tools.registry import admin_tool
+from backend.constants import (
+    GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT,
+    GROUP_MEMBER_CANDIDATES_MAX_LIMIT,
+)
 from backend.schemas.groups import (
     AdminGroupDeletePreview,
     AdminGroupListItem,
@@ -24,10 +28,6 @@ from backend.services.groups import delete_preview as _delete_preview
 from backend.services.groups import get_group as _get
 from backend.services.groups import list_groups as _list
 from backend.services.groups import member_candidates as _candidates
-
-# The candidate list's page bounds mirror ``GET .../member-candidates``.
-MEMBER_CANDIDATES_DEFAULT_LIMIT = 50
-MEMBER_CANDIDATES_MAX_LIMIT = 200
 
 
 class ListGroupsInput(BaseModel):
@@ -42,7 +42,7 @@ class ListGroupMemberCandidatesInput(BaseModel):
     group_id: UUID
     search: str | None = None
     limit: int = Field(
-        default=MEMBER_CANDIDATES_DEFAULT_LIMIT, ge=1, le=MEMBER_CANDIDATES_MAX_LIMIT
+        default=GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT, ge=1, le=GROUP_MEMBER_CANDIDATES_MAX_LIMIT
     )
 
 
@@ -104,8 +104,8 @@ async def get_group_delete_preview(args: GroupIdInput, *, actor: Actor) -> Admin
     description=(
         "(Groups page.) The users who can be added to a group (group_id): not already members, "
         "never the dev-bypass seed user. search matches email or display name (partial, "
-        f"case-insensitive); limit default {MEMBER_CANDIDATES_DEFAULT_LIMIT}, max "
-        f"{MEMBER_CANDIDATES_MAX_LIMIT}. Gives the user_ids add_group_members takes. "
+        f"case-insensitive); limit default {GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT}, max "
+        f"{GROUP_MEMBER_CANDIDATES_MAX_LIMIT}. Gives the user_ids add_group_members takes. "
         "Read-only."
     ),
 )

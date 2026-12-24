@@ -1511,6 +1511,11 @@ PKCE_CODE_VERIFIER_BYTES = 48
 LIST_USERS_DEFAULT_LIMIT = 50
 LIST_USERS_MAX_LIMIT = 200
 
+# Admin group member-candidate listing (GET /api/admin/groups/{id}/member-candidates and the
+# list_group_member_candidates tool).
+GROUP_MEMBER_CANDIDATES_DEFAULT_LIMIT = 50
+GROUP_MEMBER_CANDIDATES_MAX_LIMIT = 200
+
 # Local-login rate limiting — in-process (mirrors
 # the precedent already documented on WEBHOOK_RATE_LIMIT_PER_MINUTE /
 # backend/api/relay_registry.py: a shared Redis-backed limiter is deferred;

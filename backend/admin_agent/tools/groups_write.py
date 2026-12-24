@@ -179,8 +179,17 @@ async def _admin_flag_confirm_details(
     elif group.members_are_admins:
         notes.append(
             f"The {_plural(total, 'member', 'members')} stop being admins through this group "
-            "(unless they are admins another way). Refused if it would leave no active admin."
+            "(unless they are admins another way)."
         )
+        # Unmarking takes the admin role away exactly as deleting the group does, so the delete
+        # preview already says whether the service would refuse it.
+        preview = await svc.delete_preview(actor, args.group_id)
+        if preview.would_leave_no_admin:
+            notes.append(
+                "This change would be REFUSED: it would leave no active admin able to sign in."
+            )
+        if preview.would_remove_own_admin:
+            notes.append("This change would be REFUSED: it would remove your own admin rights.")
     else:
         notes.append("Already off: nothing changes.")
     return ConfirmDetails(columns=["", "Effect"], rows=rows, notes=notes)

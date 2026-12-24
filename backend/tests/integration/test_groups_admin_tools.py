@@ -600,3 +600,82 @@ async def test_navigate_opens_the_groups_page_and_one_group(db, admin):
     assert one.actions == [NavigateTo(route=f"/admin/groups?group={gid}")]
     wrong = await run_tool("navigate", {"page": "users", "group_id": gid}, actor)
     assert wrong.status == "error" and "group_id" in wrong.error
+
+
+# ---------------------------------------------------------------------------
+# Own-admin-loss guard and the acting admin
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_own_admin_loss_is_refused_through_each_tool_and_the_card_says_so(db, admin, audit):
+    """An actor who is an admin only through a members-are-admins group, with another admin
+    present, cannot take their own admin rights away - by any of the three changes."""
+    boss = await _user(db)  # role 'user': admin only through the group
+    gid = await _group(admin)
+    setup = _actor(admin)
+    await run_tool(
+        "set_group_members_are_admins",
+        {"group_id": gid, "members_are_admins": True},
+        setup,
+        confirmed=True,
+    )
+    await run_tool(
+        "add_group_members", {"group_id": gid, "user_ids": [str(boss.id)]}, setup, confirmed=True
+    )
+    me = make_actor(boss, is_admin=True)
+    audit.calls.clear()
+
+    for name, args in {
+        "remove_group_members": {"group_id": gid, "user_ids": [str(boss.id)]},
+        "set_group_members_are_admins": {"group_id": gid, "members_are_admins": False},
+        "delete_group": {"group_id": gid},
+    }.items():
+        refused = await run_tool(name, args, me, confirmed=True)
+        assert refused.status == "error", name
+        assert "your own admin rights" in refused.error, name
+    assert audit.calls == []
+    still = await run_tool("get_group", {"group_id": gid}, me)
+    assert still.data["members_are_admins"] is True
+    assert str(boss.id) in {m["user_id"] for m in still.data["members"]}
+
+    # The cards say so before the admin is asked.
+    for name, args in {
+        "set_group_members_are_admins": {"group_id": gid, "members_are_admins": False},
+        "delete_group": {"group_id": gid},
+    }.items():
+        asked = Asked(answer=False)
+        await run_tool(name, args, me, confirm_cb=asked)
+        assert "your own admin rights" in " ".join(asked.cards[0].notes), name
+
+
+@pytest.mark.asyncio
+async def test_unmark_card_predicts_the_last_admin_refusal(db, admin, audit):
+    actor = _actor(admin)
+    member = await _user(db)
+    gid = await _group(admin)
+    await run_tool(
+        "set_group_members_are_admins",
+        {"group_id": gid, "members_are_admins": True},
+        actor,
+        confirmed=True,
+    )
+    await run_tool(
+        "add_group_members", {"group_id": gid, "user_ids": [str(member.id)]}, actor, confirmed=True
+    )
+    await _only_admins(db, member)
+    asked = Asked(answer=False)
+    await run_tool(
+        "set_group_members_are_admins",
+        {"group_id": gid, "members_are_admins": False},
+        actor,
+        confirm_cb=asked,
+    )
+    assert "no active admin" in " ".join(asked.cards[0].notes)
+
+
+@pytest.mark.asyncio
+async def test_the_service_receives_the_confirming_admin_as_the_actor(db, admin, audit):
+    done = await run_tool("create_group", {"name": "Who did it"}, _actor(admin), confirmed=True)
+    assert done.status == "success"
+    assert [c["admin_user_id"] for c in audit.calls] == [admin.id]
