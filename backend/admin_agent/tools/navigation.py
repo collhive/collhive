@@ -21,8 +21,9 @@ an arbitrary path.
 from __future__ import annotations
 
 from enum import StrEnum
+from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from backend.admin_agent.tools.registry import Ref, UiEffect, admin_tool
 from backend.db.constants import SystemModelSetting
@@ -48,6 +49,8 @@ class AdminPage(StrEnum):
     USERS = "users"
     # The admin Security profiles page.
     SECURITY_PROFILES = "security_profiles"
+    # The admin Groups page.
+    GROUPS = "groups"
     # Providers → Chains (a tab of the Providers page).
     MODEL_CHAINS = "model_chains"
     # Admin → Models: the four system model
@@ -91,6 +94,7 @@ ADMIN_PAGE_ROUTES: dict[AdminPage, str] = {
     AdminPage.AUTOMATIONS: "/admin/automations/workflows",
     AdminPage.USERS: "/admin/users",
     AdminPage.SECURITY_PROFILES: "/admin/security-profiles",
+    AdminPage.GROUPS: "/admin/groups",
     AdminPage.MODEL_CHAINS: "/admin/providers/chains",
     AdminPage.MODELS: "/admin/models",
     AdminPage.BUILTIN_TOOLS: "/admin/tools/built-in",
@@ -124,6 +128,7 @@ ADMIN_PAGE_LABELS: dict[AdminPage, str] = {
     AdminPage.AUTOMATIONS: "Automations",
     AdminPage.USERS: "Users",
     AdminPage.SECURITY_PROFILES: "Security profiles",
+    AdminPage.GROUPS: "Groups",
     AdminPage.MODEL_CHAINS: "Chains",
     AdminPage.MODELS: "Models",
     AdminPage.BUILTIN_TOOLS: "Tools (Built-in tab)",
@@ -131,6 +136,17 @@ ADMIN_PAGE_LABELS: dict[AdminPage, str] = {
     AdminPage.ENVIRONMENTS: "Tools (Environments tab)",
     AdminPage.SERVICES: "Tools (Services tab)",
 }
+
+
+#: The Groups page opens one group's editor from ``?group=<id>``.
+GROUP_QUERY = "group"
+#: Route template of one group's editor, for a ``Ref`` filled with the group's id.
+GROUP_ROUTE_TEMPLATE = f"{ADMIN_PAGE_ROUTES[AdminPage.GROUPS]}?{GROUP_QUERY}={{}}"
+
+
+def group_route(group_id: object) -> str:
+    """The Groups page with *group_id*'s editor open."""
+    return GROUP_ROUTE_TEMPLATE.format(group_id)
 
 
 #: Admin → Models has one tab per system model setting, the
@@ -174,6 +190,14 @@ def service_route(service_id: object, tab: str | None = None) -> str:
 
 class NavigateInput(BaseModel):
     page: AdminPage
+    # Only for the Groups page: open that group's editor (ids from list_groups).
+    group_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _group_id_only_on_groups(self) -> NavigateInput:
+        if self.group_id is not None and self.page is not AdminPage.GROUPS:
+            raise ValueError("group_id is only for the groups page")
+        return self
 
 
 @admin_tool(
@@ -185,10 +209,12 @@ class NavigateInput(BaseModel):
         "Navigate the admin panel UI to a known page. View-plane only — reads "
         "or changes no data. Use this when the admin asks to open/show a page, "
         "e.g. 'open the automation blocks page' or 'show me the automations "
-        "library'."
+        "library'. For the groups page, group_id (from list_groups) opens that group."
     ),
 )
 async def navigate(args: NavigateInput, *, actor: Actor) -> dict[str, str]:
     route = ADMIN_PAGE_ROUTES[args.page]
+    if args.group_id is not None:
+        route = group_route(args.group_id)
     page_label = ADMIN_PAGE_LABELS[args.page]
     return {"acknowledged": f"Navigating to the {page_label} page.", "route": route}

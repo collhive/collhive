@@ -83,6 +83,9 @@ ROUTE_TO_PAGE_FILE: dict[str, str] = {
     "/admin/security-profiles": (
         "apps/admin/app/admin/security-profiles/SecurityProfilesPageInner.tsx"
     ),
+    # Groups: the list, and one group's editor (``?group=<id>``) on the same page.
+    "/admin/groups": "apps/admin/app/admin/groups/GroupsPageInner.tsx",
+    "/admin/groups?group={}": "apps/admin/app/admin/groups/GroupsPageInner.tsx",
     # Providers → Chains.
     "/admin/providers/chains": "apps/admin/app/admin/providers/chains/ChainsPageInner.tsx",
     # Admin → Models (the system model settings).
