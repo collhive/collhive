@@ -1,7 +1,7 @@
 """Live view settings: which tools of a service or an environment stream, and the limits.
 
-Revision ID: 0214
-Revises: 0213
+Revision ID: 0215
+Revises: 0214
 Create Date: 2026-12-25
 
 A tool call may show the employee what it is doing while it runs (JPEG frames and status lines).
@@ -30,8 +30,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision = "0214"
-down_revision = "0213"
+revision = "0215"
+down_revision = "0214"
 branch_labels = None
 depends_on = None
 
@@ -167,7 +167,7 @@ def downgrade() -> None:
         )
     ).first():
         raise RuntimeError(
-            "Cannot downgrade 0214 while audit_trace_events holds environment_live_view rows "
+            "Cannot downgrade 0215 while audit_trace_events holds environment_live_view rows "
             "(the audit trail is append-only)."
         )
     op.execute(f'ALTER TABLE "{_TRACE_TABLE}" DROP CONSTRAINT "{_TRACE_CONSTRAINT}"')
@@ -183,7 +183,7 @@ def downgrade() -> None:
     ):
         if bind.execute(sa.text(f"SELECT 1 FROM {table} WHERE {test} LIMIT 1")).first():
             raise RuntimeError(
-                f"Cannot downgrade 0214 while {table}.{column} holds a live view setting: "
+                f"Cannot downgrade 0215 while {table}.{column} holds a live view setting: "
                 "remove it first."
             )
     for table in ("services", "service_revisions"):

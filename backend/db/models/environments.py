@@ -406,7 +406,7 @@ class ExecutionEnvironment(Base):
         default=EnvironmentGpu.NONE.value,
         server_default=sa.text("'none'"),
     )
-    # Migration 0214: the limits of every tool of this environment that has a live view
+    # Migration 0215: the limits of every tool of this environment that has a live view
     # (``environment_tools.live_view``).
     stream_max_fps = sa.Column(
         sa.SmallInteger,
@@ -528,7 +528,7 @@ class EnvironmentTool(Base):
     destructive = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
-    # Migration 0214: the tool streams a live view (JPEG frames, status lines) while it runs.
+    # Migration 0215: the tool streams a live view (JPEG frames, status lines) while it runs.
     # Off by default; never set on the ``exec`` tool, which has no row.
     live_view = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")

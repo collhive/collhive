@@ -198,12 +198,12 @@ class Service(Base):
     # 4; NULL: none. Edited like the draft's code; a container runs the daemons of the revision
     # it is of (``service_revisions.daemons``), never these.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The DRAFT's live view definition (migration 0214): ``{"tools": [...], "kinds": [...]}``, the
+    # The DRAFT's live view definition (migration 0215): ``{"tools": [...], "kinds": [...]}``, the
     # definition's ``stream.tools`` / ``stream.kinds``; NULL: none. Rides with the version like the
     # daemons (``service_revisions.stream`` is the frozen copy). An admin's switch per tool
     # (``service_tool_settings.live_view``) overrides it, on or off.
     stream = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The live limits of every streaming tool of the service (migration 0214) and the statement
+    # The live limits of every streaming tool of the service (migration 0215) and the statement
     # that no daemon produces what is streamed (a daemon is shared by every employee). Not
     # versioned; audited with the save.
     stream_max_fps = sa.Column(
@@ -490,7 +490,7 @@ class ServiceToolSetting(Base):
     destructive = sa.Column(sa.Boolean, nullable=True)
     # What the model reads instead of the server's own description (NULL = the server's).
     description = sa.Column(sa.Text, nullable=True)
-    # The live view of the tool (migration 0214), on or off: TRUE streams it, FALSE does not even if
+    # The live view of the tool (migration 0215), on or off: TRUE streams it, FALSE does not even if
     # the definition's ``stream.tools`` names it, NULL follows the definition (else off). The one
     # setting a CODE service has (python / node); a stdio MCP service has no live view.
     live_view = sa.Column(sa.Boolean, nullable=True)
@@ -559,7 +559,7 @@ class ServiceRevision(Base):
     # revision keeps up. Part of the revision's ``source_hash`` (see
     # ``service_revisions.source_hash``), so a draft that differs only in daemons is a new revision.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The draft's live view definition when this revision was queued (migration 0214, the shape
+    # The draft's live view definition when this revision was queued (migration 0215, the shape
     # of ``services.stream``; NULL: none), frozen like the code: the tools it names are checked
     # against the tools read from the code when the revision builds, and an export of this version
     # carries it. Part of ``source_hash`` (see ``service_revisions.source_hash``).

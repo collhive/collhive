@@ -1,4 +1,4 @@
-"""Migration 0214 - the live view settings. The new columns, their defaults and their CHECKs
+"""Migration 0215 - the live view settings. The new columns, their defaults and their CHECKs
 (rate 1..30, frame size 16 KiB..2 MiB, the stored ``stream`` shape), and a downgrade that refuses
 while a live view is set and otherwise removes everything."""
 
@@ -53,14 +53,14 @@ def _default(engine, table: str, column: str) -> str:
 
 
 def test_up_down_up_adds_the_columns_with_their_defaults_and_checks(migrated_db):
-    db = migrated_db("0213")
+    db = migrated_db("0214")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         for table, names in NEW_COLUMNS.items():
             assert not names & set(_columns(engine, table))
         assert all(_check(engine, name) is None for name in CHECKS)
 
-        command.upgrade(db.cfg, "0214")
+        command.upgrade(db.cfg, "0215")
         for table, names in NEW_COLUMNS.items():
             assert names <= set(_columns(engine, table)), table
         # Off by default everywhere; the limits default to 10 per second and 512 KiB.
@@ -75,19 +75,19 @@ def test_up_down_up_adds_the_columns_with_their_defaults_and_checks(migrated_db)
         for name, fragment in CHECKS.items():
             assert fragment in (_check(engine, name) or ""), name
 
-        command.downgrade(db.cfg, "0213")
+        command.downgrade(db.cfg, "0214")
         for table, names in NEW_COLUMNS.items():
             assert not names & set(_columns(engine, table)), table
         assert all(_check(engine, name) is None for name in CHECKS)
 
-        command.upgrade(db.cfg, "0214")
+        command.upgrade(db.cfg, "0215")
         assert "live_view" in _columns(engine, "environment_tools")
     finally:
         engine.dispose()
 
 
 def test_a_downgrade_refuses_while_a_live_view_is_set(migrated_db):
-    db = migrated_db("0214")
+    db = migrated_db("0215")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         with engine.begin() as conn:
@@ -109,6 +109,6 @@ def test_a_downgrade_refuses_while_a_live_view_is_set(migrated_db):
                 {"s": server, "argv": '["watch"]'},
             )
         with pytest.raises(RuntimeError, match="live view"):
-            command.downgrade(db.cfg, "0213")
+            command.downgrade(db.cfg, "0214")
     finally:
         engine.dispose()

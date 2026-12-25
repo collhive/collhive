@@ -399,7 +399,7 @@ class TraceEventType(StrEnum):
     # Written by `backend/environments/service_dispatch.py` through
     # `write_trace_event_streamed_as`.
     SERVICE_CALL = "service_call"
-    # Migration 0214 (live view) - an environment's declared tool streamed a live view: payload
+    # Migration 0215 (live view) - an environment's declared tool streamed a live view: payload
     # `{call_id, environment_id, environment, tool, channel, frames_sent, frames_dropped,
     # texts_sent, texts_dropped, bytes, duration_seconds, kept_frame?: {name, size}}`. Counts
     # only, never a caption or an image. (A service's counts ride on its `service_call` row as
