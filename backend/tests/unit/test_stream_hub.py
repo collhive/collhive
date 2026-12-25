@@ -10,6 +10,7 @@ import pytest
 
 from backend import constants
 from backend.constants import (
+    STREAM_DRAIN_MAX_BYTES,
     STREAM_PARSE_BURST_SECONDS,
     STREAM_PARSE_CPU_FRACTION,
     STREAM_PAUSE_MAX_SECONDS,
@@ -288,7 +289,7 @@ def opener(holder: list, **kw):
 
 @pytest.mark.asyncio
 async def test_a_pump_hands_a_windows_records_over_and_closes_only_after_the_drain():
-    hub, relays = StreamHub(), []
+    hub, relays = StreamHub(clock=Clock()), []
     pump = StreamPump(hub, "sb")
     assert await pump.start(opener(relays))
     window = pump.open_window(spec(max_fps=30))
@@ -874,3 +875,71 @@ def test_a_call_in_flight_is_not_ended_and_closing_it_records_the_end():
     assert not hub.was_ended("sb", "c1")  # still in flight
     hub.close("sb", stream)
     assert hub.was_ended("sb", "c1")
+
+
+@pytest.mark.asyncio
+async def test_the_last_frame_written_while_the_relay_owes_its_debt_is_still_the_kept_one():
+    """Every read leaves a debt, so the reader is often paused when the call ends. The records
+    the tool already wrote are still handed over: the last frame is the final one."""
+    clock = Clock()
+    hub, relays = StreamHub(clock=clock), []
+    pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
+    assert await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+    pump._on_data(envelope("F", jpeg(b"\x01"), pump.window_id))  # noqa: SLF001
+    pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001 - a debt far past the call's end
+    assert pump._on_data(b"") > 0, "the reader is paused"  # noqa: SLF001
+    final = jpeg(b"\x07")
+
+    async def flush_with_last_frame(window: int = 0) -> None:
+        relays[0].flushed += 1
+        # What the tool wrote last, read only now: the reader is asked past its debt.
+        assert relays[0].on_data(envelope("F", final, window)) == 0.0
+        relays[0].on_data(f"E 0 {window}\n".encode())
+
+    relays[0].flush = flush_with_last_frame  # type: ignore[method-assign]
+    clock.now += 1  # the second frame is past the first's interval
+    summary = await pump.close_window()
+    assert relays[0].flushed == 1
+    assert summary.frames_sent == 2
+    assert base64.b64decode(summary.last_frame) == final
+
+
+@pytest.mark.asyncio
+async def test_a_drain_that_is_never_answered_stops_at_its_bound(monkeypatch):
+    monkeypatch.setattr("backend.sandbox_runner.stream_hub.STREAM_RELAY_DRAIN_SECONDS", 0.05)
+    hub, relays = StreamHub(clock=Clock()), []
+    pump = StreamPump(hub, "sb")
+    assert await pump.start(opener(relays, answers=False))
+    pump.open_window(spec())
+    relays[0].emit("F", jpeg())
+    started = asyncio.get_running_loop().time()
+    summary = await pump.close_window()
+    assert asyncio.get_running_loop().time() - started < 1
+    assert summary.frames_sent == 1  # what arrived is reported
+    assert hub.get("sb", "call-1") is None
+
+
+@pytest.mark.asyncio
+async def test_the_drain_reads_past_the_debt_only_up_to_its_byte_cap(monkeypatch):
+    monkeypatch.setattr("backend.sandbox_runner.stream_hub.STREAM_RELAY_DRAIN_SECONDS", 0.05)
+    clock = Clock()
+    hub, relays = StreamHub(clock=clock), []
+    pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
+    assert await pump.start(opener(relays, answers=False))
+    pump.open_window(spec())
+    pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001 - a debt far past the call's end
+    answers: list[float] = []
+    piece = envelope("F", jpeg_of_size(MIB))
+
+    async def flood_flush(window: int = 0) -> None:
+        # A relay that floods while the runner waits for its end answer (which never comes).
+        for _ in range(STREAM_DRAIN_MAX_BYTES // MIB + 10):
+            answers.append(relays[0].on_data(piece))
+
+    relays[0].flush = flood_flush  # type: ignore[method-assign]
+    summary = await pump.close_window()
+    assert summary is not None
+    free = [a for a in answers if a == 0.0]
+    assert len(free) <= STREAM_DRAIN_MAX_BYTES // MIB + 1
+    assert answers[-1] > 0.0  # past the cap the debt is honoured again

@@ -3248,7 +3248,12 @@ STREAM_SHARE_BURST_SECONDS = 0.1
 # The least a relay is granted of each total (and the margin of its demand): taken out of the
 # total before the rest is shared, never added on top of it.
 STREAM_SHARE_FLOOR_FRACTION = 0.001
-STREAM_PAUSE_MAX_SECONDS = 1.0
+# The reader's longest sleep between asking whether its debt is paid (short, so the end of a
+# call's drain is not held up by a sleep that began before it).
+STREAM_PAUSE_MAX_SECONDS = 0.1
+# The most the end-of-call drain reads past the relay's debt (the drain itself is bounded in time
+# by STREAM_RELAY_DRAIN_SECONDS; this bounds what it may read in that time).
+STREAM_DRAIN_MAX_BYTES = 8 * 1024 * 1024
 STREAM_SPOOL_BACKLOG_FRAMES = 4
 STREAM_SPOOL_BACKLOG_FILES = 64
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
