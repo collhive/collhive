@@ -3276,6 +3276,20 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
   }
 
   /**
+   * A live view's own stream ended (the call is over): drop its entry now, so the state
+   * matches what the view shows. Idempotent; a trace row may have dropped it already.
+   */
+  function endLiveView(turnId: string, callId: string): void {
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId && t.liveViews?.some((v) => v.callId === callId)
+          ? { ...t, liveViews: endToolLive(t.liveViews, callId) }
+          : t
+      )
+    );
+  }
+
+  /**
    * The x on the save-as chip: hide it for that answer only. The server clears
    * the stored suggestion (so a reload does not bring it back); the model may suggest again
    * on a later answer.
@@ -3663,6 +3677,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     dismissSecret,
     acceptSaveAs,
     dismissSaveAs,
+    endLiveView,
     respondToolConfirm,
     answerToolConfirmFor,
     stopTurnFor,

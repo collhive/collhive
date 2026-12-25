@@ -62,3 +62,45 @@ describe("LivePartReader", () => {
     expect(() => new LivePartReader().feed(wire)).toThrow();
   });
 });
+
+describe("LivePartReader work", () => {
+  function frameWire(size: number): Uint8Array {
+    const data = new Uint8Array(size);
+    data.set(JPEG);
+    return join(part("image/jpeg", data), END);
+  }
+
+  it("copies each byte about once, however small the chunks (linear, not quadratic)", () => {
+    const copiedFor = (size: number, chunkSize: number) => {
+      const wire = frameWire(size);
+      const reader = new LivePartReader();
+      let parts = 0;
+      for (let i = 0; i < wire.length; i += chunkSize) {
+        parts += reader.feed(wire.slice(i, i + chunkSize)).length;
+      }
+      expect(parts).toBe(1);
+      return { copied: reader.copied, fed: wire.length };
+    };
+    for (const chunkSize of [1024, 16 * 1024]) {
+      const small = copiedFor(256 * 1024, chunkSize);
+      const big = copiedFor(2 * 1024 * 1024, chunkSize);
+      // Within a small constant of the bytes fed (the body once, plus peeked heads) ...
+      expect(small.copied).toBeLessThan(small.fed * 1.5);
+      expect(big.copied).toBeLessThan(big.fed * 1.5);
+      // ... so 8x the frame costs about 8x, not 64x.
+      expect(big.copied / small.copied).toBeLessThan(10);
+    }
+  });
+
+  it("a frame split across many chunks still arrives intact", () => {
+    const data = new Uint8Array(100_000).map((_, i) => (i * 7) & 0xff);
+    data.set(JPEG);
+    const reader = new LivePartReader();
+    const got = [];
+    const wire = part("image/jpeg", data);
+    for (let i = 0; i < wire.length; i += 4096) got.push(...reader.feed(wire.slice(i, i + 4096)));
+    expect(got).toHaveLength(1);
+    expect(got[0].kind === "frame" && got[0].data.length === data.length).toBe(true);
+    expect(got[0].kind === "frame" && got[0].data.every((b, i) => b === data[i])).toBe(true);
+  });
+});

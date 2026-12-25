@@ -1,4 +1,4 @@
-import { LivePartReader, type ToolLive } from "@collhive/chat-core";
+import { LivePartReader, openLiveViewRetrying, type ToolLive } from "@collhive/chat-core";
 import { useEffect, useRef, useState } from "react";
 
 /** Opens the relay for a handle. A rejection (404, 429, a network error) shows nothing. */
@@ -7,7 +7,12 @@ export type OpenLiveView = (handle: string, signal: AbortSignal) => Promise<Resp
 interface Props {
   live: ToolLive;
   open: OpenLiveView;
+  /** The view's stream ended (the call is over): lets the turn drop the entry. */
+  onEnded?: (callId: string) => void;
 }
+
+/** The polite region announces at most about once a second; every line is shown at once. */
+export const LIVE_VIEW_ANNOUNCE_MS = 1000;
 
 /**
  * The live view of a running tool call: the latest picture and the latest status line,
@@ -20,12 +25,39 @@ interface Props {
  * changes. The fetch is aborted when the call's view goes away (the call or turn ended, or
  * the component unmounts).
  */
-export default function ToolLiveView({ live, open }: Props) {
+export default function ToolLiveView({ live, open, onEnded }: Props) {
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [large, setLarge] = useState(false);
+  const [announced, setAnnounced] = useState("");
   const urlRef = useRef<string | null>(null);
+  const endedRef = useRef(onEnded);
+  endedRef.current = onEnded;
+  const latestText = useRef<string | null>(null);
+  const lastAnnounce = useRef(0);
+  const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // The latest line, announced at once if the region has been quiet for a second, else when
+  // the second is up (only the newest line then; the ones in between were still shown).
+  useEffect(() => {
+    latestText.current = text;
+    if (text === null || announceTimer.current) return;
+    const quietFor = Date.now() - lastAnnounce.current;
+    const flush = () => {
+      announceTimer.current = null;
+      lastAnnounce.current = Date.now();
+      setAnnounced(latestText.current ?? "");
+    };
+    if (quietFor >= LIVE_VIEW_ANNOUNCE_MS) flush();
+    else announceTimer.current = setTimeout(flush, LIVE_VIEW_ANNOUNCE_MS - quietFor);
+  }, [text]);
+  useEffect(
+    () => () => {
+      if (announceTimer.current) clearTimeout(announceTimer.current);
+    },
+    []
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` is the caller's stable opener; one stream per call
   useEffect(() => {
@@ -40,7 +72,7 @@ export default function ToolLiveView({ live, open }: Props) {
     };
     (async () => {
       try {
-        const res = await open(live.handle, controller.signal);
+        const res = await openLiveViewRetrying(open, live.handle, controller.signal);
         const body = res.body;
         if (!body) return;
         const reader = body.getReader();
@@ -58,7 +90,12 @@ export default function ToolLiveView({ live, open }: Props) {
       } catch {
         // Not valid, not running any more, all viewers taken, a broken stream: no view.
       } finally {
-        if (active) setEnded(true);
+        // Whatever ended it, let go of the connection (and the user's relay slot) now.
+        controller.abort();
+        if (active) {
+          setEnded(true);
+          endedRef.current?.(live.callId);
+        }
       }
     })();
     return () => {
@@ -118,17 +155,30 @@ export default function ToolLiveView({ live, open }: Props) {
           )}
         </section>
       )}
-      {/* Present from the start (empty), so a line is announced as it appears or changes. */}
+      {shown && text && (
+        <div
+          aria-hidden="true"
+          data-testid="tool-live-line"
+          style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }}
+        >
+          {text}
+        </div>
+      )}
+      {/* Present from the start (empty) so announcements are picked up; throttled, and the
+          visible line above is hidden from assistive technology so nothing is read twice. */}
       <div
         aria-live="polite"
         data-testid="tool-live-text"
-        style={
-          shown && text
-            ? { fontSize: 12, color: "var(--color-text-secondary)", marginTop: 2 }
-            : undefined
-        }
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          overflow: "hidden",
+          clip: "rect(0 0 0 0)",
+          whiteSpace: "nowrap",
+        }}
       >
-        {shown ? (text ?? "") : ""}
+        {shown ? announced : ""}
       </div>
     </div>
   );

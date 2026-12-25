@@ -11,7 +11,6 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/lib/auth";
-import { openTryLiveView } from "../_components/ServiceTryTab";
 import {
   BASE,
   calls,
@@ -155,7 +154,7 @@ describe("Try it: a tool with a live view", () => {
       controller.enqueue(part("text/plain; charset=utf-8", enc.encode("Loading the page")));
     });
     expect(await screen.findByRole("img", { name: "Live view of browse" })).toBeInTheDocument();
-    expect(await screen.findByText("Loading the page")).toBeInTheDocument();
+    expect((await screen.findByTestId("tool-live-line")).textContent).toBe("Loading the page");
 
     // The run answers: the view goes, the kept frame is among the files.
     await act(async () => {
@@ -208,38 +207,5 @@ describe("Try it: a tool with a live view", () => {
     await screen.findByTestId("try-output");
     const [run] = calls(fetchStub, "POST", `${SVC}/try`).filter((c) => c.path === `${SVC}/try`);
     expect(run.body).not.toHaveProperty("live_call_id");
-  });
-});
-
-describe("openTryLiveView", () => {
-  const notYet = Object.assign(new Error("gone"), { status: 404 });
-
-  it("retries a 404 while the run's container starts, then returns the stream", async () => {
-    const ok = new Response("x");
-    const open = vi
-      .fn()
-      .mockRejectedValueOnce(notYet)
-      .mockRejectedValueOnce(notYet)
-      .mockResolvedValueOnce(ok);
-    const wait = vi.fn().mockResolvedValue(undefined);
-    const got = await openTryLiveView(open, wait)("h", new AbortController().signal);
-    expect(got).toBe(ok);
-    expect(open).toHaveBeenCalledTimes(3);
-    expect(wait).toHaveBeenCalledTimes(2);
-  });
-
-  it("gives up at once on anything but a 404, and when aborted", async () => {
-    const busy = Object.assign(new Error("full"), { status: 429 });
-    const open = vi.fn().mockRejectedValue(busy);
-    await expect(openTryLiveView(open, vi.fn())("h", new AbortController().signal)).rejects.toBe(
-      busy
-    );
-    expect(open).toHaveBeenCalledTimes(1);
-
-    const controller = new AbortController();
-    controller.abort();
-    const again = vi.fn().mockRejectedValue(notYet);
-    await expect(openTryLiveView(again, vi.fn())("h", controller.signal)).rejects.toBe(notYet);
-    expect(again).toHaveBeenCalledTimes(1);
   });
 });

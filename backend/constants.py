@@ -4110,6 +4110,10 @@ LIVE_VIEW_HANDLE_KEY_LABEL = b"collhive live view handle v1"
 LIVE_VIEW_RELAYS_MAX = 256
 #: How many of those one user may hold, so one employee cannot fill the process for the others.
 LIVE_VIEW_RELAYS_PER_USER_MAX = 8
+#: How long an open waits for the runner to register the call's stream (the announcement goes out
+#: before the runner has started the relay), and how often it asks.
+LIVE_VIEW_OPEN_WAIT_SECONDS = 10.0
+LIVE_VIEW_OPEN_POLL_SECONDS = 0.25
 # The kept last frames of one answer (outside the answer's `send_file` allowance) and the length
 # of a kept frame's file name.
 LIVE_VIEW_FRAME_FILES_MAX = 8

@@ -125,6 +125,8 @@ interface Props {
   fileActions?: FileActions;
   /** Opens a running call's live view (its `tool_live` handle); without it none is shown. */
   openLiveView?: OpenLiveView;
+  /** A live view's stream ended: its call id, so the turn's state drops the entry. */
+  onLiveViewEnded?: (callId: string) => void;
   /**
    * This is the conversation's LATEST turn: it carries the turn's
    * activity dot (Working while it runs, then its outcome). Older turns show
@@ -173,6 +175,7 @@ export default function MessageBubble({
   onToolConfirm,
   fileActions,
   openLiveView,
+  onLiveViewEnded,
   showActivity = false,
   onLoadSummary,
   summaryVersion = 0,
@@ -412,7 +415,12 @@ export default function MessageBubble({
           {turn.status === "pending" &&
             openLiveView &&
             (turn.liveViews ?? []).map((live) => (
-              <ToolLiveView key={live.callId} live={live} open={openLiveView} />
+              <ToolLiveView
+                key={live.callId}
+                live={live}
+                open={openLiveView}
+                onEnded={onLiveViewEnded}
+              />
             ))}
 
           {/* A dropped answer being written again — in place of

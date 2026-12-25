@@ -132,6 +132,7 @@ export {
   TURN_SILENCE_REREAD_MS,
   useLastSeenAge,
 } from "./lastSeenAlive";
+export { handleExpiresAt, openLiveViewRetrying } from "./liveViewOpen";
 export type { LivePart } from "./liveViewParts";
 export { LivePartReader } from "./liveViewParts";
 // Local user settings

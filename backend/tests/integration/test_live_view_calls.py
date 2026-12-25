@@ -448,7 +448,10 @@ async def test_another_user_a_forged_or_expired_handle_and_a_finished_call_are_a
         # A conversation that is not the caller's.
         theirs = await create_conversation(db, other.id)
         assert (await _post(owner, _token(owner.id, theirs.id))).status_code == 404
-    with patch.object(relay, "_open_on", AsyncMock(return_value=None)):  # not in flight
+    with (
+        patch.object(relay, "LIVE_VIEW_OPEN_WAIT_SECONDS", 0.2),
+        patch.object(relay, "_open_on", AsyncMock(return_value=None)),
+    ):  # not in flight
         assert (await _post(owner, good)).status_code == 404
 
 

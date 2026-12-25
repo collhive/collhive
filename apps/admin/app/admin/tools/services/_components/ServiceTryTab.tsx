@@ -33,34 +33,6 @@ import { type SentFileInfo, TryResult } from "./TryResult";
 import { TryToolInfo } from "./TryToolInfo";
 
 const DRAFT = "draft";
-
-/** How long Try it waits for its run's container to appear before giving up on a live view. */
-export const LIVE_VIEW_START_WAIT_MS = 120_000;
-const LIVE_VIEW_RETRY_MS = 500;
-
-/**
- * Opens the run's live view. The run starts after the handle was minted and may first start
- * its container, so the relay answers 404 until the call is in flight: retry briefly. Any other
- * failure (or the wait running out) shows no view.
- */
-export function openTryLiveView(
-  open: (handle: string, signal: AbortSignal) => Promise<Response>,
-  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
-) {
-  return async (handle: string, signal: AbortSignal): Promise<Response> => {
-    const until = Date.now() + LIVE_VIEW_START_WAIT_MS;
-    for (;;) {
-      try {
-        return await open(handle, signal);
-      } catch (e) {
-        const notYet = (e as { status?: number }).status === 404;
-        if (!notYet || signal.aborted || Date.now() >= until) throw e;
-        await wait(LIVE_VIEW_RETRY_MS);
-        if (signal.aborted) throw e;
-      }
-    }
-  };
-}
 const NO_TOOLS: ServiceToolResponse[] = [];
 
 export const FILE_TOO_LARGE =
@@ -378,7 +350,7 @@ export function ServiceTryTab({
       {running && liveView && (
         <ToolLiveView
           live={liveView}
-          open={openTryLiveView((handle, signal) => client.openLiveView(handle, signal))}
+          open={(handle, signal) => client.openLiveView(handle, signal)}
         />
       )}
 

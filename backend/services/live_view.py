@@ -19,12 +19,14 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from uuid import UUID
 
 from sqlalchemy import select
 
 from backend.constants import (
+    LIVE_VIEW_OPEN_POLL_SECONDS,
+    LIVE_VIEW_OPEN_WAIT_SECONDS,
     LIVE_VIEW_PART_MAX_BYTES,
     LIVE_VIEW_RELAYS_MAX,
     LIVE_VIEW_RELAYS_PER_USER_MAX,
@@ -123,37 +125,63 @@ async def verified_handle(token: str, caller_id: UUID) -> Handle:
     return handle
 
 
-async def open_view(token: str, caller_id: UUID) -> tuple[OpenedStream, Handle]:
+async def _find_stream(handle: Handle) -> OpenedStream | None:
+    """One look for the call's stream on the runner (any live container, for Try it)."""
+    if handle.kind == "call":
+        return await _open_on(handle.runner_id, handle.sandbox_id, handle.call_id)
+    # Try it: the handle was minted before the call, so it names the service; the call runs
+    # in one of the service's live containers.
+    try:
+        service_id = UUID(handle.sandbox_id)
+    except ValueError as exc:
+        raise NotFoundError(_ENDED) from exc
+    async with session() as db:
+        containers = await service_containers.live_for_service(db, service_id)
+    for container in containers:
+        if container.sandbox_id is None:
+            continue
+        opened = await _open_on(container.runner_id, container.sandbox_id, handle.call_id)
+        if opened is not None:
+            return opened
+    return None
+
+
+async def open_view(
+    token: str,
+    caller_id: UUID,
+    *,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    wait_seconds: float | None = None,
+    poll_seconds: float | None = None,
+) -> tuple[OpenedStream, Handle]:
     """Open the view the *token* names for *caller_id*. ``NotFoundError`` for a handle that is
-    not valid, not the caller's, or a call that is not in flight (any more, or yet);
-    ``ViewersFullError`` when the call or this process has all the viewers it takes."""
+    not valid, not the caller's, or a call that is not in flight (any more); ``ViewersFullError``
+    when the call or this process has all the viewers it takes.
+
+    The announcement reaches the browser before the runner has started the call's relay, so a
+    stream that is not there YET is waited for: while the handle is unexpired the runner is
+    asked every *poll_seconds* for up to *wait_seconds* (defaults: the two constants), holding
+    the reserved slot, and the wait ends at once when the client has gone (*is_disconnected*)."""
     handle = await verified_handle(token, caller_id)
+    wait = LIVE_VIEW_OPEN_WAIT_SECONDS if wait_seconds is None else wait_seconds
+    poll = LIVE_VIEW_OPEN_POLL_SECONDS if poll_seconds is None else poll_seconds
     _reserve(handle.user_id)  # before any await on the runner; released on every failure
     try:
-        opened: OpenedStream | None = None
-        if handle.kind == "call":
-            opened = await _open_on(handle.runner_id, handle.sandbox_id, handle.call_id)
-        else:
-            # Try it: the handle was minted before the call, so it names the service; the call
-            # runs in one of the service's live containers.
-            try:
-                service_id = UUID(handle.sandbox_id)
-            except ValueError as exc:
-                raise NotFoundError(_ENDED) from exc
-            async with session() as db:
-                containers = await service_containers.live_for_service(db, service_id)
-            for container in containers:
-                if container.sandbox_id is None:
-                    continue
-                opened = await _open_on(container.runner_id, container.sandbox_id, handle.call_id)
-                if opened is not None:
-                    break
-        if opened is None:
-            raise NotFoundError(_ENDED)
+        give_up = time.monotonic() + wait
+        while True:
+            opened = await _find_stream(handle)
+            if opened is not None:
+                return opened, handle
+            if (
+                time.monotonic() + poll >= give_up
+                or time.time() + poll >= handle.expires_at
+                or (is_disconnected is not None and await is_disconnected())
+            ):
+                raise NotFoundError(_ENDED)
+            await asyncio.sleep(poll)
     except BaseException:
         _release(handle.user_id)
         raise
-    return opened, handle
 
 
 def multipart_part(content_type: str, data: bytes) -> bytes:

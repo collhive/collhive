@@ -86,7 +86,7 @@ describe("ToolLiveView", () => {
     await act(async () => {
       r.push(line("Opening the page"));
     });
-    expect(await screen.findByText("Opening the page")).toBeTruthy();
+    expect((await screen.findByTestId("tool-live-line")).textContent).toBe("Opening the page");
   });
 
   it("a line alone is enough to show the view", async () => {
@@ -95,7 +95,7 @@ describe("ToolLiveView", () => {
     await act(async () => {
       r.push(line("Warming up"));
     });
-    expect(await screen.findByText("Warming up")).toBeTruthy();
+    expect((await screen.findByTestId("tool-live-line")).textContent).toBe("Warming up");
     expect(screen.queryByRole("img")).toBeNull();
   });
 
@@ -191,6 +191,65 @@ describe("ToolLiveView", () => {
     });
     await waitFor(() => expect(region.textContent).toBe("Step 2 of 5"));
     expect(screen.getByTestId("tool-live-text")).toBe(region);
+  });
+});
+
+describe("ToolLiveView: opening, ending and announcing", () => {
+  const notThere = Object.assign(new Error("not registered yet"), { status: 404 });
+
+  it("a first 404 (the runner has not registered the stream yet) is retried and the view then appears", async () => {
+    const r = relay();
+    const open = vi.fn().mockRejectedValueOnce(notThere).mockResolvedValue(r.response);
+    render(<ToolLiveView live={live} open={open} />);
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("img")).toBeNull();
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await act(async () => {
+      r.push(frame());
+    });
+    expect(await screen.findByRole("img", { name: "Live view of browse" })).toBeTruthy();
+  });
+
+  it("reports the end of the stream so the turn can drop the entry, and lets go of the request", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    const onEnded = vi.fn();
+    render(<ToolLiveView live={live} open={open} onEnded={onEnded} />);
+    await act(async () => {
+      r.push(frame());
+      r.push(END);
+    });
+    await waitFor(() => expect(onEnded).toHaveBeenCalledWith("call-1"));
+    expect((open.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+  });
+
+  it("aborts the request at once when a part is malformed", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    render(<ToolLiveView live={live} open={open} />);
+    await act(async () => {
+      r.push(enc.encode("<html>garbage that is long enough to be read as a part</html>"));
+    });
+    await waitFor(() => expect((open.mock.calls[0][1] as AbortSignal).aborted).toBe(true));
+  });
+
+  it("shows every line but announces at most about one a second", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    const region = screen.getByTestId("tool-live-text");
+    await act(async () => {
+      r.push(line("one"));
+    });
+    await waitFor(() => expect(region.textContent).toBe("one"));
+    await act(async () => {
+      r.push(line("two"));
+      r.push(line("three"));
+    });
+    // Shown at once ...
+    await waitFor(() => expect(screen.getByTestId("tool-live-line").textContent).toBe("three"));
+    // ... but the region has not been told yet, and then hears only the newest.
+    expect(region.textContent).toBe("one");
+    await waitFor(() => expect(region.textContent).toBe("three"), { timeout: 3000 });
   });
 });
 

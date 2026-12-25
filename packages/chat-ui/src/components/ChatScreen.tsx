@@ -863,6 +863,7 @@ export default function ChatScreen({
     dismissSecret,
     acceptSaveAs,
     dismissSaveAs,
+    endLiveView,
     respondToolConfirm,
     answerToolConfirmFor,
     stopTurnFor,
@@ -1871,6 +1872,7 @@ export default function ChatScreen({
                         onToolConfirm={respondToolConfirm}
                         fileActions={fileActions}
                         openLiveView={openLiveView}
+                        onLiveViewEnded={(callId) => endLiveView(turn.id, callId)}
                         // The turn's own activity dot: the latest turn only.
                         showActivity={index === turns.length - 1}
                         // "Earlier messages were summarised" and its Show summary.

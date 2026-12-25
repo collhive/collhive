@@ -20,6 +20,7 @@ from backend.sandbox_runner.schemas import ExecResponse, StreamSummary
 from backend.services import live_view as relay
 from backend.services import service_sessions
 from backend.services.environment_sessions import DeclaredToolSpec, EnvironmentRuntime
+from backend.services.errors import NotFoundError
 from backend.services.service_containers import ServiceCallInfo, ServiceToolSpec
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x11" * 40 + b"\xff\xd9"
@@ -450,6 +451,7 @@ async def test_concurrent_opens_cannot_pass_the_caps_and_a_failed_open_gives_its
         return None  # not in flight
 
     monkeypatch.setattr(relay, "_open_on", slow_open)
+    monkeypatch.setattr(relay, "LIVE_VIEW_OPEN_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(relay, "_owns_conversation", AsyncMock(return_value=True))
     n = constants.LIVE_VIEW_RELAYS_PER_USER_MAX
     tasks = [asyncio.ensure_future(relay.open_view(token, user)) for _ in range(n + 4)]
@@ -490,3 +492,75 @@ def test_a_handle_has_exactly_one_spelling():
     )
     with pytest.raises(live_view.HandleError):
         live_view.read_handle(f"{payload}.{loose}")
+
+
+# --- waiting for the runner to register the stream ---
+
+
+def _wait_setup(monkeypatch, *, appears_after: float | None, expires_in: float = 60):
+    """A runner whose stream for the call is registered `appears_after` seconds from now."""
+    user = uuid.uuid4()
+    handle = _handle(user_id=user, expires_at=time.time() + expires_in)
+    token = live_view.mint_handle(handle)
+    started = time.monotonic()
+    asked = []
+    opened = _FakeOpened([END])
+
+    async def runner_open(runner_id, sandbox_id, call_id):
+        asked.append(time.monotonic() - started)
+        if appears_after is not None and time.monotonic() - started >= appears_after:
+            return opened
+        return None
+
+    monkeypatch.setattr(relay, "_open_on", runner_open)
+    monkeypatch.setattr(relay, "_owns_conversation", AsyncMock(return_value=True))
+    return user, token, opened, asked
+
+
+@pytest.mark.asyncio
+async def test_an_open_waits_for_a_stream_the_runner_registers_a_moment_later(monkeypatch):
+    user, token, opened, asked = _wait_setup(monkeypatch, appears_after=0.3)
+    got, _handle_ = await relay.open_view(token, user, wait_seconds=5, poll_seconds=0.05)
+    assert got is opened
+    assert len(asked) > 2 and asked[-1] >= 0.3  # it asked again until the stream was there
+    relay._release(user)  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_an_open_gives_up_at_the_bound_and_gives_its_slot_back(monkeypatch):
+    user, token, _opened, asked = _wait_setup(monkeypatch, appears_after=None)
+    started = time.monotonic()
+    with pytest.raises(NotFoundError):
+        await relay.open_view(token, user, wait_seconds=0.3, poll_seconds=0.05)
+    assert 0.2 <= time.monotonic() - started < 2
+    assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_an_open_stops_waiting_when_the_handle_expires(monkeypatch):
+    user, token, _opened, _asked = _wait_setup(monkeypatch, appears_after=None, expires_in=0.3)
+    started = time.monotonic()
+    with pytest.raises(NotFoundError):
+        await relay.open_view(token, user, wait_seconds=30, poll_seconds=0.05)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.asyncio
+async def test_an_open_stops_at_once_when_the_client_disconnects(monkeypatch):
+    user, token, _opened, asked = _wait_setup(monkeypatch, appears_after=None)
+    gone = False
+
+    async def disconnected() -> bool:
+        return gone
+
+    task = asyncio.ensure_future(
+        relay.open_view(
+            token, user, wait_seconds=30, poll_seconds=0.05, is_disconnected=disconnected
+        )
+    )
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    gone = True
+    with pytest.raises(NotFoundError):
+        await asyncio.wait_for(task, timeout=2)
+    assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
