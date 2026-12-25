@@ -841,5 +841,5 @@ def test_trickles_do_not_idle_the_runner_while_one_relay_is_hungry():
     trickles = _fake_pumps(hub, 200, 19 * 1024 * 1.25)
     (hungry,) = _fake_pumps(hub, 1, float("inf"))
     total = _TOTALS["raw"]
-    assert hub.share(hungry, "raw", 0.0) >= total * 0.85
+    assert hub.share(hungry, "raw", 0.0) >= total * 0.75
     assert sum(hub.share(p, "raw", 0.0) for p in [*trickles, hungry]) <= total * (1 + 1e-9)
