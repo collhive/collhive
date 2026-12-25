@@ -176,6 +176,11 @@ class TurnContext(Protocol):
         A turn with a stored prompt that sets none is read the same way; one
         with neither says nothing."""
 
+    def begin_step(self) -> None:
+        """A step of a chained turn begins (the turn already ran, and finished, a step
+        before it): a Stop is taken again, which ``begin_finishing`` of the step before had
+        started refusing."""
+
     def begin_finishing(self) -> None:
         """The model run is over and the turn now only stores its outcome:
         from here a Stop is refused (``stop`` returns False) and never

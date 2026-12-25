@@ -30,6 +30,8 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from backend.constants import (
+    CHAT_MAX_PERSONAS_PER_TURN_MAX,
+    CHAT_MAX_PERSONAS_PER_TURN_MIN,
     CHAT_USER_RUNNING_TURNS_LIMIT_MAX,
     CHAT_USER_RUNNING_TURNS_LIMIT_MIN,
     ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX,
@@ -91,6 +93,14 @@ class SystemConfigPatch(BaseModel):
         ge=CHAT_USER_RUNNING_TURNS_LIMIT_MIN,
         le=CHAT_USER_RUNNING_TURNS_LIMIT_MAX,
     )
+    # The most personas that may answer ONE chat turn, each in its own bubble (1 = a turn is
+    # answered by one persona). Bounds checked here, by the service
+    # (`validate_chat_max_personas_per_turn`) and a DB CHECK. ``null`` leaves it unchanged.
+    chat_max_personas_per_turn: int | None = Field(
+        default=None,
+        ge=CHAT_MAX_PERSONAS_PER_TURN_MIN,
+        le=CHAT_MAX_PERSONAS_PER_TURN_MAX,
+    )
     # The most estimated tokens of conversation history any model
     # call of a chat turn may carry (a cost cap; each call is also fitted to its
     # model's context window). Must be positive - checked here and by the
@@ -131,6 +141,7 @@ class SystemConfigResponse(BaseModel):
     automations_allow_writes: bool
     environment_max_sandboxes_total: int
     chat_user_running_turns_limit: int
+    chat_max_personas_per_turn: int
     history_max_tokens: int
     summarise_older_messages: bool
     summary_max_tokens: int

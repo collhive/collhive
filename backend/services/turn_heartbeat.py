@@ -184,6 +184,31 @@ async def write_turn_checkpoint(
         return not await _superseded(db, message_id, claim)
 
 
+async def mark_chain_step(
+    message_id: UUID, claim: UUID, step: int, *, clear_checkpoint: bool = False
+) -> None:
+    """Record on the prompt *message_id* which step of a chained turn its attempt (holding
+    *claim*) is on (``messages.chain_step`` of the prompt; 0 stores NULL), so a reply stored
+    outside the turn's own run - a Stop of a paused step, a failed resume - lands in that
+    step's bubble. With *clear_checkpoint* the per-call checkpoint goes in the same write: a
+    step starts from nothing and must never replay the calls the step before it left there.
+    Own short session, committed at once, guarded by the claim."""
+    values: dict = {"chain_step": step or None}
+    if clear_checkpoint:
+        values["turn_checkpoint"] = None
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            sa.update(Message)
+            .where(
+                Message.id == message_id,
+                Message.heartbeat_claim == claim,
+                Message.heartbeat_ended.is_(False),
+            )
+            .values(**values)
+        )
+        await db.commit()
+
+
 async def pause_turn_attempt(
     message_id: UUID, claim: UUID, user_id: UUID, state_json: str, reason: TurnWaitReason
 ) -> bool:
@@ -223,26 +248,36 @@ async def pause_turn_attempt(
 _ending: set[asyncio.Task[Any]] = set()
 
 
-async def _write_end(message_id: UUID, claim: UUID, keep_checkpoint: bool = False) -> None:
+async def _write_end(
+    message_id: UUID, claim: UUID, keep_checkpoint: bool = False, only_if_running: bool = False
+) -> None:
     try:
         async with AsyncSessionLocal() as db:
             values: dict[str, object] = {
                 "heartbeat_ended": True,
                 "turn_status": TurnStatus.ENDED.value,
                 "turn_wait_reason": None,
+                # The prompt no longer names a step in flight (a later writer must not
+                # inherit it). Paused and handed-back attempts keep it: they resume the
+                # step; so do the Stop-of-a-paused/queued-turn transitions, whose reply is
+                # stored right after and reads it - every attempt sets it again as it starts.
+                "chain_step": None,
             }
             if not keep_checkpoint:
                 # The attempt is over - its checkpoint is no
                 # longer needed (an error reply holds the set as its own
                 # `resume_state`; an answer needs none).
                 values["turn_checkpoint"] = None
-            await db.execute(
-                sa.update(Message)
+            stmt = sa.update(Message).where(
                 # This attempt's own claim only: an older attempt ending
                 # late never ends a newer claim.
-                .where(Message.id == message_id, Message.heartbeat_claim == claim)
-                .values(**values)
+                Message.id == message_id,
+                Message.heartbeat_claim == claim,
             )
+            if only_if_running:
+                # A paused (or already ended) attempt keeps its state.
+                stmt = stmt.where(Message.turn_status == TurnStatus.RUNNING.value)
+            await db.execute(stmt.values(**values))
             await db.commit()
     except Exception:
         # A lost end only leaves the attempt "running" until its stamp goes
@@ -250,7 +285,9 @@ async def _write_end(message_id: UUID, claim: UUID, keep_checkpoint: bool = Fals
         logger.warning("Turn attempt end write failed for message %s", message_id, exc_info=True)
 
 
-async def end_turn_attempt(message_id: UUID, claim: UUID, *, keep_checkpoint: bool = False) -> None:
+async def end_turn_attempt(
+    message_id: UUID, claim: UUID, *, keep_checkpoint: bool = False, only_if_running: bool = False
+) -> None:
     """Mark the attempt holding *message_id*'s claim ended:
     written on EVERY exit of a claimed attempt — the turn's own end, right
     after its heartbeat stops, and a refusal or failure between the claim
@@ -264,8 +301,9 @@ async def end_turn_attempt(message_id: UUID, claim: UUID, *, keep_checkpoint: bo
     ends the attempt's ``turn_status`` too and clears its per-call
     checkpoint - except with *keep_checkpoint*, for a turn the process
     abandoned while shutting down: it is over, but Continue stays offered
-    from the checkpoint."""
-    task = asyncio.create_task(_write_end(message_id, claim, keep_checkpoint))
+    from the checkpoint. With *only_if_running* a paused or already ended attempt is left as
+    it is (the wrapper of a chained turn closes a step that left without doing it)."""
+    task = asyncio.create_task(_write_end(message_id, claim, keep_checkpoint, only_if_running))
     _ending.add(task)
     task.add_done_callback(_ending.discard)
     await asyncio.shield(task)

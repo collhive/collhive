@@ -27,6 +27,9 @@ class ProgressKind(StrEnum):
 
     # The Supervisor is choosing between two or more personas.
     ROUTING = "routing"
+    # The router is deciding whether another persona should answer, after one did (a chained
+    # turn); the client draws "Choosing the next persona…" between the bubbles.
+    ROUTING_NEXT = "routing_next"
     # A model call is under way and no tool is running.
     THINKING = "thinking"
     # A tool call has started (carries ``server_name``).

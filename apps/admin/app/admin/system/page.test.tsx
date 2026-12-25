@@ -63,6 +63,7 @@ function makeSystemConfig(overrides: Partial<SystemConfigResponse> = {}): System
     ask_before_tool: "write_tools",
     environment_max_sandboxes_total: 20,
     chat_user_running_turns_limit: 5,
+    chat_max_personas_per_turn: 3,
     history_max_tokens: 16000,
     summarise_older_messages: true,
     automations_allow_writes: true,
@@ -864,6 +865,34 @@ describe("SystemPage — Running turns per user", () => {
 
     expect(await screen.findByText("Enter a whole number from 1 to 100.")).toBeInTheDocument();
     expect(input).toHaveAttribute("aria-invalid", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(patchBodies()).toHaveLength(0);
+  });
+
+  it("shows the stored personas-per-turn cap and saves a new one", async () => {
+    await openChatData();
+    const cap = await screen.findByLabelText("Personas per turn");
+    expect(cap).toHaveValue(3);
+
+    fireEvent.change(cap, { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(patchBodies()).toHaveLength(1));
+    expect(patchBodies()[0]).toMatchObject({ chat_max_personas_per_turn: 1 });
+  });
+
+  it.each([
+    ["0"],
+    ["11"],
+    ["2.5"],
+    [""],
+  ])("refuses a personas-per-turn cap of %j inline and sends nothing", async (typed) => {
+    await openChatData();
+    const cap = await screen.findByLabelText("Personas per turn");
+    fireEvent.change(cap, { target: { value: typed } });
+
+    expect(await screen.findByText("Enter a whole number from 1 to 10.")).toBeInTheDocument();
+    expect(cap).toHaveAttribute("aria-invalid", "true");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(patchBodies()).toHaveLength(0);
   });

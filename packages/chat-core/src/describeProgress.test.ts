@@ -8,6 +8,7 @@ describe("describeProgress", () => {
 
   it.each([
     [{ kind: "routing" as const }, "Choosing who should answer…"],
+    [{ kind: "routing_next" as const }, "Choosing the next persona…"],
     [{ kind: "thinking" as const }, "Thinking…"],
     [{ kind: "using_tool" as const, serverName: "Gmail" }, "Using Gmail…"],
     [{ kind: "reading_results" as const }, "Reading the results…"],

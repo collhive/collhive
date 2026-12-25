@@ -427,6 +427,10 @@ async def load_history_for_llm(
             break
         skipped.extend(chunk_skipped)
         for role, sequence, content in chunk:
+            if role == "assistant" and not content.strip():
+                # The empty reply that closes a chained step (``chain_step`` set, no text):
+                # a blank assistant block is refused by some providers (Bedrock, Google).
+                continue
             newest_first.append({"role": role, "content": content})
             sequences_newest_first.append(sequence)
             chars += len(content)
@@ -1096,13 +1100,20 @@ async def retry_eligibility(
     error_statuses = {AuditStatus.ERROR, AuditStatus.RBAC_DENIED}
     replies = (
         await db.execute(
-            select(Message.audit_event_id, AuditEvent.status, Message.cut_off)
+            select(
+                Message.audit_event_id,
+                AuditEvent.status,
+                Message.cut_off,
+                Message.chain_step,
+                Message.automation_run_id,
+            )
             .outerjoin(AuditEvent, AuditEvent.id == Message.audit_event_id)
             .where(
                 Message.conversation_id == conversation_id,
                 Message.role == "assistant",
                 Message.sequence > message.sequence,
             )
+            .order_by(Message.sequence)
         )
     ).all()
     # An answer cut off by the model's output limit is not a
@@ -1110,7 +1121,21 @@ async def retry_eligibility(
     # like a failed attempt's error reply, and Continue is the other way out).
     # Only while the LATEST reply is still cut off: a Continue that finished it
     # has made it an answer.
-    if any(status not in error_statuses and not cut for _aid, status, cut in replies):
+    #
+    # A CHAINED turn (several personas answered in turn, ``chain_step``) is judged by its
+    # LATEST reply alone: an earlier persona's good answer is no reason to refuse a
+    # Retry of the step that failed after it.
+    if any(step is not None for _aid, _status, _cut, step, _run in replies):
+        # Judged by the latest reply of a TURN: an automation's delivery (a run id) or a row
+        # no turn wrote (no audit row) is none. A copied chain (a branch drops the audit ids)
+        # has no such reply, so its latest copied one is judged.
+        turn_replies = [r for r in replies if r.automation_run_id is None and r.audit_event_id]
+        _aid, status, cut, _step, _run = (turn_replies or replies)[-1]
+        if status not in error_statuses and not cut:
+            return refuse("the message already has an answer")
+    elif any(
+        status not in error_statuses and not cut for _aid, status, cut, _step, _run in replies
+    ):
         return refuse("the message already has an answer")
 
     attempts = (
@@ -1185,9 +1210,13 @@ async def retry_eligibility(
 
     # --- the writes its attempts dispatched -------------------------------------
     audited = {row.id for row in attempts}
-    reply_audit_ids = {aid for aid, _status, _cut in replies if aid is not None}
+    reply_audit_ids = {aid for aid, _status, _cut, _step, _run in replies if aid is not None}
     wrote_tools: list[str] | None
-    if not audited or (reply_audit_ids - audited) or any(aid is None for aid, _s, _c in replies):
+    if (
+        not audited
+        or (reply_audit_ids - audited)
+        or any(aid is None for aid, _s, _c, _st, _r in replies)
+    ):
         wrote_tools = None
     else:
         calls = (
@@ -1688,7 +1717,42 @@ async def persist_assistant_message(
     user_choices: list[dict] | None = None,
     tool_results_compacted: bool = False,
     prompt_id: UUID | None = None,
+    chain_step: int | None = None,
+    chain_persona_id: UUID | None = None,
 ) -> Message:
+    """Store an assistant message. *chain_step*: which step of a chained turn it is
+    (1 for the second persona's bubble); 0 for the first bubble of a turn, which stores NULL
+    like every message before chaining. ``None`` (a writer outside the turn's own run: a
+    Stop of a paused turn, a failed resume) reads the step the turn is running off its
+    prompt (*prompt_id*), so the reply lands in the right bubble. *chain_persona_id*: the
+    persona that wrote the step."""
+    if chain_step is None and prompt_id is not None:
+        chain_step = (
+            await db.execute(select(Message.chain_step).where(Message.id == prompt_id))
+        ).scalar_one_or_none()
+        if not chain_step:
+            # No step marked on the prompt: the turn's first step, or a Retry / Continue that is
+            # still queued (or whose runner died before it marked its step) - the marker is
+            # cleared when an attempt ends and intake marks nothing. Where the stored replies
+            # stand says which step that attempt was on, so the stopped reply keeps its bubble.
+            from backend.services.chain_steps import load_chain_state
+
+            prompt = await db.get(Message, prompt_id)
+            state = (
+                await load_chain_state(db, conversation.id, prompt, conversation.user_id)
+                if prompt is not None
+                else None
+            )
+            # Only a chain's own replies say a step: any other assistant row after the prompt
+            # (an automation's delivery) is no step of this turn.
+            if state is not None and state.chained:
+                chain_step = state.step
+            else:
+                chain_step = 0
+            if chain_step:
+                chain_persona_id = chain_persona_id or state.failed_persona_id
+            else:
+                chain_persona_id = None
     next_seq = await _next_sequence(db, conversation.id)
     encrypted = await encrypt_message_content(db, content, conversation.user_id)
     # The secrets the turn minted (stashed on its prompt the moment they were
@@ -1730,6 +1794,8 @@ async def persist_assistant_message(
         cut_off_reason=cut_off_reason,
         # The run replaced some earlier tool results with stubs.
         tool_results_compacted=tool_results_compacted,
+        chain_step=chain_step or None,
+        chain_persona_id=chain_persona_id,
     )
     db.add(msg)
     conversation.message_count += 1
@@ -2097,7 +2163,7 @@ async def copy_messages_into(
             if m.role != "assistant":
                 continue
             pid = routed.get(m.audit_event_id) if m.audit_event_id is not None else None
-            pid = pid or m.copied_persona_id
+            pid = pid or m.chain_persona_id or m.copied_persona_id
             if pid is not None:
                 wanted[m.id] = pid
         if wanted:
@@ -2125,6 +2191,10 @@ async def copy_messages_into(
             new_msg.user_choices = src_msg.user_choices
             new_msg.copied_answer_status = kept_status.get(src_msg.id)
             new_msg.copied_persona_id = persona_of.get(src_msg.id)
+            if src_msg.role == "assistant":
+                # Which bubble of a chained turn it is: a reload of the branch must not
+                # read the later bubbles as retries of the first.
+                new_msg.chain_step = src_msg.chain_step
         copies[src_msg.id] = new_msg
         db.add(new_msg)
         await db.flush()  # assign new_msg.id for attachment FKs

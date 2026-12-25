@@ -304,7 +304,7 @@ export type RetryWait = {
  * `describeProgress`'s.
  */
 export type TurnProgress = {
-  kind: "routing" | "thinking" | "using_tool" | "reading_results" | "consulting";
+  kind: "routing" | "routing_next" | "thinking" | "using_tool" | "reading_results" | "consulting";
   /** `using_tool`: the MCP server's or environment's display name. */
   serverName?: string;
   /** `consulting`: the consulted persona's name. */
@@ -592,6 +592,12 @@ export type Turn = {
    * record.
    */
   isRetry?: boolean;
+  /**
+   * This turn is a later persona's step of a chained turn (1 = the second persona to
+   * answer the prompt): its own bubble under the same prompt, so no user bubble is drawn
+   * again. Not a retry: the turn above it is a finished answer, not a failure.
+   */
+  chainStep?: number;
   /**
    * Older messages were first summarised at this turn's prompt:
    * the thread draws "Earlier messages were summarised to keep this

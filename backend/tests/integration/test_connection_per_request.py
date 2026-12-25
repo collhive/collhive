@@ -261,8 +261,9 @@ async def test_auth_returns_a_frozen_actor_never_a_detached_orm_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chained", [False, True], ids=["single", "chained"])
 @pytest.mark.parametrize("branch", ["session_token", "cookie", "dev_bypass", "idp_jwt"])
-async def test_an_attachment_chat_turn_holds_one_connection_not_two(monkeypatch, branch):
+async def test_an_attachment_chat_turn_holds_one_connection_not_two(monkeypatch, branch, chained):
     """A chat turn WITH an attachment must never hold 2 pooled connections.
 
     Drives the production per-frame intake, `chat._intake_one_turn` (auth, then the
@@ -361,9 +362,17 @@ async def test_an_attachment_chat_turn_holds_one_connection_not_two(monkeypatch,
                 subject = user_row.sso_subject
 
             mock_sup = MagicMock()
-            mock_sup.run = AsyncMock(
-                return_value=SupervisorResult(response="ok", persona_name="test-group")
+            # A chained turn: two steps (the first asks for another, the second is closed by
+            # the router), each of which must hold the one connection too.
+            outcomes = (
+                [
+                    SupervisorResult(response="ok", persona_name="test-group", chain_more=True),
+                    SupervisorResult(response="done", chain_done=True),
+                ]
+                if chained
+                else [SupervisorResult(response="ok", persona_name="test-group")]
             )
+            mock_sup.run = AsyncMock(side_effect=outcomes)
 
             from backend.services.attachment_uploads import store_pending_upload
 
@@ -377,6 +386,16 @@ async def test_an_attachment_chat_turn_holds_one_connection_not_two(monkeypatch,
 
             counter.reset()
             patches = [patch("backend.api.chat.Supervisor", MagicMock(return_value=mock_sup))]
+            if chained:
+                patches.append(
+                    patch("backend.api.chat.live_persona_count", AsyncMock(return_value=2))
+                )
+                patches.append(
+                    patch(
+                        "backend.api.chat.get_chat_max_personas_per_turn",
+                        AsyncMock(return_value=3),
+                    )
+                )
             if branch == "idp_jwt":
                 patches.append(
                     patch(

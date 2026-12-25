@@ -180,10 +180,17 @@ type MockTargetField = (typeof MOCK_TARGET_FIELDS)[number];
  * Supervisor's own routing/answering calls rather than
  * `admin_agent`) doesn't need a third near-duplicate fixture —
  * `pointAdminAgentModelAtMockLlm` below is just this called with one field.
+ *
+ * Pointing the `supervisor` list at the mock also turns chaining OFF for the spec (the
+ * workspace's most personas per turn set to 1, put back by `restore()`): the mock plays its
+ * script one response per request, so a second persona's step would take the next scripted
+ * response (or find none) instead of what the spec scripted. A spec that tests the chained
+ * turn passes `{ chaining: true }` and scripts the router's `route`/`done` itself.
  */
 export async function pointModelAtMockLlm(
   client: CollHiveClient,
-  fields: readonly MockTargetField[]
+  fields: readonly MockTargetField[],
+  options: { chaining?: boolean } = {}
 ): Promise<{
   server: MockLlmServer;
   script(responses: ScriptedResponse[]): void;
@@ -198,9 +205,13 @@ export async function pointModelAtMockLlm(
     fields.map((field) => [`${field}_models`, priorConfig[`${field}_models`] ?? []])
   );
 
-  await client.admin.patchSystemConfig(
-    Object.fromEntries(fields.map((field) => [`${field}_models`, [{ model_id: fixture.modelId }]]))
-  );
+  const chainingOff = fields.includes("supervisor") && !options.chaining;
+  await client.admin.patchSystemConfig({
+    ...Object.fromEntries(
+      fields.map((field) => [`${field}_models`, [{ model_id: fixture.modelId }]])
+    ),
+    ...(chainingOff ? { chat_max_personas_per_turn: 1 } : {}),
+  });
 
   return {
     server: fixture.server,
@@ -208,7 +219,12 @@ export async function pointModelAtMockLlm(
     requests: fixture.requests,
     async restore() {
       try {
-        await client.admin.patchSystemConfig(priorValues);
+        await client.admin.patchSystemConfig({
+          ...priorValues,
+          ...(chainingOff
+            ? { chat_max_personas_per_turn: priorConfig.chat_max_personas_per_turn }
+            : {}),
+        });
       } catch (err) {
         // Not swallowed silently — a failed
         // restore leaves `system_config` pointing at the mock model, which

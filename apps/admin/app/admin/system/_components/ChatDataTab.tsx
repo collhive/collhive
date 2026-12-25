@@ -4,6 +4,12 @@ import type { SystemConfigPatch, TenantConfigPatch } from "@collhive/types";
 import { Field } from "@/app/admin/_components/Field";
 import { Input } from "@/app/admin/_components/Input";
 import {
+  CHAT_PERSONAS_LIMIT_MAX,
+  CHAT_PERSONAS_LIMIT_MIN,
+  chatPersonasLimitError,
+  chatPersonasLimitFromInput,
+} from "@/lib/chatPersonasLimit";
+import {
   CHAT_TURN_LIMIT_MAX,
   CHAT_TURN_LIMIT_MIN,
   chatTurnLimitError,
@@ -177,6 +183,32 @@ export function ChatDataTab({
             }
             error={chatTurnLimitError(systemDraft.chat_user_running_turns_limit)}
             helper={`How many chat turns one person may have running at once, across their conversations (${CHAT_TURN_LIMIT_MIN}–${CHAT_TURN_LIMIT_MAX}). A turn over the limit waits, shown as "Waiting for your other conversations to finish", and starts when one of theirs ends. A turn that is paused does not count.`}
+          />
+        </div>
+
+        <div className="border-t pt-6" style={{ borderColor: "var(--color-border-dark)" }}>
+          <p
+            className="mb-4 text-xs font-semibold uppercase tracking-wider"
+            style={{ color: "var(--color-text-muted)" }}
+          >
+            Personas per Turn
+          </p>
+          <Input
+            label="Personas per turn"
+            id="system-chat-max-personas-per-turn"
+            type="number"
+            inputMode="numeric"
+            min={CHAT_PERSONAS_LIMIT_MIN}
+            max={CHAT_PERSONAS_LIMIT_MAX}
+            step={1}
+            value={systemDraft.chat_max_personas_per_turn ?? ""}
+            onChange={(e) =>
+              onSystemDraftChange({
+                chat_max_personas_per_turn: chatPersonasLimitFromInput(e.target.value),
+              })
+            }
+            error={chatPersonasLimitError(systemDraft.chat_max_personas_per_turn)}
+            helper={`The most personas that may answer one message, each in its own bubble (${CHAT_PERSONAS_LIMIT_MIN}–${CHAT_PERSONAS_LIMIT_MAX}). After a persona answers, the router decides whether another of the conversation's personas is needed. 1 turns this off: one persona answers each message. It applies only to conversations with more than one persona.`}
           />
         </div>
 

@@ -342,7 +342,9 @@ On a first turn, `conversation_created` goes out between steps 8 and 9.
 | `routed` | none (`RoutedFrame` is typed by hand in `packages/types/index.ts:266`) | no | always, once the answering persona is known | `useChatEngine.ts:739-748` |
 | `consult` | none (`ConsultFrame`, `packages/types/index.ts:249`) | no | always, per `persona_consulted` event | `useChatEngine.ts:755-769` |
 | `recovery` | `RecoveryFrame` | no | always, per `llm_retrying` / `llm_fallback`; `model_name` only when the trace streams | `useChatEngine.ts:739-763` |
-| `progress` | `ProgressFrame` | yes | always, whatever the Detailed view setting, on each change of step: `kind` `routing` / `thinking` / `using_tool` (with `server_name`, the server's display name, sent only after every access check allowed the call and after the repeat-call check) / `reading_results` / `consulting` (with `persona_name`). Never a tool name, argument, result or skill name; not stored. The latest one is also in `turn_state.progress` (same process from `_Turn`, another process through the bus `snapshot` op, `ask_state`) | `useChatEngine.ts` (`progress`); `Turn.progress`, cleared on text, `stream_reset`, `response`, `error`, `needs_consent`, `needs_credential` |
+| `progress` | `ProgressFrame` | yes | always, whatever the Detailed view setting, on each change of step: `kind` `routing` / `thinking` / `using_tool` (with `server_name`, the server's display name, sent only after every access check allowed the call and after the repeat-call check) / `reading_results` / `consulting` (with `persona_name`) / `routing_next` (a chained turn's router is choosing the next persona). Never a tool name, argument, result or skill name; not stored. The latest one is also in `turn_state.progress` (same process from `_Turn`, another process through the bus `snapshot` op, `ask_state`) | `useChatEngine.ts` (`progress`); `Turn.progress`, cleared on text, `stream_reset`, `response`, `error`, `needs_consent`, `needs_credential` |
+| `chain_step` | `ChainStepFrame` | yes (the NEW step's) | first frame of a later persona's step of a chained turn: `step` (1 = the second persona) and `user_message_id` of the prompt it still answers; the client opens a pending bubble under that `turn_id` (see §Chained turns) | `useChatEngine.ts` (`chain_step`) |
+| `chain_done` | `ChainDoneFrame` | yes (that step's) | the router found no further persona needed: the step opened by `chain_step` has no answer and its pending bubble is removed; nothing is stored | `useChatEngine.ts` (`chain_done`) |
 | `trace_event` | `TraceEventFrame` | no | Detailed view, or debug | `useChatEngine.ts:682-714` |
 | `text_chunk` | none | yes | always | `useChatEngine.ts:821-830` |
 | `stream_reset` | `StreamResetFrame` | yes | always; at most once per attempt for a regeneration, plus once at the start of each resumed or requeued attempt | `useChatEngine.ts` (`stream_reset`) |
@@ -511,7 +513,7 @@ The events a chat turn can write:
 | `output_validation_retry` | `llm.py:558` | `agent_purpose`, `attempt`, `rejected`, `feedback` | |
 | `rbac_check` | `supervisor.py:464` (the persona), `groups/base.py:3042`, `3325` (each call) | `persona_name` and `granted`; on the skill path `skill_name` and `granted` (`groups/base.py:3045`) | |
 | `rbac_denied` | `supervisor.py:449`, `groups/base.py` | `persona_name`, `reason`, … (never a skill name on a denial) | |
-| `group_routed` | `supervisor.py:486` | `persona_id`, `persona_name`, `persona_icon_url`, `reason` (`single_persona`, `routed`, `skill_invoked`), `skill_id` when invoked | `routed` |
+| `group_routed` | `supervisor.py:486` | `persona_id`, `persona_name`, `persona_icon_url`, `reason` (`single_persona`, `routed`, `skill_invoked`, `chained`), `skill_id` when invoked | `routed` |
 | `tool_selected` | `groups/base.py:3316` | `persona_name`, `mcp_server`, `mcp_tool` | |
 | `skill_selected` | `groups/base.py:3033` | `skill_name` | |
 | `identity_proxied` | `groups/base.py:3941` | `integration`, `auth_type`, `per_user_identity` | |
@@ -1183,6 +1185,30 @@ selection. A persona that dropped out in between ends the turn with
 `error` `rbac_denied` (`supervisor.py:446-460`). The next message answers
 the clarifying question. The server keeps the question pending and frames
 the reply with it (`chat.py:600-612`).
+
+### Chained turns (two or more personas answer one message)
+
+With two or more personas selected and the admin cap above 1 (`chat_max_personas_per_turn`), the turn is a sequence of **steps**. Each step is a complete answer under its own `turn_id` and stored as its own assistant message (`chain_step` on `MessageOut`: absent on the first, ≥ 1 on later ones).
+
+```mermaid
+sequenceDiagram
+    participant C as Web chat
+    participant B as Backend
+    C->>B: chat frame message
+    B-->>C: routed A, text_chunk T, response T
+    Note over B: the router is asked: done, or another persona?
+    B-->>C: chain_step T2, step 1, user_message_id
+    B-->>C: progress T2, routing_next
+    B-->>C: routed B, text_chunk T2, response T2
+    Note over B: asked again, the router says done
+    B-->>C: chain_step T3, step 2
+    B-->>C: chain_done T3
+```
+
+- The prompt's claim is kept from step to step; the turn is "running" on the server for the whole chain. `routed`, `text_chunk`, `progress`, the pause prompts and the final `response` / `error` of a step all carry that step's `turn_id`; a pause ends the step's task as ever, and its answer resumes the same step (same `turn_id`).
+- `chain_step` is the first frame of a step ≥ 1 (a Retry of a failed step sends none: the client opened its attempt itself). A client that did not send the turn follows the same frames; one that reloads mid-chain finds the running step as the conversation's `active_turn` and shows it as a new bubble when the latest reply is a finished answer (a retry attempt follows an error or cut-off reply).
+- `chain_done` closes a `chain_step` that turned out to have no persona to run; the router saying `done` is the normal end of most chains.
+- On reload the stored replies rebuild the bubbles: a reply whose `chain_step` exceeds every step seen so far under the prompt is a chained bubble, one with the same or a lower step is a retry variant.
 
 ### 3. An invoked `/` skill
 

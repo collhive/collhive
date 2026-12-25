@@ -484,6 +484,9 @@ async def _store_stopped_turn(
                 audit_event_id=audit_event_id,
                 resume_state=resume_json,
                 prompt_id=ended.message_id,
+                # The step's persona (the checkpoint knows it); the step number is read off
+                # the prompt, which names the step the turn was running.
+                chain_persona_id=state.persona_id if state is not None else None,
             )
             stopped_reply_id = stopped_reply.id
             stopped_secrets = (await message_secrets.read_public(db, stopped_reply, actor.id))[0]

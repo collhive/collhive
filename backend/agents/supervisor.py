@@ -29,6 +29,13 @@ from pydantic_ai.messages import BinaryContent
 
 from backend.agents._history import HistoryFit
 from backend.agents.backups import resolve_system_models
+from backend.agents.chain import (
+    CHAIN_DONE_SUMMARY,
+    ChainRun,
+    router_digest,
+    step_history,
+    step_prompt,
+)
 from backend.agents.chat_policy import (
     resolve_effective_policy,
     resolve_guard,
@@ -174,6 +181,12 @@ class _Clarify(BaseModel):
     question: str
 
 
+class _Done(BaseModel):
+    """The next-persona router's other answer: the replies so far cover the request."""
+
+    action: Literal["done"] = "done"
+
+
 def _build_attachment_marker(
     n_attachments: int,
     has_document: bool,
@@ -301,6 +314,13 @@ class SupervisorResult:
     # (the partial text is `response`, kept as the answer). The model that
     # wrote it and its output tokens, for the trace and the `response` frame.
     cut_off: CutOff | None = None
+    # A chained turn: the router decided no other persona is needed - there is no answer,
+    # the step stores no message and the turn ends.
+    chain_done: bool = False
+    # A chained turn: this answer is complete and another persona MAY still be asked (the
+    # admin's cap is not reached and an unused persona remains) - the caller runs the next
+    # step, whose router call decides.
+    chain_more: bool = False
 
 
 class Supervisor:
@@ -337,6 +357,9 @@ class Supervisor:
         resume: ResumeState | None = None,
         prompt_id: UUID | None = None,
         detail_level: str | None = None,
+        chain_cap: int = 1,
+        chain: ChainRun | None = None,
+        prompt_sequence: int = 0,
     ) -> SupervisorResult:
         """Dispatch one turn to a persona and relay its answer.
 
@@ -373,6 +396,14 @@ class Supervisor:
         replays the attempt's tool calls instead of dispatching them again.
         A ``turn_resumed`` trace row opens the turn.
 
+        Chained turns (``chain_cap`` > 1, two or more live personas, no invoked skill):
+        after a persona answers (``SupervisorResult.chain_more``), the caller runs the next
+        step with ``chain`` (``ChainRun``: the step number, the earlier answers). A step
+        after the first skips the guard (the request was screened), asks the router which
+        of the personas that have not answered yet is needed - or ``done`` -
+        and runs that persona with the earlier answers as history and one short instruction.
+        Each persona's run is held to ITS OWN tool-call limits.
+
         Tool-call limits: the run is held to the LOWEST hard
         and soft limits across the live selection
         (``effective_tool_call_limits``) — whichever persona answers, an
@@ -407,12 +438,49 @@ class Supervisor:
                 f"Conversation {conversation_id} has no selected persona the user can reach",
                 had_selection=await _supervisor.has_selection(db, conversation_id),
             )
+        if (
+            resume is not None
+            and chain is not None
+            and chain.step >= 1
+            and resume.persona_id in chain.used_persona_ids
+        ):
+            # A checkpoint left by an earlier step (a requeue between two steps): its persona
+            # has answered already, so it is not this step's run.
+            resume = None
         if resume is not None:
             # The attempt's own skill, whatever the frame says; the first row
             # of the turn marks it as a resume (`retry_eligibility` reads it
             # as an attempt of the prompt, unlike a Continue).
             skill_id = resume.skill_id
             paused_for = resume.pause.kind if resume.pause is not None else None
+        # A chained turn: the admin allows more than one persona per turn, the conversation
+        # selects more than one, and no skill was invoked. Anything else runs as one persona,
+        # exactly as before chaining existed (a stored earlier answer changes nothing).
+        chainable = chain_cap > 1 and len(selection) > 1 and skill_id is None
+        if not chainable:
+            if chain is not None and chain.step >= 1:
+                # A later step of a chain that began, run after the turn stopped being
+                # chainable (a persona deselected, the cap set to 1) - whichever of the two
+                # reads of the selection saw it first: it must not re-answer the whole request
+                # as a bubble; the step is closed.
+                return SupervisorResult(
+                    response=CHAIN_DONE_SUMMARY,
+                    chain_done=True,
+                    next_sequence=seq,
+                    usage=_aggregate_usage(usage_acc),
+                )
+            chain = None
+        step = chain.step if chain is not None else 0
+        request_text = message
+        base_history = message_history
+        if step >= 1 and chain is not None:
+            # A later persona of a chained turn reads the employee's request and the earlier
+            # answers as history, and one short instruction as the request.
+            message = step_prompt(chain.answers)
+            message_history = step_history(
+                message_history, request_text, chain.answers, prompt_sequence=prompt_sequence
+            )
+        if resume is not None:
             # A turn paused on an `ask_user` question resumes with
             # that call completed - its result is the employee's answer (or
             # `{declined: true}`) - so the same run goes on from there.
@@ -542,7 +610,10 @@ class Supervisor:
         # on it anyway). So a single-persona turn never calls the premium
         # model. Nothing resolvable or any guard failure -> WARN + proceed
         # (fail-open).
-        effective_policy = await resolve_effective_policy(user_id, db)
+        # A later step of a chained turn skips it: the request was screened at the first. A
+        # retried, continued or resumed step is not that step - it screens the request again.
+        screened = step >= 1 and chain is not None and chain.fresh
+        effective_policy = None if screened else await resolve_effective_policy(user_id, db)
         if effective_policy is not None:
             guard_persona_row: Persona | None = None
             guard_skill_row: Any = None
@@ -565,7 +636,7 @@ class Supervisor:
                 if guard_model is None:
                     raise ValueError("No guard model could be resolved")
                 verdict = await run_policy_guard(
-                    message,
+                    request_text,
                     effective_policy,
                     guard_model,
                     audit_event_id=audit_event_id,
@@ -651,10 +722,34 @@ class Supervisor:
             reason = (
                 "skill_invoked"
                 if skill_id is not None
+                else "chained"
+                if step >= 1
                 else "single_persona"
                 if len(selection) == 1
                 else "routed"
             )
+        elif step >= 1 and chain is not None and skill_id is None:
+            chosen, seq = await self._next_persona(
+                selection,
+                chain,
+                request_text,
+                db=db,
+                message_history=base_history or [],
+                conversation_id=conversation_id,
+                user_id=user_id,
+                audit_event_id=audit_event_id,
+                seq=seq,
+                usage_out=usage_acc,
+            )
+            if chosen is None:
+                return SupervisorResult(
+                    response=CHAIN_DONE_SUMMARY,
+                    chain_done=True,
+                    next_sequence=seq,
+                    usage=_aggregate_usage(usage_acc),
+                )
+            persona = chosen
+            reason = "chained"
         elif skill_id is not None:
             if not offering:
                 raise SkillNotInvocableError(
@@ -714,6 +809,9 @@ class Supervisor:
             persona = fresh
             reason = "routed"
 
+        if chain is not None:
+            # Where the step's own writers (an error reply) read the persona of the step.
+            chain.picked_persona_id = persona.id
         write_trace_event(
             audit_event_id,
             seq,
@@ -736,6 +834,8 @@ class Supervisor:
         }
         if skill_id is not None:
             routed_payload["skill_id"] = str(skill_id)
+        if step >= 1:
+            routed_payload["chain_step"] = step
         write_trace_event(
             audit_event_id, seq, TraceEventType.GROUP_ROUTED, "supervisor", routed_payload
         )
@@ -755,6 +855,9 @@ class Supervisor:
         # --- the answer's tool-call budget ---------------------------
         # The lowest limits across the conversation's live selection, one
         # budget for the persona's run and any consult it makes.
+        # A chained turn (two or more personas answer in turn) gives each persona's step the
+        # limits of THAT persona; a turn answered by one persona is held to the lowest across
+        # the selection, as it always was.
         budget = ToolCallBudget(
             effective_tool_call_limits(
                 ToolCallLimits(
@@ -762,7 +865,7 @@ class Supervisor:
                     soft=p.tool_call_soft_limit,
                     failure_limit=p.tool_failure_retry_limit,
                 )
-                for p in selection
+                for p in ([persona] if chainable else selection)
             ),
             ask=ask_to_continue,
         )
@@ -898,11 +1001,154 @@ class Supervisor:
             usage=_aggregate_usage(usage_acc),
             dispatch_via=subagent_result.dispatch_via,
             cut_off=cut_off_watch.info,
+            chain_more=(
+                chainable
+                and cut_off_watch.info is None
+                and step + 1 < chain_cap
+                and any(
+                    p.id not in ((chain.used_persona_ids if chain else frozenset()) | {persona.id})
+                    for p in selection
+                )
+            ),
         )
 
     # ---------------------------------------------------------------------------
     # Private helpers
     # ---------------------------------------------------------------------------
+
+    async def _next_persona(
+        self,
+        selection: list[Persona],
+        chain: ChainRun,
+        request: str,
+        *,
+        db: AsyncSession,
+        message_history: list,
+        conversation_id: UUID,
+        user_id: UUID,
+        audit_event_id: UUID,
+        seq: int,
+        usage_out: list[dict],
+    ) -> tuple[Persona | None, int]:
+        """Which persona answers a later step of a chained turn, or ``None``: the turn is done.
+
+        The candidates are the live-selected personas that have not answered yet. A Retry of
+        a failed step runs the persona that step had routed to, when it is still a candidate
+        (no router call); otherwise the router picks one of them or says it is done. The pick
+        is re-read against a fresh live selection: a persona disconnected or disabled while
+        the router ran does not run - the turn ends with the answers already written."""
+        used = chain.used_persona_ids
+        candidates = [p for p in selection if p.id not in used]
+        if not candidates:
+            return None, seq
+        forced = (
+            next((p for p in candidates if p.id == chain.forced_persona_id), None)
+            if chain.forced_persona_id is not None
+            else None
+        )
+        if forced is not None:
+            return forced, seq
+        resolved = await resolve_system_models(
+            db, SystemModelSetting.SUPERVISOR, resolve=resolve_model
+        )
+        if resolved is None:
+            raise ValueError("Supervisor model is not configured in system_config")
+        seq_ref = [seq]
+        await emit_progress(ProgressKind.ROUTING_NEXT)
+        decision = await self._route_next(
+            resolved.model,
+            request,
+            candidates,
+            chain,
+            message_history=message_history,
+            audit_event_id=audit_event_id,
+            seq=seq_ref,
+            backups=resolved.backups,
+            usage_out=usage_out,
+        )
+        seq = seq_ref[0]
+        picked_id = getattr(decision, "persona_id", None)
+        picked = next((p for p in candidates if str(p.id) == picked_id), None)
+        if isinstance(decision, _Done) or picked is None:
+            return None, seq
+        live = await _supervisor.live_selection(db, conversation_id, user_id)
+        if not any(p.id == picked.id for p in live):
+            write_trace_event(
+                audit_event_id,
+                seq,
+                TraceEventType.RBAC_DENIED,
+                "supervisor",
+                {"persona_name": picked.name},
+            )
+            return None, seq + 1
+        return next(p for p in live if p.id == picked.id), seq
+
+    async def _route_next(
+        self,
+        model: Any,
+        request: str,
+        candidates: list[Persona],
+        chain: ChainRun,
+        *,
+        message_history: list,
+        audit_event_id: UUID,
+        seq: list[int],
+        backups: Sequence[Backup] = (),
+        usage_out: list[dict] | None = None,
+    ) -> Any:
+        """After a persona answered: pick the ONE remaining persona the request still needs, or
+        say it is done. A ``_Done`` or a route-model instance."""
+        personas_desc = "\n".join(_routing_line(p) for p in candidates)
+        system_prompt = (
+            "You are a routing assistant. Several personas take part in this conversation; "
+            "each answers in its own voice with its own tools. One or more of them have "
+            "already answered the user's request (their answers are in the message). "
+            "Decide whether the request still needs another persona to be finished. Do "
+            "exactly one of:\n"
+            "  1. Route to the ONE remaining persona whose description covers what is still "
+            "missing, or\n"
+            "  2. Say you are done: the answers so far cover the request.\n\n"
+            "Prefer done unless a remaining persona clearly has something to add. Never route "
+            "to a persona to repeat, rephrase or review an earlier answer.\n\n"
+            "Personas that have not answered yet (id (name): description):\n"
+            f"{personas_desc}"
+        )
+        persona_ids = [str(p.id) for p in candidates]
+        RouteModel = _build_route_model(persona_ids)
+        agent: Agent[None, Any] = Agent(
+            model,
+            output_type=[
+                ToolOutput(RouteModel, name="route", strict=True),
+                ToolOutput(_Done, name="done"),
+            ],
+            instructions=system_prompt,
+            retries=2,
+            model_settings={"temperature": ROUTING_TEMPERATURE},
+        )
+        allowed = frozenset(persona_ids)
+
+        @agent.output_validator
+        async def _validate_next(ctx: Any, output: Any) -> Any:
+            if isinstance(output, _Done):
+                return output
+            persona_id = getattr(output, "persona_id", None)
+            if persona_id not in allowed:
+                raise ModelRetry(
+                    f"Unknown persona {persona_id!r}. Pick exactly one of: {sorted(allowed)}"
+                )
+            return output
+
+        run_result = await run_agent_with_retry_fallback(
+            agent,
+            f"The user's request:\n{request}\n\nAnswers so far:\n{router_digest(chain.answers)}",
+            backups=backups,
+            history_fit=HistoryFit(message_history, kind="routing"),
+            audit_event_id=audit_event_id,
+            seq=seq,
+            agent_purpose=ROUTE_AGENT_PURPOSE,
+            usage_out=usage_out,
+        )
+        return run_result.output
 
     async def _pick_persona(
         self,

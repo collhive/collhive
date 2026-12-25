@@ -227,6 +227,9 @@ class RollingSummary:
                     except Exception:
                         logger.debug("Skipping an undecryptable row seq=%s", r.sequence)
                         continue
+                    if r.role == "assistant" and not content.strip():
+                        # The empty reply that closes a chained step: nothing to summarise.
+                        continue
                     row = _Row(int(r.sequence), r.role, content)
                     cost = min(len(row.content), budget_chars)
                     if current and size + cost > budget_chars:

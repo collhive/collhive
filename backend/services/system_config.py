@@ -35,6 +35,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants import (
+    CHAT_MAX_PERSONAS_PER_TURN_MAX,
+    CHAT_MAX_PERSONAS_PER_TURN_MIN,
     CHAT_USER_RUNNING_TURNS_LIMIT_MAX,
     CHAT_USER_RUNNING_TURNS_LIMIT_MIN,
     ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX,
@@ -104,6 +106,22 @@ def validate_chat_user_running_turns_limit(value: object) -> int:
         raise ValidationError(
             "chat_user_running_turns_limit must be a whole number from "
             f"{CHAT_USER_RUNNING_TURNS_LIMIT_MIN} to {CHAT_USER_RUNNING_TURNS_LIMIT_MAX}."
+        )
+    return value
+
+
+def validate_chat_max_personas_per_turn(value: object) -> int:
+    """The most personas that may answer one chat turn: an integer from
+    ``CHAT_MAX_PERSONAS_PER_TURN_MIN`` to ``_MAX``, else ``ValidationError`` (422) -
+    shared by the REST route and the Admin Assistant's ``update_system_config``."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not CHAT_MAX_PERSONAS_PER_TURN_MIN <= value <= CHAT_MAX_PERSONAS_PER_TURN_MAX
+    ):
+        raise ValidationError(
+            "chat_max_personas_per_turn must be a whole number from "
+            f"{CHAT_MAX_PERSONAS_PER_TURN_MIN} to {CHAT_MAX_PERSONAS_PER_TURN_MAX}."
         )
     return value
 
@@ -187,6 +205,13 @@ async def update_system_config(actor: Actor, patch: SystemConfigPatch) -> System
                 del data["chat_user_running_turns_limit"]
             else:
                 validate_chat_user_running_turns_limit(data["chat_user_running_turns_limit"])
+
+        # The most personas per chat turn - null leaves it as is.
+        if "chat_max_personas_per_turn" in data:
+            if data["chat_max_personas_per_turn"] is None:
+                del data["chat_max_personas_per_turn"]
+            else:
+                validate_chat_max_personas_per_turn(data["chat_max_personas_per_turn"])
 
         # The workspace default of "Ask before a tool runs" - null
         # leaves it as is (the schema already restricts it to the three values).

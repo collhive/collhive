@@ -644,3 +644,29 @@ async def test_a_persona_already_gone_is_not_copied(db):
     assert resp.status_code == 201, resp.text
     copied = (await _rows(db, uuid.UUID(resp.json()["conversation_id"])))[1]
     assert copied.copied_persona_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_branch_keeps_which_bubble_of_a_chained_turn_each_answer_is(db):
+    user = await _make_user(db)
+    conv = await create_conversation(db, user.id, title="Chained")
+    alpha, beta = await _persona(db, "Alpha"), await _persona(db, "Beta")
+    await persist_user_message(db, conv, "plan it and cost it")
+    await persist_assistant_message(db, conv, "the plan", chain_persona_id=alpha.id)
+    second = await persist_assistant_message(
+        db, conv, "the costs", chain_step=1, chain_persona_id=beta.id
+    )
+    await persist_user_message(db, conv, "thanks")
+    await db.commit()
+
+    resp = await _post(user, db, conv.id, second.id)
+    branch = uuid.UUID(resp.json()["conversation_id"])
+    rows = await _rows(db, branch)
+    assert [(m.role, m.chain_step) for m in rows] == [
+        ("user", None),
+        ("assistant", None),
+        ("assistant", 1),
+    ]
+    msgs = (await _get(user, db, f"/api/conversations/{branch}")).json()["messages"]
+    assert [m["chain_step"] for m in msgs] == [None, None, 1]
+    assert [(m["persona"] or {}).get("name") for m in msgs[1:]] == [alpha.name, beta.name]

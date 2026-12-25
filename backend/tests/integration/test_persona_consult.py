@@ -568,6 +568,8 @@ async def test_consult_success_relays_in_own_voice_and_traces(db):
         "policy_blocked",
         "tool_less",
         "cut_off",
+        "chain_done",
+        "chain_more",
     }
     assert result.persona_id == w.persona_a.id
     assert result.cut_off is None
