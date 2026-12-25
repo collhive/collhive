@@ -142,14 +142,28 @@ _check_blob_store()
 # token and CA live.
 
 
+def _check_bus_backend() -> None:
+    """Validate `BUS_BACKEND` like the web tier does: one CRITICAL line and exit on
+    an unrecognised value. Every worker that installs a bus - a chat runner's, or the
+    send-only one a scheduler / housekeeping worker announces automation runs on."""
+    from backend.bus import BusConfigError, resolve_bus_backend
+
+    try:
+        resolve_bus_backend()
+    except BusConfigError as exc:
+        logger.critical(str(exc))
+        logging.shutdown()
+        os._exit(1)
+
+
 def _check_chat_runner_config() -> None:
-    """Refuse to start a chat runner with the dev default of
+    """Refuse to start a worker that seals or opens users' data (a chat runner, or
+    a scheduler / housekeeping worker announcing runs on the send-only bus) with the dev default of
     a key that must match the web tier's, in production - a runner decrypts the
     users' messages and credentials, and a runner on a different key reads
     garbage. Mirrors `backend/main.py`'s `_check_message_encryption_key` /
     `_check_pgcrypto_key` (duplicated, not imported: see the module docstring),
     and validates `BUS_BACKEND` like the web tier does."""
-    from backend.bus import BusConfigError, resolve_bus_backend
     from backend.constants import (
         DEFAULT_MESSAGE_ENCRYPTION_KEY,
         DEFAULT_PGCRYPTO_KEY,
@@ -159,12 +173,7 @@ def _check_chat_runner_config() -> None:
         env_str,
     )
 
-    try:
-        resolve_bus_backend()
-    except BusConfigError as exc:
-        logger.critical(str(exc))
-        logging.shutdown()
-        os._exit(1)
+    _check_bus_backend()
     if env_str(ENV_ENVIRONMENT, "").lower() not in ("production", "prod"):
         return
     for name, default in (
@@ -173,7 +182,7 @@ def _check_chat_runner_config() -> None:
     ):
         if env_str(name, default) == default:
             logger.critical(
-                "%s is using the insecure dev default in production - a chat runner must "
+                "%s is using the insecure dev default in production - this worker must "
                 "run with the same value as the web tier.",
                 name,
             )
@@ -181,7 +190,9 @@ def _check_chat_runner_config() -> None:
             os._exit(1)
 
 
-if _ROLES.runs_chat_runner:
+if _ROLES.runs_chat_runner or _ROLES.runs_scheduler or _ROLES.runs_housekeeping:
+    # A chat runner, and the scheduler / housekeeping worker that announces runs on a
+    # send-only bus: frames are sealed with the users' keys, so the web tier's keys.
     _check_chat_runner_config()
 
 from backend.activity.process import IDENTITY  # noqa: E402
@@ -392,6 +403,17 @@ async def _run(roles: ProcessRoles) -> None:
         chat_runner = ChatRunner(get_turn_runner(), run_claimed_turn)  # type: ignore[arg-type]
         await chat_runner.start()
 
+    # A worker that runs no chat but announces automation runs (the scheduler, the
+    # housekeeping reaper) installs a SEND-ONLY bus: no LISTEN connection, only
+    # `pg_notify` on a pooled connection, so the owners' open chats hear the run
+    # without anything being received here.
+    send_only_bus = False
+    if chat_runner is None and (roles.runs_scheduler or roles.runs_housekeeping):
+        from backend.bus import start_send_only_bus
+
+        start_send_only_bus()
+        send_only_bus = True
+
     # This process's pool, connection holders and calls in
     # flight, written to its `process_activity` row every few seconds.
     activity_publisher = ActivityPublisher(
@@ -454,7 +476,7 @@ async def _run(roles: ProcessRoles) -> None:
         )
     except Exception:  # noqa: BLE001 - shutdown must carry on (TimeoutError included)
         logger.warning("activity publisher did not stop cleanly", exc_info=True)
-    if chat_runner is not None:
+    if chat_runner is not None or send_only_bus:
         from backend.bus import stop_bus
 
         set_turn_runner(None)

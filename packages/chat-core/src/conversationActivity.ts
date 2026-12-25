@@ -59,7 +59,9 @@ export type UserChannelFrame =
   | { type: "conversation_added"; conversation_id: string }
   | { type: "conversation_renamed"; conversation_id: string; title: string }
   | { type: "conversation_title_updated"; conversation_id: string; title: string }
-  | { type: "conversation_deleted"; conversation_id: string };
+  | { type: "conversation_deleted"; conversation_id: string }
+  /** An automation run of the owner started or finished (ids and status only). */
+  | { type: "automation_run_state"; instance_id: string; run_id: string; status: string };
 
 const USER_CHANNEL_TYPES: ReadonlySet<string> = new Set([
   "conversation_activity",
@@ -68,6 +70,7 @@ const USER_CHANNEL_TYPES: ReadonlySet<string> = new Set([
   "conversation_renamed",
   "conversation_title_updated",
   "conversation_deleted",
+  "automation_run_state",
 ]);
 
 /** True for a frame of the user channel (it concerns the sidebar, never the
@@ -75,12 +78,13 @@ const USER_CHANNEL_TYPES: ReadonlySet<string> = new Set([
 export function isUserChannelFrame(frame: {
   type?: string;
   conversation_id?: string;
+  run_id?: string;
 }): frame is UserChannelFrame {
-  return (
-    typeof frame.type === "string" &&
-    USER_CHANNEL_TYPES.has(frame.type) &&
-    typeof frame.conversation_id === "string"
-  );
+  if (typeof frame.type !== "string" || !USER_CHANNEL_TYPES.has(frame.type)) return false;
+  // An automation run's frame names a run, not a conversation.
+  return frame.type === "automation_run_state"
+    ? typeof frame.run_id === "string"
+    : typeof frame.conversation_id === "string";
 }
 
 /** *rows* after one user-channel frame, for the frames that change a row in

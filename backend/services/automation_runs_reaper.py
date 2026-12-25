@@ -43,6 +43,7 @@ from sqlalchemy import text
 
 from backend.constants import AUTOMATION_RUN_STALE_AFTER_SECONDS
 from backend.db.constants import AutomationRunStatus
+from backend.services._automations_engine import announce_run_states
 from backend.services._automations_run_state import purge_expired_run_states
 from backend.services._session import session
 
@@ -61,7 +62,8 @@ async def reap_stale_automation_runs() -> int:
                 "UPDATE automation_runs "
                 "SET status = :error_status, error = :error_text, finished_at = NOW() "
                 "WHERE status = :running_status "
-                "AND started_at < NOW() - (:stale_after_seconds * INTERVAL '1 second')"
+                "AND started_at < NOW() - (:stale_after_seconds * INTERVAL '1 second') "
+                "RETURNING id, instance_id"
             ),
             {
                 "error_status": AutomationRunStatus.ERROR.value,
@@ -70,8 +72,14 @@ async def reap_stale_automation_runs() -> int:
                 "stale_after_seconds": AUTOMATION_RUN_STALE_AFTER_SECONDS,
             },
         )
+        reaped = result.all()
+        # Each owner's Dashboard is told the run ended (after the commit below).
+        await announce_run_states(
+            db,
+            [(row.id, row.instance_id, AutomationRunStatus.ERROR.value) for row in reaped],
+        )
         await db.commit()
-        return result.rowcount
+        return len(reaped)
 
 
 async def purge_expired_automations_run_states() -> int:

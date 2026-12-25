@@ -58,6 +58,7 @@ from backend.constants import (
 )
 from backend.db.constants import TurnStatus, TurnWaitReason
 from backend.db.models.conversations import Conversation, Message
+from backend.schemas.conversations import ActiveTurnConfirmArgumentOut, ActiveTurnConfirmOut
 from backend.services._conversations_crypto import (
     encrypt_message_content,
     try_decrypt_message_content,
@@ -140,6 +141,74 @@ async def read_paused_turn(user_id: UUID, conversation_id: UUID) -> PausedTurn |
             reason=TurnWaitReason(row.turn_wait_reason),
             pause=state.pause if state is not None else None,
         )
+
+
+async def read_paused_turns(user_id: UUID, conversation_ids: list[UUID]) -> dict[UUID, PausedTurn]:
+    """The paused turn of each of *user_id*'s conversations in *conversation_ids*
+    that has one, in ONE session and one statement. The encrypted checkpoint is
+    read only for a turn paused for ``tool_confirm`` (the one whose stored card a
+    caller shows); every other pause comes back with ``pause=None`` and just its
+    reason. Another user's conversation is absent."""
+    if not conversation_ids:
+        return {}
+    async with session() as db:
+        rows = (
+            await db.execute(
+                select(
+                    Message.conversation_id,
+                    Message.id,
+                    Message.heartbeat_claim,
+                    Message.turn_wait_reason,
+                    Message.turn_checkpoint,
+                )
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    Message.conversation_id.in_(conversation_ids),
+                    Conversation.user_id == user_id,
+                    Message.role == "user",
+                    Message.turn_status == TurnStatus.PAUSED.value,
+                )
+                .distinct(Message.conversation_id)
+                .order_by(Message.conversation_id, Message.sequence.desc())
+            )
+        ).all()
+        out: dict[UUID, PausedTurn] = {}
+        for row in rows:
+            if row.heartbeat_claim is None or row.turn_wait_reason is None:
+                continue
+            reason = TurnWaitReason(row.turn_wait_reason)
+            state = (
+                await _read_state(db, user_id, row.turn_checkpoint)
+                if reason == TurnWaitReason.TOOL_CONFIRM
+                else None
+            )
+            out[row.conversation_id] = PausedTurn(
+                message_id=row.id,
+                conversation_id=row.conversation_id,
+                claim=row.heartbeat_claim,
+                reason=reason,
+                pause=state.pause if state is not None else None,
+            )
+        return out
+
+
+def active_confirm(paused: PausedTurn) -> ActiveTurnConfirmOut | None:
+    """The stored tool card of a turn paused for `tool_confirm` (None for any other
+    pause, or when its checkpoint cannot be read) - as `GET /api/conversations/{id}`
+    shows it in `active_turn.confirm`."""
+    pause = paused.pause
+    if pause is None or pause.confirm is None or paused.reason != TurnWaitReason.TOOL_CONFIRM:
+        return None
+    rows, more = pause.confirm.card_arguments()
+    return ActiveTurnConfirmOut(
+        request_id=paused.claim.hex,
+        tool=pause.confirm.tool_label,
+        server=pause.confirm.mcp_server_name,
+        arguments=[ActiveTurnConfirmArgumentOut(**r) for r in rows],
+        more_arguments=more,
+        dont_ask_again_offered=pause.confirm.dont_ask_again_offered,
+        destructive=pause.confirm.destructive,
+    )
 
 
 def _claim_statement(user_id: UUID | None):

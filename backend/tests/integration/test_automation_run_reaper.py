@@ -218,3 +218,50 @@ async def test_reaper_never_touches_the_owning_instance(db: AsyncSession):
     reloaded = result.scalar_one()
     assert reloaded.status == AutomationStatus.ACTIVE
     assert reloaded.enabled is True
+
+
+# ===========================================================================
+# 5. Each reaped run is announced to its owner
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_each_reaped_run_is_announced_to_its_owner_after_the_commit(db: AsyncSession):
+    from backend.turns import get_turn_runner, set_turn_runner
+
+    class Spy:
+        def __init__(self) -> None:
+            self.published: list[tuple[uuid.UUID, dict]] = []
+
+        def publish_user(self, user_id, frame, *, exclude=None) -> None:
+            self.published.append((user_id, frame))
+
+    user = await _make_role_user(db)
+    instance = await _make_instance(db, user)
+    stale = await _make_run(
+        db, instance, status=AutomationRunStatus.RUNNING, started_at=_stale_started_at()
+    )
+    await _make_run(
+        db, instance, status=AutomationRunStatus.RUNNING, started_at=_fresh_started_at()
+    )
+    await db.commit()
+
+    spy = Spy()
+    previous = get_turn_runner()
+    set_turn_runner(spy)
+    try:
+        assert await reap_stale_automation_runs() == 1
+    finally:
+        set_turn_runner(previous)
+
+    assert spy.published == [
+        (
+            user.id,
+            {
+                "type": "automation_run_state",
+                "instance_id": str(instance.id),
+                "run_id": str(stale.id),
+                "status": "error",
+            },
+        )
+    ]

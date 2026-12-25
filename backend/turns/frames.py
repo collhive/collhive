@@ -58,6 +58,16 @@ def deleted_frame(conversation_id: UUID) -> dict[str, Any]:
     return {"type": "conversation_deleted", "conversation_id": str(conversation_id)}
 
 
+def run_state_frame(instance_id: UUID, run_id: UUID, status: str) -> dict[str, Any]:
+    """One of the owner's automation runs started (``running``) or finished."""
+    return {
+        "type": "automation_run_state",
+        "instance_id": str(instance_id),
+        "run_id": str(run_id),
+        "status": status,
+    }
+
+
 def resync_frame(conversation_id: UUID | None = None) -> dict[str, Any]:
     """Frames may have been missed (the bus reconnected, or a frame of the turn
     arrived out of sequence): the client re-reads the list and the conversation."""

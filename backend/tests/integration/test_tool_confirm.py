@@ -464,3 +464,31 @@ async def test_a_destructive_only_default_asks_for_wipe_not_for_transfer(session
     assert card["tool"] == "wipe"
     assert dispatches.calls == [("transfer", TRANSFER)]
     await finish(runner)
+
+
+# --- the Dashboard shows the same card -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_carries_the_stored_card_exactly_as_the_conversation_does(
+    session_factory, runner
+):
+    from backend.services.dashboard import dashboard_conversations
+    from backend.services.paused_turns import active_confirm
+
+    w, conv = await world(session_factory)
+    viewer, planner, dispatches = Viewer(), Planner([("transfer", TRANSFER)]), Dispatches()
+    card = await asked(runner, session_factory, w.user, conv, viewer, planner, dispatches)
+
+    rows, _cut = await dashboard_conversations(w.user.id)
+    [row] = [r for r in rows if r.conversation.id == conv.id]
+    assert row.conversation.activity == "needs_input"
+    assert row.pause is not None and row.pause.reason == "tool_confirm"
+    # The one helper behind GET /api/conversations/{id}'s active_turn.confirm...
+    paused = await read_paused_turn(w.user.id, conv.id)
+    assert row.pause.confirm == active_confirm(paused)
+    # ...and what the live card frame said: the recorded (redacted) arguments, never the raw ones.
+    assert row.pause.confirm.request_id == card["request_id"]
+    assert [a.model_dump() for a in row.pause.confirm.arguments] == card["arguments"]
+    assert row.pause.confirm.tool == card["tool"] and row.pause.confirm.server == card["server"]
+    await finish(runner)

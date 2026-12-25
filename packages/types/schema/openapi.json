@@ -3388,6 +3388,32 @@
         }
       }
     },
+    "/api/dashboard": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "summary": "Get Dashboard",
+        "operationId": "get_dashboard_api_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/local-mcp-servers/relay-targets": {
       "get": {
         "tags": [
@@ -22031,6 +22057,185 @@
           "seconds"
         ],
         "title": "CurrentStepOut"
+      },
+      "DashboardConversation": {
+        "properties": {
+          "conversation": {
+            "$ref": "#/components/schemas/ConversationSummary"
+          },
+          "pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardPause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation"
+        ],
+        "title": "DashboardConversation"
+      },
+      "DashboardOut": {
+        "properties": {
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardConversation"
+            },
+            "type": "array",
+            "title": "Conversations",
+            "description": "Every conversation of the caller with a dot (working, needs input, failed, results ready, stopped; up to a bound) plus their newest few for 'Recently', newest first. A paused one carries its pause."
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "description": "More conversations had a dot than the bounds let through (200 shown, 1000 classified), so the per-section counts are lower bounds ('200+').",
+            "default": false
+          },
+          "running_runs": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardRun"
+            },
+            "type": "array",
+            "title": "Running Runs",
+            "default": []
+          },
+          "recent_runs": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardRun"
+            },
+            "type": "array",
+            "title": "Recent Runs",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversations"
+        ],
+        "title": "DashboardOut"
+      },
+      "DashboardPause": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "tool_confirm | tool_limit | user_choice | desktop - the turn's wait reason."
+          },
+          "confirm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActiveTurnConfirmOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stored tool card of a turn paused for tool_confirm - the same tool, server and arguments the conversation shows. Approve / Decline answer it with the ordinary tool_confirm_reply frame."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "DashboardPause",
+        "description": "Why a conversation's latest turn is paused (``needs_input``)."
+      },
+      "DashboardRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "automation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Automation Id",
+            "description": "The blueprint id the automation's page is keyed by."
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "persona_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persona Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "Trigger"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "token_usage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Usage",
+            "description": "Only when the caller's Show usage settings include tokens."
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "automation_id",
+          "display_name",
+          "status",
+          "trigger",
+          "started_at"
+        ],
+        "title": "DashboardRun",
+        "description": "One automation run of the caller's own instances."
       },
       "DatabaseActivity": {
         "properties": {
@@ -43266,6 +43471,19 @@
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Conversation Id"
           },
           "secrets": {
             "default": [],

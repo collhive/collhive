@@ -66,6 +66,18 @@ export {
 } from "./conversationCache";
 // Conversation rename limits
 export { CONVERSATION_TITLE_MAX_LENGTH, normalizeConversationTitle } from "./conversationTitle";
+// The Dashboard: its pure model and its read
+export {
+  confirmToPrompt,
+  countLabel,
+  DASHBOARD_COMING_UP_DAYS,
+  DASHBOARD_SECTION_LIMIT,
+  type DashboardItem,
+  type DashboardItemKind,
+  type DashboardModel,
+  type DashboardSection,
+  deriveDashboard,
+} from "./dashboardModel";
 // The compact bubble's running line and the turn's own activity dot
 export { describeProgress, hasMoreSpecificLine, progressFromWire } from "./describeProgress";
 // The saved-draft feature's words and the pill label (part 2)
@@ -424,6 +436,7 @@ export {
 export { useConversations } from "./useConversations";
 // The retry countdown's ticking clock
 export { useCountdown } from "./useCountdown";
+export { DASHBOARD_HOLD_MAX_MS, DASHBOARD_REFETCH_DELAY_MS, useDashboard } from "./useDashboard";
 // Deliveries hook (shared across web, electron, mobile)
 export { useDeliveries } from "./useDeliveries";
 export type { FileActions } from "./useFileActions";

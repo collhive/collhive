@@ -24,4 +24,6 @@ export type ChatPanel =
       openAutomationId?: string;
     }
   | { kind: "automationNew"; persona: { id: string; name: string } | null }
-  | { kind: "automationInstance"; automationId: string };
+  | { kind: "automationInstance"; automationId: string }
+  /** Everything happening across the employee's personas; opens only from its sidebar entry. */
+  | { kind: "dashboard" };

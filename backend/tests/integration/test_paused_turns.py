@@ -535,6 +535,8 @@ async def test_stop_on_a_paused_turn_ends_it_as_a_stop_between_calls(session_fac
     [error, idle] = frames
     assert error["code"] == "stopped" and error["retryable"] is True
     assert error["can_continue"] is True
+    # The closing frame names its conversation: a client showing another one ignores it.
+    assert error["conversation_id"] == str(conv.id)
     assert idle["status"] == "idle"
     assert [f["type"] for f in watcher.frames] == ["error", "turn_state"]
     prompt = await prompt_row(session_factory, conv.id)

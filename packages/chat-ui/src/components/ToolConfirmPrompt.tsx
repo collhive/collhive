@@ -23,6 +23,12 @@ interface Props {
    * for "Approve and don't ask again".
    */
   onRespond: (approved: boolean, dontAskAgain?: boolean) => void;
+  /**
+   * Say "The assistant is asking you to approve an action." when the card appears.
+   * Default true; a list of several cards (the Dashboard) turns it off so opening it
+   * is not a burst of announcements.
+   */
+  announce?: boolean;
 }
 
 const visuallyHiddenStyle: CSSProperties = {
@@ -54,7 +60,7 @@ const visuallyHiddenStyle: CSSProperties = {
  * live pause while the employee is not typing, focuses the card itself so its
  * heading is read first and Enter cannot approve (decision 2026-12-06).
  */
-export default function ToolConfirmPrompt({ prompt, onRespond }: Props) {
+export default function ToolConfirmPrompt({ prompt, onRespond, announce = true }: Props) {
   const [sent, setSent] = useState<"approve" | "always" | "decline" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const hintId = useId();
@@ -62,7 +68,7 @@ export default function ToolConfirmPrompt({ prompt, onRespond }: Props) {
   // The live region is filled after mount so a screen reader announces the change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once per card, not on every render
   useEffect(() => {
-    setAnnouncement(TOOL_CONFIRM_ANNOUNCEMENT);
+    setAnnouncement(announce ? TOOL_CONFIRM_ANNOUNCEMENT : "");
     setSent(null);
   }, [prompt.requestId]);
 

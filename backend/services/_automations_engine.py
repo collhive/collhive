@@ -43,11 +43,12 @@ real (session-owning) service instead.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 
@@ -77,6 +78,8 @@ from backend.services._persona_scope import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 
 async def claim_due_instance_trigger_steps(
@@ -447,6 +450,59 @@ async def open_automation_run(
         )
     )
     await db.flush()
+    await _announce_run_state(db, run_id, instance_id, AutomationRunStatus.RUNNING.value)
+
+
+async def _announce_run_state(
+    db: AsyncSession, run_id: UUID, instance_id: UUID, status: str
+) -> None:
+    await announce_run_states(db, [(run_id, instance_id, status)])
+
+
+async def announce_run_states(db: AsyncSession, runs: list[tuple[UUID, UUID, str]]) -> None:
+    """Tell each run owner's chat sockets (the user channel) that a run started or
+    finished: ``(run_id, instance_id, status)`` each - ids and status only.
+
+    Published AFTER the commit of *db*'s transaction (a SQLAlchemy ``after_commit``
+    listener, ``once=True``), so a client that reads on the frame sees the row. A
+    rollback does NOT remove the listener: it fires at the NEXT commit of the same
+    session, if that session lives on (a session closed after its rollback never
+    fires it), so a caller that rolls back and keeps committing on the session
+    announces a state that was rolled back. It goes through the process's runner (the frame
+    bus, in order, one sequence per stream); a worker process installs a send-only
+    bus for it (``backend.bus.start_send_only_bus``). Where no bus exists at all
+    nobody is told - the Dashboard then shows the run at its next read."""
+    if not runs:
+        return
+    owners = dict(
+        (
+            await db.execute(
+                select(AutomationInstance.id, AutomationInstance.user_id).where(
+                    AutomationInstance.id.in_({instance_id for _r, instance_id, _s in runs})
+                )
+            )
+        ).all()
+    )
+    from backend.turns import get_turn_runner
+    from backend.turns.frames import run_state_frame
+
+    frames = [
+        (owners[instance_id], run_state_frame(instance_id, run_id, status))
+        for run_id, instance_id, status in runs
+        if instance_id in owners
+    ]
+    if not frames:
+        return
+
+    def publish(_session) -> None:
+        try:
+            runner = get_turn_runner()
+            for owner, frame in frames:
+                runner.publish_user(owner, frame)
+        except Exception:
+            logger.debug("automation_run_state not published", exc_info=True)
+
+    event.listen(db.sync_session, "after_commit", publish, once=True)
 
 
 async def close_automation_run(
@@ -530,6 +586,7 @@ async def close_automation_run(
     )
     await db.execute(stmt)
     await db.flush()
+    await _announce_run_state(db, run_id, instance_id, status)
 
 
 async def record_cut_off_step(db: AsyncSession, run_id: UUID) -> None:
