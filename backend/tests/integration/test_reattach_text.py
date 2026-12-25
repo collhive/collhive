@@ -29,6 +29,7 @@ from backend.bus import conv_channel
 from backend.db.models.identity import User
 from backend.db.models.platform import BusPayload
 from backend.services.active_turns import LiveTurn, read_live_turn
+from backend.services.turn_heartbeat import mark_chain_step
 from backend.telemetry.progress import ProgressKind, emit_progress
 from backend.tests.fixtures.waits import DEFAULT_WAIT_SECONDS
 from backend.tests.integration.test_bus_two_processes import (  # noqa: F401 - fixtures
@@ -44,6 +45,7 @@ from backend.tests.integration.test_conversation_activity import (
 from backend.tests.integration.test_detached_turns import (  # noqa: F401 - fixtures
     Viewer,
     _patched_supervisor,
+    prompt_row,
     session_factory,
     start,
     until,
@@ -529,4 +531,37 @@ async def test_a_watch_is_told_what_the_turn_is_doing_and_text_clears_it(
             state = await _watch_from_b(socket_b, conv_id)
             assert state["text"] == "The answer" and state["progress"] is None
         release_end.set()
+        await settled(a.runner)
+
+
+@pytest.mark.asyncio
+async def test_the_live_turn_read_names_the_chain_step_and_only_to_the_owner(
+    nodes, session_factory
+):
+    """The read another process answers a reload with carries the prompt's chain step,
+    taken in the same query as the live row, and is scoped to the conversation's owner."""
+    a, _b = nodes
+    user = await _make_user(session_factory)
+    stranger = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    written, release = asyncio.Event(), asyncio.Event()
+
+    async def supervisor(**kwargs):
+        await _text_chunk_cb.get()("mine")
+        written.set()
+        await release.wait()
+        return SupervisorResult(response="mine", persona_name="p")
+
+    with _patched_supervisor(supervisor):
+        start(a.runner, session_factory, user, conv.id, Viewer())
+        await written.wait()
+        live = await read_live_turn(user.id, conv.id)
+        assert live is not None and live.chain_step == 0
+        prompt = await prompt_row(session_factory, conv.id)
+        await mark_chain_step(prompt.id, prompt.heartbeat_claim, 2)
+        live = await read_live_turn(user.id, conv.id)
+        assert live is not None and live.chain_step == 2
+        # Another user's read of the same conversation finds nothing, so no step.
+        assert await read_live_turn(stranger.id, conv.id) is None
+        release.set()
         await settled(a.runner)

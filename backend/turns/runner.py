@@ -94,6 +94,10 @@ class TurnSnapshot:
     # one. None before the first frame, after answer text began, and while the
     # process that runs the turn could not be asked.
     progress: dict[str, Any] | None = None
+    # The persona step of a chained turn the turn is on (the latest `chain_step` frame's
+    # `step`; 0 before any): what ``ActiveTurnOut.chain_step`` reports for a turn of this
+    # process, from the same memory as the rest of the snapshot.
+    chain_step: int = 0
 
     def frame(self) -> dict[str, Any]:
         """The ``turn_state`` frame of this snapshot."""

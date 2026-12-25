@@ -41,7 +41,6 @@ from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_UR
 from backend.db.models.conversations import Message
 from backend.services import builtin_tools as builtin_tools_svc
 from backend.services._conversations_crypto import decrypt_message_content
-from backend.services.turn_heartbeat import mark_chain_step
 from backend.telemetry.writer import drain_pending_writes
 from backend.tests.fixtures.persona_access import ask_never, attach_server, conversation_selecting
 from backend.tests.fixtures.waits import (  # noqa: F401 - re-exported to the files that import them from here
@@ -557,12 +556,6 @@ async def test_stop_while_queued_leaves_the_queue_with_retry_only(session_factor
             assert detail.active_turn.wait_reason == "capacity"
             # Not a chained step: the first persona's.
             assert detail.active_turn.chain_step == 0
-            # A chained turn's later step is named, so a client can tell it from the
-            # attempt that wrote the answer on screen, still finishing.
-            queued_prompt = await prompt_row(session_factory, conv_b.id)
-            await mark_chain_step(queued_prompt.id, queued_prompt.heartbeat_claim, 2)
-            detail = await _get_conversation_detail(user, conv_b.id)
-            assert detail.active_turn.chain_step == 2
             assert [s["status"] for s in vb.of_type("turn_state")][-1] == "queued"
 
             assert await runner.stop(TurnAddress(conv_b.id), requested_by=user.id) is True

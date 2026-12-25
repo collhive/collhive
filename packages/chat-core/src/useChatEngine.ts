@@ -856,6 +856,10 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
   // connection effect below; null when there is none): the reconnect
   // re-read, a `resync` frame, and the app regaining focus.
   const refetchOpenConversationRef = useRef<(() => Promise<void>) | null>(null);
+  // The conversation whose read reported a running turn that was NOT drawn (the attempt
+  // that wrote the answer on screen, still finishing): nothing follows it, so its closing
+  // `turn_state` `idle` reads the conversation once more.
+  const undrawnActiveForRef = useRef<string | null>(null);
   // When the last frame of any kind arrived: a turn
   // this client only follows that goes silent is re-read (its process died).
   const lastFrameAtRef = useRef(Date.now());
@@ -1794,7 +1798,9 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
           pendingProgressRef.current = null;
           // A turn this client only follows has ended: its closing frame may
           // have gone by before we watched - read what was stored.
-          if (turnsRef.current.some((t) => t.attached && t.status === "pending")) {
+          const undrawn = undrawnActiveForRef.current === conversationIdRef.current;
+          undrawnActiveForRef.current = null;
+          if (undrawn || turnsRef.current.some((t) => t.attached && t.status === "pending")) {
             void refetchOpenConversationRef.current?.();
           }
           return;
@@ -2895,6 +2901,10 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     const built = buildHydratedTurns(messages, Date.now(), active);
     const attachedIndex = built.findIndex((t) => t.attached && t.status === "pending");
     const attached = attachedIndex >= 0 ? built[attachedIndex] : undefined;
+    undrawnActiveForRef.current =
+      active && !attached && active.status !== "paused"
+        ? (conversationIdRef.current ?? null)
+        : null;
     currentTurnIdRef.current = attached ? attached.id : null;
     if (attached) {
       lastTurnIdRef.current = attached.id;

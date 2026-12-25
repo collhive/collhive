@@ -177,6 +177,8 @@ class _Turn:
         self.text_so_far = ""
         # The latest `progress` frame's payload (see `note_frame`).
         self.progress: dict[str, Any] | None = None
+        # The persona step of a chained turn in flight (see `note_frame`).
+        self.chain_step = 0
         self.task: asyncio.Task[None] | None = None
         self._stop_requested = False
         self._finishing = False
@@ -202,6 +204,14 @@ class _Turn:
         kind = frame.get("type")
         if kind == "chain_step":
             # The next persona of a chained turn: a new bubble, its own text and line.
+            self.text_so_far = ""
+            self.progress = None
+            self.chain_step = int(frame.get("step") or 0)
+        if kind in ("response", "error"):
+            # The answer is complete and stored: its text is no longer "so far". Kept, a
+            # client that reads the conversation before the next step's `chain_step` frame
+            # (or before the turn's task has ended) was handed the finished text as the
+            # running turn's snapshot and drew it a second time.
             self.text_so_far = ""
             self.progress = None
         if kind == "text_chunk":
@@ -274,6 +284,7 @@ class _Turn:
             user_message_id=self.user_message_id,
             text=self.text_so_far if self.status == "running" else "",
             progress=self.progress if self.status == "running" else None,
+            chain_step=self.chain_step,
         )
 
 

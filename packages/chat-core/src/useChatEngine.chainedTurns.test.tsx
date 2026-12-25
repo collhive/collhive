@@ -385,3 +385,54 @@ describe("a chained turn, live", () => {
     expect(result.current.canStop).toBe(false);
   });
 });
+
+describe("an attempt reported running that is not drawn", () => {
+  it("reads the conversation again on the turn's closing idle, and shows the next step then", async () => {
+    // A reload reads the answer of step 0 with an attempt still reported on step 0: it is
+    // finishing, not drawn. The step that follows is only on the server by the time it ends.
+    const first = [
+      msg({ sequence: 1, role: "user", id: "msg-1" }),
+      msg({ sequence: 2, role: "assistant", content: "from A" }),
+    ];
+    conversationMessages = first;
+    activeTurn = { status: "running", turn_id: "srv", user_message_id: "msg-1", chain_step: 0 };
+    const { result, ws } = await bootHook("conv-1");
+    await act(async () => {
+      result.current.hydrateTurns(first, activeTurn as never);
+    });
+    expect(result.current.turns.map((t) => [t.responseText, t.attached ?? false])).toEqual([
+      ["from A", false],
+    ]);
+    const before = conversationFetches;
+
+    // The server stores the next step's answer and ends the turn.
+    conversationMessages = [
+      ...first,
+      msg({ sequence: 3, role: "assistant", content: "from B", chain_step: 1 }),
+    ];
+    activeTurn = null;
+    await act(async () => {
+      ws.triggerFrame({
+        type: "turn_state",
+        conversation_id: "conv-1",
+        status: "idle",
+        turn_id: "srv",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.turns.map((t) => t.responseText)).toEqual(["from A", "from B"])
+    );
+    expect(conversationFetches).toBe(before + 1);
+
+    // Nothing is remembered any more: a second idle reads nothing.
+    await act(async () => {
+      ws.triggerFrame({
+        type: "turn_state",
+        conversation_id: "conv-1",
+        status: "idle",
+        turn_id: "srv",
+      });
+    });
+    expect(conversationFetches).toBe(before + 1);
+  });
+});
