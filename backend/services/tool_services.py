@@ -475,6 +475,13 @@ def _response(
         stream_max_fps=service.stream_max_fps,
         stream_max_frame_bytes=service.stream_max_frame_bytes,
         stream_daemon_safe=service.stream_daemon_safe,
+        stream_needs_daemon_statement=(
+            not stdio
+            and (
+                bool(service.daemons)
+                or (revisions.published is not None and bool(revisions.published.daemons))
+            )
+        ),
         storage_used_bytes=service.storage_used_bytes,
         storage_locked=service.storage_locked,
         storage_measured_at=service.storage_measured_at,
@@ -1140,25 +1147,18 @@ async def update_service(
                 ),
             )
             if stream_sent or daemons_sent or "stream_daemon_safe" in changes:
-                # The live view with daemons needs the statement; judged on the values this save
-                # leaves (the admin's per-tool switches applied).
-                overrides = {
-                    name: setting.live_view
-                    for name, setting in (await service_tool_settings.load(db, service_id)).items()
-                }
-                check_live_view(
-                    runtime=service.runtime,
-                    streams=bool(
-                        streaming_tools(
-                            stream_tool_names(
-                                stream_json(body.stream) if stream_sent else service.stream
-                            ),
-                            overrides,
-                        )
-                    ),
-                    has_daemons=bool(body.daemons if daemons_sent else service.daemons),
-                    daemon_safe=changes.get("stream_daemon_safe", service.stream_daemon_safe),
-                )
+                # The live view with daemons needs the statement; judged on the draft this save
+                # leaves AND the published version, the admin's per-tool switches applied.
+                try:
+                    await service_tool_settings.check_live_view_rule(
+                        db,
+                        service,
+                        daemons=body.daemons if daemons_sent else service.daemons,
+                        stream=stream_json(body.stream) if stream_sent else service.stream,
+                        daemon_safe=changes.get("stream_daemon_safe", service.stream_daemon_safe),
+                    )
+                except ServiceDefinitionError as exc:
+                    raise _refusal(exc) from exc
             new_auth_type = (
                 _normalise_auth_type(changes["auth_type"])
                 if "auth_type" in changes
@@ -1815,6 +1815,14 @@ async def publish_revision(actor: Actor, service_id: UUID, revision_id: UUID) ->
         )
         if previous is not None and previous.id == revision.id:
             raise ConflictError(f"Version {revision.number} is already published.")
+        # A version that streams over daemons needs the statement, whichever way it becomes the
+        # published one (a first publish, a new version or a rollback).
+        try:
+            await service_tool_settings.check_live_view_rule(
+                db, service, published=revision, stream=service.stream, daemons=service.daemons
+            )
+        except ServiceDefinitionError as exc:
+            raise _refusal(exc) from exc
         service.published_revision_id = revision.id
         service.published_at = datetime.now(UTC)
         service.published_by = actor.id

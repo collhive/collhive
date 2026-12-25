@@ -33,7 +33,7 @@
       "description": "What the importing CollHive must support.",
       "properties": {
         "definition_schema": {
-          "description": "The definition format version. This CollHive reads 1.",
+          "description": "The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view.",
           "minimum": 1,
           "title": "Definition Schema",
           "type": "integer"

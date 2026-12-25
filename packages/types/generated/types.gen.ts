@@ -4283,7 +4283,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. This CollHive reads 1.
+     * The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view.
      */
     definition_schema: number;
     /**
@@ -12125,6 +12125,10 @@ export type ServiceResponse = {
      * Stream Daemon Safe
      */
     stream_daemon_safe?: boolean;
+    /**
+     * Stream Needs Daemon Statement
+     */
+    stream_needs_daemon_statement?: boolean;
     /**
      * Forget User Hook
      */

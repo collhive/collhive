@@ -36,6 +36,7 @@ from backend.constants import (
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
     EnvironmentGpu,
 )
 from backend.db.constants import (
@@ -1019,6 +1020,16 @@ async def apply_workspace_update(
     record's display name and ``enabled``."""
     view = await _workspace_view(server_id, version)
     d = view.definition
+    tools = [EnvironmentToolSpec.model_validate(t.model_dump()) for t in d.tools]
+    if view.definition.requires.definition_schema < WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA:
+        # A definition that predates the live view cannot state it: the admin's choice for a tool
+        # of the same name stays (the tools are replaced whole, which would switch it off).
+        current = {
+            t.name: t.live_view
+            for t in (await environments.get_execution_environment(server_id)).tools
+        }
+        for tool in tools:
+            tool.live_view = current.get(tool.name, False)
     patch = ExecutionEnvironmentPatch(
         base_image=d.base_image,
         packages=d.packages,
@@ -1035,7 +1046,7 @@ async def apply_workspace_update(
         max_instances=d.max_instances,
         helper_max_count=d.helper_max_count,
         helper_max_bytes=d.helper_max_bytes,
-        tools=[EnvironmentToolSpec.model_validate(t.model_dump()) for t in d.tools],
+        tools=tools,
         # Only what the definition states: a size the admin set is not wiped by a definition
         # that says nothing about it.
         **{f: getattr(d, f) for f in _WORKSPACE_SIZE_FIELDS if getattr(d, f) is not None},

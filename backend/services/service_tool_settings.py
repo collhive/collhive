@@ -16,8 +16,9 @@ service's tools are its author's and carry their flags in the code: its one sett
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -27,13 +28,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.constants import SERVICE_MCP_TOOL_DESCRIPTION_MAX_CHARS
 from backend.db.constants import AdminActionStatus, AdminActionType, McpServerKind, ServiceRuntime
 from backend.db.models.configuration import McpServer
-from backend.db.models.services import Service, ServiceToolSetting
+from backend.db.models.services import Service, ServiceRevision, ServiceToolSetting
 from backend.environments.service_tool_settings import (
     DEFAULT_SETTING,
     ToolSetting,
     conflicting,
 )
 from backend.environments.service_validation import ServiceDefinitionError, check_live_view
+from backend.schemas.service_stream import stream_tool_names, streaming_tools
 from backend.schemas.tool_services import (
     ServiceRefusal,
     ServiceToolSettingBody,
@@ -82,6 +84,81 @@ async def load_many(
 
 async def load(db: AsyncSession, service_id: UUID) -> dict[str, ToolSetting]:
     return (await load_many(db, [service_id]))[service_id]
+
+
+_UNSET: Any = object()
+
+
+def _revision_streams(
+    daemons: Any,
+    stream: Any,
+    overrides: Mapping[str, bool | None],
+    tools: Any = None,
+) -> bool:
+    """A version streams over daemons: it has daemons and a tool streams (its ``stream.tools``
+    with the admin's switches applied; *tools*, when given, are the names the version has, so a
+    switch kept for a tool it lacks counts for nothing)."""
+    if not daemons:
+        return False
+    names = streaming_tools(stream_tool_names(stream), overrides)
+    if tools is not None:
+        have = {t["name"] for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)}
+        names &= have
+    return bool(names)
+
+
+async def check_live_view_rule(
+    db: AsyncSession,
+    service: Service,
+    *,
+    daemons: Any = _UNSET,
+    stream: Any = _UNSET,
+    overrides: Mapping[str, bool | None] | None = None,
+    daemon_safe: bool | None = None,
+    published: ServiceRevision | None = _UNSET,
+) -> None:
+    """The ONE daemon rule: a tool that streams over a shared daemon needs the statement
+    (``stream_daemon_safe``). Judged on BOTH versions that can run: the draft (*daemons* and
+    *stream*, the service's own unless given) and the published revision (or *published*, one
+    about to become it), with the admin's switches applied (*overrides*, else the stored ones).
+    Raises ``ServiceDefinitionError``: ``live_view_unsupported`` for a stdio service that
+    streams, ``stream_daemons_unsafe`` otherwise."""
+    if overrides is None:
+        overrides = {n: t.live_view for n, t in (await load(db, service.id)).items()}
+    safe = service.stream_daemon_safe if daemon_safe is None else daemon_safe
+    d_daemons = service.daemons if daemons is _UNSET else daemons
+    d_stream = service.stream if stream is _UNSET else stream
+    draft_streams = bool(streaming_tools(stream_tool_names(d_stream), overrides))
+    check_live_view(
+        runtime=service.runtime,
+        streams=draft_streams,
+        has_daemons=bool(d_daemons),
+        daemon_safe=safe,
+    )
+    if published is _UNSET:
+        published = (
+            await db.get(ServiceRevision, service.published_revision_id)
+            if service.published_revision_id is not None
+            else None
+        )
+    if (
+        published is not None
+        and not safe
+        and _revision_streams(published.daemons, published.stream, overrides, published.tools)
+    ):
+        raise ServiceDefinitionError(
+            "stream_daemons_unsafe",
+            "stream_daemon_safe",
+            "The published version streams a live view over its daemons; keep "
+            "stream_daemon_safe on (a daemon is shared by every employee), or switch the live "
+            "view off first.",
+        )
+
+
+async def has_daemons_anywhere(db: AsyncSession, service: Service) -> bool:
+    """The service's draft or published version has daemons: the live view's statement may be
+    needed (shown by the admin page)."""
+    return bool(service.daemons) or bool(await service_revisions.published_daemons(db, service))
 
 
 async def _service_or_404(db: AsyncSession, service_id: UUID) -> Service:
@@ -204,15 +281,12 @@ async def set_setting(
                 "settings together.",
             )
         if new.live_view is True:
-            # Turning a live view on for a service with daemons asks for the statement first.
-            daemons = service.daemons or await service_revisions.published_daemons(db, service)
+            # Turning a live view on for a service with daemons asks for the statement first,
+            # judged on the draft and the published version alike.
+            overrides = {n: t.live_view for n, t in (await load(db, service_id)).items()}
+            overrides[tool_name] = True
             try:
-                check_live_view(
-                    runtime=service.runtime,
-                    streams=True,
-                    has_daemons=bool(daemons),
-                    daemon_safe=service.stream_daemon_safe,
-                )
+                await check_live_view_rule(db, service, overrides=overrides)
             except ServiceDefinitionError as exc:
                 raise _refusal(exc.code, "live_view", exc.message) from exc
         existing = (

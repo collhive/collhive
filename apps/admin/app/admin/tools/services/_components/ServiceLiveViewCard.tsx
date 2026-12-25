@@ -37,7 +37,9 @@ export function ServiceLiveViewCard({
   onChange: (patch: Partial<ServiceSettingsDraft>) => void;
   onToolChanged: () => void;
 }) {
-  const hasDaemons = (service.daemons?.length ?? 0) > 0;
+  // The server says whether the draft or the published version has daemons: the statement is
+  // shown exactly when it may refuse.
+  const hasDaemons = service.stream_needs_daemon_statement === true;
   const blocked = hasDaemons && service.stream_daemon_safe !== true;
   return (
     <Card header={{ title: "Live view" }}>

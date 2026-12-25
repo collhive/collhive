@@ -434,6 +434,9 @@ class ServiceResponse(BaseModel):
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
     stream_daemon_safe: bool = False
+    # The draft or the published version has daemons: a tool may then stream only with
+    # ``stream_daemon_safe`` (the page shows the statement; the server refuses without it).
+    stream_needs_daemon_statement: bool = False
     # Whether the PUBLISHED version declares the `forget_user` hook (CollHive calls it when an
     # employee is deleted, so the service removes their data from its folder). False for a
     # service with no published version and for every stdio MCP service (no SDK there).

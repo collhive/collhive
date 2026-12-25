@@ -578,7 +578,7 @@ def _scan_hooks(source: str) -> list[str]:
 
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
-) -> tuple[str, list[str], list[Any] | None, list[Any], dict[str, Any] | None]:
+) -> tuple[str, list[str], list[Any] | None, list[Any], dict[str, Any] | None, list[str] | None]:
     """The code to export (the chosen version's, else the published version's, else the draft),
     the hooks that version declares, its daemons, its build-time files and its live view
     definition (a version's are frozen on it, like its code; the draft's are the service's own).
@@ -592,6 +592,8 @@ async def _export_source(
     worst declares ``context_api`` 2 for a service that does not register it."""
     draft_files = [f.model_dump() for f in service.files]
     draft_stream = service.stream.model_dump(mode="json") if service.stream else None
+    # None: the draft's tools are not known yet (never built), so nothing can be said against it.
+    draft_tools = [t.name for t in service.tools] or None
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
@@ -616,16 +618,18 @@ async def _export_source(
                     service.daemons or None,
                     draft_files,
                     draft_stream,
+                    [t["name"] for t in built.tools or [] if isinstance(t, dict)],
                 )
             if service.runtime == ServiceRuntime.STDIO_MCP:
                 # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
-                return service.source, [], service.daemons or None, draft_files, draft_stream
+                return service.source, [], service.daemons or None, draft_files, draft_stream, None
             return (
                 service.source,
                 _scan_hooks(service.source),
                 service.daemons or None,
                 draft_files,
                 draft_stream,
+                draft_tools,
             )
         revision = (
             await db.execute(
@@ -642,6 +646,7 @@ async def _export_source(
             revision.daemons or None,
             list(revision.files or []),
             revision.stream or None,
+            [t["name"] for t in revision.tools or [] if isinstance(t, dict)],
         )
 
 
@@ -657,7 +662,7 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source, hooks, daemons, files, stream = await _export_source(service, revision_id)
+    source, hooks, daemons, files, stream, tool_names = await _export_source(service, revision_id)
     # The admin's per-tool switches over the exported version's definition: the effective
     # settings are what is written.
     switches = {
@@ -666,7 +671,7 @@ async def export_service(
     streaming = (
         []
         if service.runtime == ServiceRuntime.STDIO_MCP
-        else _effective_stream_tools(stream, switches)
+        else _effective_stream_tools(stream, switches, tool_names)
     )
     chosen_id, chosen_version = _export_identity(
         service.display_name,
@@ -691,12 +696,18 @@ async def export_service(
 
 
 def _effective_stream_tools(
-    stream: dict[str, Any] | None, switches: dict[str, bool | None]
+    stream: dict[str, Any] | None,
+    switches: dict[str, bool | None],
+    tool_names: list[str] | None = None,
 ) -> list[str]:
     """The tools that stream, definition order first: the version's ``stream.tools`` with the
-    admin's switches applied (off removes, on adds)."""
+    admin's switches applied (off removes, on adds). A switch is kept by tool name across
+    versions, so only the tools the exported version HAS count (*tool_names*; None = not known,
+    a draft never built): the export says "a tool of this version streams" or says nothing."""
     named = stream_tool_names(stream)
     streaming = streaming_tools(named, switches)
+    if tool_names is not None:
+        streaming &= set(tool_names)
     return [t for t in named if t in streaming] + sorted(streaming - set(named))
 
 

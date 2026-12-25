@@ -23047,7 +23047,7 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Definition Schema",
-            "description": "The definition format version. This CollHive reads 1."
+            "description": "The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view."
           },
           "context_api": {
             "anyOf": [
@@ -36567,6 +36567,11 @@
           "stream_daemon_safe": {
             "type": "boolean",
             "title": "Stream Daemon Safe",
+            "default": false
+          },
+          "stream_needs_daemon_statement": {
+            "type": "boolean",
+            "title": "Stream Needs Daemon Statement",
             "default": false
           },
           "forget_user_hook": {

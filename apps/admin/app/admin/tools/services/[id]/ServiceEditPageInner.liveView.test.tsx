@@ -180,10 +180,20 @@ describe("Live view card", () => {
     let safe = false;
     routeFetch(fetchStub, {
       [`GET ${SVC}`]: () =>
-        service({ daemons: [DAEMON], stream_daemon_safe: safe, tools: [streamingTool()] }),
+        service({
+          daemons: [DAEMON],
+          stream_needs_daemon_statement: true,
+          stream_daemon_safe: safe,
+          tools: [streamingTool()],
+        }),
       [`PATCH ${SVC}`]: ({ body }) => {
         safe = body.stream_daemon_safe;
-        return service({ daemons: [DAEMON], stream_daemon_safe: safe, tools: [streamingTool()] });
+        return service({
+          daemons: [DAEMON],
+          stream_needs_daemon_statement: true,
+          stream_daemon_safe: safe,
+          tools: [streamingTool()],
+        });
       },
     });
     const user = userEvent.setup();
@@ -200,6 +210,18 @@ describe("Live view card", () => {
         within(screen.getByTestId("service-live-view-greet")).getByRole("switch")
       ).toBeEnabled()
     );
+  });
+
+  it("shows the statement when only the published version has daemons", async () => {
+    // The draft dropped its daemons; the published version still has them.
+    routeFetch(fetchStub, {
+      [`GET ${SVC}`]: () =>
+        service({ daemons: null, stream_needs_daemon_statement: true, tools: [streamingTool()] }),
+    });
+    renderPage();
+    const row = await screen.findByTestId("service-live-view-greet");
+    expect(screen.getByRole("checkbox", { name: /No daemon of this service/ })).toBeInTheDocument();
+    expect(within(row).getByRole("switch")).toBeDisabled();
   });
 
   it("shows no daemon statement for a service without daemons", async () => {

@@ -437,11 +437,92 @@ async def test_a_live_view_on_a_service_with_daemons_needs_the_statement_first(d
     # The statement cannot be withdrawn while a tool streams over daemons.
     detail = await _refusal(svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False)))
     assert detail["code"] == "stream_daemons_unsafe"
-    # Nor can daemons be added to a service that streams without the statement.
-    await svc.update_service(admin, sid, ServicePatch(daemons=None))
+    # With no streaming tool left anywhere, the statement may be withdrawn, and daemons added
+    # to a service that then streams again are refused until it is stated.
+    await service_tool_settings.set_setting(admin, sid, "search", setting_body())
     await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
-    detail = await _refusal(svc.update_service(admin, sid, ServicePatch(daemons=[WEB])))
+    detail = await _refusal(
+        service_tool_settings.set_setting(admin, sid, "search", setting_body(live_view=True))
+    )
     assert detail["code"] == "stream_daemons_unsafe"
+
+
+@pytest.mark.asyncio
+async def test_the_statement_is_judged_on_the_published_version_too(db, runner):
+    # Published: daemon chrome, the statement on, `search` switched on.
+    world = await make_service_world(db, runner, daemons=[WEB], stream_daemon_safe=True)
+    sid, admin = world.service.id, world.admin
+    await service_tool_settings.set_setting(admin, sid, "search", setting_body(live_view=True))
+    # The draft drops its daemons (it changes nothing live)...
+    await svc.update_service(admin, sid, ServicePatch(daemons=None))
+    # ...but the published version still streams over its daemon, so the statement stays.
+    detail = await _refusal(svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False)))
+    assert (detail["code"], detail["field"]) == ("stream_daemons_unsafe", "stream_daemon_safe")
+    assert (await svc.get_service(sid)).stream_daemon_safe is True
+    # The response says the statement matters although the draft has no daemons.
+    assert (await svc.get_service(sid)).stream_needs_daemon_statement is True
+
+
+@pytest.mark.asyncio
+async def test_a_definition_stream_dropped_from_the_draft_does_not_free_the_published_one(
+    db, runner
+):
+    world = await make_service_world(
+        db,
+        runner,
+        daemons=[WEB],
+        stream=ServiceStreamDefinition(**STREAM),
+        stream_daemon_safe=True,
+    )
+    sid, admin = world.service.id, world.admin
+    await svc.update_service(admin, sid, ServicePatch(stream=ServiceStreamDefinition(tools=[])))
+    detail = await _refusal(svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False)))
+    assert detail["code"] == "stream_daemons_unsafe"
+    # The admin's own switch overrides the definition, the published version's too.
+    await service_tool_settings.set_setting(admin, sid, "search", setting_body(live_view=False))
+    stated = await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
+    assert stated.stream_daemon_safe is False
+
+
+@pytest.mark.asyncio
+async def test_a_version_that_streams_over_daemons_is_not_published_without_the_statement(
+    db, runner
+):
+    world = await make_service_world(db, runner, daemons=[WEB])
+    sid, admin = world.service.id, world.admin
+    streaming = await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=2,
+        daemons=[WEB],
+        stream=ServiceStreamDefinition(**STREAM),
+    )
+    detail = await _refusal(svc.publish_revision(admin, sid, streaming.id))
+    assert (detail["code"], detail["field"]) == ("stream_daemons_unsafe", "stream_daemon_safe")
+    assert (await svc.get_service(sid)).published_revision.id == world.revision.id
+    # With the statement, it publishes.
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=True))
+    published = await svc.publish_revision(admin, sid, streaming.id)
+    assert published.published_revision.id == streaming.id
+    # A newer plain version, then the statement withdrawn (nothing published streams)...
+    plain = await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=3,
+        daemons=[WEB],
+    )
+    await svc.publish_revision(admin, sid, plain.id)
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
+    # ...and a rollback to the streaming version is refused.
+    detail = await _refusal(svc.publish_revision(admin, sid, streaming.id))
+    assert detail["code"] == "stream_daemons_unsafe"
+    assert (await svc.get_service(sid)).published_revision.id == plain.id
 
 
 # --- the build check --------------------------------------------------------------------------
@@ -540,6 +621,31 @@ async def test_export_writes_the_effective_live_view_and_declares_context_api_4(
 
 
 @pytest.mark.asyncio
+async def test_export_lists_only_tools_the_exported_version_has(db, runner):
+    old = tool_spec("old")
+    world = await make_service_world(db, runner, tools=[SEARCH_TOOL, old])
+    sid, admin = world.service.id, world.admin
+    await service_tool_settings.set_setting(admin, sid, "old", setting_body(live_view=True))
+    document = _yaml_of(await definitions.export_service(sid))
+    assert document["stream"]["tools"] == ["old"] and document["requires"]["context_api"] == 4
+    # A newer version without `old`: the switch is kept by name, but it streams nothing here.
+    await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        publish=True,
+    )
+    document = _yaml_of(await definitions.export_service(sid))
+    assert "stream" not in document and document["requires"]["context_api"] == 1
+    # The earlier version still exports its own.
+    document = _yaml_of(await definitions.export_service(sid, revision_id=world.revision.id))
+    assert document["stream"]["tools"] == ["old"]
+
+
+@pytest.mark.asyncio
 async def test_an_exported_live_view_imports_again(db, admin, runner):
     async with _client(_app(admin)) as client:
         imported = await client.post(
@@ -607,6 +713,23 @@ async def test_an_environment_tool_has_a_live_view_flag_and_the_environment_its_
     assert (updated.stream_max_fps, updated.stream_max_frame_bytes) == (30, 32768)
     payload = audit.rows(AdminActionType.EXECUTION_ENVIRONMENT_UPDATED)[-1].confirmed_payload
     assert payload["live_view_tools"] == ["plain"] and payload["stream_max_fps"] == 30
+    assert payload["previous_live_view_tools"] == ["watch"]
+    # Turning the last one off is in the trail too: before and after.
+    off = await environments.update_execution_environment(
+        actor,
+        created.id,
+        ExecutionEnvironmentPatch(tools=[_env_tool(live_view=False), _env_tool("plain")]),
+    )
+    assert [t.live_view for t in off.tools] == [False, False]
+    last = audit.rows(AdminActionType.EXECUTION_ENVIRONMENT_UPDATED)[-1].confirmed_payload
+    assert (last["live_view_tools"], last["previous_live_view_tools"]) == ([], ["plain"])
+    await environments.update_execution_environment(
+        actor,
+        created.id,
+        ExecutionEnvironmentPatch(
+            tools=[_env_tool(live_view=False), _env_tool("plain", live_view=True)]
+        ),
+    )
     # A save of the limits alone leaves the tools (and their flags) as they are.
     only = await environments.update_execution_environment(
         actor, created.id, ExecutionEnvironmentPatch(stream_max_frame_bytes=16384)

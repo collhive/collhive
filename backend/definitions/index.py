@@ -14,7 +14,11 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from backend.constants import DEFINITION_SCHEMA_VERSIONS, SERVICE_CONTEXT_API_VERSION
+from backend.constants import (
+    DEFINITION_SCHEMA_VERSIONS,
+    SERVICE_CONTEXT_API_VERSION,
+    SERVICE_DEFINITION_SCHEMA_VERSIONS,
+)
 from backend.schemas.definition_sources import (
     INDEX_SCHEMA_VERSION,
     DefinitionIndex,
@@ -66,9 +70,14 @@ def parse_index(data: bytes) -> DefinitionIndex:
         ) from exc
 
 
-def compatibility(version: IndexVersion) -> str | None:
-    """None when this CollHive can run *version*, else the reason code."""
-    if version.requires.definition_schema not in DEFINITION_SCHEMA_VERSIONS:
+def compatibility(version: IndexVersion, kind: str | None = None) -> str | None:
+    """None when this CollHive can run *version*, else the reason code. *kind* (the entry's
+    ``workspace`` or ``service``): a service reads fewer definition schemas than a workspace
+    (the live view's schema 2 is a workspace's), so a service entry at 2 is not offered."""
+    readable = (
+        SERVICE_DEFINITION_SCHEMA_VERSIONS if kind == "service" else DEFINITION_SCHEMA_VERSIONS
+    )
+    if version.requires.definition_schema not in readable:
         return "definition_schema_unsupported"
     needed = version.requires.context_api
     if needed is not None and needed > SERVICE_CONTEXT_API_VERSION:
@@ -124,7 +133,7 @@ def newer_than(candidate: str, current: str) -> bool:
 def compatible_versions(definition: IndexDefinition) -> list[IndexVersion]:
     ordered = sort_newest_first([v.version for v in definition.versions])
     by_version = {v.version: v for v in definition.versions}
-    return [by_version[n] for n in ordered if compatibility(by_version[n]) is None]
+    return [by_version[n] for n in ordered if compatibility(by_version[n], definition.kind) is None]
 
 
 def find_definition(

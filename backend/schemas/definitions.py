@@ -101,7 +101,11 @@ class DefinitionRequires(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     definition_schema: int = Field(
-        ge=1, description="The definition format version. This CollHive reads 1."
+        ge=1,
+        description=(
+            "The definition format version. A service reads 1; a workspace reads 1, and 2 when "
+            "a tool has a live view."
+        ),
     )
     context_api: int | None = Field(
         default=None,

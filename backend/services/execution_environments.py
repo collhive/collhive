@@ -673,7 +673,9 @@ async def update_execution_environment(
                 setattr(environment, field, changes[field])
 
         manifest_changed = "tools" in changes or "exec_tool_enabled" in changes
+        live_before: list[str] = []
         if body.tools is not None:
+            live_before = [t.name for t in await _tools_of(db, environment_id) if t.live_view]
             await db.execute(
                 delete(EnvironmentTool).where(EnvironmentTool.environment_id == environment_id)
             )
@@ -716,7 +718,11 @@ async def update_execution_environment(
         }
         if body.tools is not None:
             payload["tool_names"] = [t.name for t in tools]
-            payload.update(_live_view_audit(tools))
+            live_after = [t.name for t in tools if t.live_view]
+            if live_before or live_after:
+                # Before and after, so turning the last one off is in the trail too.
+                payload["live_view_tools"] = live_after
+                payload["previous_live_view_tools"] = live_before
         if build_id is not None:
             payload["build_id"] = str(build_id)
         if changes or size_sent or body.tools is not None or runner_audit is None:
