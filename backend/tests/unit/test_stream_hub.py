@@ -900,7 +900,6 @@ async def test_the_last_frame_written_while_the_relay_owes_its_debt_is_still_the
             assert relays[0].on_data(envelope("F", jpeg_of_size(512 * 1024), window)) == 0.0
         for _ in range(60):
             assert relays[0].on_data(envelope("T", b"x", window)) == 0.0
-        clock.now += 1
         assert relays[0].on_data(envelope("F", final, window)) == 0.0
         relays[0].on_data(f"E 0 {window}\n".encode())
 
@@ -968,3 +967,33 @@ async def test_a_flood_of_tiny_records_in_the_drain_is_bounded_by_the_record_cap
     assert len(free) <= STREAM_DRAIN_MAX_RECORDS
     assert len(tiny) * len(free) < STREAM_DRAIN_MAX_BYTES  # it was the records that ran out
     assert answers[-1] > 0.0  # then the debt is honoured again
+
+
+def test_the_kept_frame_is_the_newest_valid_one_even_when_the_rate_limit_dropped_it():
+    clock = Clock()
+    window = CallStream(spec(max_fps=30), clock=clock)
+    frames = [jpeg(bytes([i])) for i in range(31)]
+    for frame in frames:
+        window.accept(Record("F", 0, frame))
+    assert window.frames_sent == 30  # the 31st was not pushed to viewers
+    assert window.last_frame == frames[29]
+    assert base64.b64decode(window.finish().last_frame) == frames[30]
+
+
+@pytest.mark.asyncio
+async def test_a_drained_backlog_longer_than_the_rate_keeps_its_final_frame():
+    hub, relays = StreamHub(clock=Clock()), []
+    pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
+    assert await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+    frames = [jpeg(bytes([i])) for i in range(40)]
+
+    async def flush_backlog(window: int = 0) -> None:
+        relays[0].flushed += 1
+        for frame in frames:
+            relays[0].on_data(envelope("F", frame, window))
+        relays[0].on_data(f"E 0 {window}\n".encode())
+
+    relays[0].flush = flush_backlog  # type: ignore[method-assign]
+    summary = await pump.close_window()
+    assert base64.b64decode(summary.last_frame) == frames[-1]

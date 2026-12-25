@@ -219,7 +219,10 @@ class CallStream:
         self.texts_sent = 0
         self.texts_dropped = 0
         self.bytes = 0
-        self.last_frame: bytes | None = None
+        self.last_frame: bytes | None = None  # the newest frame pushed to viewers
+        # The newest valid frame, rate-limited or not (one candidate, a max-size frame at most):
+        # what the summary reports, so a burst never leaves an earlier frame as "the last".
+        self.newest_frame: bytes | None = None
         self.last_text: str | None = None
         self.broken = False
 
@@ -258,9 +261,12 @@ class CallStream:
             "frame" not in self.kinds
             or not data.startswith(_JPEG_MAGIC)
             or len(data) > self.max_frame_bytes
-            or not self._frame_rate.take()
         ):
             self.frames_dropped += 1
+            return
+        self.newest_frame = data
+        if not self._frame_rate.take():
+            self.frames_dropped += 1  # valid, kept as the newest, but not pushed to viewers
             return
         self.frames_sent += 1
         self.bytes += len(data)
@@ -325,8 +331,8 @@ class CallStream:
             bytes=self.bytes,
             duration_seconds=max(self._clock() - self._started, 0.0),
             last_frame=(
-                base64.b64encode(self.last_frame).decode("ascii")
-                if self.last_frame is not None
+                base64.b64encode(self.newest_frame).decode("ascii")
+                if self.newest_frame is not None
                 else None
             ),
             last_text=self.last_text,
