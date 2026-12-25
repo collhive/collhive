@@ -406,8 +406,9 @@ class StreamSpec(_Request):
 class StreamSummary(BaseModel):
     """What a call streamed, as the runner counted it. *channel*: ``ok``; ``unavailable``: the
     relay could not start (the sandbox's image or filesystem), so the call ran with no channel;
-    ``broken``: the channel broke its format and was closed mid-call. *last_frame* is the last
-    accepted JPEG (base64), *last_text* the last status line; both None when nothing came."""
+    ``broken``: the channel broke its format and was closed mid-call. *last_frame* is the newest
+    valid JPEG (base64), kept even when the frame rate stopped it being sent to viewers,
+    *last_text* the last status line; both None when nothing came."""
 
     channel: Literal["ok", "unavailable", "broken"] = "ok"
     frames_sent: int = 0
