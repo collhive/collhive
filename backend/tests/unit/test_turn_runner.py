@@ -696,3 +696,23 @@ async def test_a_stored_answer_is_not_the_running_text_and_the_chain_step_follow
     assert runner.snapshot(user, conv).chain_step == 1
     release.set()
     await idle(runner)
+
+
+@pytest.mark.asyncio
+async def test_a_step_noted_as_it_starts_is_what_the_snapshot_names():
+    """A resumed paused step and a step another runner reclaimed start without a
+    `chain_step` frame; they note their number as they begin, so the snapshot names it."""
+    runner = InProcessTurnRunner(4)
+    user, conv = uuid.uuid4(), uuid.uuid4()
+    gate = asyncio.Event()
+
+    async def body(ctx: TurnContext) -> None:
+        ctx.bind_prompt(uuid.uuid4(), uuid.uuid4(), "turn-6")
+        await ctx.acquire_slot(5)
+        ctx.note_chain_step(3)
+        await gate.wait()
+
+    runner.start(request(user, conv, Viewer(), body))
+    await until(lambda: runner.snapshot(user, conv).chain_step == 3)
+    gate.set()
+    await idle(runner)

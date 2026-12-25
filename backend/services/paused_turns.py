@@ -81,6 +81,9 @@ class PausedTurn:
     reason: TurnWaitReason
     # From the encrypted checkpoint; None when it cannot be read.
     pause: PauseInfo | None = None
+    # The persona step of a chained turn it paused on (``messages.chain_step`` of the
+    # prompt; 0 for the first persona or a turn that is not chained).
+    chain_step: int = 0
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ async def read_paused_turn(user_id: UUID, conversation_id: UUID) -> PausedTurn |
                     Message.heartbeat_claim,
                     Message.turn_wait_reason,
                     Message.turn_checkpoint,
+                    Message.chain_step,
                 )
                 .join(Conversation, Conversation.id == Message.conversation_id)
                 .where(
@@ -140,6 +144,7 @@ async def read_paused_turn(user_id: UUID, conversation_id: UUID) -> PausedTurn |
             claim=row.heartbeat_claim,
             reason=TurnWaitReason(row.turn_wait_reason),
             pause=state.pause if state is not None else None,
+            chain_step=row.chain_step or 0,
         )
 
 

@@ -304,6 +304,7 @@ async def get_conversation(
             wait_reason=paused.reason.value,
             turn_id=pause.turn_id if pause is not None else None,
             user_message_id=paused.message_id,
+            chain_step=paused.chain_step,
             question=(
                 ActiveTurnQuestionOut(
                     request_id=paused.claim.hex,

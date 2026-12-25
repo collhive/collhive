@@ -552,7 +552,9 @@ function adoptActiveTurn(
     // moment AFTER the answer is stored. An attempt still on the step of that answer is
     // finishing, not starting a step of its own: drawing it live would show the answer twice
     // (the runner's text snapshot fills it). Only an attempt past that step is a new bubble.
-    if ((active.chain_step ?? 0) < step) return;
+    // A PAUSED turn holds no task, so it is never the attempt that wrote the answer on
+    // screen: it is drawn (its question or card and Stop), whatever step it names.
+    if (active.status !== "paused" && (active.chain_step ?? 0) < step) return;
     turns.push(
       live({
         ...hydratedTurn(latestUser.msg, null, false, step),

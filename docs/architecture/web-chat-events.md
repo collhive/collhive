@@ -989,7 +989,7 @@ frame (it attached late) re-reads the conversation on `idle`.
    answer (no `user_message_id`) reopens that answer. When the latest reply is a finished
    answer, the running turn is the next persona's step only if its `chain_step` is past
    that answer's step; otherwise it is the attempt that wrote the answer, still finishing
-   (the server reports a turn until its task has ended), and it is left undrawn - drawn, it
+   (the server reports a turn until its task has ended), and it is left undrawn - never a PAUSED turn, which holds no task and is always drawn - drawn, it
    would show the answer twice. The client remembers it and reads the conversation again on
    the conversation's next `turn_state` `idle`. The engine's current turn is
    then the adopted turn, so its frames render (`text_chunk` and the rest carry its `turn_id`).

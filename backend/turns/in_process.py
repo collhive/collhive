@@ -263,6 +263,9 @@ class _Turn:
         self._finishing = False
         self.stop_pending = False
 
+    def note_chain_step(self, step: int) -> None:
+        self.chain_step = step
+
     def begin_finishing(self) -> None:
         self._finishing = True
         task = self.task

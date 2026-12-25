@@ -185,6 +185,11 @@ class TurnContext(Protocol):
         before it): a Stop is taken again, which ``begin_finishing`` of the step before had
         started refusing."""
 
+    def note_chain_step(self, step: int) -> None:
+        """The step of a chained turn this attempt runs (0: the first persona, or a turn that
+        is not chained), noted as every step starts - a resumed or reclaimed step has no
+        `chain_step` frame - so the turn's snapshot names it."""
+
     def begin_finishing(self) -> None:
         """The model run is over and the turn now only stores its outcome:
         from here a Stop is refused (``stop`` returns False) and never

@@ -391,6 +391,9 @@ class _NullTurnContext:
     def begin_step(self) -> None:
         pass
 
+    def note_chain_step(self, step: int) -> None:
+        pass
+
     def begin_finishing(self) -> None:
         pass
 
@@ -1824,6 +1827,9 @@ async def _process_turn_once(
                 raise asyncio.CancelledError
 
         gathered_turn.checkpoint_cb = _write_checkpoint
+        # The turn's snapshot names the step this attempt runs, whatever started it (a
+        # chained step, a resumed pause, a step reclaimed by another runner).
+        ctx.note_chain_step(chain_step_index)
         if chain_step_index > 0 or retry_of is not None:
             # The prompt names the step it is on, for the writers outside this run (a Stop of
             # a paused step); a fresh step also starts from no checkpoint.

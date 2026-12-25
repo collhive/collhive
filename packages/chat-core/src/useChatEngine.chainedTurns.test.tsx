@@ -313,6 +313,32 @@ describe("a chained turn, reloaded", () => {
     expect(chained.some((t) => t.attached)).toBe(false);
   });
 
+  it("a chained step paused after the first answer is drawn with its card and Stop, however its step is reported", () => {
+    const turns = buildHydratedTurns(
+      [
+        msg({ sequence: 1, role: "user", id: "msg-1" }),
+        msg({ sequence: 2, role: "assistant", content: "from A" }),
+      ],
+      Date.now(),
+      {
+        status: "paused",
+        wait_reason: "tool_limit",
+        turn_id: "srv-step-1",
+        user_message_id: "msg-1",
+        chain_step: 0,
+        question: { request_id: "claim-1", calls_made: 5, soft_limit: 5, hard_limit: 12 },
+      } as never
+    );
+    expect(turns).toHaveLength(2);
+    expect(turns[1]).toMatchObject({
+      status: "pending",
+      attached: true,
+      pausedFor: "tool_limit",
+      chainStep: 1,
+      toolLimitPrompt: { requestId: "claim-1", callsMade: 5 },
+    });
+  });
+
   it("a retry attempt running after an error reply stays a retry", () => {
     const turns = buildHydratedTurns(
       [
