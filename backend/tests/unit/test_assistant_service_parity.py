@@ -106,7 +106,12 @@ MAPPED: dict[tuple[str, str], tuple[str, bool]] = {
 
 #: Routes with no Assistant tool, each with the reason. Empty on purpose: add one only with a
 #: reason a reviewer accepts.
-EXCEPTIONS: dict[tuple[str, str], str] = {}
+EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("POST", f"{S}/{{service_id}}/try/live"): (
+        "mints a handle the browser uses to open a live view stream while Try it runs; the "
+        "Assistant cannot watch a stream, and its own Try it tool has no view to attach"
+    ),
+}
 
 #: POST routes that write nothing (a preview): their tool is read-only.
 READ_ONLY_POSTS = {

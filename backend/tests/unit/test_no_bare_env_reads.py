@@ -76,7 +76,7 @@ _ALLOWLIST: dict[tuple[str, int], str] = {
         "BUS_BACKEND is a validated closed-set enum -- an explicit '' is rejected with a clear "
         "message naming every valid value, not silently defaulted"
     ),
-    ("backend/main.py", 633): (
+    ("backend/main.py", 634): (
         "_resolve_cors_origins: CORS_ALLOW_ORIGINS='' is a deliberate, documented empty "
         "allow-list -- meaningful empty, must NOT widen to "
         "DEFAULT_CORS_ALLOW_ORIGINS the way 'unset' would"
