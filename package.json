@@ -24,7 +24,7 @@
     "lint:colors": "npm run lint:colors --workspace apps/admin",
     "lint:no-dialog-inputs": "npm run lint:no-dialog-inputs --workspace apps/admin",
     "lint:radius": "npm run lint:radius --workspace apps/admin",
-    "lint:duplication": "jscpd",
+    "lint:dupes": "jscpd",
     "lint:deadcode": "knip --no-exit-code",
     "lint:deadcode:py": "$(test -x .venv/bin/python && echo .venv/bin/python || echo python3) scripts/check-deadcode-py.py",
     "lint:db-access": "python3 scripts/check-db-access.py",

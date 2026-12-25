@@ -16,7 +16,7 @@ migrated domain by domain — this script was deliberately report-only (always
 exit 0) while the count fell, precisely so that turning on a failing build
 early wouldn't make `--no-verify` routine. The count reached
 zero, so the gate went live in the same slice. This
-mirrors how `lint:duplication` was introduced report-only first.
+mirrors how `lint:dupes` was introduced report-only first.
 
 Tests are exempt deliberately, not pragmatically. They must be able to query
 directly to verify things no service interface exposes — that `messages.content`

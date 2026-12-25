@@ -308,7 +308,7 @@ Two supporting conventions: `backend/tests/unit/` never touches a real database,
 
 `scripts/check-db-access.py` (`npm run lint:db-access`) reports every file importing `sqlalchemy`, `backend.db.models`, or `backend.db.session` outside the three allowed directories. It skips the bodies of `if TYPE_CHECKING:` blocks — those imports never execute, and the rule is about runtime database access, not type annotations; the `else` branch is still scanned, so the guard cannot smuggle a real import past the check.
 
-Introduced report-only (the same posture as `lint:components` and `lint:duplication`) while the count fell from 89, so that failing the build would not make `--no-verify` routine. **Since 2026-08-27 it is a CI gate**: the `lint` job runs `--strict`, which exits 1 on any violation. `npm run lint:db-access` is the same check locally.
+Introduced report-only (the same posture as `lint:components` and `lint:dupes`) while the count fell from 89, so that failing the build would not make `--no-verify` routine. **Since 2026-08-27 it is a CI gate**: the `lint` job runs `--strict`, which exits 1 on any violation. `npm run lint:db-access` is the same check locally.
 
 The check reports the root it scanned. That line is not decoration: the script previously derived its root from its own `__file__`, so running one checkout's copy from inside a git worktree silently scanned the wrong tree and returned a count unrelated to the code under review — a way to certify a change green against a tree it never touched. It now resolves the root from the invoking directory (`git rev-parse --show-toplevel`, falling back to the old behaviour outside a checkout) and prints it.
 

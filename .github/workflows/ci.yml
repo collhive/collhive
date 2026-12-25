@@ -194,6 +194,62 @@ jobs:
         # like the other checks in this job.
 
   # ---------------------------------------------------------------------------
+  # Code-health reports: duplication (jscpd) and dead code (knip, vulture).
+  # REPORT-ONLY by design: findings never fail the job; it fails only when a
+  # tool cannot run (broken config, missing binary). Its own job, not a Lint
+  # step, because it needs Node AND the Python dev lock (Lint has no Node) and
+  # because a report that may be noisy should not sit inside the job that gates.
+  # A gate (a ratchet on new copies) is a later, maintainer decision.
+  # ---------------------------------------------------------------------------
+  reports:
+    name: Code-health reports
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install vulture from the dev lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
+
+      - name: Duplication report (jscpd)
+        run: npm run lint:dupes
+        # Exits 0 on findings (no threshold, no --exit-code in .jscpd.json);
+        # non-zero only for a broken config or a missing binary.
+
+      - name: Dead-code report, TypeScript (knip)
+        run: npm run lint:deadcode
+        # `knip --no-exit-code`: findings print, exit 0.
+
+      - name: Dead-code report, Python (vulture)
+        run: npm run lint:deadcode:py
+        # scripts/check-deadcode-py.py always returns 0 and prints its count;
+        # it picks .venv/bin/python when it exists.
+
+      - name: Upload the duplication report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: jscpd-report
+          path: reports/jscpd/jscpd-report.json
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
   # Backend tests (integration tests require a real PostgreSQL — provided here
   # as a `services` container; see ARCHITECTURE.md §Testing Strategy)
   # ---------------------------------------------------------------------------
