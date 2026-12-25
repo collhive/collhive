@@ -348,7 +348,7 @@ function makeStream(spec, dir, log) {
       try {
         if (!enabled || !kinds.has("text")) return;
         if (typeof text !== "string") return drop("stream_text needs a string");
-        const line = Array.from(text.replace(CONTROL, " ").trim()).slice(0, STREAM_TEXT_MAX_CHARS).join("");
+        const line = Array.from(scrubText(text).replace(CONTROL, " ").trim()).slice(0, STREAM_TEXT_MAX_CHARS).join("");
         if (!line) return;
         if (!slot("text")) return drop(`status lines over the rate of ${fps} a second`);
         send("T", Buffer.from(line, "utf8"));

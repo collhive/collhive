@@ -960,6 +960,12 @@ class SandboxService:
             )
             response.stream = await self._close_stream(pump, call_stream, stop=True)
             return response
+        except BaseException:
+            # Whatever went wrong, the relay and its directory do not stay behind.
+            if pump is not None:
+                with suppress(Exception):
+                    await asyncio.shield(pump.stop())
+            raise
         finally:
             if pump is not None:
                 pump.abandon()

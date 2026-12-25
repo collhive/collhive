@@ -20,6 +20,7 @@ import asyncio
 import base64
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
@@ -32,6 +33,7 @@ from backend.constants import (
     STREAM_ENV_MAX_FRAME_BYTES,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_PARSE_BYTES_PER_SECOND,
     STREAM_RELAY_DRAIN_SECONDS,
     STREAM_RELAY_READY_SECONDS,
     STREAM_SUBSCRIBER_QUEUE,
@@ -59,19 +61,21 @@ class _Bucket:
     """A token bucket: *rate* a second, a burst of up to one second's worth (the exec stream
     delivers in pieces, so frames written evenly can arrive together)."""
 
-    def __init__(self, rate: float, clock: Callable[[], float]) -> None:
+    def __init__(
+        self, rate: float, clock: Callable[[], float], capacity: float | None = None
+    ) -> None:
         self._rate = rate
-        self._capacity = max(rate, 1.0)
+        self._capacity = max(rate, 1.0) if capacity is None else capacity
         self._tokens = self._capacity
         self._clock = clock
         self._at = clock()
 
-    def take(self) -> bool:
+    def take(self, cost: float = 1.0) -> bool:
         now = self._clock()
         self._tokens = min(self._capacity, self._tokens + (now - self._at) * self._rate)
         self._at = now
-        if self._tokens >= 1.0:
-            self._tokens -= 1.0
+        if self._tokens >= cost:
+            self._tokens -= cost
             return True
         return False
 
@@ -111,6 +115,11 @@ class CallStream:
         self._frame_rate = _Bucket(self.max_fps, clock)
         self._text_rate = _Bucket(self.max_fps, clock)
         self._splitter = JpegSplitter(self.max_frame_bytes)
+        # What the splitter may be fed: bytes a second, with room for one whole frame.
+        parse_rate = min(self.max_fps * self.max_frame_bytes, STREAM_PARSE_BYTES_PER_SECOND)
+        self._parse_budget = _Bucket(
+            parse_rate, clock, capacity=max(self.max_frame_bytes, parse_rate / 4)
+        )
         self._viewers: list[Subscription] = []
         self._finished = False
         self.frames_sent = 0
@@ -132,6 +141,10 @@ class CallStream:
         if record.kind == "F":
             self._frame(record.data)
         elif record.kind == "S":
+            if not self._parse_budget.take(len(record.data)):
+                # Over what one call may make the runner parse: dropped unread.
+                self.frames_dropped += 1
+                return
             before = self._splitter.dropped
             for frame in self._splitter.feed(record.data):
                 self._frame(frame)
@@ -330,8 +343,9 @@ class StreamPump:
                 # request ended; the end answer comes after all of it.
                 self._end.clear()
                 try:
-                    await self._relay.flush()
-                    await asyncio.wait_for(self._end.wait(), STREAM_RELAY_DRAIN_SECONDS)
+                    # ONE bound for the flush and the wait for the end answer: a call that stops
+                    # its own relay (so the bell fills) delays its response by at most this.
+                    await asyncio.wait_for(self._drain(self._relay), STREAM_RELAY_DRAIN_SECONDS)
                 except Exception as exc:  # noqa: BLE001 - the drain is best effort
                     if _is_gone(exc):
                         raise
@@ -339,6 +353,10 @@ class StreamPump:
             self._window = None
         stream.broken = self._broken
         return self._hub.close(self._sandbox_id, stream)
+
+    async def _drain(self, relay: StreamRelay) -> None:
+        await relay.flush()
+        await self._end.wait()
 
     async def stop(self) -> None:
         relay, self._relay = self._relay, None
@@ -393,8 +411,10 @@ def _is_gone(exc: BaseException) -> bool:
 
 def stream_directory(key: str) -> str:
     """The channel directory of a call: *key* is a service call's uid or an environment
-    command's call id (both safe path text)."""
-    return f"{STREAM_DIR_PREFIX}{key}"
+    command's call id (both safe path text), then a random suffix chosen here: the path is not
+    guessable, so another call of the sandbox cannot create it first and deny this one its live
+    view. The call learns it from its environment."""
+    return f"{STREAM_DIR_PREFIX}{key}-{secrets.token_hex(8)}"
 
 
 def stream_env(spec: StreamSpec, directory: str) -> dict[str, str]:

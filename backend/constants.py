@@ -3196,6 +3196,11 @@ STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
 # The largest piece `collhive-stream frames` hands over, and the number of bytes of header a
 # record starts with.
 STREAM_CHUNK_BYTES = 64 * 1024
+# Most bytes a second of `collhive-stream frames` input the runner parses for ONE call (more is
+# dropped, counted, before any parsing): one runner serves every sandbox, so what a call can make
+# it chew on has a bound of its own. Legit input is at most max_fps x max_frame_bytes, which this
+# only caps for the largest settings (30 fps of 2 MiB).
+STREAM_PARSE_BYTES_PER_SECOND = 8 * 1024 * 1024
 STREAM_HEADER_MAX_BYTES = 32
 # How long the runner waits for the relay to say it is ready (else the call runs without a
 # channel), and for it to hand over what was written before the call ended.

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 
 import pytest
 from pydantic_ai.workspaces import WorkspaceUnavailableError
@@ -76,9 +77,11 @@ async def test_a_call_that_may_stream_gets_its_channel_its_limits_and_a_window(w
     (call,) = seen.calls
     uid = call["uid"]
     # The relay runs as the call's own uid, in a directory named by it.
-    assert seen.users == [(f"{uid}:{uid}", f"{STREAM_DIR_PREFIX}{uid}")]
+    ((user, directory),) = seen.users
+    assert user == f"{uid}:{uid}"
+    assert re.fullmatch(rf"{STREAM_DIR_PREFIX}{uid}-[0-9a-f]{{16}}", directory)
     assert call["stream_env"] == {
-        STREAM_ENV: f"{STREAM_DIR_PREFIX}{uid}",
+        STREAM_ENV: directory,
         STREAM_ENV_MAX_FPS: "12",
         STREAM_ENV_MAX_FRAME_BYTES: "65536",
         STREAM_ENV_KINDS: "frame,text",

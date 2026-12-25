@@ -42,10 +42,12 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BACKEND_ROOT = _REPO_ROOT / "backend"
 
-# Directories under backend/ this scan skips entirely. `service_runtime` is the shims copied into
-# service images: they run inside a sandbox, import nothing from CollHive (so no `env_*` helper
-# exists there) and read the variables the runner sets for the call (`COLLHIVE_STREAM`).
-_EXCLUDED_DIR_NAMES = {"tests", "__pycache__", "service_runtime"}
+# Directories under backend/ this scan skips entirely.
+_EXCLUDED_DIR_NAMES = {"tests", "__pycache__"}
+# The one path skipped by its place, not by a name: `backend/service_runtime` is the shims copied
+# into service images. They run inside a sandbox, import nothing from CollHive (so no `env_*`
+# helper exists there) and read the variables the runner sets for the call (`COLLHIVE_STREAM`).
+_EXCLUDED_PATHS = ("service_runtime",)
 
 # (path relative to repo root, posix-style, 1-based line number) -> a
 # one-line reason. Keep this list SHORT — a new entry needs a real
@@ -141,7 +143,8 @@ def _scan_file(path: Path) -> list[int]:
 
 def _iter_backend_py_files():
     for path in sorted(_BACKEND_ROOT.rglob("*.py")):
-        if any(part in _EXCLUDED_DIR_NAMES for part in path.relative_to(_BACKEND_ROOT).parts):
+        parts = path.relative_to(_BACKEND_ROOT).parts
+        if any(part in _EXCLUDED_DIR_NAMES for part in parts) or parts[0] in _EXCLUDED_PATHS:
             continue
         yield path
 

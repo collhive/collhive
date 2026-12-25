@@ -214,7 +214,7 @@ class Context:
         # The live view: the channel the runner made for this call (COLLHIVE_STREAM) and the
         # limits of this request (the document's `stream`). A call not allowed to stream has
         # neither, and both methods do nothing.
-        self._stream = Stream(stream, os.environ.get("COLLHIVE_STREAM"), self.log)
+        self._stream = Stream(stream, os.environ.get("COLLHIVE_STREAM"), self.log, scrub_text)
 
     @classmethod
     def from_payload(

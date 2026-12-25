@@ -91,9 +91,9 @@ export const run = tool(
 """
 
 
-def run_shim(runtime: str, tmp_path: Path, plan: list, *, env=None, stream=SPEC):
+def run_shim(runtime: str, tmp_path: Path, plan: list, *, env=None, stream=SPEC, context=CTX):
     """Run the tool in the real shim; (document, exit code)."""
-    payload: dict = {"tool": "run", "args": {"plan": json.dumps(plan)}, "context": CTX}
+    payload: dict = {"tool": "run", "args": {"plan": json.dumps(plan)}, "context": context}
     if stream is not None:
         payload["stream"] = stream
     environment = {k: v for k, v in os.environ.items() if k != "COLLHIVE_STREAM"}
@@ -273,3 +273,27 @@ def test_the_node_shim_mirrors_the_runners_constants():
     assert f"const STREAM_MAX_FPS_CEILING = {STREAM_MAX_FPS_MAX};" in source
     assert "const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;" in source
     assert STREAM_MAX_FRAME_BYTES_MAX == 2 * 1024 * 1024
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_status_line_is_scrubbed_of_the_calls_secrets_like_a_log_line(runtime, tmp_path):
+    context = {
+        **CTX,
+        "credential": {"scheme": "bearer", "value": "cred-value-9981"},
+        "oauth_token": "oauth-token-4417",
+        "secrets": {"API_KEY": "service-secret-5523"},
+    }
+    plan = [
+        ["text", "using service-secret-5523 now"],
+        ["sleep", 0.15],
+        ["text", "token oauth-token-4417 and cred-value-9981"],
+        ["sleep", 0.15],
+        ["text", "a service-secre\tt-5523 with a control char inside is not that secret"],
+    ]
+    _, records, _ = run_with_channel(runtime, tmp_path, plan, context=context)
+    lines = [r.data.decode() for r in records]
+    assert lines[0] == "using [redacted] now"
+    assert lines[1] == "token [redacted] and [redacted]"
+    for line in lines:
+        for secret in ("service-secret-5523", "oauth-token-4417", "cred-value-9981"):
+            assert secret not in line

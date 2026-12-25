@@ -36,6 +36,7 @@ call itself is never affected, it only stops streaming.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from backend.constants import (
@@ -219,40 +220,56 @@ class _Bad(Exception):
     pass
 
 
+# A marker that ends entropy data: FF and a byte that is not a stuffed zero, a restart or a fill.
+_SCAN_END = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
+# Markers with no length: stuffing/TEM/restarts/SOI, each after any run of fill bytes.
+_STANDALONE = re.compile(rb"(?:\xff+[\x00\x01\xd0-\xd8])+")
+_FILL = re.compile(rb"\xff+")
+
+
 class JpegSplitter:
     """Whole JPEGs out of a byte stream of concatenated ones (`collhive-stream frames`).
 
     A frame starts at SOI (FF D8 FF) and is walked marker by marker - segments by their length,
     the entropy data of a scan until a marker that is not a stuffed FF00, a restart or fill - so
     an embedded thumbnail's own SOI/EOI does not end it early. A frame that is bad or over
-    *max_frame_bytes* is dropped (counted) and the stream resynchronises at the next SOI.
-    Progress is kept between pieces, so a frame is scanned once, whatever the piece size."""
+    *max_frame_bytes* is dropped (counted) and the stream resynchronises at the next SOI after
+    the point where it went wrong.
+
+    Linear in the bytes fed: a byte is looked at by a few regular-expression scans (C speed;
+    stuffing, fill and restart runs are skipped whole) and never again - progress is kept between
+    pieces, the search for a start does not begin again inside a frame being read, and a bad
+    frame's bytes up to its failure are consumed with it. So a hostile stream costs time in
+    proportion to its size, never more."""
 
     def __init__(self, max_frame_bytes: int) -> None:
         self._max = max_frame_bytes
         self._buffer = bytearray()
         self._pos = 0
         self._in_scan = False
+        self._started = False
+        self._failed_at = 0
         self.dropped = 0
 
     def feed(self, data: bytes) -> list[bytes]:
         self._buffer.extend(data)
         frames: list[bytes] = []
         while True:
-            start = self._buffer.find(b"\xff\xd8\xff")
-            if start == -1:
-                # No frame start: keep a possible beginning of one split across pieces.
-                del self._buffer[:-2]
-                self._reset()
-                return frames
-            if start:
+            if not self._started:
+                start = self._buffer.find(b"\xff\xd8\xff")
+                if start == -1:
+                    # No frame start: keep a possible beginning of one split across pieces.
+                    del self._buffer[:-2]
+                    return frames
                 del self._buffer[:start]
-                self._reset()
+                self._started = True
+                self._pos = 0
+                self._in_scan = False
             try:
                 end = self._advance()
             except _Bad:
                 self.dropped += 1
-                del self._buffer[:3]
+                del self._buffer[: max(3, self._failed_at)]
                 self._reset()
                 continue
             if end is None:
@@ -264,54 +281,53 @@ class JpegSplitter:
     def _reset(self) -> None:
         self._pos = 0
         self._in_scan = False
+        self._started = False
+
+    def _bad(self, pos: int) -> _Bad:
+        self._failed_at = pos
+        return _Bad()
 
     def _advance(self) -> int | None:
         buf = self._buffer
         pos = self._pos
         while True:
             if pos > self._max or len(buf) > self._max + 2 * STREAM_CHUNK_BYTES:
-                raise _Bad
+                raise self._bad(pos)
             if self._in_scan:
-                i = buf.find(b"\xff", pos)
-                while True:
-                    if i == -1:
-                        self._pos = len(buf)
-                        return None
-                    if i + 1 >= len(buf):
-                        self._pos = i
-                        return None
-                    nxt = buf[i + 1]
-                    if nxt == 0x00 or 0xD0 <= nxt <= 0xD7:
-                        i = buf.find(b"\xff", i + 2)
-                    elif nxt == 0xFF:
-                        i += 1
-                    else:
-                        break
+                found = _SCAN_END.search(buf, pos)
+                if found is None:
+                    # Everything is entropy data; a last FF may be the start of a marker.
+                    self._pos = len(buf) - 1 if buf.endswith(b"\xff") else len(buf)
+                    return None
+                pos = found.start()
                 self._in_scan = False
-                pos = i
+                continue
+            standalone = _STANDALONE.match(buf, pos)
+            if standalone is not None:
+                pos = standalone.end()
                 continue
             if pos + 2 > len(buf):
                 self._pos = pos
                 return None
             if buf[pos] != 0xFF:
-                raise _Bad
+                raise self._bad(pos)
+            # Fill bytes: the marker is the byte after the last FF of the run.
+            pos = _FILL.match(buf, pos).end() - 1  # type: ignore[union-attr]
+            if pos + 2 > len(buf):
+                self._pos = pos
+                return None
             marker = buf[pos + 1]
-            if marker == 0xFF:
-                pos += 1
-            elif marker == 0xD9:
+            if marker == 0xD9:
                 return pos + 2
-            elif marker in (0x00, 0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
-                pos += 2
-            else:
-                if pos + 4 > len(buf):
-                    self._pos = pos
-                    return None
-                length = (buf[pos + 2] << 8) | buf[pos + 3]
-                if length < 2:
-                    raise _Bad
-                if pos + 2 + length > len(buf):
-                    self._pos = pos
-                    return None
-                pos += 2 + length
-                if marker == 0xDA:
-                    self._in_scan = True
+            if pos + 4 > len(buf):
+                self._pos = pos
+                return None
+            length = (buf[pos + 2] << 8) | buf[pos + 3]
+            if length < 2:
+                raise self._bad(pos)
+            if pos + 2 + length > len(buf):
+                self._pos = pos
+                return None
+            pos += 2 + length
+            if marker == 0xDA:
+                self._in_scan = True

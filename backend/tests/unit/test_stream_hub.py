@@ -377,3 +377,33 @@ async def test_what_the_relay_hands_over_while_the_window_closes_still_counts():
     relay.flush = late_flush
     summary = await pump.close_window()
     assert (summary.frames_sent, summary.last_text) == (1, "the last line")
+
+
+def test_a_call_may_not_make_the_runner_parse_more_than_its_budget():
+    clock = Clock()
+    call = stream(clock, max_fps=1, max_frame_bytes=16 * 1024)  # 16 KiB a second of input
+    wire = jpeg()
+    for _ in range(40):
+        call.accept(Record("S", 0, wire * 100))  # 40 x ~600 bytes+ of chunks, no time passes
+    over = call.frames_dropped
+    assert over > 0 and call.frames_sent <= 1
+    clock.now += 1.0
+    call.accept(Record("S", 0, wire))  # budget back after a second
+    assert call.frames_dropped == over
+
+
+@pytest.mark.asyncio
+async def test_a_relay_whose_flush_hangs_delays_the_close_by_the_drain_bound_only(monkeypatch):
+    monkeypatch.setattr("backend.sandbox_runner.stream_hub.STREAM_RELAY_DRAIN_SECONDS", 0.05)
+    hub, relays = StreamHub(), []
+    pump = StreamPump(hub, "sb")
+    await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+
+    async def hang():
+        await asyncio.sleep(60)
+
+    relays[0].flush = hang
+    relays[0].emit("T", b"before")
+    summary = await asyncio.wait_for(pump.close_window(), 2)
+    assert summary.texts_sent == 1 and hub.get("sb", "call-1") is None

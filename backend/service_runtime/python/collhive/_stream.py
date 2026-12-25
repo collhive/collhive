@@ -32,10 +32,19 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 class Stream:
     """One call's end of the channel. *directory*: ``COLLHIVE_STREAM`` (None or empty: this call
-    may not stream); *spec*: the document's ``stream`` (anything but a dict: it may not)."""
+    may not stream); *spec*: the document's ``stream`` (anything but a dict: it may not);
+    *scrub*: what a status
+    line is scrubbed with (the call's secrets, as for a log line)."""
 
-    def __init__(self, spec: Any, directory: Any, log: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        spec: Any,
+        directory: Any,
+        log: Callable[[str], None],
+        scrub: Callable[[str], str] = str,
+    ) -> None:
         self._log = log
+        self._scrub = scrub
         self._lock = threading.Lock()
         self._warned = False
         self._last = {"frame": float("-inf"), "text": float("-inf")}
@@ -102,7 +111,9 @@ class Stream:
             return
         if not isinstance(text, str):
             return self._drop("stream_text needs a string")
-        line = _CONTROL.sub(" ", text).strip()[:TEXT_MAX_CHARS]
+        # The call's secrets and credential values come out first (as in a log line), before the
+        # clean-up and the cut: a cut must not split a secret into something no longer matched.
+        line = _CONTROL.sub(" ", self._scrub(text)).strip()[:TEXT_MAX_CHARS]
         if not line:
             return
         if not self._slot("text"):

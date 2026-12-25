@@ -158,7 +158,7 @@ async def test_a_kept_process_has_one_channel_and_each_request_streams_in_its_ow
     )
     env = world.opened[0]["stream_env"]
     assert env[STREAM_ENV] == world.relays[0].directory
-    assert world.relays[0].directory.endswith(str(world.channels[0].uid))
+    assert f"-{world.channels[0].uid}-" in world.relays[0].directory
     # The document the process reads carries THIS request's limits and window (its environment
     # was fixed at its start).
     sent = world.channels[0].requests[0]["stream"]

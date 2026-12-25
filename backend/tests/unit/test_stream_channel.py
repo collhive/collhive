@@ -262,3 +262,48 @@ async def test_a_writer_never_blocks_on_a_dead_relay(tmp_path):
     assert _run(relay, "frame", str(tmp_path / "f.jpg")).returncode == 0
     assert _run(relay, "text", "x").returncode == 0
     await relay.stop()
+
+
+# --- a hostile stream costs time in proportion to its size ------------------------------
+
+CHUNK = 64 * 1024
+
+
+def _timed(chunk: bytes, count: int, max_frame_bytes: int = 2 * 1024 * 1024) -> float:
+    import time
+
+    splitter = JpegSplitter(max_frame_bytes)
+    started = time.perf_counter()
+    for _ in range(count):
+        splitter.feed(chunk)
+    return time.perf_counter() - started
+
+
+def test_a_stream_of_stuffing_is_parsed_in_linear_time():
+    # Measured before the splitter was linear: 5.2 MB of FF00 stuffing took 13 s (2.6 MB, 2.5 s).
+    scan = b"\xff\xd8\xff\xda\x00\x02" + b"\xff\x00" * ((CHUNK - 6) // 2)
+    assert _timed(scan, 80) < 2.0  # 5.2 MB; about 0.05 s measured
+    assert _timed(scan, 160) < 4.0
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        b"\xff\xd8\xff\xda\x00\x02" + b"\xff" * (CHUNK - 6),  # fill bytes
+        b"\xff\xd8\xff\x01" * (CHUNK // 4),  # a start marker, a bad one, again
+        b"\xff\xd8" * (CHUNK // 2),
+        b"\xff\xd8\xff\xe0\x00\x02" * (CHUNK // 6),  # many empty segments
+        b"\xff\xd8\xff\xda\x00\x02" + b"\xff\xd0" * ((CHUNK - 6) // 2),  # restart markers
+        b"\xff\xd8\xff\xe0\x00\x02\xff\xff\xff\xff" * (CHUNK // 10),
+    ],
+)
+def test_no_stream_shape_is_slow_to_parse(chunk):
+    assert _timed(chunk, 80) < 3.0
+
+
+def test_what_a_bad_frame_leaves_is_still_found_and_standalone_markers_are_skipped():
+    frame = b"\xff\xd8\xff\xda\x00\x02" + b"\xff\x00\xff\xd0\x12\xff\xff\xd9"
+    splitter = JpegSplitter(100_000)
+    garbage = b"\xff\xd8\xff\x00"  # a start, then a length-less impossible marker
+    assert splitter.feed(garbage + b"junk" + frame) == [frame]
+    assert splitter.dropped == 1

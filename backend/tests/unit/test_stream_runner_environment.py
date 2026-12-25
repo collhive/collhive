@@ -36,6 +36,10 @@ CREATE = {
 }
 
 
+def leftovers(call_id: str) -> list[Path]:
+    return list(Path(STREAM_DIR_PREFIX).parent.glob(f"{Path(STREAM_DIR_PREFIX).name}{call_id}-*"))
+
+
 class World:
     def __init__(self, docker, service, http, root: Path) -> None:
         self.docker, self.service, self.http, self.root = docker, service, http, root
@@ -155,7 +159,7 @@ async def test_a_command_streams_frames_and_lines_to_a_viewer_and_the_result_is_
     assert kinds.count("image/jpeg") == 4 and kinds.count("text/plain; charset=utf-8") == 2
     assert seen.content.rstrip().endswith(b"--collhive-stream--")
     # Gone with the call: the relay's directory, and the route.
-    assert not Path(f"{STREAM_DIR_PREFIX}call-1").exists()
+    assert not leftovers("call-1")
     gone = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-1/stream")
     assert gone.status_code == 404
 
@@ -228,23 +232,24 @@ async def test_a_command_stopped_by_its_timeout_still_reports_what_it_streamed_a
     body = (await call).json()
     assert body["outcome"] == "timeout"
     assert body["stream"]["last_text"] == "begun"
-    assert not Path(f"{STREAM_DIR_PREFIX}call-6").exists()
+    assert not leftovers("call-6")
     assert world.service.streams.get(sandbox_id, "call-6") is None
 
 
 @pytest.mark.asyncio
-async def test_a_channel_that_cannot_start_runs_the_command_without_one(world):
+async def test_a_planted_directory_cannot_deny_a_command_its_channel(world):
     sandbox_id = await world.create()
+    # The path has a random suffix the runner chooses and the command learns from its
+    # environment, so the obvious name can be squatted without effect.
     planted = Path(f"{STREAM_DIR_PREFIX}call-7")
     planted.mkdir()
     try:
         body = (await world.exec(sandbox_id, 'echo "[$COLLHIVE_STREAM]"', "call-7")).json()
     finally:
         planted.rmdir()
-    # A directory that already exists is never reused (the relay refuses it), so the command ran
-    # with no channel at all, and the response says so.
-    assert body["stdout"] == "[]\n"
-    assert body["stream"]["channel"] == "unavailable"
+    assert body["stream"]["channel"] == "ok"
+    match = re.fullmatch(rf"\[{STREAM_DIR_PREFIX}call-7-[0-9a-f]{{16}}\]\n", body["stdout"])
+    assert match, body["stdout"]
 
 
 @pytest.mark.asyncio
@@ -296,3 +301,24 @@ async def test_the_stream_spec_is_refused_when_it_is_not_valid(world):
             f"/sandboxes/{sandbox_id}/exec", json={"argv": ["true"], "timeout": 5, "stream": bad}
         )
         assert response.status_code == 422, bad
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_fails_unexpectedly_leaves_no_relay_or_directory(world, monkeypatch):
+    sandbox_id = await world.create()
+    real = world.service._exec_command  # noqa: SLF001
+
+    async def broken(*args, **kwargs):
+        # The channel is up (the relay is running, its directory made) when the command dies.
+        assert kwargs["env"] is not None and leftovers("call-9")
+        raise RuntimeError("the runner broke")
+
+    monkeypatch.setattr(world.service, "_exec_command", broken)
+    from backend.sandbox_runner.schemas import StreamSpec
+
+    spec = StreamSpec.model_validate(world.spec("call-9"))
+    with pytest.raises(RuntimeError, match="the runner broke"):
+        await world.service.exec(sandbox_id, ["sh", "-c", "true"], 10, stream=spec)
+    assert not leftovers("call-9")
+    assert world.service.streams.get(sandbox_id, "call-9") is None
+    monkeypatch.setattr(world.service, "_exec_command", real)
