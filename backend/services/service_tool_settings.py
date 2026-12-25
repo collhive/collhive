@@ -133,7 +133,13 @@ async def check_live_view_rule(
     # A switch kept for a tool the draft no longer has streams nothing (skipped when the draft's
     # tools are not known yet). What the definition names always counts: the build checks it.
     state = (await service_revisions.revision_states(db, [service]))[service.id]
-    draft_tools = state.draft.tools if state.draft is not None and state.draft.tools else None
+    # A fallback draft (the new code is not built yet, an older version's tools are shown) says
+    # nothing about the tools the new code brings: unknown, so judged now, not only at publish.
+    draft_tools = (
+        state.draft.tools
+        if state.draft is not None and state.draft.tools and not state.using_previous
+        else None
+    )
     if draft_tools is not None:
         have = {t["name"] for t in draft_tools if isinstance(t, dict) and "name" in t}
         draft_names = {n for n in draft_names if n in named or n in have}

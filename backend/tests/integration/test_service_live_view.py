@@ -952,3 +952,28 @@ async def test_a_kept_switch_for_a_tool_the_draft_lacks_does_not_block_the_state
     assert newer.id
     saved = await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
     assert saved.stream_daemon_safe is False
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_draft_does_not_vouch_for_the_tools_new_code_brings_back(db, runner):
+    old = tool_spec("old")
+    world = await make_service_world(db, runner, daemons=[WEB], tools=[SEARCH_TOOL, old])
+    sid, admin = world.service.id, world.admin
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=True))
+    await service_tool_settings.set_setting(admin, sid, "old", setting_body(live_view=True))
+    # A newer published version without `old`...
+    await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        daemons=world.service.daemons,
+        publish=True,
+    )
+    # ...then new code that is not built yet: the draft falls back to a built version, whose
+    # tools say nothing about the new code, so the kept switch counts at save time.
+    await svc.update_service(admin, sid, ServicePatch(source="# new code\n"))
+    detail = await _refusal(svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False)))
+    assert detail["code"] == "stream_daemons_unsafe"
