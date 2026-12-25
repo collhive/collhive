@@ -145,8 +145,19 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
+_B64URL = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    """Strict base64url without padding: the one form ``_b64`` writes. Padding, characters
+    outside the alphabet and non-zero trailing bits are refused (``binascii.Error``), so a
+    handle has exactly one spelling."""
+    if not text or not _B64URL.fullmatch(text) or len(text) % 4 == 1:
+        raise binascii.Error("not canonical base64url")
+    data = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if _b64(data) != text:  # trailing bits that decode away
+        raise binascii.Error("not canonical base64url")
+    return data
 
 
 def mint_handle(handle: Handle) -> str:

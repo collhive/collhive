@@ -8,6 +8,7 @@ import asyncio
 import base64
 import time
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -356,9 +357,10 @@ async def test_a_slow_client_gets_the_latest_frame_not_a_queue():
     frames = [JPEG + bytes([i]) for i in range(40)]
     wire = [_part("image/jpeg", f) for f in frames] + [END]
     opened = _FakeOpened(wire)
-    relay._open_relays = 1  # noqa: SLF001
+    handle = _handle(expires_at=time.time() + 30)
+    relay._reserve(handle.user_id)  # noqa: SLF001
     got: list[bytes] = []
-    gen = relay.view_parts(opened, _handle(expires_at=time.time() + 30))
+    gen = relay.view_parts(opened, handle)
     await asyncio.sleep(0.2)  # the client is not reading while the call writes everything
     async for chunk in gen:
         got.append(chunk)
@@ -383,8 +385,9 @@ async def test_closing_the_client_early_releases_the_runner_stream():
             return forever()
 
     opened = Endless([])
-    relay._open_relays = 1  # noqa: SLF001
-    gen = relay.view_parts(opened, _handle(expires_at=time.time() + 30))
+    handle = _handle(expires_at=time.time() + 30)
+    relay._reserve(handle.user_id)  # noqa: SLF001
+    gen = relay.view_parts(opened, handle)
     first = await gen.__anext__()
     assert first.startswith(b"--collhive-stream")
     await gen.aclose()
@@ -413,3 +416,77 @@ def test_an_environment_calls_counts_get_a_trace_row_of_their_own_and_the_frame_
     rows.clear()
     dispatch._settle_live(env, "shot", live_view.LiveCall(spec, uuid.uuid4(), None), Trace())
     assert rows == []
+
+
+# --- the caps and the strict handle encoding ---
+
+
+def test_one_user_cannot_fill_the_process_for_the_others():
+    mine, theirs = uuid.uuid4(), uuid.uuid4()
+    for _ in range(constants.LIVE_VIEW_RELAYS_PER_USER_MAX):
+        relay._reserve(mine)  # noqa: SLF001
+    try:
+        with pytest.raises(relay.ViewersFullError):
+            relay._reserve(mine)  # noqa: SLF001
+        relay._reserve(theirs)  # noqa: SLF001  - another user still gets one
+        relay._release(theirs)  # noqa: SLF001
+    finally:
+        for _ in range(constants.LIVE_VIEW_RELAYS_PER_USER_MAX):
+            relay._release(mine)  # noqa: SLF001
+    assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_concurrent_opens_cannot_pass_the_caps_and_a_failed_open_gives_its_slot_back(
+    monkeypatch,
+):
+    user = uuid.uuid4()
+    handle = _handle(user_id=user)
+    token = live_view.mint_handle(handle)
+    gate = asyncio.Event()
+
+    async def slow_open(runner_id, sandbox_id, call_id):
+        await gate.wait()
+        return None  # not in flight
+
+    monkeypatch.setattr(relay, "_open_on", slow_open)
+    monkeypatch.setattr(relay, "_owns_conversation", AsyncMock(return_value=True))
+    n = constants.LIVE_VIEW_RELAYS_PER_USER_MAX
+    tasks = [asyncio.ensure_future(relay.open_view(token, user)) for _ in range(n + 4)]
+    await asyncio.sleep(0.05)  # every one has passed the check; the extras were refused at once
+    done = [t for t in tasks if t.done()]
+    assert len(done) == 4 and all(isinstance(t.exception(), relay.ViewersFullError) for t in done)
+    gate.set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(r, Exception) for r in results)
+    assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
+
+
+def test_a_handle_has_exactly_one_spelling():
+    token = live_view.mint_handle(_handle())
+    payload, signature = token.split(".")
+    assert live_view.read_handle(token)
+    # Padding, a wrong alphabet and non-canonical trailing bits are all refused.
+    last = signature[-1]
+    tail = "A" if last != "A" else "B"
+    variants = [
+        f"{payload}=.{signature}",
+        f"{payload}.{signature}=",
+        f"{payload}.{signature}==",
+        f"{payload}+.{signature}",
+        f"{payload}.{signature[:-1]}{tail}",  # same MAC bytes cannot also end differently
+        f"{payload} .{signature}",
+    ]
+    for bad in variants:
+        with pytest.raises(live_view.HandleError):
+            live_view.read_handle(bad)
+    # A 32-byte MAC encodes to 43 characters; its last character carries two unused bits.
+    assert len(signature) == 43
+    loose = (
+        signature[:-1]
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[
+            (("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_").index(last) ^ 1)
+        ]
+    )
+    with pytest.raises(live_view.HandleError):
+        live_view.read_handle(f"{payload}.{loose}")

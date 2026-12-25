@@ -27,6 +27,7 @@ from sqlalchemy import select
 from backend.constants import (
     LIVE_VIEW_PART_MAX_BYTES,
     LIVE_VIEW_RELAYS_MAX,
+    LIVE_VIEW_RELAYS_PER_USER_MAX,
     STREAM_MULTIPART_BOUNDARY,
     STREAM_TEXT_MAX_CHARS,
 )
@@ -51,6 +52,30 @@ _ENDED = "The live view has ended."
 
 #: The relays this process serves now (each holds one connection to a runner).
 _open_relays = 0
+#: ... and each user's share of them.
+_user_relays: dict[UUID, int] = {}
+
+
+def _reserve(user_id: UUID) -> None:
+    """Take a relay slot for *user_id* or raise ``ViewersFullError``. Synchronous (no await
+    between the check and the increment), so concurrent opens cannot together pass a cap."""
+    global _open_relays
+    if _open_relays >= LIVE_VIEW_RELAYS_MAX:
+        raise ViewersFullError
+    if _user_relays.get(user_id, 0) >= LIVE_VIEW_RELAYS_PER_USER_MAX:
+        raise ViewersFullError
+    _open_relays += 1
+    _user_relays[user_id] = _user_relays.get(user_id, 0) + 1
+
+
+def _release(user_id: UUID) -> None:
+    global _open_relays
+    _open_relays = max(_open_relays - 1, 0)
+    left = _user_relays.get(user_id, 0) - 1
+    if left > 0:
+        _user_relays[user_id] = left
+    else:
+        _user_relays.pop(user_id, None)
 
 
 class ViewersFullError(Exception):
@@ -102,31 +127,32 @@ async def open_view(token: str, caller_id: UUID) -> tuple[OpenedStream, Handle]:
     """Open the view the *token* names for *caller_id*. ``NotFoundError`` for a handle that is
     not valid, not the caller's, or a call that is not in flight (any more, or yet);
     ``ViewersFullError`` when the call or this process has all the viewers it takes."""
-    global _open_relays
     handle = await verified_handle(token, caller_id)
-    if _open_relays >= LIVE_VIEW_RELAYS_MAX:
-        raise ViewersFullError
-    opened: OpenedStream | None = None
-    if handle.kind == "call":
-        opened = await _open_on(handle.runner_id, handle.sandbox_id, handle.call_id)
-    else:
-        # Try it: the handle was minted before the call, so it names the service; the call
-        # runs in one of the service's live containers.
-        try:
-            service_id = UUID(handle.sandbox_id)
-        except ValueError as exc:
-            raise NotFoundError(_ENDED) from exc
-        async with session() as db:
-            containers = await service_containers.live_for_service(db, service_id)
-        for container in containers:
-            if container.sandbox_id is None:
-                continue
-            opened = await _open_on(container.runner_id, container.sandbox_id, handle.call_id)
-            if opened is not None:
-                break
-    if opened is None:
-        raise NotFoundError(_ENDED)
-    _open_relays += 1
+    _reserve(handle.user_id)  # before any await on the runner; released on every failure
+    try:
+        opened: OpenedStream | None = None
+        if handle.kind == "call":
+            opened = await _open_on(handle.runner_id, handle.sandbox_id, handle.call_id)
+        else:
+            # Try it: the handle was minted before the call, so it names the service; the call
+            # runs in one of the service's live containers.
+            try:
+                service_id = UUID(handle.sandbox_id)
+            except ValueError as exc:
+                raise NotFoundError(_ENDED) from exc
+            async with session() as db:
+                containers = await service_containers.live_for_service(db, service_id)
+            for container in containers:
+                if container.sandbox_id is None:
+                    continue
+                opened = await _open_on(container.runner_id, container.sandbox_id, handle.call_id)
+                if opened is not None:
+                    break
+        if opened is None:
+            raise NotFoundError(_ENDED)
+    except BaseException:
+        _release(handle.user_id)
+        raise
     return opened, handle
 
 
@@ -222,7 +248,6 @@ async def view_parts(
     slower than the call loses the older ones and nothing queues. Ends when the runner's stream
     does (the call ended), at the handle's expiry, or when the client goes away (the generator
     is closed: the runner's viewer is released)."""
-    global _open_relays
     latest: dict[str, bytes] = {}
     changed = asyncio.Event()
     finished = asyncio.Event()
@@ -271,7 +296,7 @@ async def view_parts(
             await task
         with contextlib.suppress(Exception):
             await opened.aclose()
-        _open_relays = max(_open_relays - 1, 0)
+        _release(handle.user_id)
 
 
 __all__ = [

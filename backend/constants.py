@@ -4108,6 +4108,8 @@ LIVE_VIEW_HANDLE_MARGIN_SECONDS = 30
 LIVE_VIEW_HANDLE_KEY_LABEL = b"collhive live view handle v1"
 # Relays of live views one web process serves at once (each holds one connection to a runner).
 LIVE_VIEW_RELAYS_MAX = 256
+#: How many of those one user may hold, so one employee cannot fill the process for the others.
+LIVE_VIEW_RELAYS_PER_USER_MAX = 8
 # The kept last frames of one answer (outside the answer's `send_file` allowance) and the length
 # of a kept frame's file name.
 LIVE_VIEW_FRAME_FILES_MAX = 8
