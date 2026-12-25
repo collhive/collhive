@@ -149,6 +149,7 @@ from backend.constants import (
     service_call_tmpdir,
 )
 from backend.sandbox_runner.gpus import GpuDevice, gpu_host_config
+from backend.sandbox_runner.stream_channel import FLUSH_SCRIPT, RELAY_SCRIPT, STOP_SCRIPT
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +170,14 @@ _SERVICE_UID_RANGE = f"{SERVICE_CALL_UID_MIN}-{SERVICE_DAEMON_UID_MAX}"
 # missing program exits 127 the way `sh` reports it, instead of failing the
 # Docker exec itself. The user's argv is never interpolated into a script.
 _ARGV_WRAPPER: tuple[str, ...] = ("/bin/sh", "-c", 'exec "$@"', "sh")
+# The same for a command that may stream: the call's channel directory (`COLLHIVE_STREAM`, in
+# its environment) puts `collhive-stream` on its PATH, whatever PATH the image has.
+_STREAM_ARGV_WRAPPER: tuple[str, ...] = (
+    "/bin/sh",
+    "-c",
+    'PATH="$COLLHIVE_STREAM/bin:$PATH"; export PATH; exec "$@"',
+    "sh",
+)
 
 # The reaper: run after a command is force-stopped (timeout, output cap,
 # cancellation). It SIGKILLs every process in the sandbox except PID 1
@@ -1176,6 +1185,77 @@ class ProcessChannel:
             await stream.close()
 
 
+class DockerStreamRelay:
+    """The relay exec of a streaming call (`stream_channel.RELAY_SCRIPT`), read in the
+    background: every piece of its stdout goes to *on_data*, its end to *on_eof*. Implements
+    `stream_hub.StreamRelay`. *marker* is the `COLLHIVE_EXEC_ID` a command of a shared sandbox
+    user carries, so the reaper spares the relay for as long as its call is in flight."""
+
+    def __init__(
+        self,
+        backend: DockerWorkspaceBackend,
+        execution: Any,
+        *,
+        user: str,
+        directory: str,
+        marker: str | None,
+        container_id: str,
+        on_data: Callable[[bytes], None],
+        on_eof: Callable[[], None],
+    ) -> None:
+        self._backend = backend
+        self._execution = execution
+        self._user = user
+        self._directory = directory
+        self._marker = marker
+        self._container_id = container_id
+        self._on_data = on_data
+        self._on_eof = on_eof
+        self._task = asyncio.ensure_future(self._read())
+
+    async def _read(self) -> None:
+        try:
+            async with self._execution.start(detach=False) as stream:
+                while True:
+                    try:
+                        message = await stream.read_out()
+                    except (aiohttp.ClientError, ConnectionError, OSError, RuntimeError):
+                        break
+                    if message is None:
+                        break
+                    if message.stream != _STDERR:
+                        self._on_data(message.data)
+        except (DockerError, aiohttp.ClientError, OSError, RuntimeError):
+            pass
+        finally:
+            self._on_eof()
+
+    async def flush(self) -> None:
+        await self._backend.exec_quiet_as(
+            ["/bin/sh", "-c", FLUSH_SCRIPT, "sh", self._directory], user=self._user
+        )
+
+    async def stop(self) -> None:
+        """Stop the relay (it may be gone with its sandbox) and remove its directory."""
+        try:
+            await self._backend.exec_quiet_as(
+                ["/bin/sh", "-c", STOP_SCRIPT, "sh", self._directory], user=self._user
+            )
+        finally:
+            self.abandon()
+
+    def abandon(self) -> None:
+        if not self._task.done():
+            self._task.cancel()
+        if self._marker is not None:
+            in_flight = _IN_FLIGHT.get(self._container_id)
+            if in_flight is not None:
+                in_flight.discard(self._marker)
+                if not in_flight:
+                    _IN_FLIGHT.pop(self._container_id, None)
+            self._marker = None
+
+
 class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesystem):
     """One hardened sandbox, as a pydantic-ai workspace backend.
 
@@ -1332,6 +1412,80 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             argv, env=env, timeout=timeout, max_output=self._max_output_bytes, stdin_data=None
         )
 
+    async def run_streaming(
+        self, argv: list[str], *, timeout: float, env: Mapping[str, str]
+    ) -> CommandResult:
+        """`run` for a command that may stream: *env* carries the call's channel
+        (`COLLHIVE_STREAM` and its limits, made by `open_stream_relay`), and the command finds
+        `collhive-stream` on its PATH."""
+        validate_timeout(timeout)
+        return await self._run(
+            argv,
+            env=env,
+            timeout=timeout,
+            max_output=self._max_output_bytes,
+            stdin_data=None,
+            wrapper=_STREAM_ARGV_WRAPPER,
+        )
+
+    async def open_stream_relay(
+        self,
+        *,
+        user: str | None,
+        directory: str,
+        on_data: Callable[[bytes], None],
+        on_eof: Callable[[], None],
+    ) -> DockerStreamRelay:
+        """Start the relay of a streaming call (`RELAY_SCRIPT`) in *directory* as *user* (a
+        service call's `uid:uid`; None: the sandbox user, whose commands share one identity, so
+        the relay carries a `COLLHIVE_EXEC_ID` the reaper spares while it is registered).
+        A sandbox that is gone raises `WorkspaceUnavailableError`."""
+        container = await self._ensure_container()
+        marker: str | None = None
+        environment: dict[str, str] = {}
+        if user is None:
+            user = self._user
+            marker = uuid.uuid4().hex
+            environment[_EXEC_MARKER_ENV] = marker
+            async with _reap_lock(container.id):
+                _IN_FLIGHT.setdefault(container.id, set()).add(marker)
+        try:
+            execution = await container.exec(
+                cmd=["/bin/sh", "-c", RELAY_SCRIPT, "sh", directory],
+                stdout=True,
+                stderr=True,
+                stdin=False,
+                tty=False,
+                user=user,
+                environment=environment,
+                workdir=ENVIRONMENT_WORK_DIR,
+            )
+        except DockerError as exc:
+            if marker is not None:
+                _IN_FLIGHT.get(container.id, set()).discard(marker)
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+        return DockerStreamRelay(
+            self,
+            execution,
+            user=user,
+            directory=directory,
+            marker=marker,
+            container_id=container.id,
+            on_data=on_data,
+            on_eof=on_eof,
+        )
+
+    async def exec_quiet_as(self, cmd: list[str], *, user: str) -> int | None:
+        """A short command of the channel (ring the bell, stop the relay), output discarded."""
+        try:
+            return await self._exec_quiet(cmd, user=user)
+        except DockerError as exc:
+            if _unavailable(exc):
+                raise _gone(exc) from exc
+            raise
+
     async def _run(
         self,
         argv: list[str],
@@ -1340,6 +1494,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         timeout: float | None,
         max_output: int,
         stdin_data: bytes | None,
+        wrapper: tuple[str, ...] = _ARGV_WRAPPER,
     ) -> CommandResult:
         """`run`, plus what the file operations need: their own output cap
         (a bounded read moves 1 MiB chunks) and data fed to stdin (a write
@@ -1355,7 +1510,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         try:
             try:
                 execution = await container.exec(
-                    cmd=[*_ARGV_WRAPPER, *argv],
+                    cmd=[*wrapper, *argv],
                     stdout=True,
                     stderr=True,
                     stdin=stdin_data is not None,
@@ -1684,6 +1839,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         max_output: int,
         data_dir: bool = False,
         data_readonly: bool = False,
+        stream_env: Mapping[str, str] | None = None,
     ) -> CallRun:
         """Run *argv* as numeric uid:gid *uid* (a pool uid with no passwd
         entry), *payload* on stdin, in `/work`, output capped while it
@@ -1695,7 +1851,12 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         it is mounted read-only (full), so the environment says so (`COLLHIVE_DATA_READONLY=1`)."""
         container = await self._ensure_container()
         execution = await self._call_exec(
-            container, argv, uid, data_dir=data_dir, data_readonly=data_readonly
+            container,
+            argv,
+            uid,
+            data_dir=data_dir,
+            data_readonly=data_readonly,
+            extra_env=stream_env,
         )
         output = _Output(max_output)
         deadline = asyncio.timeout(timeout)
@@ -1723,6 +1884,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         *,
         data_dir: bool = False,
         data_readonly: bool = False,
+        extra_env: Mapping[str, str] | None = None,
     ) -> Any:
         """The exec of a call (or a session's process): numeric uid:gid *uid*, stdin open, the
         call's private temp directory (made by the argv's wrapper, removed by the uid
@@ -1735,6 +1897,10 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             environment[SERVICE_DATA_ENV] = SERVICE_DATA_DIR
             if data_readonly:
                 environment[SERVICE_DATA_READONLY_ENV] = "1"
+        if extra_env:
+            # The channel's variables (a call that may stream); never a name the call itself
+            # was given above.
+            environment.update(extra_env)
         try:
             return await container.exec(
                 cmd=argv,
@@ -1759,6 +1925,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         max_line_bytes: int,
         data_dir: bool = False,
         data_readonly: bool = False,
+        stream_env: Mapping[str, str] | None = None,
     ) -> ProcessChannel:
         """Start *argv* as pool uid *uid* like a call, but keep it open: the returned channel
         sends it one line at a time and reads one line back. Stopping it
@@ -1767,7 +1934,12 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         `WorkspaceUnavailableError`. *data_dir* as in `run_call`."""
         container = await self._ensure_container()
         execution = await self._call_exec(
-            container, argv, uid, data_dir=data_dir, data_readonly=data_readonly
+            container,
+            argv,
+            uid,
+            data_dir=data_dir,
+            data_readonly=data_readonly,
+            extra_env=stream_env,
         )
         channel = ProcessChannel(execution, max_line_bytes=max_line_bytes)
         try:

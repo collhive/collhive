@@ -1,0 +1,446 @@
+"""The runner's hub for the live views of the calls in flight.
+
+`CallStream` is one call's (or one session request's) stream: it re-checks every record it is
+given against the call's limits (the call's own settings clamped to the hard ceilings, a JPEG's
+magic bytes, the rate, the text length) and drops what is over them, keeps ONLY the latest frame
+and the latest status line and the counts - never a backlog - and fans each accepted record out
+to its viewers. With no viewer it costs nothing but those counters.
+
+`StreamHub` finds a call's stream by sandbox and call id (the route), and `StreamPump` joins a
+relay (`stream_channel`) to the stream of the request in flight: it parses what the relay
+writes, hands records to the current window, and closes a window only after the relay has handed
+over everything written before the request ended. A kept process (a session) has one pump for its
+whole life and one window per request: records that arrive between requests, or carry another
+request's window, are dropped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import re
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Protocol
+
+from backend.constants import (
+    STREAM_DIR_PREFIX,
+    STREAM_ENV,
+    STREAM_ENV_KINDS,
+    STREAM_ENV_MAX_FPS,
+    STREAM_ENV_MAX_FRAME_BYTES,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_RELAY_DRAIN_SECONDS,
+    STREAM_RELAY_READY_SECONDS,
+    STREAM_SUBSCRIBER_QUEUE,
+    STREAM_SUBSCRIBERS_MAX,
+    STREAM_TEXT_MAX_CHARS,
+)
+from backend.sandbox_runner.schemas import StreamSpec, StreamSummary
+from backend.sandbox_runner.stream_channel import (
+    JpegSplitter,
+    Record,
+    RecordParser,
+    StreamProtocolError,
+)
+
+logger = logging.getLogger(__name__)
+
+_JPEG_MAGIC = b"\xff\xd8\xff"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+# One item of a viewer's queue: ("frame", jpeg) or ("text", line).
+Item = tuple[str, bytes]
+
+
+class _Bucket:
+    """A token bucket: *rate* a second, a burst of up to one second's worth (the exec stream
+    delivers in pieces, so frames written evenly can arrive together)."""
+
+    def __init__(self, rate: float, clock: Callable[[], float]) -> None:
+        self._rate = rate
+        self._capacity = max(rate, 1.0)
+        self._tokens = self._capacity
+        self._clock = clock
+        self._at = clock()
+
+    def take(self) -> bool:
+        now = self._clock()
+        self._tokens = min(self._capacity, self._tokens + (now - self._at) * self._rate)
+        self._at = now
+        if self._tokens >= 1.0:
+            self._tokens -= 1.0
+            return True
+        return False
+
+
+class Subscription:
+    """One viewer: a short queue of the newest items; `None` is the end of the call."""
+
+    def __init__(self, stream: CallStream) -> None:
+        self._stream = stream
+        self.queue: asyncio.Queue[Item | None] = asyncio.Queue(STREAM_SUBSCRIBER_QUEUE + 1)
+
+    def push(self, item: Item | None) -> None:
+        # The live view shows the newest: a viewer that falls behind loses its oldest items.
+        while self.queue.full():
+            self.queue.get_nowait()
+        self.queue.put_nowait(item)
+
+    def close(self) -> None:
+        self._stream.unsubscribe(self)
+
+
+class CallStream:
+    def __init__(
+        self,
+        spec: StreamSpec,
+        *,
+        window: int = 0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.spec = spec
+        self.window = window
+        self.max_fps = min(spec.max_fps, STREAM_MAX_FPS_MAX)
+        self.max_frame_bytes = min(spec.max_frame_bytes, STREAM_MAX_FRAME_BYTES_MAX)
+        self.kinds = frozenset(spec.kinds)
+        self._clock = clock
+        self._started = clock()
+        self._frame_rate = _Bucket(self.max_fps, clock)
+        self._text_rate = _Bucket(self.max_fps, clock)
+        self._splitter = JpegSplitter(self.max_frame_bytes)
+        self._viewers: list[Subscription] = []
+        self._finished = False
+        self.frames_sent = 0
+        self.frames_dropped = 0
+        self.texts_sent = 0
+        self.texts_dropped = 0
+        self.bytes = 0
+        self.last_frame: bytes | None = None
+        self.last_text: str | None = None
+        self.broken = False
+
+    # -- the records of the call --
+
+    def accept(self, record: Record) -> None:
+        """Apply the call's limits to one record; what passes becomes the latest and goes to
+        the viewers. A record of another window, or after the end, is ignored."""
+        if self._finished or record.window not in (0, self.window):
+            return
+        if record.kind == "F":
+            self._frame(record.data)
+        elif record.kind == "S":
+            before = self._splitter.dropped
+            for frame in self._splitter.feed(record.data):
+                self._frame(frame)
+            self.frames_dropped += self._splitter.dropped - before
+        elif record.kind == "T":
+            self._text(record.data)
+
+    def _frame(self, data: bytes) -> None:
+        if (
+            "frame" not in self.kinds
+            or not data.startswith(_JPEG_MAGIC)
+            or len(data) > self.max_frame_bytes
+            or not self._frame_rate.take()
+        ):
+            self.frames_dropped += 1
+            return
+        self.frames_sent += 1
+        self.bytes += len(data)
+        self.last_frame = data
+        self._publish(("frame", data))
+
+    def _text(self, data: bytes) -> None:
+        line = _CONTROL.sub(" ", data.decode("utf-8", errors="replace")).strip()
+        if not line:
+            return
+        if "text" not in self.kinds or not self._text_rate.take():
+            self.texts_dropped += 1
+            return
+        line = line[:STREAM_TEXT_MAX_CHARS]
+        self.texts_sent += 1
+        self.bytes += len(line.encode())
+        self.last_text = line
+        self._publish(("text", line.encode()))
+
+    # -- the viewers --
+
+    def subscribe(self) -> Subscription | None:
+        """A viewer, started with the latest frame and status line. None when the call has its
+        viewers at once already (or has ended)."""
+        if self._finished or len(self._viewers) >= STREAM_SUBSCRIBERS_MAX:
+            return None
+        viewer = Subscription(self)
+        if self.last_frame is not None:
+            viewer.push(("frame", self.last_frame))
+        if self.last_text is not None:
+            viewer.push(("text", self.last_text.encode()))
+        self._viewers.append(viewer)
+        return viewer
+
+    def unsubscribe(self, viewer: Subscription) -> None:
+        if viewer in self._viewers:
+            self._viewers.remove(viewer)
+
+    @property
+    def viewers(self) -> int:
+        return len(self._viewers)
+
+    def _publish(self, item: Item) -> None:
+        for viewer in self._viewers:
+            viewer.push(item)
+
+    # -- the end --
+
+    def finish(self) -> StreamSummary:
+        """End the stream (its viewers see the end) and report what it carried. Idempotent."""
+        if not self._finished:
+            self._finished = True
+            for viewer in self._viewers:
+                viewer.push(None)
+            self._viewers.clear()
+        return StreamSummary(
+            channel="broken" if self.broken else "ok",
+            frames_sent=self.frames_sent,
+            frames_dropped=self.frames_dropped,
+            texts_sent=self.texts_sent,
+            texts_dropped=self.texts_dropped,
+            bytes=self.bytes,
+            duration_seconds=max(self._clock() - self._started, 0.0),
+            last_frame=(
+                base64.b64encode(self.last_frame).decode("ascii")
+                if self.last_frame is not None
+                else None
+            ),
+            last_text=self.last_text,
+        )
+
+
+class StreamHub:
+    """The streams of the calls in flight, by sandbox and call id."""
+
+    def __init__(self) -> None:
+        self._streams: dict[tuple[str, str], CallStream] = {}
+
+    def open(self, sandbox_id: str, stream: CallStream) -> bool:
+        """Register *stream*; False when the sandbox already has a call in flight with its id."""
+        key = (sandbox_id, stream.spec.call_id)
+        if key in self._streams:
+            return False
+        self._streams[key] = stream
+        return True
+
+    def get(self, sandbox_id: str, call_id: str) -> CallStream | None:
+        return self._streams.get((sandbox_id, call_id))
+
+    def close(self, sandbox_id: str, stream: CallStream) -> StreamSummary:
+        key = (sandbox_id, stream.spec.call_id)
+        if self._streams.get(key) is stream:
+            del self._streams[key]
+        return stream.finish()
+
+    def drop_sandbox(self, sandbox_id: str) -> None:
+        """The sandbox is gone: every call of it ends."""
+        for key in [k for k in self._streams if k[0] == sandbox_id]:
+            self._streams.pop(key).finish()
+
+
+class StreamRelay(Protocol):
+    """The exec a pump reads: the Docker one (`docker_backend`), or a fake."""
+
+    async def flush(self) -> None:
+        """Ring the end name (the relay answers `E` after everything written before it)."""
+
+    async def stop(self) -> None:
+        """Stop the relay and remove its directory."""
+
+    def abandon(self) -> None:
+        """Let go of its stream; the caller's uid cleanup stops the process."""
+
+
+RelayOpener = Callable[[Callable[[bytes], None], Callable[[], None]], Awaitable[StreamRelay]]
+
+
+class StreamPump:
+    """A relay joined to the stream of the request in flight (see the module docstring)."""
+
+    def __init__(self, hub: StreamHub, sandbox_id: str) -> None:
+        self._hub = hub
+        self._sandbox_id = sandbox_id
+        self._relay: StreamRelay | None = None
+        self._parser = RecordParser()
+        self._ready = asyncio.Event()
+        self._end = asyncio.Event()
+        self._eof = False
+        self._broken = False
+        self._window: CallStream | None = None
+        self._windows = 0
+
+    @property
+    def alive(self) -> bool:
+        return self._relay is not None and not self._eof and not self._broken
+
+    async def start(self, opener: RelayOpener) -> bool:
+        """Start the relay and wait for it to say it is ready. False (nothing left running)
+        when it cannot start or is silent: the call then runs with no channel."""
+        try:
+            self._relay = await opener(self._on_data, self._on_eof)
+        except Exception as exc:  # noqa: BLE001 - a call must never fail for its channel
+            if _is_gone(exc):
+                raise
+            logger.warning("the stream relay could not start: %r", exc)
+            return False
+        try:
+            await asyncio.wait_for(self._ready.wait(), STREAM_RELAY_READY_SECONDS)
+        except TimeoutError:
+            pass
+        if self._ready.is_set() and self.alive:
+            return True
+        # Not stopped by its directory's removal: a relay that never got ready may have been
+        # refused a directory that is not its own.
+        self.abandon()
+        return False
+
+    def open_window(self, spec: StreamSpec) -> CallStream | None:
+        """Start the stream of the next request. None when the sandbox has a call with this id
+        in flight already (the request then runs with no stream)."""
+        self._windows += 1
+        stream = CallStream(spec, window=self._windows)
+        if not self._hub.open(self._sandbox_id, stream):
+            return None
+        self._window = stream
+        return stream
+
+    @property
+    def window_id(self) -> int:
+        return self._windows
+
+    async def close_window(self) -> StreamSummary | None:
+        """End the request's stream after the relay has handed over what was written before it
+        (bounded), and report it."""
+        stream = self._window
+        if stream is None:
+            return None
+        try:
+            if self.alive and self._relay is not None:
+                # The window stays open while the relay hands over what was written before the
+                # request ended; the end answer comes after all of it.
+                self._end.clear()
+                try:
+                    await self._relay.flush()
+                    await asyncio.wait_for(self._end.wait(), STREAM_RELAY_DRAIN_SECONDS)
+                except Exception as exc:  # noqa: BLE001 - the drain is best effort
+                    if _is_gone(exc):
+                        raise
+        finally:
+            self._window = None
+        stream.broken = self._broken
+        return self._hub.close(self._sandbox_id, stream)
+
+    async def stop(self) -> None:
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            try:
+                await relay.stop()
+            except Exception:  # noqa: BLE001 - what the uid cleanup does not do, the sandbox end does
+                logger.debug("stopping the stream relay failed", exc_info=True)
+
+    def abandon(self) -> None:
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            relay.abandon()
+        stream, self._window = self._window, None
+        if stream is not None:
+            self._hub.close(self._sandbox_id, stream)
+
+    # -- what the relay writes --
+
+    def _on_eof(self) -> None:
+        self._eof = True
+        self._ready.set()
+        self._end.set()
+
+    def _on_data(self, data: bytes) -> None:
+        if self._broken:
+            return
+        try:
+            records = self._parser.feed(data)
+        except StreamProtocolError as exc:
+            logger.warning("the stream channel broke its format: %s", exc)
+            self._broken = True
+            self._ready.set()
+            self._end.set()
+            return
+        for record in records:
+            if record.kind == "R":
+                self._ready.set()
+            elif record.kind == "E":
+                self._end.set()
+            elif self._window is not None:
+                self._window.accept(record)
+
+
+def _is_gone(exc: BaseException) -> bool:
+    """Whether *exc* says the sandbox went away (which the caller handles as it does for the
+    call itself) rather than a channel that only failed."""
+    from pydantic_ai.workspaces import WorkspaceUnavailableError
+
+    return isinstance(exc, WorkspaceUnavailableError)
+
+
+def stream_directory(key: str) -> str:
+    """The channel directory of a call: *key* is a service call's uid or an environment
+    command's call id (both safe path text)."""
+    return f"{STREAM_DIR_PREFIX}{key}"
+
+
+def stream_env(spec: StreamSpec, directory: str) -> dict[str, str]:
+    """What a call that may stream is told: where its channel is and the limits it is held to.
+    A call that may not stream gets none of these."""
+    return {
+        STREAM_ENV: directory,
+        STREAM_ENV_MAX_FPS: str(min(spec.max_fps, STREAM_MAX_FPS_MAX)),
+        STREAM_ENV_MAX_FRAME_BYTES: str(min(spec.max_frame_bytes, STREAM_MAX_FRAME_BYTES_MAX)),
+        STREAM_ENV_KINDS: ",".join(spec.kinds),
+    }
+
+
+def payload_stream(spec: StreamSpec, window: int) -> dict[str, object]:
+    """The `stream` key of a service call's document: the limits of THIS request and its window,
+    which a shim reads (a kept process cannot be told by its environment, fixed at its start)."""
+    return {
+        "max_fps": min(spec.max_fps, STREAM_MAX_FPS_MAX),
+        "max_frame_bytes": min(spec.max_frame_bytes, STREAM_MAX_FRAME_BYTES_MAX),
+        "kinds": list(spec.kinds),
+        "window": window,
+    }
+
+
+# `GET /sandboxes/{id}/calls/{call_id}/stream`: multipart/x-mixed-replace, a part per item.
+BOUNDARY = "collhive-stream"
+MULTIPART_TYPE = f"multipart/x-mixed-replace; boundary={BOUNDARY}"
+STREAM_VIEWERS_FULL_CODE = "stream_viewers_full"
+
+
+def multipart_part(kind: str, data: bytes) -> bytes:
+    """One part: a frame is `image/jpeg`, a status line `text/plain; charset=utf-8`."""
+    content_type = "image/jpeg" if kind == "frame" else "text/plain; charset=utf-8"
+    head = f"--{BOUNDARY}\r\nContent-Type: {content_type}\r\nContent-Length: {len(data)}\r\n\r\n"
+    return head.encode("ascii") + data + b"\r\n"
+
+
+async def stream_parts(viewer: Subscription) -> AsyncIterator[bytes]:
+    """The body of the stream route: the parts as they come, until the call ends (or the
+    viewer goes away, which cancels this and unregisters it)."""
+    try:
+        while True:
+            item = await viewer.queue.get()
+            if item is None:
+                yield f"--{BOUNDARY}--\r\n".encode("ascii")
+                return
+            yield multipart_part(*item)
+    finally:
+        viewer.close()

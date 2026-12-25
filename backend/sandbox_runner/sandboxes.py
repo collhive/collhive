@@ -159,6 +159,8 @@ from backend.sandbox_runner.schemas import (
     ServiceDataList,
     ServiceDataRemoved,
     SessionList,
+    StreamSpec,
+    StreamSummary,
 )
 from backend.sandbox_runner.service_calls import (
     CallUidPool,
@@ -185,6 +187,14 @@ from backend.sandbox_runner.service_data import (
     list_service_data,
     over_limit,
     remove_service_data,
+)
+from backend.sandbox_runner.stream_hub import (
+    CallStream,
+    StreamHub,
+    StreamPump,
+    payload_stream,
+    stream_directory,
+    stream_env,
 )
 
 logger = logging.getLogger(__name__)
@@ -359,6 +369,8 @@ class SandboxService:
         # shim's run commands (tests substitute stand-ins).
         self.call_uids = uid_pool or CallUidPool()
         self.calls = ServiceCallBook()
+        # The live views of the calls in flight (`stream_hub`): in memory, like the call book.
+        self.streams = StreamHub()
         # The daemons of service sandboxes (`service_daemons`): in memory, like the uid pool.
         self.daemons = DaemonManager(timing=daemon_timing)
         self._run_commands = dict(service_run_commands or SERVICE_RUN_COMMANDS)
@@ -920,11 +932,53 @@ class SandboxService:
             deadline=lease.deadline,
         )
 
-    async def exec(self, sandbox_id: str, argv: list[str], timeout: float) -> ExecResponse:
+    async def exec(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        stream: StreamSpec | None = None,
+    ) -> ExecResponse:
+        """Run *argv* in the sandbox. With a *stream* spec the command may stream a live view:
+        the runner starts the channel's relay first (as the sandbox user), the command finds
+        `COLLHIVE_STREAM` and `collhive-stream`, and the response says what it streamed. A
+        channel that cannot start never stops the command: it runs with none."""
+        if stream is None:
+            return await self._exec_command(sandbox_id, argv, timeout)
+        await self._live(sandbox_id)
+        backend = self._backend(sandbox_id)
+        directory = stream_directory(stream.call_id)
+        pump, call_stream = await self._open_stream(
+            backend, sandbox_id, stream, user=None, directory=directory
+        )
+        try:
+            response = await self._exec_command(
+                sandbox_id,
+                argv,
+                timeout,
+                env=stream_env(stream, directory) if call_stream is not None else None,
+            )
+            response.stream = await self._close_stream(pump, call_stream, stop=True)
+            return response
+        finally:
+            if pump is not None:
+                pump.abandon()
+
+    async def _exec_command(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+    ) -> ExecResponse:
         summary, _lease = await self._live(sandbox_id)
         self.book.renew(sandbox_id)
         try:
-            result = await self._backend(sandbox_id).run(argv, timeout=timeout)
+            backend = self._backend(sandbox_id)
+            if env is None:
+                result = await backend.run(argv, timeout=timeout)
+            else:
+                result = await backend.run_streaming(argv, timeout=timeout, env=env)
         except WorkspaceTimeoutError as exc:
             return ExecResponse(
                 outcome="timeout", exit_code=None, stdout=exc.stdout, stderr=exc.stderr
@@ -953,9 +1007,58 @@ class SandboxService:
             stderr=result.stderr,
         )
 
+    # -- live views --
+
+    async def _open_stream(
+        self,
+        backend: DockerWorkspaceBackend,
+        sandbox_id: str,
+        spec: StreamSpec,
+        *,
+        user: str | None,
+        directory: str,
+    ) -> tuple[StreamPump | None, CallStream | None]:
+        """The channel of a call that may stream: its relay started (as *user*; None: the
+        sandbox user) and the call's stream opened. `(None, None)` when it could not be made:
+        the call then runs with no channel (and its response says so). Never raises for the
+        channel's own sake."""
+        pump = StreamPump(self.streams, sandbox_id)
+        try:
+            started = await pump.start(
+                lambda on_data, on_eof: backend.open_stream_relay(
+                    user=user, directory=directory, on_data=on_data, on_eof=on_eof
+                )
+            )
+        except WorkspaceUnavailableError:
+            return None, None  # the call itself finds the sandbox gone
+        if not started:
+            return None, None
+        call_stream = pump.open_window(spec)
+        if call_stream is None:
+            await pump.stop()
+            return None, None
+        return pump, call_stream
+
+    async def _close_stream(
+        self, pump: StreamPump | None, call_stream: CallStream | None, *, stop: bool
+    ) -> StreamSummary:
+        """The call ended: what it streamed. *stop*: also stop the relay and remove its
+        directory (a command of the shared sandbox user; a service call's uid cleanup does
+        both)."""
+        if pump is None or call_stream is None:
+            return StreamSummary(channel="unavailable")
+        try:
+            summary = await pump.close_window()
+        except WorkspaceUnavailableError:
+            summary = None
+        if stop:
+            await pump.stop()
+        return summary if summary is not None else StreamSummary(channel="unavailable")
+
     # -- service calls --
 
     def _drop_call_state(self, sandbox_id: str) -> None:
+        self.streams.drop_sandbox(sandbox_id)
         # The sessions first: their uids go back to the pool with the sandbox.
         self.sessions.drop_sandbox(sandbox_id)
         self.daemons.drop(sandbox_id)
@@ -1201,6 +1304,7 @@ class SandboxService:
         started = time.monotonic()
         uid: int | None = None
         gone = False
+        pump: StreamPump | None = None
         try:
             backend = self._backend(sandbox_id)
             self.book.renew(sandbox_id)
@@ -1224,7 +1328,22 @@ class SandboxService:
                 data_bytes=data_bytes,
                 data_dir=data_dir,
             )
-            payload = json.dumps(request.payload, separators=(",", ":")).encode()
+            document = request.payload
+            channel: dict[str, Any] = {}
+            call_stream = None
+            if request.stream is not None:
+                directory = stream_directory(str(uid))
+                pump, call_stream = await self._open_stream(
+                    backend, sandbox_id, request.stream, user=f"{uid}:{uid}", directory=directory
+                )
+                if call_stream is not None:
+                    assert pump is not None
+                    document = {
+                        **request.payload,
+                        "stream": payload_stream(request.stream, pump.window_id),
+                    }
+                    channel = {"stream_env": stream_env(request.stream, directory)}
+            payload = json.dumps(document, separators=(",", ":")).encode()
             try:
                 run = await backend.run_call(
                     argv,
@@ -1236,6 +1355,7 @@ class SandboxService:
                     max_output=SERVICE_CALL_OUTPUT_MAX_BYTES,
                     data_dir=data_dir,
                     data_readonly=data_readonly,
+                    **channel,
                 )
             except WorkspaceUnavailableError:
                 # Lost during the call: it may have partly run.
@@ -1247,6 +1367,9 @@ class SandboxService:
                 return
             except StdinHalfCloseUnsupportedError as exc:
                 raise SandboxRequestError(503, str(exc)) from exc
+            stream_summary = None
+            if request.stream is not None:
+                stream_summary = await self._close_stream(pump, call_stream, stop=False)
             if not answer.done():
                 answer.set_result(
                     CallResponse(
@@ -1255,9 +1378,12 @@ class SandboxService:
                         stdout=run.stdout,
                         stderr=run.stderr[-SERVICE_CALL_STDERR_MAX_BYTES:],
                         duration_seconds=time.monotonic() - started,
+                        stream=stream_summary,
                     )
                 )
         finally:
+            if pump is not None:
+                pump.abandon()  # its reader and window; the uid cleanup stops the relay itself
             # Shielded from a cancellation: the cleanup is not optional.
             await asyncio.shield(self._finish_call(sandbox_id, summary, uid, gone=gone))
             self.book.renew(sandbox_id)

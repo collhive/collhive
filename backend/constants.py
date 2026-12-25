@@ -3047,8 +3047,9 @@ def service_call_tmpdir(uid: int) -> str:
 # The shim's version, part of a service image's hash: bumping it rebuilds
 # every service image. (The shim files' own bytes are hashed too, so an edit
 # can't ship unnoticed; bump this for a change in what the shim promises.)
-# 2: the shims (backend/service_runtime) are baked into the image.
-SERVICE_RUNTIME_VERSION = 2
+# 2: the shims (backend/service_runtime) are baked into the image. 3: the shims report context
+# API 4 and carry the live view (`context.stream_frame` / `stream_text`).
+SERVICE_RUNTIME_VERSION = 3
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
 SERVICE_REVISIONS_KEPT = 20
@@ -3168,12 +3169,44 @@ STREAM_MAX_FRAME_BYTES_MIN = 16 * 1024
 STREAM_MAX_FRAME_BYTES_MAX = 2 * 1024 * 1024
 DEFAULT_STREAM_MAX_FRAME_BYTES = 512 * 1024
 
+# The channel a streaming call writes to (the runner's side: `backend/sandbox_runner/stream_*.py`).
+# Whatever a setting says, these hold: nothing a tool writes can raise them.
+# The environment variables of a call that may stream: the channel's directory (unset: it may not),
+# and the limits a shell command (`collhive-stream`) can read.
+STREAM_ENV = "COLLHIVE_STREAM"
+STREAM_ENV_MAX_FPS = "COLLHIVE_STREAM_MAX_FPS"
+STREAM_ENV_MAX_FRAME_BYTES = "COLLHIVE_STREAM_MAX_FRAME_BYTES"
+STREAM_ENV_KINDS = "COLLHIVE_STREAM_KINDS"
+# The two kinds of a live view: JPEG frames and one-line status texts.
+STREAM_KINDS = ("frame", "text")
+# The directory a call's channel lives in, one per call (a service call: its uid; an environment
+# command: its call id), made by the relay with mode 0700 and removed with the call.
+STREAM_DIR_PREFIX = "/tmp/collhive-stream-"
+# A status line is cut to this many characters (the shims) and refused above it (the runner).
+STREAM_TEXT_MAX_CHARS = 300
+# A call id on the wire: a short opaque token (it names a directory and a URL path).
+STREAM_CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+# Viewers of one call's stream at once, and the records one viewer may fall behind by before the
+# oldest is dropped (the live view shows the newest).
+STREAM_SUBSCRIBERS_MAX = 8
+STREAM_SUBSCRIBER_QUEUE = 4
+# What the runner holds of the channel at once: the largest record (a frame at its ceiling) and
+# a little over. A channel that needs more is broken and is closed.
+STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
+# The largest piece `collhive-stream frames` hands over, and the number of bytes of header a
+# record starts with.
+STREAM_CHUNK_BYTES = 64 * 1024
+STREAM_HEADER_MAX_BYTES = 32
+# How long the runner waits for the relay to say it is ready (else the call runs without a
+# channel), and for it to hand over what was written before the call ended.
+STREAM_RELAY_READY_SECONDS = 3.0
+STREAM_RELAY_DRAIN_SECONDS = 2.0
+
 # --- service tool extraction ---------------------------------
 #
 # The context API version this backend provides. The shims (the in-process runtime a service's
-# code runs on) keep reporting the in-process API version, 2: daemons are run by the sandbox
-# runner from outside, so raising the shims' number would rebuild every image for nothing. The
-# listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
+# code runs on) report the in-process API version, 4 (the stdio MCP bridge, which has no
+# in-process API, keeps 2). The listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
 # COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and
 # service build-time files (`files`), and, for a service of this version with network access, the
@@ -3185,8 +3218,7 @@ DEFAULT_STREAM_MAX_FRAME_BYTES = 512 * 1024
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
 # 4: adds the live view of a tool call (the definition's `stream` block, `context.stream_frame` /
-# `stream_text`). The shims keep reporting what they report today until the runtime that serves
-# the stream ships; the listing already accepts 4.
+# `stream_text`); the shims report it.
 SERVICE_CONTEXT_API_VERSION = 4
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).

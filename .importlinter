@@ -228,6 +228,8 @@ forbidden_modules =
     backend.sandbox_runner.service_daemons
     backend.sandbox_runner.service_data
     backend.sandbox_runner.process_sessions
+    backend.sandbox_runner.stream_channel
+    backend.sandbox_runner.stream_hub
     backend.sandbox_runner.app
     backend.sandbox_runner.server
     backend.sandbox_runner.embedded

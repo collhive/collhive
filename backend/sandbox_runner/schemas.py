@@ -72,6 +72,12 @@ from backend.constants import (
     SERVICE_SESSION_META_VALUE_MAX_CHARS,
     SERVICE_STORAGE_MB_MAX,
     SERVICE_STORAGE_MB_MIN,
+    STREAM_CALL_ID_PATTERN,
+    STREAM_KINDS,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MAX_FRAME_BYTES_MIN,
 )
 from backend.egress_proxy.sandbox_rules import (
     EgressRule,
@@ -378,9 +384,47 @@ class SandboxList(BaseModel):
     sandboxes: list[SandboxInfo]
 
 
+class StreamSpec(_Request):
+    """A call that may stream a live view (`COLLHIVE_STREAM` is set for it). *call_id* names the
+    call in `GET /sandboxes/{id}/calls/{call_id}/stream` and is unique among the sandbox's calls
+    in flight. The limits are the call's own; the runner clamps them to its hard ceilings and
+    drops what a call sends over them. A call with no spec has no channel at all."""
+
+    call_id: str = Field(pattern=STREAM_CALL_ID_PATTERN)
+    max_fps: int = Field(ge=STREAM_MAX_FPS_MIN, le=STREAM_MAX_FPS_MAX)
+    max_frame_bytes: int = Field(ge=STREAM_MAX_FRAME_BYTES_MIN, le=STREAM_MAX_FRAME_BYTES_MAX)
+    kinds: list[Literal["frame", "text"]] = Field(min_length=1, max_length=len(STREAM_KINDS))
+
+    @field_validator("kinds")
+    @classmethod
+    def _unique_kinds(cls, kinds: list[str]) -> list[str]:
+        if len(set(kinds)) != len(kinds):
+            raise ValueError("the kinds are listed once each")
+        return kinds
+
+
+class StreamSummary(BaseModel):
+    """What a call streamed, as the runner counted it. *channel*: ``ok``; ``unavailable``: the
+    relay could not start (the sandbox's image or filesystem), so the call ran with no channel;
+    ``broken``: the channel broke its format and was closed mid-call. *last_frame* is the last
+    accepted JPEG (base64), *last_text* the last status line; both None when nothing came."""
+
+    channel: Literal["ok", "unavailable", "broken"] = "ok"
+    frames_sent: int = 0
+    frames_dropped: int = 0
+    texts_sent: int = 0
+    texts_dropped: int = 0
+    bytes: int = 0
+    duration_seconds: float = 0.0
+    last_frame: str | None = None
+    last_text: str | None = None
+
+
 class ExecRequest(_Request):
     argv: list[str] = Field(min_length=1, max_length=ENVIRONMENT_ARGV_MAX_TOKENS)
     timeout: float = Field(gt=0, le=ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS)
+    # An environment tool that may stream (sent only for one that does).
+    stream: StreamSpec | None = None
 
     @model_validator(mode="after")
     def _items_bounded(self) -> ExecRequest:
@@ -400,6 +444,8 @@ class ExecResponse(BaseModel):
     exit_code: int | None
     stdout: str
     stderr: str
+    # What the command streamed; None for one that had no stream spec.
+    stream: StreamSummary | None = None
 
 
 class SessionSpec(_Request):
@@ -448,6 +494,14 @@ class CallRequest(_Request):
     # Daemons the call does not wait for (CollHive gave up on them: they are `failed` for the
     # service). Sent only when there are some.
     skip_daemons: list[str] | None = Field(default=None, max_length=SERVICE_DAEMONS_MAX)
+    # A call that may stream a live view; absent = no channel. Never for a stdio MCP server.
+    stream: StreamSpec | None = None
+
+    @model_validator(mode="after")
+    def _stream_needs_code_runtime(self) -> CallRequest:
+        if self.stream is not None and self.runtime == "stdio_mcp":
+            raise ValueError("a stdio MCP server cannot stream")
+        return self
 
 
 DaemonStateName = Literal["starting", "ready", "restarting", "exhausted", "stopped"]
@@ -491,6 +545,8 @@ class CallResponse(BaseModel):
     # The sandbox's daemons and their state when the call ended; None for a sandbox without
     # daemons. CollHive replaces a container whose daemon is `exhausted`.
     daemons: list[DaemonBrief] | None = None
+    # What the call streamed; None for a call that had no stream spec.
+    stream: StreamSummary | None = None
 
 
 class SessionInfo(BaseModel):

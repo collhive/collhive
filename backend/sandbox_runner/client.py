@@ -98,6 +98,7 @@ from backend.sandbox_runner.schemas import (
     SessionEnded,
     SessionInfo,
     SessionList,
+    StreamSpec,
 )
 
 logger = logging.getLogger(__name__)
@@ -337,6 +338,8 @@ def _call_exclusions(request: CallRequest) -> set[str] | None:
         out.add("session")
     if not request.skip_daemons:
         out.add("skip_daemons")
+    if request.stream is None:
+        out.add("stream")
     return out or None
 
 
@@ -774,12 +777,21 @@ class SandboxRunnerClient:
         )
         return set(body.images)
 
-    async def exec(self, sandbox_id: str, argv: list[str], timeout: float) -> ExecResponse:
+    async def exec(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        stream: StreamSpec | None = None,
+    ) -> ExecResponse:
+        """Run a command. With *stream* it may stream a live view (the response's `stream` says
+        what it did); without, the request is what it always was, byte for byte."""
+        request = ExecRequest(argv=argv, timeout=timeout, stream=stream)
         return await self._model(
             ExecResponse,
             "POST",
             f"/sandboxes/{sandbox_id}/exec",
-            json=ExecRequest(argv=argv, timeout=timeout).model_dump(),
+            json=request.model_dump(exclude=None if stream is not None else {"stream"}),
             timeout=timeout + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
         )
 
