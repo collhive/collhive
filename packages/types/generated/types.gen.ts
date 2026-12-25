@@ -142,6 +142,10 @@ export type ActiveTurnOut = {
      * User Message Id
      */
     user_message_id?: string | null;
+    /**
+     * Chain Step
+     */
+    chain_step?: number;
     question?: ActiveTurnQuestionOut | null;
     choice?: ActiveTurnChoiceOut | null;
     confirm?: ActiveTurnConfirmOut | null;

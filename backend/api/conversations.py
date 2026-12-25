@@ -74,7 +74,7 @@ from backend.services import attachment_uploads as uploads
 from backend.services import conversation_groups as groups_svc
 from backend.services import conversations as svc
 from backend.services import message_secrets, prompt_history, save_as_suggestion
-from backend.services.active_turns import read_live_turn
+from backend.services.active_turns import read_live_turn, read_prompt_chain_step
 from backend.services.actor import Actor
 from backend.services.chat_turn import conversation_files_allowed
 from backend.services.conversation_activity import mark_conversation_seen
@@ -277,6 +277,11 @@ async def get_conversation(
             wait_reason=snapshot.wait_reason,
             turn_id=snapshot.turn_id,
             user_message_id=snapshot.user_message_id,
+            chain_step=(
+                await read_prompt_chain_step(user_id, snapshot.user_message_id)
+                if snapshot.user_message_id is not None
+                else 0
+            ),
         )
         return detail
     # Nothing runs - but the turn may be PAUSED, which
@@ -294,6 +299,7 @@ async def get_conversation(
                 else None,  # type: ignore[arg-type]
                 turn_id=live.turn_id,
                 user_message_id=live.message_id,
+                chain_step=await read_prompt_chain_step(user_id, live.message_id),
             )
     if paused is not None:
         pause = paused.pause

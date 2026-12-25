@@ -83,3 +83,18 @@ async def read_live_turn(user_id: UUID, conversation_id: UUID) -> LiveTurn | Non
 
 async def conversation_has_live_turn(user_id: UUID, conversation_id: UUID) -> bool:
     return await read_live_turn(user_id, conversation_id) is not None
+
+
+async def read_prompt_chain_step(user_id: UUID, message_id: UUID) -> int:
+    """The persona step of a chained turn the prompt *message_id* is on right now
+    (``messages.chain_step`` of the prompt, 0 for the first persona or a turn that is
+    not chained). Scoped to the owner; 0 when the prompt is not found."""
+    async with session() as db:
+        step = (
+            await db.execute(
+                select(Message.chain_step)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(Message.id == message_id, Conversation.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+    return step or 0

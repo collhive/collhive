@@ -272,11 +272,45 @@ describe("a chained turn, reloaded", () => {
         msg({ sequence: 2, role: "assistant", content: "from A" }),
       ],
       Date.now(),
-      { status: "running", turn_id: "srv-step-1", user_message_id: "msg-1" } as never
+      { status: "running", turn_id: "srv-step-1", user_message_id: "msg-1", chain_step: 1 } as never
     );
     expect(turns).toHaveLength(2);
     expect(turns[1]).toMatchObject({ status: "pending", chainStep: 1, attached: true });
     expect(turns[1].isRetry).toBeFalsy();
+  });
+
+  it("an attempt still reported running on the step of the answer just stored is not a bubble of its own", () => {
+    // The server keeps a turn running until its process has stored the attempt's end, a moment
+    // after the answer is stored; a read in that moment (a reload right after the answer) must
+    // show the answer once. Drawn live, the runner's text snapshot filled it a second time.
+    const messages = [
+      msg({ sequence: 1, role: "user", id: "msg-1" }),
+      msg({ sequence: 2, role: "assistant", is_error: true, content: "busy" }),
+      msg({ sequence: 3, role: "assistant", content: "the answer", is_error: false }),
+    ];
+    const finishing = {
+      status: "running",
+      turn_id: "srv-turn",
+      user_message_id: "msg-1",
+      chain_step: 0,
+    } as never;
+    const turns = buildHydratedTurns(messages, Date.now(), finishing);
+    expect(turns.map((t) => [t.responseText, t.status, t.attached ?? false])).toEqual([
+      ["", "error", false],
+      ["the answer", "done", false],
+    ]);
+    // The same for the second persona's answer of a chained turn.
+    const chained = buildHydratedTurns(
+      [
+        msg({ sequence: 1, role: "user", id: "msg-1" }),
+        msg({ sequence: 2, role: "assistant", content: "from A" }),
+        msg({ sequence: 3, role: "assistant", content: "from B", chain_step: 1 }),
+      ],
+      Date.now(),
+      { status: "running", turn_id: "srv-turn", user_message_id: "msg-1", chain_step: 1 } as never
+    );
+    expect(chained).toHaveLength(2);
+    expect(chained.some((t) => t.attached)).toBe(false);
   });
 
   it("a retry attempt running after an error reply stays a retry", () => {

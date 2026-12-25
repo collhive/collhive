@@ -12,10 +12,15 @@ import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * Answers are parsed in a Web Worker. A normal answer beyond the
- * UI-thread limits (2048 characters or 150 lines) is formatted by the REAL worker; a text of about 190 KB that
- * passes the cheap pre-checks but takes micromark many seconds (nested short list
- * items) stays plain once the worker's 2 s timeout kills the parse, and the page
- * stays responsive the whole time (no long task, typing and clicking work).
+ * UI-thread limits (2048 characters or 150 lines) is formatted by the REAL worker; a parse
+ * the worker never answers stays plain once the client's 2 s timeout kills the worker, and
+ * the page stays responsive the whole time (no long task, typing and clicking work).
+ *
+ * The slow parse is slow BY CONSTRUCTION, not by the size of the text: how long micromark
+ * takes on a given input depends on the machine (a fast CI runner parsed the 190 KB text of
+ * nested list items inside the timeout, and the test failed). So the page's `Worker` is
+ * wrapped here so that a request for the text marked `SLOW` is never delivered to the real
+ * worker: it never answers, whatever the hardware, and the client's own timeout path runs.
  */
 test.describe("Markdown parse in a Web Worker", () => {
   test("a big normal answer is formatted by the worker; a pathologically slow one stays plain, the page responsive", async ({
@@ -40,9 +45,9 @@ test.describe("Markdown parse in a Web Worker", () => {
       ),
     ].join("\n");
     expect(normal.length).toBeGreaterThan(4096);
+    // Nested short list items, as a real pathological answer would be; the text of
+    // the request marked SLOW is swallowed below, so how long the real parse would take is irrelevant.
     const slow = `SLOW ${suffix}\n\n${"- abcdefg\n  - abcdefg\n    - abcdefg\n".repeat(5300)}`;
-    // Just under the 200 000-character limit: the parse cost grows faster than
-    // the length, so this stays past the worker's 2 s timeout on a fast machine too.
     expect(slow.length).toBeGreaterThan(150_000);
     // Over the cap, or flagged pathological up front, the parser refuses it at once
     // and the timeout kill would go untested.
@@ -50,7 +55,21 @@ test.describe("Markdown parse in a Web Worker", () => {
     expect(isPathologicalMarkdown(slow)).toBe(false);
 
     await page.addInitScript(() => {
-      const w = window as unknown as { __longTasks: number[] };
+      const w = window as unknown as { __longTasks: number[]; __workerKills: number };
+      w.__workerKills = 0;
+      // A worker that never answers the SLOW text, and counts the times the client kills it.
+      const RealWorker = window.Worker;
+      window.Worker = class extends RealWorker {
+        postMessage(message: unknown, transfer?: Transferable[]) {
+          const text = (message as { text?: unknown } | null)?.text;
+          if (typeof text === "string" && text.startsWith("SLOW ")) return;
+          super.postMessage(message, transfer as Transferable[]);
+        }
+        terminate() {
+          w.__workerKills += 1;
+          super.terminate();
+        }
+      };
       w.__longTasks = [];
       try {
         new PerformanceObserver((list) => {
@@ -99,9 +118,16 @@ test.describe("Markdown parse in a Web Worker", () => {
       );
       expect(latency).toBeLessThan(500);
       expect(Date.now() - started).toBeLessThan(5000);
-      // After the 2 s timeout the answer is still plain text: no list was drawn.
-      // Nothing in the page marks the killed parse, so this waits out the timeout.
-      await page.waitForTimeout(3500);
+      // The client gives up on the silent worker after its 2 s timeout and kills it; the
+      // answer is still plain text: no list was drawn.
+      await expect
+        .poll(
+          () => page.evaluate(() => (window as unknown as { __workerKills: number }).__workerKills),
+          {
+            timeout: 15000,
+          }
+        )
+        .toBeGreaterThan(0);
       await expect(slowBubble.locator("ul, ol, li")).toHaveCount(0);
       await expect(slowBubble).toContainText("- abcdefg");
       await expect(composer).toHaveValue("still responsive");
