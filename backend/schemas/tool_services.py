@@ -37,6 +37,7 @@ from backend.constants import (
     DEFAULT_SERVICE_STORAGE_MB,
     DEFAULT_STREAM_MAX_FPS,
     DEFAULT_STREAM_MAX_FRAME_BYTES,
+    STREAM_CALL_ID_PATTERN,
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
@@ -625,6 +626,10 @@ class ServiceTryRequest(BaseModel):
     # Which version to run; null = the draft (the newest succeeded version of the
     # current definition). Any succeeded version can be tried.
     revision_id: UUID | None = None
+    # The id of this run's live view, from ``POST /{id}/try/live`` (which also gave the access
+    # handle): the run uses it as its call id when the tool streams, so the page can open the
+    # view while the run is still going. Ignored when the tool does not stream.
+    live_call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
 
 
 ServiceTryOutcome = Literal[
@@ -660,6 +665,17 @@ class ServiceTryCrash(BaseModel):
     type: str
     message: str
     traceback: str
+
+
+class ServiceTryLive(BaseModel):
+    """Try it's live view, minted before the run: send ``call_id`` as ``live_call_id`` in the
+    run's request and open the view with ``handle`` (``POST /api/live-view/stream``, the handle
+    in the body). The view opens once the run has started, and ends with it; before that the
+    stream answers 404, so retry briefly."""
+
+    call_id: str
+    handle: str
+    expires_in_seconds: int
 
 
 class ServiceTryResponse(BaseModel):

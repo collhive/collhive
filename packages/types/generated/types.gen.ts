@@ -6998,6 +6998,16 @@ export type LatestTestResult = {
 };
 
 /**
+ * LiveViewOpenRequest
+ */
+export type LiveViewOpenRequest = {
+    /**
+     * Handle
+     */
+    handle: string;
+};
+
+/**
  * LocalLoginRequest
  */
 export type LocalLoginRequest = {
@@ -12823,6 +12833,29 @@ export type ServiceTryFile = {
 };
 
 /**
+ * ServiceTryLive
+ *
+ * Try it's live view, minted before the run: send ``call_id`` as ``live_call_id`` in the
+ * run's request and open the view with ``handle`` (``POST /api/live-view/stream``, the handle
+ * in the body). The view opens once the run has started, and ends with it; before that the
+ * stream answers 404, so retry briefly.
+ */
+export type ServiceTryLive = {
+    /**
+     * Call Id
+     */
+    call_id: string;
+    /**
+     * Handle
+     */
+    handle: string;
+    /**
+     * Expires In Seconds
+     */
+    expires_in_seconds: number;
+};
+
+/**
  * ServiceTryNeedsCredential
  *
  * The admin has not stored their own credential for this service: the same
@@ -12867,6 +12900,10 @@ export type ServiceTryRequest = {
      * Revision Id
      */
     revision_id?: string | null;
+    /**
+     * Live Call Id
+     */
+    live_call_id?: string | null;
 };
 
 /**
@@ -16879,6 +16916,54 @@ export type ToolLimitPromptFrame = {
 };
 
 /**
+ * ToolLiveFrame
+ *
+ * A tool call of this turn may show a live view: sent when the call starts, only for a
+ * tool whose live view is on, only to the turn's owner, whatever the Detailed view setting.
+ * It carries ids and the access handle, never a picture or a line: the client shows nothing
+ * until it opens the view with ``POST /api/live-view/stream`` (the handle in the body) and the
+ * first frame arrives. A call of an automation run, or of Try it, sends none.
+ */
+export type ToolLiveFrame = {
+    /**
+     * Type
+     */
+    type?: 'tool_live';
+    /**
+     * Turn Id
+     */
+    turn_id?: string | null;
+    /**
+     * Call Id
+     */
+    call_id: string;
+    /**
+     * Tool
+     */
+    tool: string;
+    /**
+     * Server Id
+     */
+    server_id: string;
+    /**
+     * Server Kind
+     */
+    server_kind: 'service' | 'environment';
+    /**
+     * Max Fps
+     */
+    max_fps: number;
+    /**
+     * Kinds
+     */
+    kinds: Array<'frame' | 'text'>;
+    /**
+     * Handle
+     */
+    handle: string;
+};
+
+/**
  * TraceEventFrame
  */
 export type TraceEventFrame = {
@@ -17080,6 +17165,8 @@ export type ChatFrame = ({
 } & ChainDoneFrame) | ({
     type: 'environment_status';
 } & EnvironmentStatusFrame) | ({
+    type: 'tool_live';
+} & ToolLiveFrame) | ({
     type: 'stream_reset';
 } & StreamResetFrame) | ({
     type: 'summarised';
@@ -19583,6 +19670,29 @@ export type GetDashboardApiDashboardGetResponses = {
 };
 
 export type GetDashboardApiDashboardGetResponse = GetDashboardApiDashboardGetResponses[keyof GetDashboardApiDashboardGetResponses];
+
+export type StreamLiveViewApiLiveViewStreamPostData = {
+    body: LiveViewOpenRequest;
+    path?: never;
+    query?: never;
+    url: '/api/live-view/stream';
+};
+
+export type StreamLiveViewApiLiveViewStreamPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StreamLiveViewApiLiveViewStreamPostError = StreamLiveViewApiLiveViewStreamPostErrors[keyof StreamLiveViewApiLiveViewStreamPostErrors];
+
+export type StreamLiveViewApiLiveViewStreamPostResponses = {
+    /**
+     * The live view.
+     */
+    200: unknown;
+};
 
 export type ListRelayTargetsApiLocalMcpServersRelayTargetsGetData = {
     body?: never;
@@ -22955,6 +23065,36 @@ export type PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisio
 };
 
 export type PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponse = PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponses[keyof PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponses];
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/try/live';
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostError = TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors[keyof TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors];
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceTryLive;
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponse = TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses[keyof TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses];
 
 export type TryServiceApiAdminToolsServicesServiceIdTryPostData = {
     body: ServiceTryRequest;

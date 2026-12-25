@@ -3414,6 +3414,48 @@
         ]
       }
     },
+    "/api/live-view/stream": {
+      "post": {
+        "tags": [
+          "live-view"
+        ],
+        "summary": "Stream Live View",
+        "operationId": "stream_live_view_api_live_view_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveViewOpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The live view.",
+            "content": {
+              "multipart/x-mixed-replace; boundary=collhive-stream": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/local-mcp-servers/relay-targets": {
       "get": {
         "tags": [
@@ -9061,6 +9103,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceRefusalResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/services/{service_id}/try/live": {
+      "post": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Try Service Live",
+        "description": "Mint the live view of the next Try it run before it starts (the run blocks until it\nends): send ``call_id`` as the run's ``live_call_id`` and open the view with the handle.",
+        "operationId": "try_service_live_api_admin_tools_services__service_id__try_live_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceTryLive"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -27417,6 +27508,21 @@
         ],
         "title": "LatestTestResult"
       },
+      "LiveViewOpenRequest": {
+        "properties": {
+          "handle": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Handle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "handle"
+        ],
+        "title": "LiveViewOpenRequest"
+      },
       "LocalLoginRequest": {
         "properties": {
           "email": {
@@ -37895,6 +38001,30 @@
         "title": "ServiceTryFile",
         "description": "A file Try it sends to the tool for this one run: the tool\nparameter that takes it holds ``token`` (``<attachment:N>``), the tool reads\nthe bytes with ``context.read_file(token)``. Never stored."
       },
+      "ServiceTryLive": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "handle",
+          "expires_in_seconds"
+        ],
+        "title": "ServiceTryLive",
+        "description": "Try it's live view, minted before the run: send ``call_id`` as ``live_call_id`` in the\nrun's request and open the view with ``handle`` (``POST /api/live-view/stream``, the handle\nin the body). The view opens once the run has started, and ends with it; before that the\nstream answers 404, so retry briefly."
+      },
       "ServiceTryNeedsCredential": {
         "properties": {
           "server_id": {
@@ -37951,6 +38081,18 @@
               }
             ],
             "title": "Revision Id"
+          },
+          "live_call_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Call Id"
           }
         },
         "type": "object",
@@ -44671,6 +44813,79 @@
         "title": "ToolLimitPromptFrame",
         "type": "object"
       },
+      "ToolLiveFrame": {
+        "description": "A tool call of this turn may show a live view: sent when the call starts, only for a\ntool whose live view is on, only to the turn's owner, whatever the Detailed view setting.\nIt carries ids and the access handle, never a picture or a line: the client shows nothing\nuntil it opens the view with ``POST /api/live-view/stream`` (the handle in the body) and the\nfirst frame arrives. A call of an automation run, or of Try it, sends none.",
+        "properties": {
+          "type": {
+            "const": "tool_live",
+            "default": "tool_live",
+            "title": "Type",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          },
+          "call_id": {
+            "title": "Call Id",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "server_id": {
+            "title": "Server Id",
+            "type": "string"
+          },
+          "server_kind": {
+            "enum": [
+              "service",
+              "environment"
+            ],
+            "title": "Server Kind",
+            "type": "string"
+          },
+          "max_fps": {
+            "title": "Max Fps",
+            "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "frame",
+                "text"
+              ],
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "handle": {
+            "title": "Handle",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "tool",
+          "server_id",
+          "server_kind",
+          "max_fps",
+          "kinds",
+          "handle"
+        ],
+        "title": "ToolLiveFrame",
+        "type": "object"
+      },
       "TraceEventFrame": {
         "properties": {
           "type": {
@@ -44983,6 +45198,7 @@
             "summarised": "#/components/schemas/SummarisedFrame",
             "tool_confirm_prompt": "#/components/schemas/ToolConfirmPromptFrame",
             "tool_limit_prompt": "#/components/schemas/ToolLimitPromptFrame",
+            "tool_live": "#/components/schemas/ToolLiveFrame",
             "trace_event": "#/components/schemas/TraceEventFrame",
             "turn_alive": "#/components/schemas/TurnAliveFrame",
             "turn_state": "#/components/schemas/TurnStateFrame",
@@ -45020,6 +45236,9 @@
           },
           {
             "$ref": "#/components/schemas/EnvironmentStatusFrame"
+          },
+          {
+            "$ref": "#/components/schemas/ToolLiveFrame"
           },
           {
             "$ref": "#/components/schemas/StreamResetFrame"

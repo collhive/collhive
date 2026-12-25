@@ -351,6 +351,7 @@ On a first turn, `conversation_created` goes out between steps 8 and 9.
 | `tool_limit_prompt` | `ToolLimitPromptFrame` | yes | at most once per answer, whatever the Detailed view setting: the turn is paused at its soft tool-call limit (stored, no time limit) | `useChatEngine.ts` (`tool_limit_prompt`), `answerToolLimitPrompt` |
 | `user_choice_prompt` | `UserChoicePromptFrame` | yes | whenever the built-in `ask_user` tool asks the employee to choose, whatever the Detailed view setting: the turn is paused (stored, expires after 24 hours) | `useChatEngine.ts` (`user_choice_prompt`), `answerUserChoice` |
 | `summarised` | `SummarisedFrame` | yes | whenever an update of the conversation's rolling summary succeeds during the turn, whatever the Detailed view setting; never carries the summary text | `useChatEngine.ts` (`summarised`) |
+| `tool_live` | `ToolLiveFrame` | yes | when a tool call that may show a live view starts (never for automations or Try it) | none yet |
 | `environment_status` | `EnvironmentStatusFrame` | yes | while an execution-environment session start waits, whatever the Detailed view setting | `useChatEngine.ts` (`environment_status`) |
 | `tool_image` | none | yes | always, before `response` | `useChatEngine.ts:832-840` |
 | `response` | `ResponseFrame` | yes | the turn's last frame on success | `useChatEngine.ts:842-856` |
@@ -454,6 +455,13 @@ note. While the turn's details are shown (Detailed view, or the debug view
 on web), a switch reads "Switched to the backup model (Mistral Large)"
 (chat-core `recovery.ts::recoveryNote`, rendered by `RecoveryLine.tsx` in
 chat-ui and in mobile; mobile shows the name under Detailed view).
+
+### `tool_live`
+
+`{type: "tool_live", turn_id, call_id, tool, server_id, server_kind, max_fps, kinds, handle}`, sent by `backend/environments/live_view.py::announce` through the turn's sender (over the bus to the owner's channel only) when a service tool or an environment's declared tool that streams starts its call. It carries ids and the access handle only, never frame data.
+- `server_kind` is `service` or `environment`; `kinds` is a subset of `frame`, `text`; `max_fps` is the most frames per second the call may send.
+- `handle` opens the view: `POST /api/live-view/stream` with `{handle}` in the body (never the URL) streams `multipart/x-mixed-replace` until the call ends (404 once it has; 429 `stream_viewers_full`). It expires a little after the call's timeout. See ARCHITECTURE.md "The live view relay".
+- Live only: not stored, not replayed on a resync. The call's last frame is kept as an attachment of the answer.
 
 ### `environment_status`
 

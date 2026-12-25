@@ -54,6 +54,8 @@ from backend.constants import (
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS,
     ENVIRONMENT_SESSION_STARTING_STALE_SECONDS,
     ENVIRONMENT_SESSIONS_LOCK_KEY,
@@ -86,6 +88,7 @@ from backend.schemas.service_daemons import (
     daemons_json,
     daemons_memory_mib,
 )
+from backend.schemas.service_stream import stream_tool_names, streaming_tools
 from backend.services import sandbox_runners, sandbox_sizes, service_revisions
 from backend.services._session import session
 from backend.services.environment_sessions import max_sandboxes_total
@@ -168,6 +171,16 @@ class ServiceCallInfo:
     # call's own short-lived sandbox (deleting data is how a full folder gets room again). Never
     # part of a live container: employee calls never run in such a sandbox.
     unlock_data: bool = False
+    # The live view of the revision this call runs: the tools that stream (the definition's
+    # `stream.tools` with the admin's per-tool switches), what they may send, their limits, the
+    # statement that no daemon produces what is streamed, and the shim version the image was
+    # built with (None: unknown - it never streams).
+    stream_tools: frozenset[str] = frozenset()
+    stream_kinds: tuple[str, ...] = ()
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
+    stream_daemon_safe: bool = False
+    image_runtime_version: int | None = None
 
     def __post_init__(self) -> None:
         if self.network_access is None:
@@ -500,11 +513,28 @@ async def load_call_info(
                         input_schema=dict(tool.get("input_schema") or {}),
                     )
         disabled: frozenset[str] = frozenset()
-        if service.runtime == ServiceRuntime.STDIO_MCP:
-            from backend.services import service_tool_settings  # lazy: avoids an import cycle
+        from backend.services import service_tool_settings  # lazy: avoids an import cycle
 
-            settings = await service_tool_settings.load(db, service_id)
+        settings = await service_tool_settings.load(db, service_id)
+        if service.runtime == ServiceRuntime.STDIO_MCP:
             disabled = frozenset(name for name, s in settings.items() if not s.enabled)
+        stream_tools: frozenset[str] = frozenset()
+        stream_kinds: tuple[str, ...] = ()
+        runtime_version: int | None = None
+        if active is not None and service.runtime != ServiceRuntime.STDIO_MCP:
+            stream_json_value = active.stream if isinstance(active.stream, dict) else None
+            stream_tools = frozenset(
+                streaming_tools(
+                    stream_tool_names(stream_json_value),
+                    {name: s.live_view for name, s in settings.items()},
+                )
+            )
+            kinds = (stream_json_value or {}).get("kinds")
+            stream_kinds = tuple(k for k in kinds if isinstance(k, str)) if kinds else ()
+            if stream_tools:
+                runtime_version = await service_revisions.image_runtime_version(
+                    db, service_id, active.image_hash
+                )
         # The daemons ride with the revision, like its code: a container keeps up those of the
         # revision it runs (a draft edited since changes nothing here).
         active_daemons = (getattr(active, "daemons", None) or []) if active is not None else []
@@ -542,6 +572,12 @@ async def load_call_info(
             ),
             cpus=cpus if cpus is not None else DEFAULT_SANDBOX_CPUS,
             size_refusal=size_refusal,
+            stream_tools=stream_tools,
+            stream_kinds=stream_kinds or (("video", "text") if stream_tools else ()),
+            stream_max_fps=service.stream_max_fps,
+            stream_max_frame_bytes=service.stream_max_frame_bytes,
+            stream_daemon_safe=service.stream_daemon_safe,
+            image_runtime_version=runtime_version,
             lifecycle=service.lifecycle,
             session_idle_seconds=service.session_idle_seconds,
             session_max_lifetime_seconds=service.session_max_lifetime_seconds,

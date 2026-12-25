@@ -76,6 +76,7 @@ def session_key(
     auth_fingerprint: str,
     identity: ServiceIdentity,
     network_access: str = ServiceNetworkAccess.NONE,
+    stream: Any = None,
 ) -> str:
     """The opaque key of the process that serves *identity* on this revision of this
     service with these settings (module docstring). Hex, 64 characters."""
@@ -95,6 +96,15 @@ def session_key(
     if network_access == ServiceNetworkAccess.PUBLIC_WEB:
         # Only the open web joins the key, so every other service keeps the key it had.
         fields["network_access"] = network_access
+    if stream is not None:
+        # A process that may stream gets its channel when it starts, with the limits it was
+        # started under: a changed setting (or a call that streams after one that did not) is
+        # another process. A key of a call that does not stream is what it always was.
+        fields["stream"] = {
+            "max_fps": stream.max_fps,
+            "max_frame_bytes": stream.max_frame_bytes,
+            "kinds": sorted(stream.kinds),
+        }
     document = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hmac.new(derive_service_session_key(), document.encode(), hashlib.sha256).hexdigest()
 

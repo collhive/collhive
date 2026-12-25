@@ -20,7 +20,7 @@ Environments:
 - ``environment_tools.live_view`` BOOLEAN NOT NULL default false.
 - ``execution_environments.stream_max_fps`` / ``stream_max_frame_bytes``.
 
-Bounds and defaults are frozen as literals, never imported from application code. Reversible: the
+The trace event types CHECK gains ``environment_live_view``. Bounds and defaults are frozen as literals, never imported from application code. Reversible: the
 downgrade refuses while a live view is switched on or a version declares ``stream``.
 """
 
@@ -39,8 +39,76 @@ _FPS_MIN, _FPS_MAX, _FPS_DEFAULT = 1, 30, 10
 _BYTES_MIN, _BYTES_MAX, _BYTES_DEFAULT = 16384, 2097152, 524288
 _LIMIT_TABLES = ("services", "execution_environments")
 
+_TRACE_TABLE = "audit_trace_events"
+_TRACE_CONSTRAINT = "ck_audit_trace_events_event_type"
+# The trace event types before this migration (frozen), and the one it adds: an environment's
+# declared tool streamed a live view (counts only).
+_TRACE_OLD_VALUES = (
+    "group_routed",
+    "clarification_requested",
+    "rbac_check",
+    "rbac_denied",
+    "skill_selected",
+    "identity_proxied",
+    "tool_called",
+    "tool_result",
+    "response_synthesized",
+    "error",
+    "direct_answer",
+    "llm_retrying",
+    "llm_fallback",
+    "llm_request_payload",
+    "llm_response_payload",
+    "output_validation_retry",
+    "policy_blocked",
+    "autonomy_denied",
+    "step_limit_reached",
+    "admin_confirm",
+    "undeclared_tool_denied",
+    "skill_unavailable",
+    "persona_consulted",
+    "tool_selected",
+    "tool_call_deduplicated",
+    "turn_error",
+    "llm_stream_regenerated",
+    "llm_fallback_skipped",
+    "llm_step_models",
+    "tool_limit_paused",
+    "environment_session_started",
+    "environment_session_ended",
+    "environment_session_refused",
+    "llm_refused",
+    "environment_file_in",
+    "environment_file_out",
+    "answer_cut_off",
+    "answer_continued",
+    "turn_resumed",
+    "turn_stopped",
+    "turn_paused",
+    "history_fit",
+    "user_choice",
+    "conversation_summarised",
+    "conversation_summary_failed",
+    "tool_result_compacted",
+    "service_call",
+    "tool_confirm",
+    "tool_ask_granted",
+    "tool_ask_revoked",
+    "automation_renamed",
+)
+_TRACE_NEW_VALUES = (*_TRACE_OLD_VALUES, "environment_live_view")
+
+
+def _in_expr(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
 
 def upgrade() -> None:
+    op.execute(f'ALTER TABLE "{_TRACE_TABLE}" DROP CONSTRAINT "{_TRACE_CONSTRAINT}"')
+    op.execute(
+        f'ALTER TABLE "{_TRACE_TABLE}" ADD CONSTRAINT "{_TRACE_CONSTRAINT}" '
+        f"CHECK ({_in_expr('event_type', _TRACE_NEW_VALUES)})"
+    )
     op.add_column("service_tool_settings", sa.Column("live_view", sa.Boolean(), nullable=True))
     op.add_column("services", sa.Column("stream", JSONB(none_as_null=True), nullable=True))
     op.add_column("service_revisions", sa.Column("stream", JSONB(none_as_null=True), nullable=True))
@@ -93,6 +161,20 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    if bind.execute(
+        sa.text(
+            "SELECT 1 FROM audit_trace_events WHERE event_type = 'environment_live_view' LIMIT 1"
+        )
+    ).first():
+        raise RuntimeError(
+            "Cannot downgrade 0214 while audit_trace_events holds environment_live_view rows "
+            "(the audit trail is append-only)."
+        )
+    op.execute(f'ALTER TABLE "{_TRACE_TABLE}" DROP CONSTRAINT "{_TRACE_CONSTRAINT}"')
+    op.execute(
+        f'ALTER TABLE "{_TRACE_TABLE}" ADD CONSTRAINT "{_TRACE_CONSTRAINT}" '
+        f"CHECK ({_in_expr('event_type', _TRACE_OLD_VALUES)})"
+    )
     for table, column, test in (
         ("service_tool_settings", "live_view", "live_view IS NOT NULL"),
         ("services", "stream", "stream IS NOT NULL"),

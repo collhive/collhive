@@ -560,6 +560,14 @@ async def _latest_build(
     ).scalar_one_or_none()
 
 
+async def image_runtime_version(db: AsyncSession, service_id: UUID, image_hash: str) -> int | None:
+    """The shim version the image *image_hash* of this service was built with
+    (``environment_builds.service_runtime_version``), None when no build of it is recorded:
+    what says whether the image can stream a live view (``SERVICE_STREAM_MIN_RUNTIME_VERSION``)."""
+    build = await _latest_build(db, service_id, image_hash)
+    return build.service_runtime_version if build is not None else None
+
+
 _DEFINITION_FIELDS = (
     "base_image",
     "packages",

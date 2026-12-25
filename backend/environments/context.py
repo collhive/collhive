@@ -27,7 +27,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from backend.constants import ENVIRONMENT_OUTPUT_MAX_FILES, ENVIRONMENT_OUTPUT_MAX_TOTAL_BYTES
+from backend.constants import (
+    ENVIRONMENT_OUTPUT_MAX_FILES,
+    ENVIRONMENT_OUTPUT_MAX_TOTAL_BYTES,
+    LIVE_VIEW_FRAME_FILES_MAX,
+)
 
 
 @dataclass(frozen=True)
@@ -129,12 +133,33 @@ class OutputCollector:
     # last call wins). Rides the closing ``response`` frame, stored encrypted with the answer.
     save_as_suggestion: dict[str, str] | None = None
 
+    # The last frames of live views kept with the answer (they are in ``files`` too, so they are
+    # stored like any delivered file, but they have an allowance of their own: they do not use up
+    # the files and bytes a tool may send, and are not used up by them).
+    live_frames: int = 0
+    live_bytes: int = 0
+
+    def keep_live_frame(self, frame: DeliveredFile) -> bool:
+        """Keep a call's last frame with the answer; False (nothing kept) past
+        ``LIVE_VIEW_FRAME_FILES_MAX`` frames in one answer."""
+        if self.live_frames >= LIVE_VIEW_FRAME_FILES_MAX:
+            return False
+        self.files.append(frame)
+        self.live_frames += 1
+        self.live_bytes += frame.size
+        return True
+
     @property
     def total_bytes(self) -> int:
-        return sum(f.size for f in self.files) + sum(size for _id, size in self.carried)
+        return (
+            sum(f.size for f in self.files)
+            - self.live_bytes
+            + sum(size for _id, size in self.carried)
+        )
 
     def files_left(self) -> int:
-        return max(ENVIRONMENT_OUTPUT_MAX_FILES - len(self.files) - len(self.carried), 0)
+        used = len(self.files) - self.live_frames + len(self.carried)
+        return max(ENVIRONMENT_OUTPUT_MAX_FILES - used, 0)
 
     def bytes_left(self) -> int:
         return max(ENVIRONMENT_OUTPUT_MAX_TOTAL_BYTES - self.total_bytes, 0)

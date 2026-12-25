@@ -399,6 +399,12 @@ class TraceEventType(StrEnum):
     # Written by `backend/environments/service_dispatch.py` through
     # `write_trace_event_streamed_as`.
     SERVICE_CALL = "service_call"
+    # Migration 0214 (live view) - an environment's declared tool streamed a live view: payload
+    # `{call_id, environment_id, environment, tool, channel, frames_sent, frames_dropped,
+    # texts_sent, texts_dropped, bytes, duration_seconds, kept_frame?: {name, size}}`. Counts
+    # only, never a caption or an image. (A service's counts ride on its `service_call` row as
+    # `live_view`.) Written by `backend/environments/dispatch.py`.
+    ENVIRONMENT_LIVE_VIEW = "environment_live_view"
     # Migration 0177 — the employee approved, declined or let
     # expire a tool's "ask before running" card: payload `{call_id, prompt_id,
     # server, tool, arguments, outcome}`, `outcome` approved | declined |

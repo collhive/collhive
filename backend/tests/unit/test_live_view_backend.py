@@ -1,0 +1,415 @@
+"""The backend's half of the live view that needs no database: when a call streams, the access
+handle, what a call leaves behind, the multipart relay (re-framing and latest-frame semantics),
+the kept process key and the answer's allowance for kept frames."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+import uuid
+
+import pytest
+
+from backend import constants
+from backend.environments import dispatch, live_view
+from backend.environments.context import DeliveredFile, OutputCollector
+from backend.environments.context import output_collector as output_collector_ctx
+from backend.sandbox_runner.schemas import ExecResponse, StreamSummary
+from backend.services import live_view as relay
+from backend.services import service_sessions
+from backend.services.environment_sessions import DeclaredToolSpec, EnvironmentRuntime
+from backend.services.service_containers import ServiceCallInfo, ServiceToolSpec
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x11" * 40 + b"\xff\xd9"
+
+
+def _info(**over) -> ServiceCallInfo:
+    base = dict(
+        service_id=uuid.uuid4(),
+        display_name="Browser",
+        enabled=True,
+        runtime="python",
+        network_allowlist=(),
+        call_timeout_seconds=60,
+        max_concurrent_calls=2,
+        idle_timeout_seconds=900,
+        max_lifetime_seconds=7200,
+        revision_id=uuid.uuid4(),
+        source_hash="s",
+        image_hash="i",
+        tools={"browse": ServiceToolSpec("browse", {})},
+        stream_tools=frozenset({"browse"}),
+        stream_kinds=("video", "text"),
+        stream_max_fps=12,
+        stream_max_frame_bytes=65536,
+        image_runtime_version=constants.SERVICE_RUNTIME_VERSION,
+    )
+    base.update(over)
+    return ServiceCallInfo(**base)
+
+
+# --- when a call streams ---------------------------------------------------------------------
+
+
+def test_a_streaming_tool_of_a_current_image_gets_a_spec_with_the_services_limits():
+    spec = live_view.service_stream_spec(_info(), "browse", "abc")
+    assert spec is not None
+    assert (spec.call_id, spec.max_fps, spec.max_frame_bytes) == ("abc", 12, 65536)
+    assert spec.kinds == ["frame", "text"]
+    text_only = live_view.service_stream_spec(_info(stream_kinds=("text",)), "browse", "abc")
+    assert text_only is not None and text_only.kinds == ["text"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"stream_tools": frozenset()},  # no tool streams
+        {"stream_tools": frozenset({"other"})},  # not this tool
+        {"runtime": "stdio_mcp"},  # a stdio MCP server never streams
+        {"image_runtime_version": 2},  # an image built before the live view
+        {"image_runtime_version": None},  # no build recorded: unknown, so never
+        {"stream_kinds": ()},  # nothing it may send
+    ],
+)
+def test_a_call_that_may_not_stream_gets_no_spec(over):
+    assert live_view.service_stream_spec(_info(**over), "browse", "abc") is None
+
+
+def test_a_service_with_daemons_streams_only_with_the_daemon_statement():
+    from backend.schemas.service_daemons import ServiceDaemonDefinition
+
+    daemon = ServiceDaemonDefinition(name="chrome", command=["chrome"])
+    unsafe = _info(daemons=(daemon,), stream_daemon_safe=False)
+    safe = _info(daemons=(daemon,), stream_daemon_safe=True)
+    assert live_view.service_stream_spec(unsafe, "browse", "abc") is None
+    assert live_view.service_stream_spec(safe, "browse", "abc") is not None
+
+
+def _env(**tool_flags) -> EnvironmentRuntime:
+    tools = {
+        name: DeclaredToolSpec(name, {}, ["x"], 30, live_view=flag)
+        for name, flag in (tool_flags or {"shot": True, "quiet": False}).items()
+    }
+    return EnvironmentRuntime(
+        environment_id=uuid.uuid4(),
+        display_name="Blender",
+        enabled=True,
+        image_hash="h",
+        base_image="debian",
+        packages=(),
+        exec_tool_enabled=True,
+        internet_access=False,
+        idle_timeout_seconds=900,
+        max_lifetime_seconds=7200,
+        max_instances=2,
+        tools=tools,
+        stream_max_fps=7,
+        stream_max_frame_bytes=32768,
+    )
+
+
+def test_only_a_declared_tool_with_its_flag_on_streams_never_exec_or_a_builtin():
+    env = _env()
+    spec = live_view.environment_stream_spec(env, "shot", "id1")
+    assert spec is not None and (spec.max_fps, spec.max_frame_bytes) == (7, 32768)
+    assert spec.kinds == ["frame", "text"]
+    for name in ("quiet", "exec", "read_file", "write_file", "import_attachment", "nope"):
+        assert live_view.environment_stream_spec(env, name, "id1") is None
+
+
+class _Client:
+    def __init__(self):
+        self.stream = "unset"
+
+    async def exec(self, sandbox_id, argv, timeout, stream=None):
+        self.stream = stream
+        return ExecResponse(
+            outcome="completed",
+            exit_code=0,
+            stdout="ok",
+            stderr="",
+            duration_seconds=0.1,
+            stream=StreamSummary(frames_sent=2, last_frame=base64.b64encode(JPEG).decode()),
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_exec_tool_and_a_helper_run_through_it_never_carry_a_spec():
+    env = _env()
+    client = _Client()
+    live = live_view.LiveCall(live_view.environment_stream_spec(env, "exec", "x"), uuid.uuid4())
+    assert live.spec is None
+    await dispatch._run_call(client, env, "exec", {"command": "python helper.py"}, "sb", live)
+    assert client.stream is None  # the plain call: no spec, so the runner gives no channel
+    # Even a spec handed to the exec tool is not sent.
+    forced = live_view.LiveCall(live_view.environment_stream_spec(env, "shot", "x"), uuid.uuid4())
+    await dispatch._run_call(client, env, "exec", {"command": "ls"}, "sb", forced)
+    assert client.stream is None
+
+
+@pytest.mark.asyncio
+async def test_a_declared_tool_with_its_flag_on_is_sent_the_spec_and_keeps_the_runners_summary():
+    env = _env()
+    client = _Client()
+    live = live_view.LiveCall(live_view.environment_stream_spec(env, "shot", "id1"), uuid.uuid4())
+    await dispatch._run_call(client, env, "shot", {}, "sb", live)
+    assert client.stream is not None and client.stream.call_id == "id1"
+    assert live.summary is not None and live.summary.frames_sent == 2
+
+
+# --- the kept process's key ---------------------------------------------------------------------
+
+
+def test_a_changed_stream_setting_is_another_process_and_a_call_without_one_keeps_its_key():
+    from backend.sandbox_runner.schemas import StreamSpec
+    from backend.services.mcp_credentials import ServiceIdentity
+
+    identity = ServiceIdentity(user_id=uuid.uuid4(), email="a@b.c", display_name="A")
+    common = dict(
+        service_id=uuid.uuid4(),
+        revision_id=uuid.uuid4(),
+        network_allowlist=(),
+        memory_mib=512,
+        auth_fingerprint="x",
+        identity=identity,
+    )
+
+    def spec(**over):
+        base = dict(call_id="c", max_fps=10, max_frame_bytes=65536, kinds=["frame", "text"])
+        return StreamSpec(**{**base, **over})
+
+    plain = service_sessions.session_key(**common)
+    keys = {
+        plain,
+        service_sessions.session_key(**common, stream=spec()),
+        service_sessions.session_key(**common, stream=spec(max_fps=11)),
+        service_sessions.session_key(**common, stream=spec(max_frame_bytes=32768)),
+        service_sessions.session_key(**common, stream=spec(kinds=["text"])),
+    }
+    assert len(keys) == 5
+    # The call id is per call: it never joins the key.
+    assert service_sessions.session_key(**common, stream=spec()) == service_sessions.session_key(
+        **common, stream=spec(call_id="another")
+    )
+
+
+# --- the access handle ---------------------------------------------------------------------------
+
+
+def _handle(**over) -> live_view.Handle:
+    base = dict(
+        kind="call",
+        user_id=uuid.uuid4(),
+        conversation_id=uuid.uuid4(),
+        runner_id=uuid.uuid4(),
+        sandbox_id="sb-1",
+        call_id="call-1",
+        expires_at=time.time() + 60,
+    )
+    return live_view.Handle(**{**base, **over})
+
+
+def test_a_handle_round_trips_and_names_the_user_conversation_runner_sandbox_and_call():
+    handle = _handle()
+    assert live_view.read_handle(live_view.mint_handle(handle)) == live_view.Handle(
+        **{**handle.__dict__, "expires_at": float(int(handle.expires_at))}
+    )
+
+
+def test_a_forged_tampered_malformed_or_expired_handle_is_refused():
+    token = live_view.mint_handle(_handle())
+    payload, signature = token.split(".")
+    other = live_view.mint_handle(_handle()).split(".")[0]
+    for bad in (
+        "",
+        "x",
+        payload,
+        f"{payload}.{signature[:-2]}AA",
+        f"{other}.{signature}",  # another handle's payload under this signature
+        f"{payload}x.{signature}",
+        "..",
+    ):
+        with pytest.raises(live_view.HandleError):
+            live_view.read_handle(bad)
+    expired = live_view.mint_handle(_handle(expires_at=time.time() - 1))
+    with pytest.raises(live_view.HandleError):
+        live_view.read_handle(expired)
+    # Honoured until the instant it expires.
+    soon = _handle(expires_at=time.time() + 5)
+    assert live_view.read_handle(live_view.mint_handle(soon), now=time.time()).call_id == "call-1"
+    assert live_view.handle_expiry(60, now=1000.0) == 1000.0 + 60 + (
+        constants.LIVE_VIEW_HANDLE_MARGIN_SECONDS
+    )
+
+
+def test_a_handle_signed_with_another_secret_is_refused(monkeypatch):
+    token = live_view.mint_handle(_handle())
+    monkeypatch.setenv(constants.ENV_WEB_SESSION_SIGNING_KEY, "another-secret-entirely")
+    with pytest.raises(live_view.HandleError):
+        live_view.read_handle(token)
+
+
+# --- what a call leaves behind -----------------------------------------------------------------
+
+
+def _summary(**over) -> StreamSummary:
+    base = dict(
+        frames_sent=3,
+        frames_dropped=1,
+        texts_sent=2,
+        bytes=1234,
+        duration_seconds=1.23456,
+        last_frame=base64.b64encode(JPEG).decode(),
+        last_text="Opening the page",
+    )
+    return StreamSummary(**{**base, **over})
+
+
+def test_the_kept_frame_is_a_named_file_and_the_trace_counts_hold_no_frame_or_caption():
+    kept = live_view.kept_frame("web/browse!", _summary())
+    assert kept is not None
+    assert (kept.name, kept.media_type, kept.data) == (
+        "live-view-web-browse.jpg",
+        "image/jpeg",
+        JPEG,
+    )
+    counts = live_view.trace_counts(_summary(), kept)
+    assert counts["frames_sent"] == 3 and counts["frames_dropped"] == 1
+    assert counts["kept_frame"] == {"name": kept.name, "size": kept.size}
+    rendered = repr(counts)
+    assert "Opening the page" not in rendered and base64.b64encode(JPEG).decode() not in rendered
+    assert live_view.kept_frame("t", _summary(last_frame=None)) is None
+    assert live_view.kept_frame("t", None) is None
+    assert live_view.trace_counts(None, None) == {}
+
+
+def test_kept_frames_have_an_allowance_of_their_own():
+    collector = OutputCollector()
+    frame = DeliveredFile("live-view-t.jpg", "image/jpeg", JPEG)
+    before = (collector.files_left(), collector.bytes_left())
+    for _ in range(constants.LIVE_VIEW_FRAME_FILES_MAX):
+        assert collector.keep_live_frame(frame)
+    assert not collector.keep_live_frame(frame)  # past the cap: not kept, nothing raised
+    assert (collector.files_left(), collector.bytes_left()) == before
+    assert len(collector.files) == constants.LIVE_VIEW_FRAME_FILES_MAX
+
+
+# --- the relay: re-framing ------------------------------------------------------------------------
+
+
+def _part(content_type: str, data: bytes) -> bytes:
+    return relay.multipart_part(content_type, data)
+
+
+END = f"--{constants.STREAM_MULTIPART_BOUNDARY}--\r\n".encode()
+
+
+def test_the_reader_yields_whole_parts_from_any_split_and_the_end():
+    wire = _part("image/jpeg", JPEG) + _part("text/plain; charset=utf-8", b"hello") + END
+    for step in (1, 5, len(wire)):
+        reader = relay.PartReader()
+        got = []
+        for start in range(0, len(wire), step):
+            got += reader.feed(wire[start : start + step])
+        assert got == [("frame", JPEG), ("text", b"hello"), None]
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        _part("image/jpeg", b"GIF89a-not-a-jpeg"),
+        _part("application/octet-stream", b"abc"),
+        b"--other\r\nContent-Type: image/jpeg\r\nContent-Length: 1\r\n\r\nx\r\n",
+        b"--collhive-stream\r\nContent-Type: image/jpeg\r\n\r\n" + JPEG + b"\r\n",
+        _part("text/plain", b"x" * (constants.STREAM_TEXT_MAX_CHARS * 4 + 1)),
+    ],
+)
+def test_a_part_that_is_not_a_jpeg_or_a_line_or_is_over_its_size_ends_the_view(wire):
+    with pytest.raises(relay._PartError):  # noqa: SLF001
+        relay.PartReader().feed(wire)
+
+
+def test_a_status_line_is_cut_to_its_length():
+    long = ("x" * (constants.STREAM_TEXT_MAX_CHARS + 50)).encode()
+    (got,) = relay.PartReader().feed(_part("text/plain; charset=utf-8", long))
+    assert got == ("text", long[: constants.STREAM_TEXT_MAX_CHARS])
+
+
+class _FakeOpened:
+    def __init__(self, chunks, content_type="multipart/x-mixed-replace"):
+        self._chunks = chunks
+        self.content_type = content_type
+        self.closed = False
+
+    async def chunks(self):
+        for chunk in self._chunks:
+            yield chunk
+            await asyncio.sleep(0)
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_a_slow_client_gets_the_latest_frame_not_a_queue():
+    frames = [JPEG + bytes([i]) for i in range(40)]
+    wire = [_part("image/jpeg", f) for f in frames] + [END]
+    opened = _FakeOpened(wire)
+    relay._open_relays = 1  # noqa: SLF001
+    got: list[bytes] = []
+    gen = relay.view_parts(opened, _handle(expires_at=time.time() + 30))
+    await asyncio.sleep(0.2)  # the client is not reading while the call writes everything
+    async for chunk in gen:
+        got.append(chunk)
+        await asyncio.sleep(0.01)
+    body = b"".join(got)
+    assert body.endswith(END)
+    sent = [f for f in frames if _part("image/jpeg", f) in body]
+    assert sent and sent[-1] == frames[-1]  # the latest is there ...
+    assert len(sent) < len(frames)  # ... and the older ones were dropped, never queued
+    assert opened.closed and relay._open_relays == 0  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_closing_the_client_early_releases_the_runner_stream():
+    async def forever():
+        while True:
+            yield _part("image/jpeg", JPEG)
+            await asyncio.sleep(0.01)
+
+    class Endless(_FakeOpened):
+        def chunks(self):
+            return forever()
+
+    opened = Endless([])
+    relay._open_relays = 1  # noqa: SLF001
+    gen = relay.view_parts(opened, _handle(expires_at=time.time() + 30))
+    first = await gen.__anext__()
+    assert first.startswith(b"--collhive-stream")
+    await gen.aclose()
+    assert opened.closed and relay._open_relays == 0  # noqa: SLF001
+
+
+def test_an_environment_calls_counts_get_a_trace_row_of_their_own_and_the_frame_is_kept():
+    env = _env()
+    spec = live_view.environment_stream_spec(env, "shot", "id1")
+    live = live_view.LiveCall(spec, uuid.uuid4(), _summary())
+    rows: list[tuple] = []
+
+    class Trace:
+        def write(self, event_type, payload):
+            rows.append((event_type, payload))
+
+    collector = OutputCollector()
+    with output_collector_ctx(collector):
+        dispatch._settle_live(env, "shot", live, Trace())
+    ((event_type, payload),) = rows
+    assert event_type == "environment_live_view"
+    assert (payload["call_id"], payload["tool"], payload["frames_sent"]) == ("id1", "shot", 3)
+    assert "Opening the page" not in repr(payload)
+    assert [f.name for f in collector.files] == ["live-view-shot.jpg"]
+    # Nothing counted (no summary): no row.
+    rows.clear()
+    dispatch._settle_live(env, "shot", live_view.LiveCall(spec, uuid.uuid4(), None), Trace())
+    assert rows == []

@@ -35,6 +35,7 @@ from backend.constants import (
     STREAM_ENV_MAX_FRAME_BYTES,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MULTIPART_BOUNDARY,
     STREAM_NEW_RELAY_SECONDS,
     STREAM_PARSE_BURST_SECONDS,
     STREAM_PARSE_CPU_FRACTION,
@@ -723,7 +724,7 @@ def payload_stream(spec: StreamSpec, window: int) -> dict[str, object]:
 
 
 # `GET /sandboxes/{id}/calls/{call_id}/stream`: multipart/x-mixed-replace, a part per item.
-BOUNDARY = "collhive-stream"
+BOUNDARY = STREAM_MULTIPART_BOUNDARY
 MULTIPART_TYPE = f"multipart/x-mixed-replace; boundary={BOUNDARY}"
 STREAM_VIEWERS_FULL_CODE = "stream_viewers_full"
 

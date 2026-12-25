@@ -102,6 +102,7 @@ from backend.db.constants import (
     EnvironmentSessionStatus,
     TraceEventType,
 )
+from backend.environments import live_view
 from backend.environments.context import (
     DeliveredFile,
     SessionOwner,
@@ -684,7 +685,11 @@ LOST_MID_COMMAND_MESSAGE = (
 
 
 async def _run(
-    env: EnvironmentRuntime, tool: str, args: dict[str, Any], row: SessionRow
+    env: EnvironmentRuntime,
+    tool: str,
+    args: dict[str, Any],
+    row: SessionRow,
+    live: live_view.LiveCall | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one call in the sandbox. Returns ``(result, destroyed)`` —
     *destroyed* when the runner had to destroy the sandbox. Raises
@@ -705,7 +710,7 @@ async def _run(
     if tool != EnvironmentBuiltinTool.READ_FILE:
         await client.heartbeat(sandbox_id)  # a 410 here: gone before the call
         try:
-            return await _run_call(client, env, tool, args, sandbox_id)
+            return await _run_call(client, env, tool, args, sandbox_id, live, row.runner_id)
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
     return await _run_call(client, env, tool, args, sandbox_id)
@@ -717,6 +722,8 @@ async def _run_call(
     tool: str,
     args: dict[str, Any],
     sandbox_id: str,
+    live: live_view.LiveCall | None = None,
+    runner_id: Any = None,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -759,8 +766,25 @@ async def _run_call(
         except ArgvRenderError as exc:
             raise ModelRetry(str(exc)) from exc
         timeout = float(spec.timeout_seconds)
+    # Only a DECLARED tool with its live view on streams: the exec tool (and so a helper run
+    # through it) never carries a spec, so it never gets a channel.
+    spec = live.spec if live is not None and tool != EnvironmentBuiltinTool.EXEC else None
     try:
-        response = await client.exec(sandbox_id, argv, timeout)
+        if spec is not None:
+            await live_view.announce(
+                spec=spec,
+                tool=tool,
+                server_id=env.environment_id,
+                server_kind="environment",
+                user_id=live.user_id,  # type: ignore[union-attr]
+                runner_id=runner_id,
+                sandbox_id=sandbox_id,
+                timeout_seconds=timeout,
+            )
+            response = await client.exec(sandbox_id, argv, timeout, stream=spec)
+            live.summary = response.stream  # type: ignore[union-attr]
+        else:
+            response = await client.exec(sandbox_id, argv, timeout)
     except SandboxRunnerRequestError as exc:
         raise ModelRetry(_request_refusal(env, exc, "")) from exc
     return _exec_result(response), response.outcome == "sandbox_destroyed"
@@ -1251,7 +1275,12 @@ async def dispatch_environment_tool(
                         logger.warning("helpers could not be prepared: %s", exc)
                         helper_names = []
                         copy_notes.append(exc.note)
-                    result, destroyed = await _run(env, tool, args, row)
+                    live = live_view.LiveCall(
+                        live_view.environment_stream_spec(env, tool, str(uuid.uuid4())), user_id
+                    )
+                    result, destroyed = await _run(env, tool, args, row, live)
+                    if live.spec is not None:
+                        _settle_live(env, tool, live, trace)
                     if helper_names:
                         await helpers_service.mark_used(
                             user_id,
@@ -1310,6 +1339,29 @@ async def dispatch_environment_tool(
             raise
         raise ModelRetry(f"{note} {exc}") from exc
     raise AssertionError("unreachable")
+
+
+def _settle_live(
+    env: EnvironmentRuntime, tool: str, live: live_view.LiveCall, trace: _Trace
+) -> None:
+    """The end of a streaming call: the last frame goes with the answer and the counts to the
+    trace (a row of its own). The model's tool result is not touched."""
+    _kept, counts = live_view.settle(tool, live.summary, keep=True)
+    if not counts:
+        return
+    try:
+        trace.write(
+            TraceEventType.ENVIRONMENT_LIVE_VIEW,
+            {
+                "call_id": live.spec.call_id,  # type: ignore[union-attr]
+                "environment_id": str(env.environment_id),
+                "environment": env.display_name,
+                "tool": tool,
+                **counts,
+            },
+        )
+    except Exception:  # noqa: BLE001 - a trace row never fails the call
+        logger.warning("could not write the environment_live_view trace row", exc_info=True)
 
 
 def _use_texts(env: EnvironmentRuntime, tool: str, args: dict[str, Any]) -> list[str]:

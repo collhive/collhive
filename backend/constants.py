@@ -3185,6 +3185,9 @@ STREAM_DIR_PREFIX = "/tmp/collhive-stream-"
 # A status line is cut to this many characters (the shims) and refused above it (the runner).
 STREAM_TEXT_MAX_CHARS = 300
 # A call id on the wire: a short opaque token (it names a directory and a URL path).
+# The boundary of a live view's `multipart/x-mixed-replace` body: the runner writes it, the
+# backend relays it under the same one.
+STREAM_MULTIPART_BOUNDARY = "collhive-stream"
 STREAM_CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 # Viewers of one call's stream at once, and the records one viewer may fall behind by before the
 # oldest is dropped (the live view shows the newest).
@@ -4093,3 +4096,24 @@ DISCOVERY_MAX_PAGES = 10
 # this many characters. The Admin Assistant's secret scrub reads it too: a cut can leave the start
 # of a secret at the end of a string (backend/admin_agent/scrub.py).
 DEBUG_TRUNCATION_CHARS = 500
+
+
+# --- the live view, the backend's half ----------------------------------------------------
+# A live view's access handle (an HMAC-signed value in the `tool_live` frame, sent back by the
+# client in a request body): its format version, the seconds it is honoured past the call's own
+# timeout (a client that opens late), and the HKDF-style label that separates its key from every
+# other use of the signing secret.
+LIVE_VIEW_HANDLE_VERSION = 1
+LIVE_VIEW_HANDLE_MARGIN_SECONDS = 30
+LIVE_VIEW_HANDLE_KEY_LABEL = b"collhive live view handle v1"
+# Relays of live views one web process serves at once (each holds one connection to a runner).
+LIVE_VIEW_RELAYS_MAX = 256
+# The kept last frames of one answer (outside the answer's `send_file` allowance) and the length
+# of a kept frame's file name.
+LIVE_VIEW_FRAME_FILES_MAX = 8
+LIVE_VIEW_FILE_NAME_MAX_CHARS = 64
+# The shim version (`SERVICE_RUNTIME_VERSION` recorded on a service image's build) from which a
+# service image can stream: an older image never gets a stream spec.
+SERVICE_STREAM_MIN_RUNTIME_VERSION = 3
+# The part a relay reads at most from the runner (a frame at its ceiling and its head).
+LIVE_VIEW_PART_MAX_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 1024
