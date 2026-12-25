@@ -58,6 +58,13 @@ export const SERVICE_CALL_NPROC_MAX = 512;
 export const DEFAULT_SERVICE_STORAGE_MB = 512;
 export const SERVICE_STORAGE_MB_MIN = 16;
 export const SERVICE_STORAGE_MB_MAX = 10240;
+/** A live view's limits: pictures per second and the size of one picture (bytes). */
+export const DEFAULT_STREAM_MAX_FPS = 10;
+export const STREAM_MAX_FPS_MIN = 1;
+export const STREAM_MAX_FPS_MAX = 30;
+export const DEFAULT_STREAM_MAX_FRAME_BYTES = 524288;
+export const STREAM_MAX_FRAME_BYTES_MIN = 16384;
+export const STREAM_MAX_FRAME_BYTES_MAX = 2097152;
 
 /** What each of `calls` concurrent calls may use in a container of `memoryMib` (the server's
  * `service_call_memory_bytes`). */
@@ -282,6 +289,10 @@ const REFUSAL_CODES: readonly ServiceRefusal["code"][] = [
   "allowlist_required",
   "allowlist_with_public_web",
   "public_web_with_credential",
+  "stream_max_fps_out_of_range",
+  "stream_max_frame_bytes_out_of_range",
+  "live_view_unsupported",
+  "stream_daemons_unsafe",
 ];
 
 /** A size against its runner: raised by the runner service, so not one of
@@ -426,6 +437,9 @@ export interface ServiceSettingsDraft {
   sessionIdle: string;
   sessionLifetime: string;
   maxWarm: string;
+  streamMaxFps: string;
+  streamMaxFrameBytes: string;
+  streamDaemonSafe: boolean;
 }
 
 export function serviceSettingsDraftOf(s: ServiceResponse): ServiceSettingsDraft {
@@ -447,6 +461,9 @@ export function serviceSettingsDraftOf(s: ServiceResponse): ServiceSettingsDraft
       s.session_max_lifetime_seconds ?? DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS
     ),
     maxWarm: String(s.max_warm_sessions ?? DEFAULT_SERVICE_MAX_WARM_SESSIONS),
+    streamMaxFps: String(s.stream_max_fps ?? DEFAULT_STREAM_MAX_FPS),
+    streamMaxFrameBytes: String(s.stream_max_frame_bytes ?? DEFAULT_STREAM_MAX_FRAME_BYTES),
+    streamDaemonSafe: s.stream_daemon_safe ?? false,
   };
 }
 
@@ -536,6 +553,20 @@ export function validateServiceSettings(draft: ServiceSettingsDraft): ServiceErr
     SERVICE_MAX_WARM_SESSIONS_MIN,
     SERVICE_MAX_WARM_SESSIONS_MAX
   );
+  const streamFps = rangeError(
+    draft.streamMaxFps,
+    "The pictures per second",
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FPS_MAX
+  );
+  if (streamFps) errors.stream_max_fps = streamFps;
+  const streamBytes = rangeError(
+    draft.streamMaxFrameBytes,
+    "The picture size (bytes)",
+    STREAM_MAX_FRAME_BYTES_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX
+  );
+  if (streamBytes) errors.stream_max_frame_bytes = streamBytes;
   if (warm) errors.max_warm_sessions = warm;
   else if (draft.lifecycle === "per_user") {
     // Each kept process holds a call's share of the memory (the server judges the save).
@@ -604,6 +635,20 @@ export function serviceSettingsPatchOf(
   }
   const maxWarm = intOf(draft.maxWarm);
   if (maxWarm !== null && maxWarm !== stored.max_warm_sessions) patch.max_warm_sessions = maxWarm;
+  const streamFps = intOf(draft.streamMaxFps);
+  if (streamFps !== null && streamFps !== (stored.stream_max_fps ?? DEFAULT_STREAM_MAX_FPS)) {
+    patch.stream_max_fps = streamFps;
+  }
+  const streamBytes = intOf(draft.streamMaxFrameBytes);
+  if (
+    streamBytes !== null &&
+    streamBytes !== (stored.stream_max_frame_bytes ?? DEFAULT_STREAM_MAX_FRAME_BYTES)
+  ) {
+    patch.stream_max_frame_bytes = streamBytes;
+  }
+  if (draft.streamDaemonSafe !== (stored.stream_daemon_safe ?? false)) {
+    patch.stream_daemon_safe = draft.streamDaemonSafe;
+  }
   return patch;
 }
 

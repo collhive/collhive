@@ -187,7 +187,7 @@ def test_compatibility_by_schema_and_context_api():
     v.requires.context_api = SERVICE_CONTEXT_API_VERSION + 1
     assert compatibility(v) == "context_api_unsupported"
     v.requires.context_api = None
-    v.requires.definition_schema = 2
+    v.requires.definition_schema = 3
     assert compatibility(v) == "definition_schema_unsupported"
 
 

@@ -29,6 +29,10 @@ class ToolSetting:
     destructive: bool | None = None
     #: Replaces the server's own description for the model (None = the server's).
     description: str | None = None
+    #: A CODE service's live view of the tool: True on, False off (over the definition's
+    #: ``stream.tools``), None follows the definition. Never read by ``apply_settings``: the model
+    #: is not told a tool has a live view.
+    live_view: bool | None = None
 
     @property
     def is_default(self) -> bool:
@@ -37,6 +41,7 @@ class ToolSetting:
             and self.read_only is None
             and self.destructive is None
             and self.description is None
+            and self.live_view is None
         )
 
 

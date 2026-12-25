@@ -83,7 +83,11 @@ _TOOL_RULES = (
     "placeholder; a group's condition may not be a required non-boolean parameter; "
     "every property must appear as a placeholder or a condition; an omitted optional "
     "parameter outside a group takes its default, or the call is refused), a "
-    "timeout_seconds, and read_only / destructive hints (never both)."
+    "timeout_seconds, and read_only / destructive hints (never both). A tool may also set "
+    "live_view true (default false) to show the employee a live view of what it does while it "
+    "runs (JPEG frames and status lines it sends): the environment's stream_max_fps (1 to 30, "
+    "default 10) and stream_max_frame_bytes (16384 to 2097152, default 524288) limit it. The "
+    "exec tool never has one."
 )
 
 _GPU_RULE = (
@@ -241,6 +245,16 @@ async def _update_confirm_details(
             )
     if "tools" in args.model_fields_set and args.tools is not None:
         rows.append(["tools", f"{len(current.tools)} tool(s)", f"{len(args.tools)} tool(s)"])
+        before_live = sorted(t.name for t in current.tools if t.live_view)
+        after_live = sorted(t.name for t in args.tools if t.live_view)
+        if before_live != after_live:
+            rows.append(
+                [
+                    "live view tools",
+                    ", ".join(before_live) or "(none)",
+                    ", ".join(after_live) or "(none)",
+                ]
+            )
     if not rows:
         notes.append("Nothing in this update differs from the environment as it is now.")
     return ConfirmDetails(columns=["Setting", "Now", "After"], rows=rows, notes=notes)

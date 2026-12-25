@@ -198,8 +198,8 @@ def _package(
     return make_zip({"definition.yaml": text, "service.py": SERVICE_CODE})
 
 
-def test_the_provided_context_api_is_3_and_daemons_need_it():
-    assert SERVICE_CONTEXT_API_VERSION == 3
+def test_the_provided_context_api_is_4_and_daemons_need_3():
+    assert SERVICE_CONTEXT_API_VERSION == 4
     assert SERVICE_DAEMONS_MIN_CONTEXT_API == 3
 
 
@@ -224,7 +224,7 @@ def test_a_service_without_daemons_may_still_require_context_api_1():
     assert parsed.compatible and parsed.definition.daemons is None
 
 
-def test_an_older_collhive_would_list_context_api_4_as_needing_an_update():
+def test_an_older_collhive_would_list_context_api_5_as_needing_an_update():
     text = SERVICE_YAML.replace("context_api: 1", f"context_api: {SERVICE_CONTEXT_API_VERSION + 1}")
     parsed = parse_definition_upload(
         make_zip({"definition.yaml": text, "service.py": SERVICE_CODE})
@@ -233,8 +233,9 @@ def test_an_older_collhive_would_list_context_api_4_as_needing_an_update():
     assert parsed.incompatible.code == "context_api_unsupported"
 
 
-def test_listings_of_context_api_1_2_and_3_are_accepted():
-    assert SERVICE_LISTING_CONTEXT_APIS == (1, 2, 3)
+def test_listings_of_context_api_1_to_4_are_accepted():
+    # The shims still report 2; 4 is accepted ahead of the runtime that reports it.
+    assert SERVICE_LISTING_CONTEXT_APIS == (1, 2, 3, 4)
 
 
 # --- the container's config hash ------------------------------------------------------------------

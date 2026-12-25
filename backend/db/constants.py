@@ -711,6 +711,14 @@ class ServiceRuntime(StrEnum):
     STDIO_MCP = "stdio_mcp"
 
 
+class StreamKind(StrEnum):
+    """What a live view may carry (a definition's ``stream.kinds``): ``video`` is JPEG frames
+    (MJPEG), ``text`` a short status line. A closed set."""
+
+    VIDEO = "video"
+    TEXT = "text"
+
+
 class ServiceRevisionStatus(StrEnum):
     """``service_revisions.status`` (migration 0170)."""
 

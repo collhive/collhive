@@ -50,6 +50,8 @@ from backend.constants import (
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
@@ -79,6 +81,10 @@ from backend.constants import (
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MB_MAX,
     SERVICE_STORAGE_MB_MIN,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MAX_FRAME_BYTES_MIN,
 )
 from backend.db.base import Base
 from backend.db.constants import (
@@ -192,6 +198,29 @@ class Service(Base):
     # 4; NULL: none. Edited like the draft's code; a container runs the daemons of the revision
     # it is of (``service_revisions.daemons``), never these.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The DRAFT's live view definition (migration 0214): ``{"tools": [...], "kinds": [...]}``, the
+    # definition's ``stream.tools`` / ``stream.kinds``; NULL: none. Rides with the version like the
+    # daemons (``service_revisions.stream`` is the frozen copy). An admin's switch per tool
+    # (``service_tool_settings.live_view``) overrides it, on or off.
+    stream = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The live limits of every streaming tool of the service (migration 0214) and the statement
+    # that no daemon produces what is streamed (a daemon is shared by every employee). Not
+    # versioned; audited with the save.
+    stream_max_fps = sa.Column(
+        sa.SmallInteger,
+        nullable=False,
+        default=DEFAULT_STREAM_MAX_FPS,
+        server_default=sa.text(str(DEFAULT_STREAM_MAX_FPS)),
+    )
+    stream_max_frame_bytes = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=DEFAULT_STREAM_MAX_FRAME_BYTES,
+        server_default=sa.text(str(DEFAULT_STREAM_MAX_FRAME_BYTES)),
+    )
+    stream_daemon_safe = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
     # Which daemons were replaced once or given up on (migration 0209), per daemon name:
     # {"revision_id", "replaced_at", "failed_at"}; NULL: nothing remembered.
     daemon_state = sa.Column(JSONB(none_as_null=True), nullable=True)
@@ -379,6 +408,21 @@ class Service(Base):
             name="ck_services_call_nproc",
         ),
         sa.CheckConstraint(
+            f"stream_max_fps BETWEEN {STREAM_MAX_FPS_MIN} AND {STREAM_MAX_FPS_MAX}",
+            name="ck_services_stream_max_fps",
+        ),
+        sa.CheckConstraint(
+            f"stream_max_frame_bytes BETWEEN {STREAM_MAX_FRAME_BYTES_MIN} "
+            f"AND {STREAM_MAX_FRAME_BYTES_MAX}",
+            name="ck_services_stream_max_frame_bytes",
+        ),
+        sa.CheckConstraint(
+            "stream IS NULL OR (jsonb_typeof(stream) = 'object' "
+            "AND jsonb_typeof(stream -> 'tools') = 'array' "
+            "AND jsonb_typeof(stream -> 'kinds') = 'array')",
+            name="ck_services_stream",
+        ),
+        sa.CheckConstraint(
             f"max_concurrent_calls BETWEEN {SERVICE_MAX_CONCURRENT_CALLS_MIN} "
             f"AND {SERVICE_MAX_CONCURRENT_CALLS_MAX}",
             name="ck_services_max_concurrent_calls",
@@ -446,6 +490,10 @@ class ServiceToolSetting(Base):
     destructive = sa.Column(sa.Boolean, nullable=True)
     # What the model reads instead of the server's own description (NULL = the server's).
     description = sa.Column(sa.Text, nullable=True)
+    # The live view of the tool (migration 0214), on or off: TRUE streams it, FALSE does not even if
+    # the definition's ``stream.tools`` names it, NULL follows the definition (else off). The one
+    # setting a CODE service has (python / node); a stdio MCP service has no live view.
+    live_view = sa.Column(sa.Boolean, nullable=True)
     updated_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
     updated_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -511,6 +559,11 @@ class ServiceRevision(Base):
     # revision keeps up. Part of the revision's ``source_hash`` (see
     # ``service_revisions.source_hash``), so a draft that differs only in daemons is a new revision.
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The draft's live view definition when this revision was queued (migration 0214, the shape
+    # of ``services.stream``; NULL: none), frozen like the code: the tools it names are checked
+    # against the tools read from the code when the revision builds, and an export of this version
+    # carries it. Part of ``source_hash`` (see ``service_revisions.source_hash``).
+    stream = sa.Column(JSONB(none_as_null=True), nullable=True)
     # The draft's pinned build-time files when this revision was queued (migration 0211): what its
     # image was built from, and what an export of this version carries. They are part of the
     # image hash, so ``image_hash`` already tells two revisions with different files apart.
@@ -552,6 +605,12 @@ class ServiceRevision(Base):
         ),
         sa.CheckConstraint(sql_in("runtime", ServiceRuntime), name="ck_service_revisions_runtime"),
         sa.CheckConstraint("jsonb_typeof(files) = 'array'", name="ck_service_revisions_files"),
+        sa.CheckConstraint(
+            "stream IS NULL OR (jsonb_typeof(stream) = 'object' "
+            "AND jsonb_typeof(stream -> 'tools') = 'array' "
+            "AND jsonb_typeof(stream -> 'kinds') = 'array')",
+            name="ck_service_revisions_stream",
+        ),
         sa.CheckConstraint(
             "source_hash ~ '^[a-f0-9]{64}$' AND image_hash ~ '^[a-f0-9]{64}$'",
             name="ck_service_revisions_hashes",

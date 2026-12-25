@@ -25,7 +25,7 @@ changes the image hash (`service_shim_digest`), so every service image rebuilds.
 
 > The Studio Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
 
-Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
+Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
 
 | Python | Node | What |
 |---|---|---|
@@ -202,6 +202,25 @@ The daemon's files come from the service's image (the definition's `packages`, i
 - **Limits.** Each daemon runs as its own user (never one a call uses) with its own `max_processes` (a limit on processes and threads of that user, host-wide) and `memory_mib`. The memory limit is a limit on the daemon's **data segment per process** (`RLIMIT_DATA`: the process's heap and other private writable memory), **not** on the whole daemon: a daemon with several processes can use that much in each, and the container as a whole is capped by its memory (the service's memory plus every daemon's `memory_mib`, which the runner checks fits). A runtime that reserves memory up front must be told to stay inside it: for **Java** set `-Xmx` (and `-XX:MaxMetaspaceSize`) below `memory_mib`, because the JVM sizes its default heap from the machine, not from this limit, and is killed (or fails to start) when it goes over. The same goes for Node (`--max-old-space-size`) and similar.
 - **Logs.** A daemon's stdout and stderr are kept (the last 64 KiB, in the runner's memory only, so a restart of the runner or the container forgets them) and shown to admins on the Status tab, scrubbed of the service's secrets, and the end of them goes into the error of a call that failed because of the daemon. They are never shown to employees. Log what an administrator needs to diagnose a start. Never log credentials, tokens or employees' queries or data: only the service's own secrets are scrubbed, and the log is shown to every admin and to the Studio Assistant (as untrusted text).
 - **What a daemon cannot do.** It has no `context`, no credential and no way to call a tool; it runs in the container's filesystem like a call (the data folder, if any, is mounted at `/data`, writable unless full), and it ends with the container (SIGTERM, 3 s, then SIGKILL). A container idles out like any other and starts again, daemons included, on the next call.
+
+## Live view
+
+A tool may show the employee a live view of what it does while it runs (JPEG pictures and text status lines). It is off unless the definition names the tool (`stream.tools`) or an admin switches it on for the tool on the service's page, and it needs `requires.context_api: 4` (an older CollHive says "needs a newer CollHive"; a definition with a `stream` block that requires less is refused at import):
+
+```yaml
+requires:
+  context_api: 4
+stream:
+  tools: [browse]            # names of tools the code defines; a name the code does not define fails the build
+  kinds: [video, text]       # closed set, default both, at least one
+  max_fps: 10                # 1 to 30, default 10
+  max_frame_bytes: 524288    # 16384 to 2097152, default 524288
+  daemon_safe: false         # see below
+```
+
+- **Settings only so far.** This block says which tools stream and how fast; what a tool sends, and how, is not part of this version of the API and the shims report what they reported before.
+- **Daemons.** A daemon is shared by every employee's calls, so a service with `daemons` may stream only when the definition states `stream.daemon_safe: true` (or the admin confirms it on the service page): the statement that nothing a daemon draws or produces is shown. An export writes the settings in force, and declares `context_api: 4` when any tool streams.
+- **Not for the model.** The model is never told a tool has a live view, and its tool list is unchanged.
 
 ## Build-time files
 

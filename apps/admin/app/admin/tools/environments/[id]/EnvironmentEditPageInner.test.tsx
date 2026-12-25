@@ -362,6 +362,8 @@ describe("EnvironmentEditPageInner", () => {
       max_instances: 2,
       helper_max_count: 20,
       helper_max_bytes: 65536,
+      stream_max_fps: 10,
+      stream_max_frame_bytes: 524288,
       tools: [
         {
           name: "list_files",
@@ -371,6 +373,7 @@ describe("EnvironmentEditPageInner", () => {
           timeout_seconds: 10,
           read_only: true,
           destructive: false,
+          live_view: false,
         },
         {
           name: "render",
@@ -380,6 +383,7 @@ describe("EnvironmentEditPageInner", () => {
           timeout_seconds: 600,
           read_only: false,
           destructive: false,
+          live_view: false,
         },
       ],
     });

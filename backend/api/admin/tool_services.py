@@ -426,7 +426,7 @@ async def list_service_tool_settings(
     service_id: UUID, admin: AdminActor
 ) -> list[ServiceToolSettingResponse]:
     """The per-tool settings that exist (a tool with no row is on, with the server's own
-    classification) of a service that runs an existing MCP server."""
+    classification, and follows the definition's live view)."""
     try:
         return await service_tool_settings.list_settings(service_id)
     except NotFoundError as exc:
@@ -442,9 +442,13 @@ async def set_service_tool_setting(
     service_id: UUID, tool_name: str, body: ServiceToolSettingBody, admin: AdminActor
 ) -> ServiceToolSettingResponse:
     """Set one tool's live setting: ``enabled`` and overrides of ``read_only`` /
-    ``destructive`` (null = the server's annotation). Effective from the next call, no new
-    version; audited. 422 ``tool_settings_unsupported`` (a code service), ``tool_not_found``,
-    ``tool_flags_conflict``."""
+    ``destructive`` (null = the server's annotation) for a service that runs an existing MCP
+    server; ``live_view`` (on / off over the definition's ``stream.tools``, null = follow it)
+    for a service whose code you wrote. Effective from the next call, no new version; audited.
+    422 ``tool_settings_unsupported`` (a code service sets only ``live_view``),
+    ``live_view_unsupported`` (a stdio MCP service), ``tool_not_found``, ``tool_flags_conflict``,
+    ``stream_daemons_unsafe`` (a live view on a service with daemons needs
+    ``stream_daemon_safe``)."""
     try:
         return await service_tool_settings.set_setting(admin, service_id, tool_name, body)
     except NotFoundError as exc:

@@ -1,5 +1,4 @@
-"""A stdio MCP service's per-tool settings - the ONE owner of
-``service_tool_settings``.
+"""A service's per-tool settings - the ONE owner of ``service_tool_settings``.
 
 Live settings, like the network allowlist: not versioned, applied from the next call,
 audited (``service_tool_settings_updated``, the tool's name with the setting before and
@@ -9,8 +8,10 @@ server's own classification. The pure half (the effective flags) is
 through ``load_settings`` + ``apply_settings`` (``service_revisions.published_tools``, the
 admin response, the dispatch info).
 
-Only a ``stdio_mcp`` service has these settings: a code service's tools are its author's
-and carry their flags in the code.
+A ``stdio_mcp`` service has the switch, the two flag overrides and the description. A CODE
+service's tools are its author's and carry their flags in the code: its one setting is
+``live_view`` (the tool streams a live view while it runs - on or off, over the definition's
+``stream.tools``; null follows the definition). A stdio MCP service has no live view.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from backend.environments.service_tool_settings import (
     ToolSetting,
     conflicting,
 )
+from backend.environments.service_validation import ServiceDefinitionError, check_live_view
 from backend.schemas.tool_services import (
     ServiceRefusal,
     ServiceToolSettingBody,
@@ -59,6 +61,7 @@ def _setting(row: ServiceToolSetting) -> ToolSetting:
         read_only=row.read_only,
         destructive=row.destructive,
         description=row.description,
+        live_view=row.live_view,
     )
 
 
@@ -120,6 +123,7 @@ def _response(row: ServiceToolSetting) -> ServiceToolSettingResponse:
         read_only=row.read_only,
         destructive=row.destructive,
         description=row.description,
+        live_view=row.live_view,
         updated_at=row.updated_at,
         updated_by=row.updated_by,
     )
@@ -131,6 +135,7 @@ def _audit_view(setting: ToolSetting) -> dict[str, object]:
         "read_only": setting.read_only,
         "destructive": setting.destructive,
         "description": setting.description,
+        "live_view": setting.live_view,
     }
 
 
@@ -138,10 +143,12 @@ async def set_setting(
     actor: Actor, service_id: UUID, tool_name: str, body: ServiceToolSettingBody
 ) -> ServiceToolSettingResponse:
     """Set the whole setting of one tool (``enabled`` and the two overrides; null = the
-    server's annotation). The all-default setting removes the row. Audited when it changes.
-    ``NotFoundError`` (404); ``ValidationError`` (422): ``tool_settings_unsupported`` (not a
-    stdio MCP service), ``tool_not_found`` (no version of it lists the tool),
-    ``tool_flags_conflict`` (the overrides make it read-only and destructive)."""
+    server's annotation) and its live view. The all-default setting removes the row. Audited when
+    it changes. ``NotFoundError`` (404); ``ValidationError`` (422): ``tool_settings_unsupported``
+    (a code service may set only ``live_view``), ``live_view_unsupported`` (a stdio MCP service
+    has none), ``tool_not_found`` (no version of it lists the tool), ``tool_flags_conflict`` (the
+    overrides make it read-only and destructive), ``stream_daemons_unsafe`` (a live view on a
+    service with daemons needs ``stream_daemon_safe``)."""
     description = body.description.strip() if body.description is not None else None
     if description is not None and (
         len(description) > SERVICE_MCP_TOOL_DESCRIPTION_MAX_CHARS or "\x00" in description
@@ -157,14 +164,28 @@ async def set_setting(
         read_only=body.read_only,
         destructive=body.destructive,
         description=description or None,
+        live_view=body.live_view,
     )
     async with session() as db:
         service = await _service_or_404(db, service_id)
         if service.runtime != ServiceRuntime.STDIO_MCP:
+            if (
+                not new.enabled
+                or new.read_only is not None
+                or new.destructive is not None
+                or new.description is not None
+            ):
+                raise _refusal(
+                    "tool_settings_unsupported",
+                    "tool_name",
+                    "A tool of a service you wrote carries its flags in the code: the one "
+                    "setting here is its live view.",
+                )
+        elif new.live_view is not None:
             raise _refusal(
-                "tool_settings_unsupported",
-                "tool_name",
-                "Per-tool settings apply to a service that runs an existing MCP server.",
+                "live_view_unsupported",
+                "live_view",
+                "A service that runs an existing MCP server has no live view.",
             )
         known = await _known_tools(db, service)
         tool = known.get(tool_name)
@@ -182,6 +203,18 @@ async def set_setting(
                 f"{'destructive' if tool.get('destructive') else 'read-only'}, so change both "
                 "settings together.",
             )
+        if new.live_view is True:
+            # Turning a live view on for a service with daemons asks for the statement first.
+            daemons = service.daemons or await service_revisions.published_daemons(db, service)
+            try:
+                check_live_view(
+                    runtime=service.runtime,
+                    streams=True,
+                    has_daemons=bool(daemons),
+                    daemon_safe=service.stream_daemon_safe,
+                )
+            except ServiceDefinitionError as exc:
+                raise _refusal(exc.code, "live_view", exc.message) from exc
         existing = (
             await db.execute(
                 select(ServiceToolSetting).where(
@@ -214,6 +247,7 @@ async def set_setting(
                 "read_only": new.read_only,
                 "destructive": new.destructive,
                 "description": new.description,
+                "live_view": new.live_view,
                 "updated_at": now,
                 "updated_by": actor.id,
             }

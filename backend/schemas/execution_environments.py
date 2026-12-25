@@ -26,6 +26,8 @@ from backend.constants import (
     DEFAULT_ENVIRONMENT_MAX_INSTANCES,
     DEFAULT_ENVIRONMENT_MAX_LIFETIME_SECONDS,
     DEFAULT_ENVIRONMENT_TOOL_TIMEOUT_SECONDS,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     EnvironmentGpu,
 )
 from backend.environments.validation import EnvironmentRefusalCode
@@ -88,6 +90,14 @@ class EnvironmentToolSpec(BaseModel):
     timeout_seconds: int = DEFAULT_ENVIRONMENT_TOOL_TIMEOUT_SECONDS
     read_only: bool = False
     destructive: bool = False
+    live_view: bool = Field(
+        default=False,
+        description=(
+            "The tool shows the employee a live view (JPEG frames and status lines it sends "
+            "while it runs). Off by default; limited by the environment's stream_max_fps and "
+            "stream_max_frame_bytes."
+        ),
+    )
 
 
 class EnvironmentToolResponse(EnvironmentToolSpec):
@@ -173,6 +183,10 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     max_instances: int = DEFAULT_ENVIRONMENT_MAX_INSTANCES
     helper_max_count: int = DEFAULT_ENVIRONMENT_HELPER_MAX_COUNT
     helper_max_bytes: int = DEFAULT_ENVIRONMENT_HELPER_MAX_BYTES
+    # The limits of every tool with a live view: frames per second (1 to 30) and the bytes of one
+    # frame (16 KiB to 2 MiB).
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
     tools: list[EnvironmentToolSpec] = []
 
 
@@ -212,6 +226,8 @@ class ExecutionEnvironmentPatch(BaseModel):
     max_instances: int | None = None
     helper_max_count: int | None = None
     helper_max_bytes: int | None = None
+    stream_max_fps: int | None = None
+    stream_max_frame_bytes: int | None = None
     tools: list[EnvironmentToolSpec] | None = None
 
 
@@ -350,6 +366,9 @@ class ExecutionEnvironmentResponse(BaseModel):
     max_instances: int
     helper_max_count: int
     helper_max_bytes: int
+    # The limits of every tool with a live view.
+    stream_max_fps: int
+    stream_max_frame_bytes: int
     tools: list[EnvironmentToolResponse]
     # The synthesised manifest's tool names, in manifest order: the built-ins
     # and the declared tools.

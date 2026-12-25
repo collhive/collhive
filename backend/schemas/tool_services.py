@@ -35,6 +35,8 @@ from backend.constants import (
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
@@ -50,6 +52,7 @@ from backend.schemas.execution_environments import (
 from backend.schemas.mcp_servers import _validate_credential_header
 from backend.schemas.sandbox_runners import SandboxRunnerRef
 from backend.schemas.service_daemons import DaemonList, ServiceDaemonDefinition
+from backend.schemas.service_stream import ServiceStreamDefinition
 
 ServiceRuntimeName = Literal["python", "node", "stdio_mcp"]
 # `per_conversation` is room in the design, not a value yet.
@@ -117,6 +120,13 @@ class ServiceCreate(RefusesNameField):
     # Long-running processes kept up in the container (at most 4); None: none. Set by a
     # definition's import.
     daemons: DaemonList | None = None
+    # The live view: the tools a definition says stream (rides with the version), the limits
+    # they stream under, and the statement that no daemon produces what is streamed. Set by a
+    # definition's import; an admin's per-tool switch overrides the tools.
+    stream: ServiceStreamDefinition | None = None
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
+    stream_daemon_safe: bool = False
     # The warm container's lease: unused this long it is removed; it never
     # lives past the maximum lifetime (idle <= lifetime).
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS
@@ -181,6 +191,12 @@ class ServicePatch(BaseModel):
     storage_size_mb: int | None = None
     # Unlike the other fields, an explicit null removes the daemons (unset leaves them).
     daemons: DaemonList | None = None
+    # Likewise an explicit null removes the live view's tools (the limits and the daemon
+    # statement are plain fields: unset leaves them).
+    stream: ServiceStreamDefinition | None = None
+    stream_max_fps: int | None = None
+    stream_max_frame_bytes: int | None = None
+    stream_daemon_safe: bool | None = None
     idle_timeout_seconds: int | None = None
     max_lifetime_seconds: int | None = None
     lifecycle: ServiceLifecycleName | None = None
@@ -223,6 +239,12 @@ class ServiceToolResponse(BaseModel):
     destructive_override: bool | None = None
     server_read_only: bool | None = None
     server_destructive: bool | None = None
+    # The live view: whether this tool streams now (the admin's switch, else the definition's
+    # `stream.tools`), what the admin's switch says (null = follow the definition) and whether
+    # the version's definition names the tool.
+    streams: bool = False
+    live_view_override: bool | None = None
+    streams_by_definition: bool = False
 
 
 class ServiceToolSettingBody(BaseModel):
@@ -235,6 +257,10 @@ class ServiceToolSettingBody(BaseModel):
     read_only: bool | None
     destructive: bool | None
     description: str | None
+    # A CODE service's only per-tool setting: true turns the tool's live view on, false turns it
+    # off even where the definition names it, null follows the definition. A stdio MCP service
+    # has no live view (it is refused there). Unlike the fields above it may be left out (null).
+    live_view: bool | None = None
 
 
 class ServiceToolSettingResponse(BaseModel):
@@ -243,6 +269,7 @@ class ServiceToolSettingResponse(BaseModel):
     read_only: bool | None = None
     destructive: bool | None = None
     description: str | None = None
+    live_view: bool | None = None
     updated_at: datetime
     updated_by: UUID | None = None
 
@@ -280,6 +307,8 @@ class ServiceRevisionResponse(ServiceRevisionSummary):
     tools: list[ServiceToolResponse] | None = None
     # The daemons the version froze (None: none): what a container of it keeps up.
     daemons: list[ServiceDaemonDefinition] | None = None
+    # The live view the version froze (None: none): the tools its definition says stream.
+    stream: ServiceStreamDefinition | None = None
     # A unified diff of the source against the newest earlier version with a
     # different source; null when there is none. Bounded: ``diff_truncated`` says it was cut.
     previous_number: int | None = None
@@ -399,6 +428,12 @@ class ServiceResponse(BaseModel):
     storage_measured_at: datetime | None = None
     # The daemons the service keeps up (None: none).
     daemons: list[ServiceDaemonDefinition] | None = None
+    # The live view: the DRAFT's definition (tools, kinds), the limits and the daemon statement.
+    # Per tool, ``tools[].streams`` says whether it streams now.
+    stream: ServiceStreamDefinition | None = None
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
+    stream_daemon_safe: bool = False
     # Whether the PUBLISHED version declares the `forget_user` hook (CollHive calls it when an
     # employee is deleted, so the service removes their data from its folder). False for a
     # service with no published version and for every stdio MCP service (no SDK there).

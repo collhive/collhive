@@ -9298,7 +9298,7 @@
           "admin-services"
         ],
         "summary": "List Service Tool Settings",
-        "description": "The per-tool settings that exist (a tool with no row is on, with the server's own\nclassification) of a service that runs an existing MCP server.",
+        "description": "The per-tool settings that exist (a tool with no row is on, with the server's own\nclassification, and follows the definition's live view).",
         "operationId": "list_service_tool_settings_api_admin_tools_services__service_id__tool_settings_get",
         "security": [
           {
@@ -9351,7 +9351,7 @@
           "admin-services"
         ],
         "summary": "Set Service Tool Setting",
-        "description": "Set one tool's live setting: ``enabled`` and overrides of ``read_only`` /\n``destructive`` (null = the server's annotation). Effective from the next call, no new\nversion; audited. 422 ``tool_settings_unsupported`` (a code service), ``tool_not_found``,\n``tool_flags_conflict``.",
+        "description": "Set one tool's live setting: ``enabled`` and overrides of ``read_only`` /\n``destructive`` (null = the server's annotation) for a service that runs an existing MCP\nserver; ``live_view`` (on / off over the definition's ``stream.tools``, null = follow it)\nfor a service whose code you wrote. Effective from the next call, no new version; audited.\n422 ``tool_settings_unsupported`` (a code service sets only ``live_view``),\n``live_view_unsupported`` (a stdio MCP service), ``tool_not_found``, ``tool_flags_conflict``,\n``stream_daemons_unsafe`` (a live view on a service with daemons needs\n``stream_daemon_safe``).",
         "operationId": "set_service_tool_setting_api_admin_tools_services__service_id__tool_settings__tool_name__put",
         "security": [
           {
@@ -22502,6 +22502,14 @@
             "title": "Daemons",
             "default": []
           },
+          "live_view_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Live View Tools",
+            "default": []
+          },
           "cpus": {
             "anyOf": [
               {
@@ -22935,7 +22943,11 @@
                   "allowlist_with_network_none",
                   "allowlist_required",
                   "allowlist_with_public_web",
-                  "public_web_with_credential"
+                  "public_web_with_credential",
+                  "stream_max_fps_out_of_range",
+                  "stream_max_frame_bytes_out_of_range",
+                  "live_view_unsupported",
+                  "stream_daemons_unsafe"
                 ]
               },
               {
@@ -22969,6 +22981,8 @@
                   "max_instances_out_of_range",
                   "helper_max_count_out_of_range",
                   "helper_max_bytes_out_of_range",
+                  "stream_max_fps_out_of_range",
+                  "stream_max_frame_bytes_out_of_range",
                   "too_many_tools",
                   "tool_name_invalid",
                   "tool_name_reserved",
@@ -25868,6 +25882,12 @@
             "title": "Destructive",
             "default": false
           },
+          "live_view": {
+            "type": "boolean",
+            "title": "Live View",
+            "description": "The tool shows the employee a live view (JPEG frames and status lines it sends while it runs). Off by default; limited by the environment's stream_max_fps and stream_max_frame_bytes.",
+            "default": false
+          },
           "position": {
             "type": "integer",
             "title": "Position"
@@ -25926,6 +25946,12 @@
           "destructive": {
             "type": "boolean",
             "title": "Destructive",
+            "default": false
+          },
+          "live_view": {
+            "type": "boolean",
+            "title": "Live View",
+            "description": "The tool shows the employee a live view (JPEG frames and status lines it sends while it runs). Off by default; limited by the environment's stream_max_fps and stream_max_frame_bytes.",
             "default": false
           }
         },
@@ -26083,6 +26109,16 @@
             "type": "integer",
             "title": "Helper Max Bytes",
             "default": 65536
+          },
+          "stream_max_fps": {
+            "type": "integer",
+            "title": "Stream Max Fps",
+            "default": 10
+          },
+          "stream_max_frame_bytes": {
+            "type": "integer",
+            "title": "Stream Max Frame Bytes",
+            "default": 524288
           },
           "tools": {
             "items": {
@@ -26355,6 +26391,28 @@
             ],
             "title": "Helper Max Bytes"
           },
+          "stream_max_fps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Max Fps"
+          },
+          "stream_max_frame_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Max Frame Bytes"
+          },
           "tools": {
             "anyOf": [
               {
@@ -26407,6 +26465,8 @@
               "max_instances_out_of_range",
               "helper_max_count_out_of_range",
               "helper_max_bytes_out_of_range",
+              "stream_max_fps_out_of_range",
+              "stream_max_frame_bytes_out_of_range",
               "too_many_tools",
               "tool_name_invalid",
               "tool_name_reserved",
@@ -26611,6 +26671,14 @@
             "type": "integer",
             "title": "Helper Max Bytes"
           },
+          "stream_max_fps": {
+            "type": "integer",
+            "title": "Stream Max Fps"
+          },
+          "stream_max_frame_bytes": {
+            "type": "integer",
+            "title": "Stream Max Frame Bytes"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/EnvironmentToolResponse"
@@ -26753,6 +26821,8 @@
           "max_instances",
           "helper_max_count",
           "helper_max_bytes",
+          "stream_max_fps",
+          "stream_max_frame_bytes",
           "tools",
           "manifest_tool_names",
           "image_hash",
@@ -35048,6 +35118,31 @@
             ],
             "title": "Daemons"
           },
+          "stream": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceStreamDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stream_max_fps": {
+            "type": "integer",
+            "title": "Stream Max Fps",
+            "default": 10
+          },
+          "stream_max_frame_bytes": {
+            "type": "integer",
+            "title": "Stream Max Frame Bytes",
+            "default": 524288
+          },
+          "stream_daemon_safe": {
+            "type": "boolean",
+            "title": "Stream Daemon Safe",
+            "default": false
+          },
           "idle_timeout_seconds": {
             "type": "integer",
             "title": "Idle Timeout Seconds",
@@ -35806,6 +35901,49 @@
             ],
             "title": "Daemons"
           },
+          "stream": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceStreamDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stream_max_fps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Max Fps"
+          },
+          "stream_max_frame_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Max Frame Bytes"
+          },
+          "stream_daemon_safe": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Daemon Safe"
+          },
           "idle_timeout_seconds": {
             "anyOf": [
               {
@@ -36155,7 +36293,11 @@
               "allowlist_with_network_none",
               "allowlist_required",
               "allowlist_with_public_web",
-              "public_web_with_credential"
+              "public_web_with_credential",
+              "stream_max_fps_out_of_range",
+              "stream_max_frame_bytes_out_of_range",
+              "live_view_unsupported",
+              "stream_daemons_unsafe"
             ],
             "title": "Code"
           },
@@ -36401,6 +36543,31 @@
               }
             ],
             "title": "Daemons"
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceStreamDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stream_max_fps": {
+            "type": "integer",
+            "title": "Stream Max Fps",
+            "default": 10
+          },
+          "stream_max_frame_bytes": {
+            "type": "integer",
+            "title": "Stream Max Frame Bytes",
+            "default": 524288
+          },
+          "stream_daemon_safe": {
+            "type": "boolean",
+            "title": "Stream Daemon Safe",
+            "default": false
           },
           "forget_user_hook": {
             "type": "boolean",
@@ -36917,6 +37084,16 @@
             ],
             "title": "Daemons"
           },
+          "stream": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceStreamDefinition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "previous_number": {
             "anyOf": [
               {
@@ -37359,6 +37536,34 @@
         "title": "ServiceStorageDeleteResponse",
         "description": "`POST /services/{id}/storage/delete`: the service's stored data is gone (its sandboxes\nwere stopped first; the next call starts with an empty folder). `deleted` is False when the\nrunner had no folder; `deleted_bytes` what it held when last measured (None: unknown)."
       },
+      "ServiceStreamDefinition": {
+        "properties": {
+          "tools": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Tools",
+            "description": "The tools that stream; omitted or empty = none.",
+            "default": []
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/StreamKind"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Kinds",
+            "description": "What may be streamed: video (JPEG frames) and text (a short status line)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceStreamDefinition",
+        "description": "The part of a live view that rides with a version."
+      },
       "ServiceToolResponse": {
         "properties": {
           "name": {
@@ -37455,6 +37660,27 @@
               }
             ],
             "title": "Server Destructive"
+          },
+          "streams": {
+            "type": "boolean",
+            "title": "Streams",
+            "default": false
+          },
+          "live_view_override": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live View Override"
+          },
+          "streams_by_definition": {
+            "type": "boolean",
+            "title": "Streams By Definition",
+            "default": false
           }
         },
         "type": "object",
@@ -37503,6 +37729,17 @@
               }
             ],
             "title": "Description"
+          },
+          "live_view": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live View"
           }
         },
         "type": "object",
@@ -37557,6 +37794,17 @@
               }
             ],
             "title": "Description"
+          },
+          "live_view": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live View"
           },
           "updated_at": {
             "type": "string",
@@ -38662,6 +38910,15 @@
         ],
         "title": "StepToolRef",
         "description": "A tool by its server's id and its manifest name."
+      },
+      "StreamKind": {
+        "type": "string",
+        "enum": [
+          "video",
+          "text"
+        ],
+        "title": "StreamKind",
+        "description": "What a live view may carry (a definition's ``stream.kinds``): ``video`` is JPEG frames\n(MJPEG), ``text`` a short status line. A closed set."
       },
       "SystemConfigPatch": {
         "properties": {

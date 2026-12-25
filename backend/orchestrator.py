@@ -80,7 +80,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -766,6 +766,20 @@ async def _list_tools(
             )
 
 
+def _check_stream_tools(stream_tools: Sequence[str], tools: Sequence[dict[str, Any]]) -> None:
+    """Every name in the version's ``stream.tools`` is one of the tools read from its code: a
+    name the code does not have fails the build, so a typo never silently streams nothing."""
+    known = {t.get("name") for t in tools}
+    missing = [name for name in stream_tools if name not in known]
+    if missing:
+        raise ToolExtractionError(
+            "stream.tools names "
+            + ", ".join(repr(name) for name in missing)
+            + ", which the code does not define as a tool"
+            + (f" (it defines: {', '.join(sorted(str(n) for n in known))})." if known else ".")
+        )
+
+
 async def run_extraction(
     claimed: revisions.ClaimedRevision, client_factory: ClientFactory = default_client_factory
 ) -> bool:
@@ -794,6 +808,7 @@ async def run_extraction(
                     failed_since=claimed.created_at,
                 )
                 listed = await _list_tools(client, sandbox.sandbox_id, claimed)
+                _check_stream_tools(claimed.stream_tools, listed.tools)
                 tools, hooks = listed.tools, listed.hooks
             except (EnvironmentUnavailableError, SandboxRunnerError, ToolExtractionError) as exc:
                 error = one_line(str(exc))

@@ -121,6 +121,13 @@ export function ToolEditor({
             helper="May delete or overwrite. Never both read-only and destructive."
             onChange={(destructive) => onChange({ ...tool, destructive })}
           />
+          <CheckboxField
+            id={`${id}-live-view`}
+            label="Live view"
+            checked={tool.liveView}
+            helper="Shows the employee the pictures and status lines this tool sends while it runs. The model is not told. Limits are under the environment's settings."
+            onChange={(liveView) => onChange({ ...tool, liveView })}
+          />
         </div>
       </div>
     </div>

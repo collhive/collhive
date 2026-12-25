@@ -619,6 +619,7 @@ async def test_a_tool_switched_off_leaves_the_manifest_and_the_response_says_so(
         "read_only": None,
         "destructive": None,
         "description": None,
+        "live_view": None,
     }
     assert row.confirmed_payload["after"]["enabled"] is False
     assert row.tables_written == ["service_tool_settings"]

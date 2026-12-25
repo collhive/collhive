@@ -62,6 +62,7 @@ from backend.constants import (
 from backend.environments.files import human_size
 from backend.schemas.execution_environments import EnvironmentBuildResponse  # noqa: F401
 from backend.schemas.service_daemons import daemons_json
+from backend.schemas.service_stream import stream_json
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
     ServiceContainerStopResponse,
@@ -132,6 +133,20 @@ _CODE_RULES = (
 _SERVICE_FILES_RULES = (
     "A python or node service (not stdio_mcp) may also carry the build-time files below, for "
     "something apt, pip and npm cannot provide (a source archive, a model): " + _FILES_RULES
+)
+
+_STREAM_RULES = (
+    "A python or node service (not stdio_mcp) may show the employee a live view of a running "
+    "call (JPEG frames and short status lines the tool sends while it runs; off unless asked "
+    "for). stream is {tools: [tool names that stream], kinds: ['video', 'text']} and rides with "
+    "the version like the code (every name must be a tool the code defines, or the build fails; "
+    "null removes it); stream_max_fps (1 to 30, default 10) and stream_max_frame_bytes (16384 "
+    "to 2097152, default 524288) limit what a streaming tool may send and take effect "
+    "immediately. A service with daemons may stream only when stream_daemon_safe is true: the "
+    "admin's statement that no daemon produces what is streamed, because a daemon is shared by "
+    "every employee (a browser daemon would show one employee another's pages). Ask the admin "
+    "before setting it. set_service_tool_setting turns one tool's live view on or off over the "
+    "definition without a new version. "
 )
 
 _STDIO_RULES = (
@@ -209,6 +224,9 @@ class SetServiceToolSettingInput(BaseModel):
     enabled: bool
     classification: Literal["server", "read_only", "write", "destructive"]
     description: str | None
+    # A python or node service's only setting: true turns the tool's live view on, false off,
+    # null follows the definition. A stdio_mcp service has none (null).
+    live_view: bool | None = None
 
 
 class ServiceIdInput(BaseModel):
@@ -263,6 +281,10 @@ _LABELS = {
     "call_nproc": "Threads per call",
     "storage_enabled": "Persistent data folder",
     "storage_size_mb": "Data folder size (MB)",
+    "stream": "Live view",
+    "stream_max_fps": "Live view frames per second",
+    "stream_max_frame_bytes": "Live view bytes per frame",
+    "stream_daemon_safe": "No daemon produces what is streamed",
     "idle_timeout_seconds": "Idle timeout (seconds)",
     "max_lifetime_seconds": "Maximum lifetime (seconds)",
     "lifecycle": "Process lifecycle",
@@ -288,6 +310,7 @@ _VERSIONED = frozenset(
         "npm_packages",
         "files",
         "allow_install_scripts",
+        "stream",
     }
 )
 
@@ -308,6 +331,10 @@ def _canonical(value: Any) -> str:
 
 def _daemon_names(daemons: list[dict[str, Any]] | None) -> str:
     return ", ".join(str(d["name"]) for d in daemons) if daemons else "(none)"
+
+
+def _stream_names(stream: dict[str, Any] | None) -> str:
+    return ", ".join(stream["tools"]) if stream else "(none)"
 
 
 def _short(text: str, limit: int = 120) -> str:
@@ -402,6 +429,15 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
                     ]
                 )
                 # Like the code: saved into the draft, run once a version is published.
+                versioned = True
+            continue
+        if field == "stream":
+            before_stream = stream_json(current.stream)
+            after_stream = stream_json(new)
+            if _canonical(before_stream) != _canonical(after_stream):
+                rows.append(
+                    ["Live view", _stream_names(before_stream), _stream_names(after_stream)]
+                )
                 versioned = True
             continue
         before = current_data.get(field)
@@ -504,6 +540,8 @@ async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> 
                 rows.append(["Build-time files", _files_text(value)])
         elif field == "daemons":
             rows.append(["Daemons", _daemon_names(daemons_json(value))])
+        elif field == "stream":
+            rows.append(["Live view", _stream_names(stream_json(value))])
         else:
             rows.append([_LABELS.get(field, field), _short(_show(value))])
     if "runner_id" not in args.model_fields_set:
@@ -551,6 +589,7 @@ async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> 
         "of the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn) or none. "
         f"{_RUNNER_RULES}{_CODE_RULES}{_STDIO_RULES}{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
+        f"{_STREAM_RULES}"
         "The first version is created as an unpublished draft: nobody can call the service "
         "until it succeeds extraction and publish_service_version publishes it. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
@@ -597,7 +636,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
         "the audit, the trace and the confirm card, and removed from the conversation after "
         "this turn; never repeat it). Changing the auth type or OAuth settings removes the "
         f"credentials employees stored. {_RUNNER_RULES}{_SAVE_RULES}{_CODE_RULES}{_STDIO_RULES}"
-        f"{_STORAGE_RULES}{_SERVICE_FILES_RULES}"
+        f"{_STORAGE_RULES}{_SERVICE_FILES_RULES}{_STREAM_RULES}"
         "The admin's confirm card shows what changes, including the code diff. "
         "MUTATING - blocked until the admin explicitly confirms it in the panel; if "
         "declined, nothing changes."
@@ -1053,8 +1092,13 @@ async def try_service_tool(args: TryServiceToolInput, *, actor: Actor) -> dict[s
     on_success_ui=_PAGE_BY_ROUTE,
     description=(
         "(Tools page, Services tab, Tools tab.) "
-        "Set the live setting of ONE tool of a service that runs an existing MCP server "
-        "(runtime stdio_mcp; tool names from list_service_tool_settings). It REPLACES the "
+        "Set the live setting of ONE tool. For a service that runs an existing MCP server "
+        "(runtime stdio_mcp; tool names from list_service_tool_settings) the setting below. "
+        "For a python or node service the ONLY setting is live_view: true turns the tool's live "
+        "view on, false turns it off even where the definition names it, null follows the "
+        "definition; send enabled true, classification 'server' and description null there. "
+        "Turning a live view on for a service with daemons is refused until its "
+        "stream_daemon_safe is set (update_service). It REPLACES the "
         "whole setting, so send all of it: enabled (false = employees are not offered the "
         "tool and it cannot run); classification - server (as the server annotates it), "
         "read_only, write or destructive (decides whether employees are asked before it "
@@ -1085,6 +1129,7 @@ async def set_service_tool_setting(
             read_only=overrides[0],
             destructive=overrides[1],
             description=args.description,
+            live_view=args.live_view,
         ),
     )
     return {

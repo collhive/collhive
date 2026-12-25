@@ -3083,7 +3083,15 @@ SERVICE_MAX_LIFETIME_MAX_SECONDS = 86400
 # yaml). Every bound is checked on the bytes actually read, never on the sizes the
 # archive declares (`backend/definitions/package.py`).
 # The definition format versions this backend reads (`requires.definition_schema`).
-DEFINITION_SCHEMA_VERSIONS = (1,)
+# 2 is a workspace that declares a tool with a live view; a service's definition stays at 1 (it
+# declares its live view through `requires.context_api`).
+DEFINITION_SCHEMA_VERSIONS = (1, 2)
+# The first definition format with a workspace tool's `live_view`: an export with a streaming tool
+# declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
+# a workspace with a `live_view` tool that requires less is refused at import.
+WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA = 2
+# The definition format versions a SERVICE may declare.
+SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
 DEFINITION_UPLOAD_MAX_BYTES = 1024 * 1024
 # All the files together, unpacked (the three at their own caps would be 512 KiB).
@@ -3146,6 +3154,20 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
     "172.31.255.192/26",
 )
 
+# --- live view (a running tool call streams JPEG frames and status lines to the chat) -----------
+#
+# The limits a service's or an environment's streaming tools run under. The admin sets the two on
+# the record (`stream_max_fps`, `stream_max_frame_bytes`); a definition states them too. CollHive's
+# own ceilings are the MAX values: a setting never goes above them.
+STREAM_MAX_FPS_MIN = 1
+STREAM_MAX_FPS_MAX = 30
+DEFAULT_STREAM_MAX_FPS = 10
+# The most tools one service's `stream.tools` may name.
+SERVICE_STREAM_TOOLS_MAX = 64
+STREAM_MAX_FRAME_BYTES_MIN = 16 * 1024
+STREAM_MAX_FRAME_BYTES_MAX = 2 * 1024 * 1024
+DEFAULT_STREAM_MAX_FRAME_BYTES = 512 * 1024
+
 # --- service tool extraction ---------------------------------
 #
 # The context API version this backend provides. The shims (the in-process runtime a service's
@@ -3162,7 +3184,10 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 # Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
-SERVICE_CONTEXT_API_VERSION = 3
+# 4: adds the live view of a tool call (the definition's `stream` block, `context.stream_frame` /
+# `stream_text`). The shims keep reporting what they report today until the runtime that serves
+# the stream ships; the listing already accepts 4.
+SERVICE_CONTEXT_API_VERSION = 4
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3173,12 +3198,15 @@ SERVICE_DAEMONS_MIN_CONTEXT_API = 3
 # require at least this (refused at import otherwise). Daemons and files both arrive in 3, which
 # has not shipped in a release yet, so no new number is needed.
 SERVICE_FILES_MIN_CONTEXT_API = 3
+# The first context API with a live view: a service definition with a `stream` block must require
+# at least this (refused at import otherwise).
+SERVICE_STREAM_MIN_CONTEXT_API = 4
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"

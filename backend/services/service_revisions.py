@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -65,6 +65,7 @@ from backend.db.models.environments import EnvironmentBuild
 from backend.db.models.services import Service, ServiceRevision
 from backend.environments.image import definition_image_hash
 from backend.environments.service_tool_settings import apply_settings, offered
+from backend.schemas.service_stream import stream_json, stream_tool_names
 from backend.services import environment_builds, sandbox_runners
 from backend.services._session import session
 from backend.telemetry.writer import write_admin_action
@@ -79,23 +80,31 @@ _OPEN_PREDICATE = sql_in("status", _OPEN)
 _QUEUE_ATTEMPTS = 3
 
 
-def source_hash(source: str, daemons: Sequence[Any] | None = None) -> str:
-    """The hash of a service's source (64 lower-case hex characters), with its daemons when it
-    declares any: a revision is the code AND its daemons, so a draft that differs only in
-    daemons is a different revision (needs its own extraction, is publishable, and a rollback
-    brings its daemons back). Without daemons it is the plain hash of the source, as it always
-    was. *daemons*: the models or their stored JSON, in their order."""
-    if not daemons:
-        return hashlib.sha256(source.encode()).hexdigest()
-    document = json.dumps(
-        [
-            d.model_dump(mode="json", exclude_none=True) if hasattr(d, "model_dump") else d
-            for d in daemons
-        ],
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(source.encode() + b"\0daemons\0" + document.encode()).hexdigest()
+def source_hash(
+    source: str, daemons: Sequence[Any] | None = None, stream: Mapping[str, Any] | None = None
+) -> str:
+    """The hash of a service's source (64 lower-case hex characters), with its daemons and its
+    live view definition when it declares any: a revision is the code AND its daemons AND the
+    tools its definition says stream, so a draft that differs only in those is a different
+    revision (needs its own extraction - the stream tools are checked against the tools read
+    from the code -, is publishable, and a rollback brings them back). Without either it is the
+    plain hash of the source, as it always was. *daemons*: the models or their stored JSON, in
+    their order. *stream*: the stored ``{tools, kinds}`` (None or no tool: none)."""
+    body = source.encode()
+    if daemons:
+        document = json.dumps(
+            [
+                d.model_dump(mode="json", exclude_none=True) if hasattr(d, "model_dump") else d
+                for d in daemons
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        body += b"\0daemons\0" + document.encode()
+    stored = stream_json(stream)
+    if stored is not None:
+        body += b"\0stream\0" + json.dumps(stored, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(body).hexdigest()
 
 
 async def published_daemons(db: AsyncSession, service: Service) -> list[Any] | None:
@@ -114,7 +123,10 @@ async def published_daemons(db: AsyncSession, service: Service) -> list[Any] | N
 
 def current_hashes(service: Service) -> tuple[str, str]:
     """The service's current ``(source hash, image hash)``: the draft's."""
-    return source_hash(service.source, service.daemons), definition_image_hash(service)
+    return (
+        source_hash(service.source, service.daemons, service.stream),
+        definition_image_hash(service),
+    )
 
 
 def select_published_revision(
@@ -174,6 +186,7 @@ _LIGHT_COLUMNS = (
     ServiceRevision.tools,
     ServiceRevision.hooks,
     ServiceRevision.daemons,
+    ServiceRevision.stream,
     ServiceRevision.requested_by,
     ServiceRevision.created_at,
     ServiceRevision.started_at,
@@ -274,6 +287,7 @@ async def queue_revision(
                 service_id=service.id,
                 source=service.source,
                 daemons=service.daemons,
+                stream=stream_json(service.stream),
                 files=list(service.files or []),
                 source_hash=source_hash_,
                 image_hash=image_hash,
@@ -390,6 +404,8 @@ class ClaimedRevision:
     files: tuple[dict[str, Any], ...] = ()
     # A stdio MCP service's program (None for a code service).
     mcp_program: str | None = None
+    # The tools the version's definition says stream: checked against the tools read from the code.
+    stream_tools: tuple[str, ...] = ()
     # The runner the extraction runs on - the service's current one (its own choice,
     # else the default), read at the claim. None: the implicit dev runner.
     runner_id: UUID | None = None
@@ -458,6 +474,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                     service_runtime_version=build.service_runtime_version
                     or SERVICE_RUNTIME_VERSION,
                     mcp_program=build.mcp_program,
+                    stream_tools=tuple(stream_tool_names(revision.stream)),
                     runner_id=await sandbox_runners.effective_runner_id(db, service.runner_id),
                 )
                 await db.commit()
@@ -494,6 +511,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                 files=tuple(service.files or ()),
                 service_runtime_version=service.service_runtime_version,
                 mcp_program=service.mcp_program,
+                stream_tools=tuple(stream_tool_names(revision.stream)),
                 runner_id=await sandbox_runners.effective_runner_id(db, service.runner_id),
             )
             await db.commit()
@@ -718,6 +736,7 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
         service_id=service.id,
         source=published.source,
         daemons=published.daemons,
+        stream=published.stream,
         files=list(published.files or []),
         source_hash=published.source_hash,
         image_hash=new_hash,

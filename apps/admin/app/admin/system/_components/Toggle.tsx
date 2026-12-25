@@ -4,6 +4,7 @@ export function Toggle({
   onChange,
   label,
   describedBy,
+  disabled,
 }: {
   id: string;
   checked: boolean;
@@ -11,6 +12,8 @@ export function Toggle({
   label: string;
   /** Optional id of an element describing the switch. */
   describedBy?: string;
+  /** The switch cannot be changed (a rule says why, next to it). */
+  disabled?: boolean;
 }) {
   return (
     <div className="flex items-center justify-between">
@@ -24,8 +27,9 @@ export function Toggle({
         role="switch"
         aria-checked={checked}
         aria-describedby={describedBy}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
-        className="relative h-6 w-11 rounded-full transition-colors"
+        className="relative h-6 w-11 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         style={{
           background: checked
             ? "var(--color-warm-authority)"

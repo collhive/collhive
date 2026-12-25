@@ -48,6 +48,8 @@ from backend.constants import (
     DEFAULT_SERVICE_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     DEFINITION_README_FILE,
     DEFINITION_YAML_FILE,
     ENVIRONMENT_MAX_FILES,
@@ -55,6 +57,10 @@ from backend.constants import (
     SERVICE_SECRETS_MAX,
     SERVICE_STORAGE_MB_MAX,
     SERVICE_STORAGE_MB_MIN,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MAX_FRAME_BYTES_MIN,
     EnvironmentGpu,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER
@@ -65,6 +71,7 @@ from backend.schemas.definition_provenance import DefinitionFileInfo, Definition
 from backend.schemas.execution_environments import EnvironmentFile, EnvironmentToolSpec
 from backend.schemas.mcp_servers import _validate_credential_header
 from backend.schemas.service_daemons import DaemonList
+from backend.schemas.service_stream import ServiceStreamBlock
 from backend.schemas.tool_services import (
     ServiceLifecycleName,
     ServiceNetworkAccessName,
@@ -129,6 +136,26 @@ class DefinitionTool(EnvironmentToolSpec):
     model_config = ConfigDict(extra="forbid")
 
 
+class WorkspaceStreamDefinition(BaseModel):
+    """The limits of a workspace's tools that have a live view (``live_view: true`` on a tool).
+    Needs ``requires.definition_schema`` 2."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_fps: int = Field(
+        default=DEFAULT_STREAM_MAX_FPS,
+        ge=STREAM_MAX_FPS_MIN,
+        le=STREAM_MAX_FPS_MAX,
+        description="Frames per second a tool may send.",
+    )
+    max_frame_bytes: int = Field(
+        default=DEFAULT_STREAM_MAX_FRAME_BYTES,
+        ge=STREAM_MAX_FRAME_BYTES_MIN,
+        le=STREAM_MAX_FRAME_BYTES_MAX,
+        description="The most bytes one frame may hold.",
+    )
+
+
 class WorkspaceDefinition(_DefinitionBase):
     """An execution environment: what its create takes, minus the display name and
     ``enabled``."""
@@ -182,6 +209,14 @@ class WorkspaceDefinition(_DefinitionBase):
             "The GPU one sandbox asks for: none (the default), any (whichever is free), nvidia, "
             "amd or intel. Runs only on a runner dedicated to GPU sandboxes that reports a "
             "matching GPU; importing onto any other is refused. One GPU per session."
+        ),
+    )
+    stream: WorkspaceStreamDefinition | None = Field(
+        default=None,
+        description=(
+            "The rate and frame-size limits of the tools with `live_view: true`. Needs "
+            "requires.definition_schema 2. Absent: the defaults; when a record is updated from "
+            "a newer version, absent leaves the record's own limits."
         ),
     )
     tools: list[DefinitionTool] = []
@@ -304,6 +339,15 @@ class ServiceDefinition(_DefinitionBase):
             "a newer version, absent leaves the record's own setting."
         ),
     )
+    stream: ServiceStreamBlock | None = Field(
+        default=None,
+        description=(
+            "A live view: the tools that stream JPEG frames and status lines to the chat while "
+            "they run, with the limits. Needs requires.context_api 4. With daemons it needs "
+            "daemon_safe: true. Absent: none; when a record is updated from a newer version, "
+            "absent leaves the record's own setting."
+        ),
+    )
     secrets: list[SecretName] = Field(
         default=[],
         max_length=SERVICE_SECRETS_MAX,
@@ -392,6 +436,9 @@ class DefinitionNeeds(BaseModel):
     storage_size_mb: int | None = None
     # A service's daemons: the names of the long-running processes it asks to keep up.
     daemons: list[str] = []
+    # The tools that ask for a live view (a service's `stream.tools`, a workspace's tools with
+    # `live_view`).
+    live_view_tools: list[str] = []
     # The size the definition asks for, None where it states none (the
     # runner's default applies). A workspace: CPUs, memory and /work space (MiB). A service: its
     # CPUs, and its memory (always stated).
@@ -469,6 +516,18 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
         # Absent means no daemons: the key stays out unless there are some, so an older
         # CollHive, which does not know the field, still reads an ordinary definition.
         body.pop("daemons", None)
+    if body.get("stream") is None or not (body["stream"] or {}).get("tools"):
+        # Absent means no live view: the key stays out unless a tool streams, so an older
+        # CollHive, which does not know the field, still reads an ordinary definition. (A
+        # workspace's block has no tools: it stays only while one of its tools streams.)
+        if body.get("kind") != "workspace" or not any(
+            t.get("live_view") for t in body.get("tools") or []
+        ):
+            body.pop("stream", None)
+    for tool in body.get("tools") or []:
+        if not tool.get("live_view"):
+            # Absent means no live view: older CollHives read the tool unchanged.
+            tool.pop("live_view", None)
     if not body.get("files"):
         # Absent means no files: the key stays out unless there are some, so an
         # older CollHive still reads an ordinary workspace.

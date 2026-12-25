@@ -35,6 +35,7 @@ from backend.constants import (
     DEFAULT_SERVICE_CALL_NPROC,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
+    SERVICE_STREAM_MIN_CONTEXT_API,
     EnvironmentGpu,
 )
 from backend.db.constants import (
@@ -63,6 +64,7 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentResponse,
 )
 from backend.schemas.service_daemons import ServiceDaemonDefinition
+from backend.schemas.service_stream import ServiceStreamDefinition
 from backend.schemas.tool_services import ServicePatch, ServiceResponse
 from backend.services import definition_sources as sources
 from backend.services import definitions as definitions_service
@@ -91,6 +93,8 @@ SETTING_GROUPS: dict[str, str] = {
     "lifecycle": "Process lifecycle",
     # The persistent data folder: on/off and its size, one group (the size means nothing off).
     "storage": "Persistent data folder",
+    # The live view's rate and frame size (the tools that stream are a change of the draft).
+    "stream": "Live view limits",
 }
 
 _PACKAGE_FIELDS: dict[str, str] = {
@@ -374,6 +378,12 @@ def _setting_changes(
             _storage_text(current.storage_enabled, current.storage_size_mb),
             _storage_text(*_storage_after(current, definition)),
         ),
+        _change(
+            "stream",
+            SETTING_GROUPS["stream"],
+            _stream_limits_text(current.stream_max_fps, current.stream_max_frame_bytes),
+            _stream_limits_text(*_stream_limits_after(current, definition)),
+        ),
     ]
     return [c for c in candidates if c is not None]
 
@@ -416,6 +426,61 @@ def _daemons_after(
     if declared is not None and declared >= SERVICE_DAEMONS_MIN_CONTEXT_API:
         return None
     return current.daemons
+
+
+def _stream_stated(definition: ServiceDefinition) -> bool:
+    """Whether the definition speaks for the live view: it has a ``stream`` block, or is of a
+    version that knows it (context API 4 or more; then no block means no live view)."""
+    declared = definition.requires.context_api
+    return definition.stream is not None or (
+        declared is not None and declared >= SERVICE_STREAM_MIN_CONTEXT_API
+    )
+
+
+def _stream_after(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> ServiceStreamDefinition | None:
+    """The live view definition the update would make of the draft: the definition's when it
+    speaks for it (no tool listed: none), else the record's own."""
+    if not _stream_stated(definition):
+        return current.stream
+    if definition.stream is None or not definition.stream.tools:
+        return None
+    return definition.stream.version_part()
+
+
+def _stream_text(stream: ServiceStreamDefinition | None) -> str:
+    if stream is None or not stream.tools:
+        return "none"
+    return f"{', '.join(stream.tools)} ({', '.join(str(k) for k in stream.kinds)})"
+
+
+def _stream_changes(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> list[DefinitionChange]:
+    """The live view's tools, a change of the DRAFT like the daemons: saved into the new
+    unpublished revision (the admin's per-tool switches still apply over it)."""
+    change = _change(
+        "stream",
+        "Live view",
+        _stream_text(current.stream),
+        _stream_text(_stream_after(current, definition)),
+    )
+    return [change] if change is not None else []
+
+
+def _stream_limits_text(max_fps: int, max_frame_bytes: int) -> str:
+    return f"up to {max_fps} frames per second, {max_frame_bytes // 1024} KiB per frame"
+
+
+def _stream_limits_after(
+    current: ServiceResponse, definition: ServiceDefinition
+) -> tuple[int, int]:
+    """The limits the group would make of the record: a definition that does not state a
+    ``stream`` block leaves the record's own."""
+    if definition.stream is None:
+        return current.stream_max_fps, current.stream_max_frame_bytes
+    return definition.stream.max_fps, definition.stream.max_frame_bytes
 
 
 def _daemon_changes(
@@ -546,6 +611,10 @@ def _setting_patch(
         assert current is not None
         enabled, size_mb = _storage_after(current, definition)
         return {"storage_enabled": enabled, "storage_size_mb": size_mb}
+    if group == "stream":
+        assert current is not None
+        max_fps, max_frame_bytes = _stream_limits_after(current, definition)
+        return {"stream_max_fps": max_fps, "stream_max_frame_bytes": max_frame_bytes}
     if group == "network_allowlist":
         return {"network_access": network_access, "network_allowlist": allowlist}
     if group == "call_timeout_seconds":
@@ -654,7 +723,8 @@ async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
             definition,
         )
         + _service_file_changes(current, definition)
-        + _daemon_changes(current, definition),
+        + _daemon_changes(current, definition)
+        + _stream_changes(current, definition),
         setting_changes=_setting_changes(
             current, definition, view.allowlist, view.auth_type, view.network_access
         ),
@@ -718,6 +788,18 @@ async def apply_service_update(
         **(
             {"daemons": _daemons_after(view.current, definition)}
             if _daemons_stated(definition)
+            else {}
+        ),
+        # The live view's tools likewise (with the definition's own statement about daemons, which
+        # the save's daemon rule needs; an update never revokes one).
+        **(
+            {"stream": _stream_after(view.current, definition)}
+            if _stream_stated(definition)
+            else {}
+        ),
+        **(
+            {"stream_daemon_safe": True}
+            if definition.stream is not None and definition.stream.daemon_safe
             else {}
         ),
     )
@@ -901,6 +983,29 @@ def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
                 if definition.gpu != EnvironmentGpu.NONE
                 else []
             ),
+            # The live view's limits, shown only when the definition states them.
+            *(
+                [
+                    c
+                    for c in (
+                        _change(
+                            "stream_max_fps",
+                            "Live view: frames per second",
+                            current.stream_max_fps,
+                            definition.stream.max_fps,
+                        ),
+                        _change(
+                            "stream_max_frame_bytes",
+                            "Live view: bytes per frame",
+                            current.stream_max_frame_bytes,
+                            definition.stream.max_frame_bytes,
+                        ),
+                    )
+                    if c is not None
+                ]
+                if definition.stream is not None
+                else []
+            ),
             *_tool_changes(current, definition),
         ],
         secrets_missing=[],
@@ -936,6 +1041,15 @@ async def apply_workspace_update(
         **{f: getattr(d, f) for f in _WORKSPACE_SIZE_FIELDS if getattr(d, f) is not None},
         # The GPU likewise, only when the definition asks for one.
         **({"gpu": d.gpu} if d.gpu != EnvironmentGpu.NONE else {}),
+        # The live view's limits likewise, only when the definition states them.
+        **(
+            {
+                "stream_max_fps": d.stream.max_fps,
+                "stream_max_frame_bytes": d.stream.max_frame_bytes,
+            }
+            if d.stream is not None
+            else {}
+        ),
     )
     try:
         await environments.update_execution_environment(
