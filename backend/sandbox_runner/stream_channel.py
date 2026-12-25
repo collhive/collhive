@@ -23,6 +23,12 @@ runner reads over the Docker exec stream) and deletes it. No lock, no sequence n
 
     <kind> <length> <window>\\n<length bytes>
 
+The relay frames each file it copies in an ENVELOPE with the file's own size,
+`P <size> 0\n<the file's bytes>`, and the runner requires that each envelope hold exactly ONE
+record whose length matches: a file with several records, or a different size, is malformed and
+the channel is closed. So the number of records is the number of files the relay copies (its own
+forks), and the runner charges one record per envelope header, whatever is inside.
+
 `F` a JPEG frame, `T` a UTF-8 status line, `S` a chunk of a stream of concatenated JPEGs
 (`collhive-stream frames`: the runner splits them, see `JpegSplitter`), `R` the relay is ready,
 `E` the answer to the `_end` name (everything rung before it has been copied). *window* is the
@@ -41,11 +47,13 @@ from dataclasses import dataclass
 
 from backend.constants import (
     STREAM_CHUNK_BYTES,
+    STREAM_CHUNK_READS,
     STREAM_HEADER_MAX_BYTES,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_RECORD_MAX_BYTES,
     STREAM_RELAY_BUFFER_BYTES,
-    STREAM_SPOOL_BACKLOG_MAX,
+    STREAM_SPOOL_BACKLOG_FILES,
+    STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_TEXT_MAX_CHARS,
 )
 
@@ -74,25 +82,38 @@ alive() { read -r _p < "$dir/pid" 2>/dev/null && kill -0 "$_p" 2>/dev/null; }
 alive || exit 0
 kinds=,${COLLHIVE_STREAM_KINDS:-frame,text},
 max=${COLLHIVE_STREAM_MAX_FRAME_BYTES:-0}
+[ "$max" -gt 0 ] 2>/dev/null || max=2097152
+# The bell is opened read-write once: opening a FIFO that way never waits for a reader, so a relay
+# that is stopped between the check above and a write cannot hold this command (a write of a short
+# name to a FIFO with room for thousands never waits either, and the backlog below keeps it nearly
+# empty).
+( exec 4<> "$dir/bell" ) 2>/dev/null || exit 0
+exec 4<> "$dir/bell"
+# A writer never waits for the relay: it adds nothing while the spool holds more than a few
+# frames' worth of bytes or too many records (the relay is behind, or the runner has paused it).
+full() {
+  set -- "$dir"/spool/*
+  [ -e "$1" ] || return 1
+  [ "$#" -ge """
+    + str(STREAM_SPOOL_BACKLOG_FILES)
+    + r""" ] && return 0
+  _t=$(wc -c -- "$@" 2>/dev/null | tail -n 1)
+  set -- $_t
+  [ "${1:-0}" -ge $((max * """
+    + str(STREAM_SPOOL_BACKLOG_FRAMES)
+    + r""")) ]
+}
 # put LETTER PAYLOAD-FILE: the whole record in a file of its own, then its name on the bell.
-# A writer never waits for the relay: it adds nothing while MAX records already wait in the spool
-# (the relay is behind or paused by the runner), so the spool stays a few records and a bell write
-# (a short name, the FIFO holds thousands) always finds room.
-full() { set -- "$dir"/spool/*; [ -e "$1" ] && [ "$#" -ge "$limit" ]; }
 put() {
   full && return 2
   _n=$(wc -c < "$2" | tr -d ' ') || return 1
   _r=$(mktemp "$dir/spool/XXXXXXXXXX") || return 1
   { printf '%s %s 0\n' "$1" "$_n"; cat -- "$2"; } > "$_r" || { rm -f "$_r"; return 1; }
   alive || { rm -f "$_r"; return 1; }
-  printf '%s\n' "${_r##*/}" > "$dir/bell"
+  printf '%s\n' "${_r##*/}" >&4
 }
-limit="""
-    + str(STREAM_SPOOL_BACKLOG_MAX)
-    + r"""
 full && exit 0
-tmp=$(mktemp "$dir/spool/XXXXXXXXXX") || exit 0
-limit=$((limit + 1))  # this command's own scratch file waits in the spool too
+tmp=$(mktemp "$dir/XXXXXXXXXX") || exit 0
 trap 'rm -f "$tmp"' EXIT
 case "$1" in
   frame)
@@ -112,7 +133,21 @@ case "$1" in
   frames)
     case $kinds in *,frame,*) ;; *) cat > /dev/null; exit 0;; esac
     while :; do
-      dd bs=65536 count=1 of="$tmp" 2>/dev/null
+      # One chunk: a read of the pipe returns what is there, at most one pipe's worth (64 KiB). A
+      # full one means the tool is writing faster than it is read, so the next is added to the
+      # same chunk, up to a few: fewer files and forks for a large frame (the relay handles
+      # about 60 files a second). A partial read ends the chunk at once, so a small frame is not
+      # held for more data. (A frame that ends on exactly a full read waits for the next byte.)
+      : > "$tmp"
+      reads=0
+      while [ "$reads" -lt """
+    + str(STREAM_CHUNK_READS)
+    + r""" ]; do
+        # dd says on stderr whether the block was whole (`1+0 records in`) or partial (`0+1`).
+        said=$(LC_ALL=C dd bs=65536 count=1 2>&1 >> "$tmp")
+        reads=$((reads + 1))
+        case $said in 1+0\ records\ in*) ;; *) break;; esac
+      done
       [ -s "$tmp" ] || break
       put S "$tmp"
       [ $? -ne 1 ] || break  # 2 = dropped (relay behind): keep reading, never block
@@ -142,19 +177,22 @@ exec 3<> "$dir/bell" || exit 1
 printf 'R 0 0\n'
 while read -r name <&3; do
   case $name in
-    _end) printf 'E 0 0\n'; continue;;
+    _end*)
+      w=${name#_end}
+      case $w in ''|*[!0-9]*) w=0;; esac
+      printf 'E 0 %s\n' "$w"; continue;;
     ''|*[!A-Za-z0-9]*) continue;;
   esac
   f=$dir/spool/$name
   if [ -f "$f" ]; then
-    # One record a file: a longer one is refused unread, and a file that grows meanwhile is cut.
+    # One record a file, in an envelope that says how big the file is: a file over one maximum
+    # record is refused unread.
     size=$(wc -c < "$f")
-    if [ "$size" -le """
+    if [ "$size" -gt 0 ] && [ "$size" -le """
     + str(STREAM_RECORD_MAX_BYTES)
     + r""" ]; then
-      head -c """
-    + str(STREAM_RECORD_MAX_BYTES)
-    + r""" -- "$f"
+      printf 'P %s 0\n' "$size"
+      head -c "$size" -- "$f"
     fi
     rm -f -- "$f"
   fi
@@ -167,7 +205,7 @@ done
 FLUSH_SCRIPT = (
     r'read -r p < "$1/pid" 2>/dev/null && kill -0 "$p" 2>/dev/null && printf "%s\n" '
     + END_NAME
-    + r' > "$1/bell"; exit 0'
+    + r'"$2" > "$1/bell"; exit 0'
 )
 # Stop the relay and remove its directory (an environment command: its sandbox user is shared).
 STOP_SCRIPT = (
@@ -175,7 +213,8 @@ STOP_SCRIPT = (
 )
 
 _COMPACT_AT = 256 * 1024
-_KINDS = {"F", "T", "S", "R", "E"}
+_TOP_KINDS = frozenset({"P", "R", "E"})
+_INNER_KINDS = frozenset({"F", "T", "S"})
 _TEXT_MAX_BYTES = STREAM_TEXT_MAX_CHARS * 4 + 1200
 _PAYLOAD_MAX = {
     "F": STREAM_MAX_FRAME_BYTES_MAX,
@@ -183,6 +222,7 @@ _PAYLOAD_MAX = {
     "S": STREAM_CHUNK_BYTES,
     "R": 0,
     "E": 0,
+    "P": STREAM_RECORD_MAX_BYTES,
 }
 
 
@@ -200,14 +240,18 @@ class Record:
 class RecordParser:
     """Records out of the relay's stdout, which arrives in arbitrary pieces.
 
+    The stream is the relay's own lines (`R` ready, `E` the end answer) and ENVELOPES,
+    `P <size> 0` then the bytes of one spool file, which must hold exactly one record
+    (`F`, `T` or `S`) whose length matches the envelope's: anything else is malformed. So the
+    records in a piece are at most its envelopes, each costing a constant amount to read.
+
     A read offset moves through the buffer and the consumed front is cut once per piece (or when
-    it grows large), not once per record: a flood of tiny records costs a few operations each."""
+    it grows large), not once per record."""
 
     def __init__(self, *, max_buffer: int = STREAM_RELAY_BUFFER_BYTES) -> None:
         self._buffer = bytearray()
         self._off = 0
         self._max_buffer = max_buffer
-        self._header: tuple[str, int, int] | None = None
 
     def feed(self, data: bytes) -> list[Record]:
         """The records *data* completes."""
@@ -216,22 +260,25 @@ class RecordParser:
         out: list[Record] = []
         try:
             while True:
-                if self._header is None:
-                    end = buffer.find(b"\n", self._off, self._off + STREAM_HEADER_MAX_BYTES + 1)
-                    if end == -1:
-                        if len(buffer) - self._off > STREAM_HEADER_MAX_BYTES:
-                            raise StreamProtocolError("a record header is too long")
-                        return out
-                    self._header = self._parse_header(bytes(buffer[self._off : end]))
+                end = buffer.find(b"\n", self._off, self._off + STREAM_HEADER_MAX_BYTES + 1)
+                if end == -1:
+                    if len(buffer) - self._off > STREAM_HEADER_MAX_BYTES:
+                        raise StreamProtocolError("a record header is too long")
+                    return out
+                kind, length, window = self._parse_header(
+                    bytes(buffer[self._off : end]), _TOP_KINDS
+                )
+                if kind != "P":
+                    out.append(Record(kind, window, b""))
                     self._off = end + 1
-                kind, length, window = self._header
-                if len(buffer) - self._off < length:
+                    continue
+                if len(buffer) - (end + 1) < length:
                     if len(buffer) - self._off > self._max_buffer:
                         raise StreamProtocolError("the channel's buffer is full")
                     return out
-                out.append(Record(kind, window, bytes(buffer[self._off : self._off + length])))
-                self._off += length
-                self._header = None
+                body = bytes(buffer[end + 1 : end + 1 + length])
+                out.append(self._record_of(body))
+                self._off = end + 1 + length
                 if self._off >= _COMPACT_AT:
                     del buffer[: self._off]
                     self._off = 0
@@ -240,13 +287,23 @@ class RecordParser:
                 del buffer[: self._off]
                 self._off = 0
 
+    def _record_of(self, body: bytes) -> Record:
+        """The ONE record an envelope holds, exactly."""
+        end = body.find(b"\n", 0, STREAM_HEADER_MAX_BYTES + 1)
+        if end == -1:
+            raise StreamProtocolError("an envelope holds no record")
+        kind, length, window = self._parse_header(body[:end], _INNER_KINDS)
+        if len(body) != end + 1 + length:
+            raise StreamProtocolError("an envelope does not hold exactly one record")
+        return Record(kind, window, body[end + 1 :])
+
     @staticmethod
-    def _parse_header(line: bytes) -> tuple[str, int, int]:
+    def _parse_header(line: bytes, kinds: frozenset[str]) -> tuple[str, int, int]:
         parts = line.split(b" ")
         if len(parts) != 3:
             raise StreamProtocolError("a record header is malformed")
         kind = parts[0].decode("ascii", "replace")
-        if kind not in _KINDS:
+        if kind not in kinds:
             raise StreamProtocolError("a record has an unknown kind")
         for number in parts[1:]:
             if not number.isdigit() or len(number) > 10:
@@ -255,6 +312,12 @@ class RecordParser:
         if length > _PAYLOAD_MAX[kind]:
             raise StreamProtocolError("a record is larger than its kind allows")
         return kind, length, window
+
+
+def envelope(kind: str, payload: bytes, window: int = 0) -> bytes:
+    """What the relay writes for a spool file holding one record (for tests and fixtures)."""
+    body = f"{kind} {len(payload)} {window}\n".encode() + payload
+    return f"P {len(body)} 0\n".encode() + body
 
 
 class _Bad(Exception):

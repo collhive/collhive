@@ -22,7 +22,8 @@ import pytest
 from backend.constants import (
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
-    STREAM_SPOOL_BACKLOG_MAX,
+    STREAM_SPOOL_BACKLOG_FILES,
+    STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_TEXT_MAX_CHARS,
 )
 from backend.tests.fixtures.stream_channel import LocalRelay
@@ -265,7 +266,8 @@ def test_the_python_shim_mirrors_the_runners_constants():
     assert module.TEXT_MAX_CHARS == STREAM_TEXT_MAX_CHARS
     assert module.MAX_FPS_CEILING == STREAM_MAX_FPS_MAX
     assert module.MAX_FRAME_BYTES_CEILING == STREAM_MAX_FRAME_BYTES_MAX
-    assert module.SPOOL_BACKLOG_MAX == STREAM_SPOOL_BACKLOG_MAX
+    assert module.SPOOL_BACKLOG_FRAMES == STREAM_SPOOL_BACKLOG_FRAMES
+    assert module.SPOOL_BACKLOG_FILES == STREAM_SPOOL_BACKLOG_FILES
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -275,7 +277,8 @@ def test_the_node_shim_mirrors_the_runners_constants():
     assert f"const STREAM_MAX_FPS_CEILING = {STREAM_MAX_FPS_MAX};" in source
     assert "const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;" in source
     assert STREAM_MAX_FRAME_BYTES_MAX == 2 * 1024 * 1024
-    assert f"const STREAM_SPOOL_BACKLOG_MAX = {STREAM_SPOOL_BACKLOG_MAX};" in source
+    assert f"const STREAM_SPOOL_BACKLOG_FRAMES = {STREAM_SPOOL_BACKLOG_FRAMES};" in source
+    assert f"const STREAM_SPOOL_BACKLOG_FILES = {STREAM_SPOOL_BACKLOG_FILES};" in source
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -315,13 +318,17 @@ def spooled(directory: Path) -> list[str]:
     return sorted(p.name for p in (directory / "spool").iterdir())
 
 
+def spooled_bytes(directory: Path) -> int:
+    return sum(p.stat().st_size for p in (directory / "spool").iterdir())
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_shim_drops_instead_of_waiting_when_the_relay_is_behind(runtime, tmp_path):
     channel = tmp_path / "stalled"
     bell = stalled_channel(channel)
     try:
         plan = [
-            item for _ in range(15) for item in (["frame", 800], ["text", "line"], ["sleep", 0.11])
+            item for _ in range(15) for item in (["frame", 3000], ["text", "line"], ["sleep", 0.11])
         ]
         env = {"COLLHIVE_STREAM": str(channel)}
         (document, code) = run_shim(runtime, tmp_path, plan, env=env)
@@ -329,7 +336,8 @@ def test_a_shim_drops_instead_of_waiting_when_the_relay_is_behind(runtime, tmp_p
         os.close(bell)
     # It finished (nothing waited on the relay), and what is pending is a handful, not a flood.
     assert (code, document["ok"]) == (0, True)
-    assert 0 < len(spooled(channel)) <= STREAM_SPOOL_BACKLOG_MAX
+    # (the bound is bytes: a few frames of the call's own size, SPEC's 4096, and one record over)
+    assert 0 < spooled_bytes(channel) <= STREAM_SPOOL_BACKLOG_FRAMES * 4096 + 3100
     assert any("channel is behind" in line for line in document["logs"])
 
 
@@ -346,7 +354,7 @@ def test_collhive_stream_drops_instead_of_waiting_when_the_relay_is_behind(tmp_p
     env = {
         **os.environ,
         "COLLHIVE_STREAM": str(channel),
-        "COLLHIVE_STREAM_MAX_FRAME_BYTES": "65536",
+        "COLLHIVE_STREAM_MAX_FRAME_BYTES": "1024",
     }
     try:
         for _ in range(12):  # each returns at once, whatever the relay is doing
@@ -362,7 +370,7 @@ def test_collhive_stream_drops_instead_of_waiting_when_the_relay_is_behind(tmp_p
         assert done.returncode == 0
     finally:
         os.close(bell)
-    assert 0 < len(spooled(channel)) <= STREAM_SPOOL_BACKLOG_MAX
+    assert 0 < spooled_bytes(channel) <= STREAM_SPOOL_BACKLOG_FRAMES * 1024 + 700
 
 
 def jpeg_bytes() -> bytes:

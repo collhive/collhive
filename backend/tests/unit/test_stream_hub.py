@@ -9,16 +9,19 @@ import base64
 import pytest
 
 from backend.constants import (
-    STREAM_ACTIVE_MIN_BYTES_PER_SECOND,
     STREAM_PARSE_BURST_SECONDS,
+    STREAM_PARSE_CPU_FRACTION,
+    STREAM_PAUSE_MAX_SECONDS,
     STREAM_RAW_BYTES_PER_SECOND,
-    STREAM_SPOOL_BACKLOG_MAX,
+    STREAM_RECORDS_PER_SECOND,
+    STREAM_SPOOL_BACKLOG_FILES,
+    STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_SUBSCRIBER_QUEUE,
     STREAM_SUBSCRIBERS_MAX,
     STREAM_TEXT_MAX_CHARS,
 )
 from backend.sandbox_runner.schemas import StreamSpec
-from backend.sandbox_runner.stream_channel import Record
+from backend.sandbox_runner.stream_channel import Record, envelope
 from backend.sandbox_runner.stream_hub import (
     BOUNDARY,
     CallStream,
@@ -258,12 +261,12 @@ class FakeRelay:
             on_data(b"R 0 0\n")
 
     def emit(self, kind: str, payload: bytes, window: int = 0) -> None:
-        self.on_data(f"{kind} {len(payload)} {window}\n".encode() + payload)
+        self.on_data(envelope(kind, payload, window))
 
-    async def flush(self) -> None:
+    async def flush(self, window: int = 0) -> None:
         self.flushed += 1
         if self.answers:
-            self.on_data(b"E 0 0\n")
+            self.on_data(f"E 0 {window}\n".encode())
 
     async def stop(self) -> None:
         self.stopped = True
@@ -378,10 +381,10 @@ async def test_what_the_relay_hands_over_while_the_window_closes_still_counts():
     pump.open_window(spec(max_fps=30))
     relay = relays[0]
 
-    async def late_flush() -> None:
+    async def late_flush(window: int) -> None:
         relay.emit("F", jpeg(b"\x07"))
         relay.emit("T", b"the last line")
-        relay.on_data(b"E 0 0\n")
+        relay.on_data(f"E 0 {window}\n".encode())
 
     relay.flush = late_flush
     summary = await pump.close_window()
@@ -391,7 +394,7 @@ async def test_what_the_relay_hands_over_while_the_window_closes_still_counts():
 def test_a_call_that_used_its_share_of_the_loop_has_its_frame_chunks_dropped_unread():
     clock = Clock()
     hub = StreamHub(clock=clock)
-    budget = ParseBudget(hub)
+    budget = ParseBudget(hub, lambda now: STREAM_PARSE_CPU_FRACTION)
     call = CallStream(spec(max_fps=30), window=0, clock=clock, budget=budget)
     wire = jpeg()
     call.accept(Record("S", 0, wire))
@@ -412,7 +415,7 @@ async def test_a_relay_whose_flush_hangs_delays_the_close_by_the_drain_bound_onl
     await pump.start(opener(relays))
     pump.open_window(spec(max_fps=30))
 
-    async def hang():
+    async def hang(window):
         await asyncio.sleep(60)
 
     relays[0].flush = hang
@@ -463,6 +466,7 @@ class Loop:
         await pump.start(opener(relays))
         window = pump.open_window(spec(call_id=name, **spec_over))
         entry = Entry(pump, relays[0], window, source)
+        entry.frame_bytes = window_max_frame(spec_over)
         self.entries.append(entry)
         return entry
 
@@ -474,7 +478,7 @@ class Loop:
             for entry in self.entries:
                 if entry.source is not None:
                     for record in entry.source(entry, self.wall):
-                        if len(entry.pending) < STREAM_SPOOL_BACKLOG_MAX:
+                        if entry.has_room():
                             entry.pending.append(memoryview(record))
                         else:
                             entry.written_off += 1
@@ -483,27 +487,58 @@ class Loop:
 
 
 class Entry:
+    """One tool and its relay, the reader modelled exactly as `DockerStreamRelay._read`: a piece
+    is handed over, and while the pump answers with a pause the reader sleeps at most
+    STREAM_PAUSE_MAX_SECONDS, asks again with an empty piece, and reads only on an answer of 0."""
+
     def __init__(self, pump, relay, window, source) -> None:
         self.pump, self.relay, self.window, self.source = pump, relay, window, source
         self.pending: list[memoryview] = []
-        self.paused_until = 0.0
+        self.wake_at = 0.0
+        self.polling = False
         self.bytes_read = 0
+        self.records_read = 0
         self.written_off = 0
+        self.frame_bytes = 64 * 1024
+
+    def has_room(self) -> bool:
+        """What the writers check: not past a few frames' worth of bytes, nor too many files."""
+        waiting = sum(len(piece) for piece in self.pending)
+        return (
+            len(self.pending) < STREAM_SPOOL_BACKLOG_FILES
+            and waiting < STREAM_SPOOL_BACKLOG_FRAMES * self.frame_bytes
+        )
 
     def read(self, now: float) -> None:
-        while self.pending and now >= self.paused_until and self.pump.alive:
+        while now >= self.wake_at and self.pump.alive:
+            if self.polling:
+                pause = self.relay.on_data(b"") or 0.0
+                if pause:
+                    self.wake_at = now + min(pause, STREAM_PAUSE_MAX_SECONDS)
+                    return
+                self.polling = False
+            if not self.pending:
+                return
             head = self.pending[0]
             piece, rest = bytes(head[:PIECE]), head[PIECE:]
             if len(rest):
                 self.pending[0] = rest
             else:
                 self.pending.pop(0)
+                self.records_read += 1
             self.bytes_read += len(piece)
-            self.paused_until = now + (self.relay.on_data(piece) or 0.0)
+            pause = self.relay.on_data(piece) or 0.0
+            if pause:
+                self.polling = True
+                self.wake_at = now + min(pause, STREAM_PAUSE_MAX_SECONDS)
+
+
+def window_max_frame(spec_over: dict) -> int:
+    return spec_over.get("max_frame_bytes", 64 * 1024)
 
 
 def frame_record(data: bytes, window: int) -> bytes:
-    return f"F {len(data)} {window}\n".encode() + data
+    return envelope("F", data, window)
 
 
 def frames_at(fps: int, size: int):
@@ -526,7 +561,7 @@ def flood(size=PIECE):
     wire = b"\xff\xd8" + b"\xff\xe0\x00\x02" * ((size - 2) // 4)
 
     def source(entry, now):
-        return [f"S {len(wire)} {entry.pump.window_id}\n".encode() + wire] * 8
+        return [envelope("S", wire, entry.pump.window_id)] * 8
 
     return source
 
@@ -538,7 +573,7 @@ def trickle(every=4.0):
         if now < state["next"]:
             return []
         state["next"] = now + every
-        return [f"T 1 {entry.pump.window_id}\nx".encode()]
+        return [envelope("T", b"x", entry.pump.window_id)]
 
     return source
 
@@ -578,7 +613,6 @@ async def test_a_default_stream_beside_trickles_and_floods_is_never_closed_or_st
     assert honest.pump.alive and not honest.pump.broken
     assert all(e.pump.alive for e in loop.entries)  # nobody is closed for load, floods included
     assert honest.window.frames_sent >= seconds * 10 * 0.9  # and the honest one is served
-    assert loop.hub.active_relays() == 4  # the trickles count for nothing
     total = sum(e.bytes_read for e in loop.entries)
     assert total <= STREAM_RAW_BYTES_PER_SECOND * (seconds + 0.5) + len(loop.entries) * PIECE
     assert sum(e.bytes_read for e in floods) > 0
@@ -647,10 +681,13 @@ async def test_idle_and_trickling_relays_do_not_shrink_anyones_share(monkeypatch
         await loop.add(f"idle{n}", None)
     for n in range(10):
         await loop.add(f"trickle{n}", trickle(), max_fps=1)
-    loop.run(10)
-    assert loop.hub.active_relays() == 1 and busy.pump.alive
-    assert busy.window.frames_sent >= 10 * 30 * 0.95  # 15 MiB/s of a 64 MiB/s cap: unslowed
-    assert STREAM_ACTIVE_MIN_BYTES_PER_SECOND > 100  # a byte every few seconds is below it
+    loop.run(3)  # 41 new relays each want everything for their first second
+    settled = busy.window.frames_sent
+    loop.run(7)
+    assert busy.pump.alive
+    # Settled, the idle ones and the trickles cost what they use (nothing): 15 MiB/s of the
+    # 64 MiB/s cap is unslowed.
+    assert busy.window.frames_sent - settled >= 7 * 30 * 0.98
 
 
 def test_the_registry_of_relays_empties_when_pumps_stop():
@@ -680,3 +717,93 @@ async def test_a_restart_does_not_wait_long_for_a_stuck_stop(monkeypatch):
     relays[0].on_data(b"not a record\n")
     assert pump.broken
     assert await asyncio.wait_for(pump.restart(opener(relays)), 2) is False  # tried again later
+
+
+def tiny(per_tick=100):
+    """A tool (or a program of its own) writing the smallest records it can, as fast as it can."""
+
+    def source(entry, now):
+        return [envelope("T", b"x", entry.pump.window_id)] * per_tick
+
+    return source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 4, 16, 32])
+async def test_floods_of_tiny_records_together_stay_within_the_runners_record_cap(
+    monkeypatch, count
+):
+    loop = Loop(monkeypatch)
+    floods = [await loop.add(f"tiny{n}", tiny(), max_fps=30) for n in range(count)]
+    seconds = 10
+    loop.run(seconds)
+    total = sum(e.records_read for e in floods)
+    assert all(e.pump.alive and not e.pump.broken for e in floods)
+    # One burst and one in-flight piece (about 2000 records) of each at most over the rate.
+    assert total <= STREAM_RECORDS_PER_SECOND * (seconds + 0.5) + count * 2200  # noqa: E501
+    # and the cap is really used (one relay is limited by the 64 files its writers may leave)
+    assert total > STREAM_RECORDS_PER_SECOND * seconds * (0.5 if count > 1 else 0.3)
+
+
+@pytest.mark.asyncio
+async def test_an_honest_stream_beside_fifty_trickles_and_a_flood_is_served_and_the_cap_used(
+    monkeypatch,
+):
+    loop = Loop(monkeypatch)
+    honest = await loop.add("honest", frames_at(30, 512 * 1024), max_fps=30, max_frame_bytes=MIB)
+    for n in range(50):
+        await loop.add(f"trickle{n}", trickle(), max_fps=1)
+    greedy = await loop.add("greedy", flood(), max_fps=30, max_frame_bytes=2 * MIB)
+    loop.run(3)
+    settled, greedy_settled = honest.window.frames_sent, greedy.bytes_read
+    seconds = 10
+    loop.run(seconds)
+    # The honest stream (15 MiB/s) is whole: the trickles cost nothing, and the flood gets the
+    # rest of the cap, not a share of it split 52 ways.
+    assert honest.window.frames_sent - settled >= seconds * 30 * 0.98
+    flooded = greedy.bytes_read - greedy_settled
+    assert flooded >= (STREAM_RAW_BYTES_PER_SECOND - 20 * MIB) * seconds * 0.8
+
+
+@pytest.mark.asyncio
+async def test_a_reader_asks_again_after_every_capped_sleep_and_reads_only_when_the_debt_is_paid():
+    clock = Clock()
+    hub, relays = StreamHub(clock=clock), []
+    pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
+    await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+    # A debt far over the cap on one piece: the answer stays above zero for many capped sleeps.
+    pause = pump._on_data(envelope("T", b"x"))  # noqa: SLF001
+    big = jpeg_of_size(MIB)
+    pause = pump._on_data(envelope("F", big) * 200)  # noqa: SLF001
+    assert pause > STREAM_PAUSE_MAX_SECONDS
+    slept = 0.0
+    while pause:
+        step = min(pause, STREAM_PAUSE_MAX_SECONDS)
+        slept += step
+        clock.now += step
+        pause = pump._on_data(b"")  # noqa: SLF001
+    assert slept >= 200 * MIB / STREAM_RAW_BYTES_PER_SECOND * 0.8  # the whole debt was waited out
+
+
+@pytest.mark.asyncio
+async def test_a_late_end_answer_of_an_earlier_window_does_not_end_the_next_drain():
+    hub, relays = StreamHub(), []
+    pump = StreamPump(hub, "sb")
+    await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+    relay = relays[0]
+    first = pump.window_id
+
+    async def never(window):
+        pass
+
+    relay.flush = never
+    task = asyncio.ensure_future(pump.close_window())
+    await asyncio.sleep(0.05)
+    assert not task.done()  # waiting for its own window's end
+    relay.on_data(f"E 0 {first - 1}\n".encode())  # an answer of an earlier request
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    relay.on_data(f"E 0 {first}\n".encode())
+    await asyncio.wait_for(task, 2)

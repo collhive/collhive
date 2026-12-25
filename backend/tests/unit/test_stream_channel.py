@@ -17,6 +17,7 @@ from backend.sandbox_runner.stream_channel import (
     Record,
     RecordParser,
     StreamProtocolError,
+    envelope,
 )
 from backend.tests.fixtures.stream_channel import APP0, LocalRelay, jpeg, jpeg_of_size
 
@@ -24,7 +25,10 @@ from backend.tests.fixtures.stream_channel import APP0, LocalRelay, jpeg, jpeg_o
 
 
 def _record(kind: str, payload: bytes, window: int = 0) -> bytes:
-    return f"{kind} {len(payload)} {window}\n".encode() + payload
+    """What the relay writes: R and E as lines, a record of a spool file in an envelope."""
+    if kind in ("R", "E"):
+        return f"{kind} {len(payload)} {window}\n".encode() + payload
+    return envelope(kind, payload, window)
 
 
 def test_the_parser_reads_records_split_at_any_byte():
@@ -339,6 +343,37 @@ def test_the_parser_reads_a_flood_of_tiny_records_with_one_cut_per_piece():
     assert [r.kind for r in got] == ["T", "T", "T", "F"]
 
 
+def _raw(kind: str, payload: bytes, window: int = 0) -> bytes:
+    """The content of a spool file: one record, no envelope."""
+    return f"{kind} {len(payload)} {window}\n".encode() + payload
+
+
+def test_an_envelope_must_hold_exactly_one_record():
+    one = _raw("T", b"x")
+    for body in (one * 2, one + b"junk", one[:-1], b"", b"T 1 0", _raw("X", b"x"), _raw("R", b"")):
+        wire = f"P {len(body)} 0\n".encode() + body
+        with pytest.raises(StreamProtocolError):
+            RecordParser().feed(wire)
+    # A record the envelope under-states, or one that is nested in an envelope.
+    with pytest.raises(StreamProtocolError):
+        RecordParser().feed(b"P 5 0\n" + one)
+    with pytest.raises(StreamProtocolError):
+        RecordParser().feed(envelope("P", b"x"))
+    assert [r.data for r in RecordParser().feed(envelope("T", b"x"))] == [b"x"]
+
+
+@pytest.mark.asyncio
+async def test_a_spool_file_with_several_records_closes_the_channel(tmp_path):
+    async with LocalRelay(tmp_path / "ch") as relay:
+        spool = relay.directory / "spool"
+        (spool / "a1").write_bytes(_raw("T", b"x") * 5000)
+        bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(bell, b"a1\n")
+        os.close(bell)
+        await asyncio.sleep(1.0)
+        assert relay.error is not None and not relay.records
+
+
 # --- the relay refuses what is more than one record ------------------------------------
 
 
@@ -348,9 +383,9 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
 
     async with LocalRelay(tmp_path / "ch") as relay:
         spool = relay.directory / "spool"
-        honest = _record("T", b"honest")
+        honest = _raw("T", b"honest")
         (spool / "a1").write_bytes(honest)
-        (spool / "a2").write_bytes(_record("T", b"x") * (STREAM_RECORD_MAX_BYTES // 7 + 10))
+        (spool / "a2").write_bytes(_raw("T", b"x") * (STREAM_RECORD_MAX_BYTES // 7 + 10))
         (spool / "a3").write_bytes(honest)
         bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
         os.write(bell, b"a1\na2\na3\n")
@@ -359,3 +394,37 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
         data, left, error = [r.data for r in relay.records], list(spool.iterdir()), relay.error
 
     assert data == [b"honest", b"honest"] and not left and error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 256 * 1024])
+async def test_frames_piped_in_at_thirty_fps_all_arrive_with_the_real_relay_and_no_load(
+    tmp_path, size
+):
+    """The unloaded case is lossless: nothing is dropped while the relay keeps up (a drop is for
+    a relay that is behind or paused)."""
+    sent_frames, fps = 90, 30
+    frame = jpeg_of_size(size)
+    async with LocalRelay(tmp_path / "ch") as relay:
+        env = {**relay.env, "COLLHIVE_STREAM_MAX_FRAME_BYTES": str(2 * 1024 * 1024)}
+        process = await asyncio.create_subprocess_exec(
+            f"{relay.directory}/bin/collhive-stream",
+            "frames",
+            stdin=subprocess.PIPE,
+            env=env,
+        )
+        started = asyncio.get_running_loop().time()
+        for index in range(sent_frames):
+            process.stdin.write(frame)
+            await process.stdin.drain()
+            wait = started + (index + 1) / fps - asyncio.get_running_loop().time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+        process.stdin.close()
+        assert await asyncio.wait_for(process.wait(), 60) == 0
+        await relay.flush()
+        splitter = JpegSplitter(2 * 1024 * 1024)
+        frames = [
+            f for record in relay.records if record.kind == "S" for f in splitter.feed(record.data)
+        ]
+    assert relay.error is None and len(frames) == sent_frames

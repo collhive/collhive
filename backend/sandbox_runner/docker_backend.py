@@ -1227,17 +1227,20 @@ class DockerStreamRelay:
                     if message.stream != _STDERR:
                         # The pump says how long to leave the relay unread (its share of the
                         # runner's limits): its output waits in the pipe, and its writers drop.
+                        # Sleep in bounded steps and ask again (an empty piece is a poll) until
+                        # the debt is paid: only then is the stream read again.
                         pause = self._on_data(message.data)
-                        if pause:
+                        while pause:
                             await asyncio.sleep(min(pause, STREAM_PAUSE_MAX_SECONDS))
+                            pause = self._on_data(b"")
         except (DockerError, aiohttp.ClientError, OSError, RuntimeError):
             pass
         finally:
             self._on_eof()
 
-    async def flush(self) -> None:
+    async def flush(self, window: int) -> None:
         await self._backend.exec_quiet_as(
-            ["/bin/sh", "-c", FLUSH_SCRIPT, "sh", self._directory], user=self._user
+            ["/bin/sh", "-c", FLUSH_SCRIPT, "sh", self._directory, str(window)], user=self._user
         )
 
     async def stop(self) -> None:

@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
 
 from backend.constants import (
-    STREAM_ACTIVE_MIN_BYTES_PER_SECOND,
+    STREAM_DEMAND_WAITING_FRACTION,
     STREAM_DIR_PREFIX,
     STREAM_ENV,
     STREAM_ENV_KINDS,
@@ -35,6 +35,7 @@ from backend.constants import (
     STREAM_ENV_MAX_FRAME_BYTES,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_NEW_RELAY_SECONDS,
     STREAM_PARSE_BURST_SECONDS,
     STREAM_PARSE_CPU_FRACTION,
     STREAM_RAW_BYTES_PER_SECOND,
@@ -114,19 +115,18 @@ class _Usage:
 
 
 class FairBucket:
-    """A relay's share of a runner-wide *total* a second (divided between the active relays), as
-    a token bucket that is charged for everything read. `charge` returns how long the relay
-    must be left unread so that its share has refilled: it is never refused. A relay starts
-    with nothing, so reading is paid for from the first piece."""
+    """A relay's share of a runner-wide total a second, as a token bucket charged for everything
+    read. `charge` returns how long the relay must be left unread so that its share has
+    refilled (0 for a poll: nothing charged): it is never refused. A relay starts with nothing,
+    so reading is paid for from the first piece."""
 
-    def __init__(self, hub: StreamHub, total: float) -> None:
-        self._hub = hub
-        self._total = total
+    def __init__(self, hub: StreamHub, share: Callable[[float], float]) -> None:
+        self._share = share
         self._tokens = 0.0
         self._at = hub.clock()
 
     def charge(self, cost: float, now: float) -> float:
-        share = self._total / self._hub.active_relays(now)
+        share = self._share(now)
         self._tokens = min(
             share * STREAM_SHARE_BURST_SECONDS, self._tokens + (now - self._at) * share
         )
@@ -136,21 +136,27 @@ class FairBucket:
 
 
 class ParseBudget:
-    """The loop time one relay may use: its share of STREAM_PARSE_CPU_FRACTION of a core, split
-    equally between the active relays of the runner (see `backend/constants.py`). The seconds of
-    work (the loop thread's CPU time) are charged after the fact, down to one burst of debt;
-    `spent` says the share is used up, and the caller then drops what costs work."""
+    """The loop time one relay may use: its share of the runner's STREAM_PARSE_CPU_FRACTION of a
+    core (max-min fair between the relays, see `StreamHub.share`). The seconds of work (the loop
+    thread's CPU time) are charged after the fact, down to one burst of debt; `spent` says the
+    share is used up, and the caller then drops what costs work."""
 
-    def __init__(self, hub: StreamHub) -> None:
+    def __init__(self, hub: StreamHub, share: Callable[[float], float]) -> None:
         self._hub = hub
+        self._share = share
         self._tokens = STREAM_PARSE_BURST_SECONDS
         self._at = hub.clock()
 
     def _refill(self) -> None:
         now = self._hub.clock()
-        share = STREAM_PARSE_CPU_FRACTION / self._hub.active_relays(now)
-        self._tokens = min(STREAM_PARSE_BURST_SECONDS, self._tokens + (now - self._at) * share)
+        self._tokens = min(
+            STREAM_PARSE_BURST_SECONDS, self._tokens + (now - self._at) * self._share(now)
+        )
         self._at = now
+
+    def exhausted(self) -> bool:
+        """Spent as of the last use (no refill: the hub reads this while it divides the shares)."""
+        return self._tokens <= 0.0
 
     def spent(self) -> bool:
         self._refill()
@@ -318,6 +324,13 @@ class CallStream:
         )
 
 
+_TOTALS = {
+    "raw": float(STREAM_RAW_BYTES_PER_SECOND),
+    "records": float(STREAM_RECORDS_PER_SECOND),
+    "cpu": STREAM_PARSE_CPU_FRACTION,
+}
+
+
 class StreamHub:
     """The streams of the calls in flight, by sandbox and call id."""
 
@@ -325,8 +338,7 @@ class StreamHub:
         self._streams: dict[tuple[str, str], CallStream] = {}
         self.clock = clock
         self._pumps: set[StreamPump] = set()
-        self._active = 1
-        self._counted_at = -math.inf
+        self._tables: dict[str, tuple[float, dict[StreamPump, float]]] = {}
 
     def attach(self, pump: StreamPump) -> None:
         self._pumps.add(pump)
@@ -334,21 +346,29 @@ class StreamHub:
     def detach(self, pump: StreamPump) -> None:
         self._pumps.discard(pump)
 
-    def active_relays(self, now: float | None = None) -> int:
-        """The relays that delivered a worthwhile amount lately (at least one): what every share is
-        split by. Counted at most four times a second."""
-        now = self.clock() if now is None else now
-        if not 0 <= now - self._counted_at < 0.25:
-            self._counted_at = now
-            self._active = max(
-                1,
-                sum(
-                    1
-                    for pump in self._pumps
-                    if pump.raw_rate(now) >= STREAM_ACTIVE_MIN_BYTES_PER_SECOND
-                ),
-            )
-        return self._active
+    def share(self, pump: StreamPump, resource: str, now: float) -> float:
+        """*pump*'s share of a runner-wide *resource* (`raw`, `records`, `cpu`): max-min fair
+        (water-filling). A relay that uses less than an equal share frees the rest for the ones
+        that want more, so a trickle costs what it uses, not a whole share; a relay that is
+        paused, or new, wants everything it can get. Recomputed four times a second."""
+        total = _TOTALS[resource]
+        at, table = self._tables.get(resource, (-math.inf, {}))
+        if not 0 <= now - at < 0.25 or pump not in table:
+            table = self._waterfill(resource, total, now)
+            self._tables[resource] = (now, table)
+        return table.get(pump, total / (len(self._pumps) + 1))
+
+    def _waterfill(self, resource: str, total: float, now: float) -> dict[StreamPump, float]:
+        pumps = list(self._pumps)
+        wants = sorted((pump.demand(resource, now), index) for index, pump in enumerate(pumps))
+        left, remaining, out = len(wants), total, {}
+        for demand, index in wants:
+            pump = pumps[index]
+            grant = max(min(demand, remaining / left), total * 0.001)
+            out[pump] = grant
+            remaining -= grant
+            left -= 1
+        return out
 
     def open(self, sandbox_id: str, stream: CallStream) -> bool:
         """Register *stream*; False when the sandbox already has a call in flight with its id."""
@@ -376,8 +396,8 @@ class StreamHub:
 class StreamRelay(Protocol):
     """The exec a pump reads: the Docker one (`docker_backend`), or a fake."""
 
-    async def flush(self) -> None:
-        """Ring the end name (the relay answers `E` after everything written before it)."""
+    async def flush(self, window: int) -> None:
+        """Ring the end name (the relay answers `E <window>` after everything written before)."""
 
     async def stop(self) -> None:
         """Stop the relay and remove its directory."""
@@ -408,10 +428,14 @@ class StreamPump:
         # The CPU time of the loop thread, not the wall time: a pause (the garbage collector,
         # another process taking the core) is not what this relay cost.
         self._work_clock = work_clock
-        self._budget = ParseBudget(hub)
-        self._raw_used = _Usage(self._clock)
-        self._raw_share = FairBucket(hub, STREAM_RAW_BYTES_PER_SECOND)
-        self._records_share = FairBucket(hub, STREAM_RECORDS_PER_SECOND)
+        self._budget = ParseBudget(hub, lambda now: hub.share(self, "cpu", now))
+        self._used = {name: _Usage(self._clock) for name in _TOTALS}
+        self._raw_share = FairBucket(hub, lambda now: hub.share(self, "raw", now))
+        self._records_share = FairBucket(hub, lambda now: hub.share(self, "records", now))
+        self._born = -math.inf
+        self._waiting = _Usage(self._clock)  # seconds it was made to wait, over the last window
+        self._owed_until = -math.inf  # when the reader may read again
+        self._end_window = -1  # the window whose end answer `close_window` is waiting for
         self._stopper: asyncio.Task | None = None
         self._attached = False
         self._ready = asyncio.Event()
@@ -428,9 +452,12 @@ class StreamPump:
     async def start(self, opener: RelayOpener) -> bool:
         """Start the relay and wait for it to say it is ready. False (nothing left running)
         when it cannot start or is silent: the call then runs with no channel."""
+        self._born = self._clock()
+        self._attach()  # its first bytes are charged to a share of its own
         try:
             self._relay = await opener(self._on_data, self._on_eof)
         except Exception as exc:  # noqa: BLE001 - a call must never fail for its channel
+            self._detach()
             if _is_gone(exc):
                 raise
             logger.warning("the stream relay could not start: %r", exc)
@@ -440,7 +467,6 @@ class StreamPump:
         except TimeoutError:
             pass
         if self._ready.is_set() and self.alive:
-            self._attach()
             return True
         # Not stopped by its directory's removal: a relay that never got ready may have been
         # refused a directory that is not its own.
@@ -468,14 +494,19 @@ class StreamPump:
         if stream is None:
             return None
         try:
-            if self.alive and self._relay is not None:
+            if self.alive and self._relay is not None and not self._paused():
                 # The window stays open while the relay hands over what was written before the
-                # request ended; the end answer comes after all of it.
+                # request ended; the end answer (tagged with this window, so a late one of an
+                # earlier request cannot end this wait) comes after all of it. A relay the runner
+                # has paused is not waited for: what arrived is reported.
                 self._end.clear()
+                self._end_window = stream.window
                 try:
                     # ONE bound for the flush and the wait for the end answer: a call that stops
                     # its own relay (so the bell fills) delays its response by at most this.
-                    await asyncio.wait_for(self._drain(self._relay), STREAM_RELAY_DRAIN_SECONDS)
+                    await asyncio.wait_for(
+                        self._drain(self._relay, stream.window), STREAM_RELAY_DRAIN_SECONDS
+                    )
                 except Exception as exc:  # noqa: BLE001 - the drain is best effort
                     if _is_gone(exc):
                         raise
@@ -484,8 +515,24 @@ class StreamPump:
         stream.broken = self._broken
         return self._hub.close(self._sandbox_id, stream)
 
-    async def _drain(self, relay: StreamRelay) -> None:
-        await relay.flush()
+    def _paused(self) -> bool:
+        """Whether the reader is, right now, leaving the relay unread to pay a debt."""
+        return self._clock() < self._owed_until
+
+    def demand(self, resource: str, now: float) -> float:
+        """What this relay wants of a runner-wide *resource* a second: everything while it is
+        new, or hungry (it was kept waiting for at least STREAM_DEMAND_WAITING_FRACTION of the
+        last window, or has used its share of the CPU, so it would read more if it could), else
+        a little over what it has been using. A trickle's occasional small debt is not hunger."""
+        hungry = (
+            self._waiting.rate(now) >= STREAM_DEMAND_WAITING_FRACTION or self._budget.exhausted()
+        )
+        if hungry or now - self._born < STREAM_NEW_RELAY_SECONDS:
+            return math.inf
+        return 1.25 * self._used[resource].rate(now) + _TOTALS[resource] * 0.002
+
+    async def _drain(self, relay: StreamRelay, window: int) -> None:
+        await relay.flush(window)
         await self._end.wait()
 
     def _attach(self) -> None:
@@ -569,26 +616,31 @@ class StreamPump:
         self._broken = False
         return await self.start(opener)
 
-    def raw_rate(self, now: float) -> float:
-        """Bytes a second this relay has delivered lately (what makes it an active one)."""
-        return self._raw_used.rate(now)
-
     def _on_data(self, data: bytes) -> float:
-        """Take one piece of the relay's output. Returns how long the reader should leave the
-        relay unread (seconds): never a close for load, only for malformed data."""
+        """Take one piece of the relay's output (an empty one polls). Returns how long the reader
+        should leave the relay unread (seconds): never a close for load, only for malformed
+        data. The reader sleeps that long, asks again with an empty piece, and reads only when
+        the answer is 0."""
         if self._broken:
             return 0.0
         now = self._clock()
-        # Charged before any parsing, against this relay's share of the runner-wide caps.
+        # Charged before any parsing, against this relay's max-min fair share of each total.
         pause = self._raw_share.charge(len(data), now)
-        self._raw_used.add(len(data), now)
-        started = self._work_clock()
-        try:
-            count = self._handle(data)
-        finally:
-            self._budget.charge(self._work_clock() - started)
-        if count:
-            pause = max(pause, self._records_share.charge(count, now))
+        count = 0
+        if data:
+            self._used["raw"].add(len(data), now)
+            started = self._work_clock()
+            try:
+                count = self._handle(data)
+            finally:
+                spent = self._work_clock() - started
+                self._budget.charge(spent)
+                self._used["cpu"].add(spent, now)
+            self._used["records"].add(count, now)
+        pause = max(pause, self._records_share.charge(count, now))
+        self._owed_until = now + pause
+        if pause > 0.0:
+            self._waiting.add(min(pause, STREAM_USAGE_WINDOW_SECONDS), now)
         return 0.0 if self._broken else pause
 
     def _handle(self, data: bytes) -> int:
@@ -603,7 +655,8 @@ class StreamPump:
             if record.kind == "R":
                 self._ready.set()
             elif record.kind == "E":
-                self._end.set()
+                if record.window == self._end_window:
+                    self._end.set()
             elif self._window is not None:
                 if over:
                     self._window.drop(record)

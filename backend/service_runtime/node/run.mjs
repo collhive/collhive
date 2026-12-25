@@ -283,7 +283,8 @@ if (isChild) {
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
-const STREAM_SPOOL_BACKLOG_MAX = 4;
+const STREAM_SPOOL_BACKLOG_FRAMES = 4;
+const STREAM_SPOOL_BACKLOG_FILES = 64;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 
 function makeStream(spec, dir, log) {
@@ -311,9 +312,17 @@ function makeStream(spec, dir, log) {
     const name = crypto.randomBytes(8).toString("hex");
     const file = path.join(dir, "spool", name);
     try {
-      // Records already waiting past which none is added (the relay is behind or paused): a slow
-      // relay never fills the sandbox's /tmp, and the tool never waits for it.
-      if (fs.readdirSync(path.join(dir, "spool")).length >= STREAM_SPOOL_BACKLOG_MAX) {
+      // Frames' worth of bytes (of this call's frame size) or records already waiting past which
+      // none is added (the relay is behind or paused): a slow relay never fills the sandbox's /tmp,
+      // and the tool never waits for it.
+      const waiting = fs.readdirSync(path.join(dir, "spool"));
+      let pending = 0;
+      for (const entry of waiting) {
+        try {
+          pending += fs.statSync(path.join(dir, "spool", entry)).size;
+        } catch {}
+      }
+      if (waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size) {
         return drop("a record while the channel is behind");
       }
       const fd = fs.openSync(file, "wx", 0o600);

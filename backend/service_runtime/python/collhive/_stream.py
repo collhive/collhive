@@ -26,9 +26,11 @@ from typing import Any
 TEXT_MAX_CHARS = 300
 MAX_FPS_CEILING = 30
 MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024
-# Records already waiting in the spool past which a writer adds none (the relay is behind or
-# paused): so a slow relay never fills the sandbox's /tmp, and the tool never waits for it.
-SPOOL_BACKLOG_MAX = 4
+# What may wait in the spool before a writer adds nothing (the relay is behind, or the runner has
+# paused it): this many frames' worth of bytes (of the call's own frame size), or this many
+# records. So a slow relay never fills the sandbox's /tmp, and the tool never waits for it.
+SPOOL_BACKLOG_FRAMES = 4
+SPOOL_BACKLOG_FILES = 64
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
@@ -138,9 +140,20 @@ class Stream:
         if first:
             self._log(f"live view: {why} was dropped (later drops are not logged)")
 
+    def _behind(self, spool: str) -> bool:
+        files = pending = 0
+        with os.scandir(spool) as entries:
+            for entry in entries:
+                files += 1
+                try:
+                    pending += entry.stat().st_size
+                except OSError:
+                    pass
+        return files >= SPOOL_BACKLOG_FILES or pending >= SPOOL_BACKLOG_FRAMES * self._max_bytes
+
     def _send(self, kind: bytes, payload: bytes) -> None:
         spool = os.path.join(self._dir, "spool")
-        if len(os.listdir(spool)) >= SPOOL_BACKLOG_MAX:
+        if self._behind(spool):
             return self._drop("a record while the channel is behind")
         name = uuid.uuid4().hex[:16]
         path = os.path.join(spool, name)

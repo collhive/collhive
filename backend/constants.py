@@ -3193,9 +3193,10 @@ STREAM_SUBSCRIBER_QUEUE = 4
 # What the runner holds of the channel at once: the largest record (a frame at its ceiling) and
 # a little over. A channel that needs more is broken and is closed.
 STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
-# The largest piece `collhive-stream frames` hands over, and the number of bytes of header a
-# record starts with.
-STREAM_CHUNK_BYTES = 64 * 1024
+# The largest piece `collhive-stream frames` hands over: up to STREAM_CHUNK_READS reads of a pipe
+# (64 KiB each), taken together only while each read comes back full.
+STREAM_CHUNK_READS = 8
+STREAM_CHUNK_BYTES = STREAM_CHUNK_READS * 64 * 1024
 STREAM_HEADER_MAX_BYTES = 32
 # The largest file one record may be in the spool (a header and a frame at its ceiling): the
 # relay refuses a bigger one unread, so a file never carries more than one maximum record.
@@ -3215,14 +3216,21 @@ STREAM_RECORD_MAX_BYTES = STREAM_HEADER_MAX_BYTES + STREAM_MAX_FRAME_BYTES_MAX
 #    frames` per frame);
 #  - handling them (the JPEG splitter, 2.0 MB/s on its worst shape against 1500 MB/s for honest
 #    frames): STREAM_PARSE_CPU_FRACTION, 10 % of a core, charged as the loop thread's CPU time.
-# Each is a total for the runner, divided into equal shares between the ACTIVE relays (those that
-# delivered at least STREAM_ACTIVE_MIN_BYTES_PER_SECOND over the last STREAM_USAGE_WINDOW_SECONDS,
-# so an idle kept process, or a trickle, counts for nothing). A relay that has used its share is
-# PAUSED, not closed: the runner stops reading its exec stream for the time its share needs to
-# refill (at most STREAM_PAUSE_MAX_SECONDS at a time), and its output waits in the pipe. Every
+# Each is a total for the runner, divided between the relays MAX-MIN FAIRLY (water-filling, four
+# times a second): a relay that uses less than an equal share frees the rest for the ones that
+# want more, so an idle kept process or a trickle costs what it uses (a little over its measured
+# rate over STREAM_USAGE_WINDOW_SECONDS). A relay that is new (the first STREAM_NEW_RELAY_SECONDS),
+# kept waiting for STREAM_DEMAND_WAITING_FRACTION of the last window (it would read more if it
+# could; a trickle's small debt now and then is not that) wants everything. A relay that has used
+# its share is PAUSED, not closed: the runner stops reading its exec stream until its share has
+# refilled (the reader sleeps at most STREAM_PAUSE_MAX_SECONDS at a time and asks again, reading
+# only when the debt is paid), and its output waits in the pipe. The relay copies one record per
+# spool file, in an envelope the runner checks holds exactly one record, so a relay's records a
+# second are bounded by the files it copies and each is charged from its envelope header. Every
 # byte and record read is charged (a relay owes the debt of the piece it just read, so a new relay
 # has no free burst), so the total converges to the cap. A paused relay's writers never wait
-# either: they drop what they would add past STREAM_SPOOL_BACKLOG_MAX pending records, so the
+# either: they drop what they would add while the spool holds STREAM_SPOOL_BACKLOG_FRAMES frames'
+# worth of bytes (of the call's own frame size) or STREAM_SPOOL_BACKLOG_FILES records, so the
 # spool in the sandbox's tmpfs stays within a few frames. Over its parse share a relay's valid
 # frames and lines are dropped (counted). A relay is closed only for data that is malformed or
 # larger than its kind allows.
@@ -3231,10 +3239,12 @@ STREAM_PARSE_BURST_SECONDS = 0.05
 STREAM_RAW_BYTES_PER_SECOND = 64 * 1024 * 1024
 STREAM_RECORDS_PER_SECOND = 12000
 STREAM_USAGE_WINDOW_SECONDS = 2.0
-STREAM_ACTIVE_MIN_BYTES_PER_SECOND = 16 * 1024
+STREAM_NEW_RELAY_SECONDS = 1.0
+STREAM_DEMAND_WAITING_FRACTION = 0.2
 STREAM_SHARE_BURST_SECONDS = 0.1
 STREAM_PAUSE_MAX_SECONDS = 1.0
-STREAM_SPOOL_BACKLOG_MAX = 4
+STREAM_SPOOL_BACKLOG_FRAMES = 4
+STREAM_SPOOL_BACKLOG_FILES = 64
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
 # often (the process's environment names the same directory, so it need not restart), and the
 # request waits at most STREAM_RESTART_WAIT_SECONDS for the old relay to be gone.

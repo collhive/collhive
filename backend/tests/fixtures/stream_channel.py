@@ -91,11 +91,11 @@ class LocalRelay:
             "PATH": f"{self.directory}/bin:{os.environ['PATH']}",
         }
 
-    async def flush(self) -> None:
+    async def flush(self, window: int = 0) -> None:
         """Wait until the relay has handed over everything rung so far."""
         self.ended.clear()
         done = await asyncio.create_subprocess_exec(
-            "/bin/sh", "-c", FLUSH_SCRIPT, "sh", str(self.directory)
+            "/bin/sh", "-c", FLUSH_SCRIPT, "sh", str(self.directory), str(window)
         )
         await done.wait()
         await asyncio.wait_for(self.ended.wait(), 10)
