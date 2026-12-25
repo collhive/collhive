@@ -11,6 +11,7 @@ import pytest
 from backend import constants
 from backend.constants import (
     STREAM_DRAIN_MAX_BYTES,
+    STREAM_DRAIN_MAX_RECORDS,
     STREAM_PARSE_BURST_SECONDS,
     STREAM_PARSE_CPU_FRACTION,
     STREAM_PAUSE_MAX_SECONDS,
@@ -885,7 +886,7 @@ async def test_the_last_frame_written_while_the_relay_owes_its_debt_is_still_the
     hub, relays = StreamHub(clock=clock), []
     pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
     assert await pump.start(opener(relays))
-    pump.open_window(spec(max_fps=30))
+    pump.open_window(spec(max_fps=30, max_frame_bytes=512 * 1024))
     pump._on_data(envelope("F", jpeg(b"\x01"), pump.window_id))  # noqa: SLF001
     pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001 - a debt far past the call's end
     assert pump._on_data(b"") > 0, "the reader is paused"  # noqa: SLF001
@@ -893,15 +894,20 @@ async def test_the_last_frame_written_while_the_relay_owes_its_debt_is_still_the
 
     async def flush_with_last_frame(window: int = 0) -> None:
         relays[0].flushed += 1
-        # What the tool wrote last, read only now: the reader is asked past its debt.
+        # A full backlog the tool wrote (3 frames of the largest size and 60 lines), read only
+        # now: the reader is asked past its debt.
+        for _ in range(3):
+            assert relays[0].on_data(envelope("F", jpeg_of_size(512 * 1024), window)) == 0.0
+        for _ in range(60):
+            assert relays[0].on_data(envelope("T", b"x", window)) == 0.0
+        clock.now += 1
         assert relays[0].on_data(envelope("F", final, window)) == 0.0
         relays[0].on_data(f"E 0 {window}\n".encode())
 
     relays[0].flush = flush_with_last_frame  # type: ignore[method-assign]
-    clock.now += 1  # the second frame is past the first's interval
     summary = await pump.close_window()
     assert relays[0].flushed == 1
-    assert summary.frames_sent == 2
+    assert summary.frames_sent >= 2
     assert base64.b64decode(summary.last_frame) == final
 
 
@@ -921,25 +927,44 @@ async def test_a_drain_that_is_never_answered_stops_at_its_bound(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_drain_reads_past_the_debt_only_up_to_its_byte_cap(monkeypatch):
+async def test_the_drain_reads_past_the_debt_only_up_to_the_calls_own_backlog(monkeypatch):
     monkeypatch.setattr("backend.sandbox_runner.stream_hub.STREAM_RELAY_DRAIN_SECONDS", 0.05)
-    clock = Clock()
-    hub, relays = StreamHub(clock=clock), []
+    hub, relays = StreamHub(clock=Clock()), []
     pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
     assert await pump.start(opener(relays, answers=False))
-    pump.open_window(spec())
-    pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001 - a debt far past the call's end
+    pump.open_window(spec())  # 64 KiB frames: a backlog of 4 of them plus the slack
+    pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001 - a debt far past the end
     answers: list[float] = []
     piece = envelope("F", jpeg_of_size(MIB))
 
     async def flood_flush(window: int = 0) -> None:
-        # A relay that floods while the runner waits for its end answer (which never comes).
-        for _ in range(STREAM_DRAIN_MAX_BYTES // MIB + 10):
+        for _ in range(20):
             answers.append(relays[0].on_data(piece))
 
     relays[0].flush = flood_flush  # type: ignore[method-assign]
-    summary = await pump.close_window()
-    assert summary is not None
+    await pump.close_window()
+    assert len([a for a in answers if a == 0.0]) <= 2  # the first piece spends the byte budget
+    assert answers[-1] > 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_tiny_records_in_the_drain_is_bounded_by_the_record_cap(monkeypatch):
+    monkeypatch.setattr("backend.sandbox_runner.stream_hub.STREAM_RELAY_DRAIN_SECONDS", 0.05)
+    hub, relays = StreamHub(clock=Clock()), []
+    pump = StreamPump(hub, "sb", work_clock=lambda: 0.0)
+    assert await pump.start(opener(relays, answers=False))
+    pump.open_window(spec())
+    pump._on_data(envelope("F", jpeg_of_size(MIB)) * 200)  # noqa: SLF001
+    tiny = envelope("T", b"x")
+    answers: list[float] = []
+
+    async def flood_flush(window: int = 0) -> None:
+        for _ in range(STREAM_DRAIN_MAX_RECORDS * 4):
+            answers.append(relays[0].on_data(tiny))
+
+    relays[0].flush = flood_flush  # type: ignore[method-assign]
+    await pump.close_window()
     free = [a for a in answers if a == 0.0]
-    assert len(free) <= STREAM_DRAIN_MAX_BYTES // MIB + 1
-    assert answers[-1] > 0.0  # past the cap the debt is honoured again
+    assert len(free) <= STREAM_DRAIN_MAX_RECORDS
+    assert len(tiny) * len(free) < STREAM_DRAIN_MAX_BYTES  # it was the records that ran out
+    assert answers[-1] > 0.0  # then the debt is honoured again

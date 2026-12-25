@@ -31,6 +31,8 @@ from backend.constants import (
     STREAM_DEMAND_WAITING_FRACTION,
     STREAM_DIR_PREFIX,
     STREAM_DRAIN_MAX_BYTES,
+    STREAM_DRAIN_MAX_RECORDS,
+    STREAM_DRAIN_SLACK_BYTES,
     STREAM_ENDED_REMEMBER_MAX,
     STREAM_ENDED_REMEMBER_SECONDS,
     STREAM_ENV,
@@ -50,6 +52,7 @@ from backend.constants import (
     STREAM_RESTART_WAIT_SECONDS,
     STREAM_SHARE_BURST_SECONDS,
     STREAM_SHARE_FLOOR_FRACTION,
+    STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_SUBSCRIBER_QUEUE,
     STREAM_SUBSCRIBERS_MAX,
     STREAM_TEXT_MAX_CHARS,
@@ -484,6 +487,7 @@ class StreamPump:
         self._owed_until = -math.inf  # when the reader may read again
         # The end-of-call drain reads past the debt, up to this many bytes (None: not draining).
         self._drain_left: int | None = None
+        self._drain_records_left = 0
         self._end_window = -1  # the window whose end answer `close_window` is waiting for
         self._stopper: asyncio.Task | None = None
         self._attached = False
@@ -550,10 +554,15 @@ class StreamPump:
                 # reader owes (every read leaves some) must not hide the call's last records, so
                 # during the drain the reader is told not to wait. That keeps the caps
                 # meaningful because the drain is a one-off per call, bounded in time by
-                # STREAM_RELAY_DRAIN_SECONDS and in bytes by STREAM_DRAIN_MAX_BYTES; what it reads
-                # is still charged to the share (and parsed under the same limits) afterwards.
+                # STREAM_RELAY_DRAIN_SECONDS, in bytes by the call's own spool backlog and in
+                # records by STREAM_DRAIN_MAX_RECORDS (a flood of tiny records is not free
+                # either); what it reads is still charged to the share afterwards.
                 self._end.clear()
-                self._drain_left = STREAM_DRAIN_MAX_BYTES
+                self._drain_left = min(
+                    STREAM_DRAIN_MAX_BYTES,
+                    STREAM_SPOOL_BACKLOG_FRAMES * stream.max_frame_bytes + STREAM_DRAIN_SLACK_BYTES,
+                )
+                self._drain_records_left = STREAM_DRAIN_MAX_RECORDS
                 self._end_window = stream.window
                 try:
                     # ONE bound for the flush and the wait for the end answer: a call that stops
@@ -566,6 +575,7 @@ class StreamPump:
                         raise
         finally:
             self._drain_left = None
+            self._drain_records_left = 0
             self._window = None
         stream.broken = self._broken
         return self._hub.close(self._sandbox_id, stream)
@@ -694,9 +704,10 @@ class StreamPump:
         self._owed_until = now + pause
         if pause > 0.0:
             self._waiting.add(min(pause, STREAM_USAGE_WINDOW_SECONDS), now)
-        if self._drain_left is not None and self._drain_left > 0:
+        if self._drain_left is not None and self._drain_left > 0 and self._drain_records_left > 0:
             # The end-of-call drain: read now, owe the debt afterwards (see close_window).
             self._drain_left -= len(data)
+            self._drain_records_left -= count
             return 0.0
         return 0.0 if self._broken else pause
 

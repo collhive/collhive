@@ -3254,6 +3254,12 @@ STREAM_PAUSE_MAX_SECONDS = 0.1
 # The most the end-of-call drain reads past the relay's debt (the drain itself is bounded in time
 # by STREAM_RELAY_DRAIN_SECONDS; this bounds what it may read in that time).
 STREAM_DRAIN_MAX_BYTES = 8 * 1024 * 1024
+# What an honest drain carries is the spool backlog (STREAM_SPOOL_BACKLOG_FILES records, or
+# STREAM_SPOOL_BACKLOG_FRAMES frames of the call's size): the drain reads past the debt up to
+# that plus this slack in bytes and STREAM_DRAIN_MAX_RECORDS records (the backlog and the end
+# answer, with margin), whichever is spent first.
+STREAM_DRAIN_SLACK_BYTES = 64 * 1024
+STREAM_DRAIN_MAX_RECORDS = 80
 STREAM_SPOOL_BACKLOG_FRAMES = 4
 STREAM_SPOOL_BACKLOG_FILES = 64
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
