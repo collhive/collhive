@@ -128,7 +128,16 @@ async def check_live_view_rule(
     safe = service.stream_daemon_safe if daemon_safe is None else daemon_safe
     d_daemons = service.daemons if daemons is _UNSET else daemons
     d_stream = service.stream if stream is _UNSET else stream
-    draft_streams = bool(streaming_tools(stream_tool_names(d_stream), overrides))
+    named = set(stream_tool_names(d_stream))
+    draft_names = streaming_tools(named, overrides)
+    # A switch kept for a tool the draft no longer has streams nothing (skipped when the draft's
+    # tools are not known yet). What the definition names always counts: the build checks it.
+    state = (await service_revisions.revision_states(db, [service]))[service.id]
+    draft_tools = state.draft.tools if state.draft is not None and state.draft.tools else None
+    if draft_tools is not None:
+        have = {t["name"] for t in draft_tools if isinstance(t, dict) and "name" in t}
+        draft_names = {n for n in draft_names if n in named or n in have}
+    draft_streams = bool(draft_names)
     check_live_view(
         runtime=service.runtime,
         streams=draft_streams,
@@ -280,11 +289,12 @@ async def set_setting(
                 f"{'destructive' if tool.get('destructive') else 'read-only'}, so change both "
                 "settings together.",
             )
-        if new.live_view is True:
-            # Turning a live view on for a service with daemons asks for the statement first,
-            # judged on the draft and the published version alike.
+        if new.live_view is not False:
+            # On, or back to following the definition (which may name the tool): a service with
+            # daemons asks for the statement first, judged on the draft and the published version
+            # alike. The helper decides whether anything streams.
             overrides = {n: t.live_view for n, t in (await load(db, service_id)).items()}
-            overrides[tool_name] = True
+            overrides[tool_name] = new.live_view
             try:
                 await check_live_view_rule(db, service, overrides=overrides)
             except ServiceDefinitionError as exc:

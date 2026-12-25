@@ -876,3 +876,79 @@ def test_an_update_speaks_for_the_live_view_only_when_the_definition_knows_it():
     )
     assert updates._stream_limits_after(keeps, _definition(context_api=3)) == (10, 524288)
     assert "stream" in updates.SETTING_GROUPS
+
+
+@pytest.mark.asyncio
+async def test_following_the_definition_again_needs_the_statement_too(db, runner):
+    world = await make_service_world(
+        db,
+        runner,
+        daemons=[WEB],
+        stream=ServiceStreamDefinition(**STREAM),
+        stream_daemon_safe=True,
+    )
+    sid, admin = world.service.id, world.admin
+    await service_tool_settings.set_setting(admin, sid, "search", setting_body(live_view=False))
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
+    # Back to "follow the definition" would stream `search` over the daemon: refused.
+    detail = await _refusal(service_tool_settings.set_setting(admin, sid, "search", setting_body()))
+    assert (detail["code"], detail["field"]) == ("stream_daemons_unsafe", "live_view")
+    assert [s.live_view for s in await service_tool_settings.list_settings(sid)] == [False]
+    # With the statement, it is allowed.
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=True))
+    await service_tool_settings.set_setting(admin, sid, "search", setting_body())
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_cannot_follow_the_definition_back_over_daemons_either(db, runner):
+    from backend.tests.integration.test_service_admin_tools import Asked, tool
+
+    world = await make_service_world(
+        db,
+        runner,
+        daemons=[WEB],
+        stream=ServiceStreamDefinition(**STREAM),
+        stream_daemon_safe=True,
+    )
+    sid, admin = str(world.service.id), world.admin
+    await service_tool_settings.set_setting(
+        admin, world.service.id, "search", setting_body(live_view=False)
+    )
+    await svc.update_service(admin, world.service.id, ServicePatch(stream_daemon_safe=False))
+    result = await tool(
+        "set_service_tool_setting",
+        {
+            "service_id": sid,
+            "tool_name": "search",
+            "enabled": True,
+            "classification": "server",
+            "description": None,
+            "live_view": None,
+        },
+        admin,
+        confirm_cb=Asked(),
+    )
+    assert result.status == "error" and "stream_daemon_safe" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_a_kept_switch_for_a_tool_the_draft_lacks_does_not_block_the_statement(db, runner):
+    old = tool_spec("old")
+    world = await make_service_world(db, runner, daemons=[WEB], tools=[SEARCH_TOOL, old])
+    sid, admin = world.service.id, world.admin
+    await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=True))
+    await service_tool_settings.set_setting(admin, sid, "old", setting_body(live_view=True))
+    # A newer published and draft version without `old`; its switch is only a leftover.
+    newer = await finish_revision(
+        db,
+        sid,
+        source=world.service.source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=5,
+        daemons=world.service.daemons,
+        publish=True,
+    )
+    assert newer.id
+    saved = await svc.update_service(admin, sid, ServicePatch(stream_daemon_safe=False))
+    assert saved.stream_daemon_safe is False
