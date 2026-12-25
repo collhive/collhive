@@ -44,6 +44,7 @@ from backend.constants import (
     STREAM_RELAY_READY_SECONDS,
     STREAM_RESTART_WAIT_SECONDS,
     STREAM_SHARE_BURST_SECONDS,
+    STREAM_SHARE_FLOOR_FRACTION,
     STREAM_SUBSCRIBER_QUEUE,
     STREAM_SUBSCRIBERS_MAX,
     STREAM_TEXT_MAX_CHARS,
@@ -359,15 +360,31 @@ class StreamHub:
         return table.get(pump, total / (len(self._pumps) + 1))
 
     def _waterfill(self, resource: str, total: float, now: float) -> dict[StreamPump, float]:
+        """Max-min fair, and work-conserving: the grants add up to *total* whenever any relay
+        wants more. A floor per relay is taken out of the total first (not added on top), then
+        the rest is shared by demand; what the satisfied relays leave is handed on, in a second
+        pass, to those still hungry (so many trickles cannot idle the runner)."""
         pumps = list(self._pumps)
-        wants = sorted((pump.demand(resource, now), index) for index, pump in enumerate(pumps))
-        left, remaining, out = len(wants), total, {}
-        for demand, index in wants:
-            pump = pumps[index]
-            grant = max(min(demand, remaining / left), total * 0.001)
-            out[pump] = grant
+        if not pumps:
+            return {}
+        floor = min(total * STREAM_SHARE_FLOOR_FRACTION, total / len(pumps))
+        wants = sorted(
+            (max(pump.demand(resource, now) - floor, 0.0), index)
+            for index, pump in enumerate(pumps)
+        )
+        left, remaining = len(wants), total - floor * len(pumps)
+        out: dict[StreamPump, float] = {}
+        for extra, index in wants:
+            grant = min(extra, remaining / left)
+            out[pumps[index]] = floor + grant
             remaining -= grant
             left -= 1
+        # Second pass: when every demand is met and some is left (nobody hungry), it is shared
+        # equally, so the grants always add up to the total and a relay that starts asking for
+        # more is not held to a stale estimate until the next recomputation.
+        if remaining > 1e-9:
+            bonus = remaining / len(pumps)
+            out = {pump: grant + bonus for pump, grant in out.items()}
         return out
 
     def open(self, sandbox_id: str, stream: CallStream) -> bool:
@@ -529,7 +546,9 @@ class StreamPump:
         )
         if hungry or now - self._born < STREAM_NEW_RELAY_SECONDS:
             return math.inf
-        return 1.25 * self._used[resource].rate(now) + _TOTALS[resource] * 0.002
+        return (
+            1.25 * self._used[resource].rate(now) + _TOTALS[resource] * STREAM_SHARE_FLOOR_FRACTION
+        )
 
     async def _drain(self, relay: StreamRelay, window: int) -> None:
         await relay.flush(window)

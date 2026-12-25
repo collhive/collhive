@@ -807,3 +807,39 @@ async def test_a_late_end_answer_of_an_earlier_window_does_not_end_the_next_drai
     assert not task.done()
     relay.on_data(f"E 0 {first}\n".encode())
     await asyncio.wait_for(task, 2)
+
+
+def _fake_pumps(hub, count, demand):
+    class P:
+        def __init__(self, want):
+            self.want = want
+
+        def demand(self, resource, now):
+            return self.want
+
+    pumps = [P(demand) for _ in range(count)]
+    hub._pumps.update(pumps)  # noqa: SLF001
+    return pumps
+
+
+@pytest.mark.parametrize("resource", ["raw", "records", "cpu"])
+@pytest.mark.parametrize("count", [1, 32, 200])
+def test_the_shares_never_add_up_to_more_than_the_total(resource, count):
+    from backend.sandbox_runner.stream_hub import _TOTALS
+
+    hub = StreamHub(clock=lambda: 0.0)
+    pumps = _fake_pumps(hub, count, float("inf"))
+    grants = [hub.share(p, resource, 0.0) for p in pumps]
+    assert sum(grants) <= _TOTALS[resource] * (1 + 1e-9)
+    assert sum(grants) >= _TOTALS[resource] * 0.999
+
+
+def test_trickles_do_not_idle_the_runner_while_one_relay_is_hungry():
+    from backend.sandbox_runner.stream_hub import _TOTALS
+
+    hub = StreamHub(clock=lambda: 0.0)
+    trickles = _fake_pumps(hub, 200, 19 * 1024 * 1.25)
+    (hungry,) = _fake_pumps(hub, 1, float("inf"))
+    total = _TOTALS["raw"]
+    assert hub.share(hungry, "raw", 0.0) >= total * 0.85
+    assert sum(hub.share(p, "raw", 0.0) for p in [*trickles, hungry]) <= total * (1 + 1e-9)

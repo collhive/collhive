@@ -3242,6 +3242,9 @@ STREAM_USAGE_WINDOW_SECONDS = 2.0
 STREAM_NEW_RELAY_SECONDS = 1.0
 STREAM_DEMAND_WAITING_FRACTION = 0.2
 STREAM_SHARE_BURST_SECONDS = 0.1
+# The least a relay is granted of each total (and the margin of its demand): taken out of the
+# total before the rest is shared, never added on top of it.
+STREAM_SHARE_FLOOR_FRACTION = 0.0003
 STREAM_PAUSE_MAX_SECONDS = 1.0
 STREAM_SPOOL_BACKLOG_FRAMES = 4
 STREAM_SPOOL_BACKLOG_FILES = 64
