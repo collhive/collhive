@@ -1,13 +1,7 @@
 {
-  "path": [
-    "apps/admin",
-    "apps/web",
-    "packages/chat-ui",
-    "packages/api-client",
-    "packages/chat-core",
-    "packages/brand"
-  ],
-  "format": ["typescript", "tsx", "javascript", "jsx"],
+  "path": ["apps", "packages", "backend", "e2e", "scripts"],
+  "format": ["typescript", "tsx", "javascript", "jsx", "python"],
+  "minTokens": 70,
   "ignore": [
     "**/node_modules/**",
     "**/.next/**",
@@ -15,9 +9,21 @@
     "**/.turbo/**",
     "**/out/**",
     "**/build/**",
+    "**/coverage/**",
+    "**/.venv*/**",
+    "**/__pycache__/**",
+    "**/tests/**",
+    "**/test-support/**",
+    "**/e2e/**",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/conftest.py",
     "packages/types/generated/**",
+    "**/*.gen.ts",
+    "**/openapi.json",
+    "backend/db/migrations/**",
     "**/*.d.ts"
   ],
-  "reporters": ["console", "json", "html"],
+  "reporters": ["console", "json"],
   "output": "reports/jscpd"
 }
