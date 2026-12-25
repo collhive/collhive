@@ -3196,12 +3196,29 @@ STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
 # The largest piece `collhive-stream frames` hands over, and the number of bytes of header a
 # record starts with.
 STREAM_CHUNK_BYTES = 64 * 1024
-# Most bytes a second of `collhive-stream frames` input the runner parses for ONE call (more is
-# dropped, counted, before any parsing): one runner serves every sandbox, so what a call can make
-# it chew on has a bound of its own. Legit input is at most max_fps x max_frame_bytes, which this
-# only caps for the largest settings (30 fps of 2 MiB).
-STREAM_PARSE_BYTES_PER_SECOND = 8 * 1024 * 1024
 STREAM_HEADER_MAX_BYTES = 32
+# The largest file one record may be in the spool (a header and a frame at its ceiling): the
+# relay refuses a bigger one unread, so a file never carries more than one maximum record.
+STREAM_RECORD_MAX_BYTES = STREAM_HEADER_MAX_BYTES + STREAM_MAX_FRAME_BYTES_MAX
+
+# What one call may make the runner's event loop do. One runner serves every sandbox and a call
+# controls every byte its relay hands over, so the work is budgeted in loop time, not bytes (the
+# cost per byte varies 50-fold with the shape of the data). Measured on a CI-class core, the
+# WORST shapes parse at about 2 MB/s (`ff d8 ff e0 00 01` repeated for the JPEG splitter: 2.0
+# MB/s; `T 1 0 x` records for the record parser: 2.7 MB/s) against 100 MB/s for honest frames, so
+# at STREAM_PARSE_CPU_FRACTION of a core a hostile call parses at most about 0.3 MB/s, and an
+# honest one (0.15 x 100 MB/s = 15 MB/s of frames) is unaffected up to its largest settings. The
+# fraction is for the whole runner and shared equally by the relays in flight, so N hostile calls
+# together cost the same 15 % as one. A stream that spends its share and then 0.1 s more of debt
+# is closed (channel `broken`); one that is merely over its share loses frame chunks (counted).
+STREAM_PARSE_CPU_FRACTION = 0.15
+STREAM_PARSE_BURST_SECONDS = 0.05
+STREAM_PARSE_DEBT_SECONDS = 0.1
+# Hard limits on what one relay may hand over, tested before any parsing (a stream over them is
+# closed): raw bytes a second (the largest honest stream is 30 fps of 2 MiB frames) and records a
+# second (the largest is the 30 + 30 frames and lines plus about 32 chunks per frame of `frames`).
+STREAM_RAW_BYTES_PER_SECOND = 64 * 1024 * 1024
+STREAM_RECORDS_PER_SECOND = 4000
 # How long the runner waits for the relay to say it is ready (else the call runs without a
 # channel), and for it to hand over what was written before the call ended.
 STREAM_RELAY_READY_SECONDS = 3.0

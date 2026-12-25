@@ -9,6 +9,11 @@ import base64
 import pytest
 
 from backend.constants import (
+    STREAM_PARSE_BURST_SECONDS,
+    STREAM_PARSE_CPU_FRACTION,
+    STREAM_PARSE_DEBT_SECONDS,
+    STREAM_RAW_BYTES_PER_SECOND,
+    STREAM_RECORDS_PER_SECOND,
     STREAM_SUBSCRIBER_QUEUE,
     STREAM_SUBSCRIBERS_MAX,
     STREAM_TEXT_MAX_CHARS,
@@ -18,6 +23,7 @@ from backend.sandbox_runner.stream_channel import Record
 from backend.sandbox_runner.stream_hub import (
     BOUNDARY,
     CallStream,
+    ParseBudget,
     StreamHub,
     StreamPump,
     multipart_part,
@@ -379,17 +385,20 @@ async def test_what_the_relay_hands_over_while_the_window_closes_still_counts():
     assert (summary.frames_sent, summary.last_text) == (1, "the last line")
 
 
-def test_a_call_may_not_make_the_runner_parse_more_than_its_budget():
+def test_a_call_that_used_its_share_of_the_loop_has_its_frame_chunks_dropped_unread():
     clock = Clock()
-    call = stream(clock, max_fps=1, max_frame_bytes=16 * 1024)  # 16 KiB a second of input
+    hub = StreamHub()
+    budget = ParseBudget(hub, clock)
+    call = CallStream(spec(max_fps=30), window=0, clock=clock, budget=budget)
     wire = jpeg()
-    for _ in range(40):
-        call.accept(Record("S", 0, wire * 100))  # 40 x ~600 bytes+ of chunks, no time passes
-    over = call.frames_dropped
-    assert over > 0 and call.frames_sent <= 1
-    clock.now += 1.0
-    call.accept(Record("S", 0, wire))  # budget back after a second
-    assert call.frames_dropped == over
+    call.accept(Record("S", 0, wire))
+    assert call.frames_sent == 1
+    budget.charge(STREAM_PARSE_BURST_SECONDS + 0.01)  # the share is gone
+    call.accept(Record("S", 0, wire))
+    assert call.frames_sent == 1 and call.frames_dropped == 1
+    clock.now += 1.0  # a second refills it (a fraction of a second's CPU, the burst at most)
+    call.accept(Record("S", 0, wire))
+    assert call.frames_sent == 2
 
 
 @pytest.mark.asyncio
@@ -407,3 +416,149 @@ async def test_a_relay_whose_flush_hangs_delays_the_close_by_the_drain_bound_onl
     relays[0].emit("T", b"before")
     summary = await asyncio.wait_for(pump.close_window(), 2)
     assert summary.texts_sent == 1 and hub.get("sb", "call-1") is None
+
+
+WORST_SPLIT_BYTES_PER_SECOND = 2.0e6  # measured: the splitter's slowest shape (constants.py)
+WORST_RECORD_BYTES_PER_SECOND = 2.7e6  # measured: the parser's slowest shape of tiny records
+
+
+class Loop:
+    """A simulated runner: a wall clock and the loop time spent, advanced by what the code is
+    told it cost, so the budget is tested without timing anything."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.wall = 1000.0
+        self.work = 0.0
+        self.spent = 0.0
+        loop = self
+
+        from backend.sandbox_runner import stream_hub
+
+        real_feed = stream_hub.JpegSplitter.feed
+
+        def costly(splitter, data):
+            loop.work += len(data) / WORST_SPLIT_BYTES_PER_SECOND
+            return real_feed(splitter, data)
+
+        monkeypatch.setattr(stream_hub.JpegSplitter, "feed", costly)
+
+    def clock(self) -> float:
+        return self.wall
+
+    def work_clock(self) -> float:
+        return self.work
+
+    def pump(self, hub, name):
+        return StreamPump(hub, name, clock=self.clock, work_clock=self.work_clock)
+
+
+def hostile_chunk(size=64 * 1024) -> bytes:
+    wire = b"\xff\xd8" + b"\xff\xe0\x00\x02" * ((size - 2) // 4)
+    return f"S {len(wire)} 1\n".encode() + wire
+
+
+@pytest.mark.asyncio
+async def test_a_flood_of_hostile_chunks_is_cut_off_at_a_bounded_cost(monkeypatch):
+    loop = Loop(monkeypatch)
+    hub, relays = StreamHub(), []
+    pump = loop.pump(hub, "sb")
+    await pump.start(opener(relays))
+    window = pump.open_window(spec(max_fps=30, max_frame_bytes=2 * 1024 * 1024))
+    fed = 0
+    start = loop.work
+    while pump.alive and fed < 1000:  # no time passes: a flood
+        relays[0].on_data(hostile_chunk())
+        fed += 1
+    cost = loop.work - start
+    # Only the burst's worth was split; every other chunk was dropped unread (and a flood of
+    # records is closed by the record limit, covered below).
+    assert cost <= STREAM_PARSE_BURST_SECONDS + 64 * 1024 / WORST_SPLIT_BYTES_PER_SECOND
+    assert window.frames_dropped >= fed - 5
+
+
+@pytest.mark.asyncio
+async def test_a_sustained_hostile_stream_costs_at_most_its_share_of_the_loop(monkeypatch):
+    loop = Loop(monkeypatch)
+    hub, relays = StreamHub(), []
+    pump = loop.pump(hub, "sb")
+    await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30, max_frame_bytes=2 * 1024 * 1024))
+    seconds, start = 20, loop.work
+    for _ in range(seconds * 100):  # offers 100 chunks a second (6.5 MB/s) for 20 s
+        loop.wall += 0.01
+        if pump.alive:
+            relays[0].on_data(hostile_chunk())
+    cost = loop.work - start
+    # Soft drops at the share, so at most the share (plus the burst and the debt it may run
+    # up before it is closed) of the loop, per second of stream.
+    assert cost <= STREAM_PARSE_CPU_FRACTION * seconds + STREAM_PARSE_BURST_SECONDS + (
+        STREAM_PARSE_DEBT_SECONDS + 0.05
+    )
+
+
+@pytest.mark.asyncio
+async def test_many_hostile_relays_share_one_runner_wide_budget_and_an_honest_one_is_served(
+    monkeypatch,
+):
+    loop = Loop(monkeypatch)
+    hub = StreamHub()
+    hostile_count, seconds = 15, 30
+    hostile, honest_holder = [], []
+    for index in range(hostile_count):
+        relays = []
+        pump = loop.pump(hub, f"h{index}")
+        await pump.start(opener(relays))
+        pump.open_window(spec(call_id=f"h{index}", max_fps=30, max_frame_bytes=2 * 1024 * 1024))
+        hostile.append((pump, relays))
+    honest = loop.pump(hub, "honest")
+    await honest.start(opener(honest_holder))
+    window = honest.open_window(spec(call_id="honest", max_fps=10, max_frame_bytes=64 * 1024))
+    assert hub.relays == hostile_count + 1
+    start, frames = loop.work, jpeg()
+    for tick in range(seconds * 20):  # every 50 ms
+        loop.wall += 0.05
+        for pump, relays in hostile:
+            if pump.alive:
+                relays[0].on_data(hostile_chunk())
+        if tick % 2 == 0:  # the honest stream: 10 frames a second
+            honest_holder[0].on_data(f"F {len(frames)} {honest.window_id}\n".encode() + frames)
+    cost = loop.work - start
+    ceiling = STREAM_PARSE_CPU_FRACTION * seconds + hostile_count * (
+        STREAM_PARSE_BURST_SECONDS + STREAM_PARSE_DEBT_SECONDS + 0.05
+    )
+    assert cost <= ceiling  # all the hostile relays together: one runner-wide fraction
+    assert window.frames_sent >= seconds * 10 * 0.9 and honest.alive
+
+
+@pytest.mark.asyncio
+async def test_a_relay_that_floods_tiny_records_or_raw_bytes_is_closed_before_the_work(monkeypatch):
+    hub, relays = StreamHub(), []
+    pump = StreamPump(hub, "sb", clock=lambda: 1000.0)
+    await pump.start(opener(relays))
+    pump.open_window(spec(max_fps=30))
+    tiny = b"T 1 0\nx" * 100  # 100 records a piece
+    pieces = 0
+    while pump.alive and pieces < 1000:
+        relays[0].on_data(tiny)
+        pieces += 1
+    # About STREAM_RECORDS_PER_SECOND records got through (a second's burst), not a flood.
+    assert not pump.alive and pieces * 100 <= STREAM_RECORDS_PER_SECOND + 100
+    other = StreamPump(hub, "sb2", clock=lambda: 1000.0)
+    await other.start(opener(relays := []))
+    relays[0].on_data(b"S 65536 0\n" + b"\xff" * 65536)
+    big = b"E 0 0\n" + b"\0" * (STREAM_RAW_BYTES_PER_SECOND + 1)
+    relays[0].on_data(big)  # more raw bytes than a second allows: refused, unread
+    assert not other.alive
+
+
+def test_the_relay_count_returns_to_zero_when_pumps_stop():
+    async def go():
+        hub, relays = StreamHub(), []
+        pump = StreamPump(hub, "sb")
+        await pump.start(opener(relays))
+        assert hub.relays == 1
+        await pump.stop()
+        pump.abandon()
+        return hub.relays
+
+    assert asyncio.run(go()) == 0

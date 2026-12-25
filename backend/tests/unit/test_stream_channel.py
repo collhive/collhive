@@ -264,41 +264,50 @@ async def test_a_writer_never_blocks_on_a_dead_relay(tmp_path):
     await relay.stop()
 
 
-# --- a hostile stream costs time in proportion to its size ------------------------------
+# --- a hostile stream costs work in proportion to its size ----------------------------
 
 CHUNK = 64 * 1024
+PLAIN = b"\xff\xd8\xff\xda\x00\x02" + b"\x11" * (CHUNK - 8) + b"\xff\xd9"  # one honest frame
+
+HOSTILE = {
+    "fill bytes": b"\xff\xd8\xff\xda\x00\x02" + b"\xff" * (CHUNK - 6),
+    "stuffing": b"\xff\xd8\xff\xda\x00\x02" + b"\xff\x00" * ((CHUNK - 6) // 2),
+    "bad starts": b"\xff\xd8\xff\x01" * (CHUNK // 4),
+    "bare starts": b"\xff\xd8" * (CHUNK // 2),
+    "empty segments": b"\xff\xd8\xff\xe0\x00\x02" * (CHUNK // 6),
+    "restarts": b"\xff\xd8\xff\xda\x00\x02" + b"\xff\xd0" * ((CHUNK - 6) // 2),
+    "fill and segments": b"\xff\xd8\xff\xe0\x00\x02\xff\xff\xff\xff" * (CHUNK // 10),
+    "segments": b"\xff\xd8" + b"\xff\xe0\x00\x02" * ((CHUNK - 2) // 4),
+    "short segments": b"\xff\xd8\xff\xe0\x00\x01" * (CHUNK // 6),
+}
 
 
-def _timed(chunk: bytes, count: int, max_frame_bytes: int = 2 * 1024 * 1024) -> float:
+def _time(chunk: bytes, count: int = 20) -> float:
     import time
 
-    splitter = JpegSplitter(max_frame_bytes)
+    splitter = JpegSplitter(2 * 1024 * 1024)
     started = time.perf_counter()
     for _ in range(count):
         splitter.feed(chunk)
     return time.perf_counter() - started
 
 
-def test_a_stream_of_stuffing_is_parsed_in_linear_time():
-    # Measured before the splitter was linear: 5.2 MB of FF00 stuffing took 13 s (2.6 MB, 2.5 s).
-    scan = b"\xff\xd8\xff\xda\x00\x02" + b"\xff\x00" * ((CHUNK - 6) // 2)
-    assert _timed(scan, 80) < 2.0  # 5.2 MB; about 0.05 s measured
-    assert _timed(scan, 160) < 4.0
+def test_no_stream_shape_makes_the_splitter_super_linear():
+    # Relative, not absolute (a slow machine slows both): doubling the input at most about
+    # doubles the time, whatever the shape. Measured before the regex scans: stuffing at
+    # 5.2 MB took 13 s against 2.5 s at 2.6 MB (five times for twice the input).
+    for name, chunk in HOSTILE.items():
+        small, large = _time(chunk, 20), _time(chunk, 80)
+        assert large < 4 * 3.5 * max(small, 0.002), (name, small, large)
 
 
-@pytest.mark.parametrize(
-    "chunk",
-    [
-        b"\xff\xd8\xff\xda\x00\x02" + b"\xff" * (CHUNK - 6),  # fill bytes
-        b"\xff\xd8\xff\x01" * (CHUNK // 4),  # a start marker, a bad one, again
-        b"\xff\xd8" * (CHUNK // 2),
-        b"\xff\xd8\xff\xe0\x00\x02" * (CHUNK // 6),  # many empty segments
-        b"\xff\xd8\xff\xda\x00\x02" + b"\xff\xd0" * ((CHUNK - 6) // 2),  # restart markers
-        b"\xff\xd8\xff\xe0\x00\x02\xff\xff\xff\xff" * (CHUNK // 10),
-    ],
-)
-def test_no_stream_shape_is_slow_to_parse(chunk):
-    assert _timed(chunk, 80) < 3.0
+def test_a_hostile_shape_costs_a_bounded_multiple_of_an_honest_frame():
+    # The worst shapes measured about 600 times slower per byte than honest frames; the runner's
+    # time budget (`ParseBudget`) is what bounds the total, this only keeps the cost per byte
+    # in the range it was set for (a large K, so a slow machine does not fail it).
+    baseline = max(_time(PLAIN, 80), 0.001)
+    for name, chunk in HOSTILE.items():
+        assert _time(chunk, 80) < 5000 * baseline, name
 
 
 def test_what_a_bad_frame_leaves_is_still_found_and_standalone_markers_are_skipped():
@@ -307,3 +316,49 @@ def test_what_a_bad_frame_leaves_is_still_found_and_standalone_markers_are_skipp
     garbage = b"\xff\xd8\xff\x00"  # a start, then a length-less impossible marker
     assert splitter.feed(garbage + b"junk" + frame) == [frame]
     assert splitter.dropped == 1
+
+
+# --- the parser's read offset ------------------------------------------------------------
+
+
+def test_the_parser_reads_a_flood_of_tiny_records_with_one_cut_per_piece():
+    parser = RecordParser()
+    record = _record("T", b"x")
+    records = parser.feed(record * 40_000)
+    assert len(records) == 40_000 and all(r.data == b"x" for r in records)
+    assert not parser._buffer and parser._off == 0  # noqa: SLF001
+    # A record split over the pieces, after many whole ones, still comes out right.
+    pieces = record * 3 + _record("F", b"\xff\xd8\xff" + b"\x01" * 100)
+    got = []
+    for start in range(0, len(pieces), 7):
+        got += parser.feed(pieces[start : start + 7])
+    assert [r.kind for r in got] == ["T", "T", "T", "F"]
+
+
+def test_the_parser_refuses_more_records_than_it_is_allowed():
+    allowed = iter([True] * 5 + [False])
+    parser = RecordParser()
+    with pytest.raises(StreamProtocolError, match="more records"):
+        parser.feed(_record("T", b"x") * 9, lambda: next(allowed))
+
+
+# --- the relay refuses what is more than one record ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp_path):
+    from backend.constants import STREAM_RECORD_MAX_BYTES
+
+    async with LocalRelay(tmp_path / "ch") as relay:
+        spool = relay.directory / "spool"
+        honest = _record("T", b"honest")
+        (spool / "a1").write_bytes(honest)
+        (spool / "a2").write_bytes(_record("T", b"x") * (STREAM_RECORD_MAX_BYTES // 7 + 10))
+        (spool / "a3").write_bytes(honest)
+        bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(bell, b"a1\na2\na3\n")
+        os.close(bell)
+        await relay.flush()
+        data, left, error = [r.data for r in relay.records], list(spool.iterdir()), relay.error
+
+    assert data == [b"honest", b"honest"] and not left and error is None

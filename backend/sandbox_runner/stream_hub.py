@@ -33,7 +33,11 @@ from backend.constants import (
     STREAM_ENV_MAX_FRAME_BYTES,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
-    STREAM_PARSE_BYTES_PER_SECOND,
+    STREAM_PARSE_BURST_SECONDS,
+    STREAM_PARSE_CPU_FRACTION,
+    STREAM_PARSE_DEBT_SECONDS,
+    STREAM_RAW_BYTES_PER_SECOND,
+    STREAM_RECORDS_PER_SECOND,
     STREAM_RELAY_DRAIN_SECONDS,
     STREAM_RELAY_READY_SECONDS,
     STREAM_SUBSCRIBER_QUEUE,
@@ -80,6 +84,37 @@ class _Bucket:
         return False
 
 
+class ParseBudget:
+    """The loop time one relay may use: a share of STREAM_PARSE_CPU_FRACTION of a core, split
+    equally between the relays of the runner in flight (see `backend/constants.py`). Seconds of
+    work are charged after the fact; `spent` says the share is used up (soft: the caller drops
+    what costs work), `exhausted` that it is in debt beyond STREAM_PARSE_DEBT_SECONDS (hard: the
+    caller closes the channel)."""
+
+    def __init__(self, hub: StreamHub, clock: Callable[[], float] = time.monotonic) -> None:
+        self._hub = hub
+        self._clock = clock
+        self._tokens = STREAM_PARSE_BURST_SECONDS
+        self._at = clock()
+
+    def _refill(self) -> None:
+        now = self._clock()
+        share = STREAM_PARSE_CPU_FRACTION / max(1, self._hub.relays)
+        self._tokens = min(STREAM_PARSE_BURST_SECONDS, self._tokens + (now - self._at) * share)
+        self._at = now
+
+    def spent(self) -> bool:
+        self._refill()
+        return self._tokens <= 0.0
+
+    def exhausted(self) -> bool:
+        self._refill()
+        return self._tokens <= -STREAM_PARSE_DEBT_SECONDS
+
+    def charge(self, seconds: float) -> None:
+        self._tokens -= seconds
+
+
 class Subscription:
     """One viewer: a short queue of the newest items; `None` is the end of the call."""
 
@@ -104,6 +139,7 @@ class CallStream:
         *,
         window: int = 0,
         clock: Callable[[], float] = time.monotonic,
+        budget: ParseBudget | None = None,
     ) -> None:
         self.spec = spec
         self.window = window
@@ -115,11 +151,7 @@ class CallStream:
         self._frame_rate = _Bucket(self.max_fps, clock)
         self._text_rate = _Bucket(self.max_fps, clock)
         self._splitter = JpegSplitter(self.max_frame_bytes)
-        # What the splitter may be fed: bytes a second, with room for one whole frame.
-        parse_rate = min(self.max_fps * self.max_frame_bytes, STREAM_PARSE_BYTES_PER_SECOND)
-        self._parse_budget = _Bucket(
-            parse_rate, clock, capacity=max(self.max_frame_bytes, parse_rate / 4)
-        )
+        self._budget = budget
         self._viewers: list[Subscription] = []
         self._finished = False
         self.frames_sent = 0
@@ -141,8 +173,8 @@ class CallStream:
         if record.kind == "F":
             self._frame(record.data)
         elif record.kind == "S":
-            if not self._parse_budget.take(len(record.data)):
-                # Over what one call may make the runner parse: dropped unread.
+            if self._budget is not None and self._budget.spent():
+                # The call has used its share of the runner's loop: this chunk is not split.
                 self.frames_dropped += 1
                 return
             before = self._splitter.dropped
@@ -237,6 +269,7 @@ class StreamHub:
 
     def __init__(self) -> None:
         self._streams: dict[tuple[str, str], CallStream] = {}
+        self.relays = 0  # the relays in flight: what the runner-wide parse budget is split by
 
     def open(self, sandbox_id: str, stream: CallStream) -> bool:
         """Register *stream*; False when the sandbox already has a call in flight with its id."""
@@ -280,11 +313,24 @@ RelayOpener = Callable[[Callable[[bytes], None], Callable[[], None]], Awaitable[
 class StreamPump:
     """A relay joined to the stream of the request in flight (see the module docstring)."""
 
-    def __init__(self, hub: StreamHub, sandbox_id: str) -> None:
+    def __init__(
+        self,
+        hub: StreamHub,
+        sandbox_id: str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        work_clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
         self._hub = hub
         self._sandbox_id = sandbox_id
         self._relay: StreamRelay | None = None
         self._parser = RecordParser()
+        self._clock = clock
+        self._work_clock = work_clock
+        self._budget = ParseBudget(hub, clock)
+        self._raw = _Bucket(STREAM_RAW_BYTES_PER_SECOND, clock)
+        self._records = _Bucket(STREAM_RECORDS_PER_SECOND, clock)
+        self._attached = False
         self._ready = asyncio.Event()
         self._end = asyncio.Event()
         self._eof = False
@@ -311,6 +357,7 @@ class StreamPump:
         except TimeoutError:
             pass
         if self._ready.is_set() and self.alive:
+            self._attach()
             return True
         # Not stopped by its directory's removal: a relay that never got ready may have been
         # refused a directory that is not its own.
@@ -321,7 +368,7 @@ class StreamPump:
         """Start the stream of the next request. None when the sandbox has a call with this id
         in flight already (the request then runs with no stream)."""
         self._windows += 1
-        stream = CallStream(spec, window=self._windows)
+        stream = CallStream(spec, window=self._windows, clock=self._clock, budget=self._budget)
         if not self._hub.open(self._sandbox_id, stream):
             return None
         self._window = stream
@@ -358,7 +405,18 @@ class StreamPump:
         await relay.flush()
         await self._end.wait()
 
+    def _attach(self) -> None:
+        if not self._attached:
+            self._attached = True
+            self._hub.relays += 1
+
+    def _detach(self) -> None:
+        if self._attached:
+            self._attached = False
+            self._hub.relays -= 1
+
     async def stop(self) -> None:
+        self._detach()
         relay, self._relay = self._relay, None
         if relay is not None:
             try:
@@ -367,6 +425,7 @@ class StreamPump:
                 logger.debug("stopping the stream relay failed", exc_info=True)
 
     def abandon(self) -> None:
+        self._detach()
         relay, self._relay = self._relay, None
         if relay is not None:
             relay.abandon()
@@ -381,17 +440,35 @@ class StreamPump:
         self._ready.set()
         self._end.set()
 
+    def _break(self, why: str) -> None:
+        """Close the channel: what it sent so far stands, the rest is never read (its record
+        framing is gone once anything is discarded, so there is no resynchronising)."""
+        logger.warning("the stream channel was closed: %s", why)
+        self._broken = True
+        self._parser = RecordParser()
+        self._ready.set()
+        self._end.set()
+
     def _on_data(self, data: bytes) -> None:
         if self._broken:
             return
+        # Before any parsing: the relay hands over what the call's own files say, and the cost
+        # of reading it must not be the call's to choose.
+        if not self._raw.take(len(data)):
+            return self._break("more bytes a second than a stream may send")
+        if self._budget.exhausted():
+            return self._break("it used more of the runner than its share")
+        started = self._work_clock()
         try:
-            records = self._parser.feed(data)
+            self._handle(data)
+        finally:
+            self._budget.charge(self._work_clock() - started)
+
+    def _handle(self, data: bytes) -> None:
+        try:
+            records = self._parser.feed(data, self._records.take)
         except StreamProtocolError as exc:
-            logger.warning("the stream channel broke its format: %s", exc)
-            self._broken = True
-            self._ready.set()
-            self._end.set()
-            return
+            return self._break(str(exc))
         for record in records:
             if record.kind == "R":
                 self._ready.set()

@@ -37,12 +37,14 @@ call itself is never affected, it only stops streaming.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from backend.constants import (
     STREAM_CHUNK_BYTES,
     STREAM_HEADER_MAX_BYTES,
     STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_RECORD_MAX_BYTES,
     STREAM_RELAY_BUFFER_BYTES,
     STREAM_TEXT_MAX_CHARS,
 )
@@ -131,7 +133,18 @@ while read -r name <&3; do
     ''|*[!A-Za-z0-9]*) continue;;
   esac
   f=$dir/spool/$name
-  if [ -f "$f" ]; then cat -- "$f"; rm -f -- "$f"; fi
+  if [ -f "$f" ]; then
+    # One record a file: a longer one is refused unread, and a file that grows meanwhile is cut.
+    size=$(wc -c < "$f")
+    if [ "$size" -le """
+    + str(STREAM_RECORD_MAX_BYTES)
+    + r""" ]; then
+      head -c """
+    + str(STREAM_RECORD_MAX_BYTES)
+    + r""" -- "$f"
+    fi
+    rm -f -- "$f"
+  fi
 done
 """
 )
@@ -148,6 +161,7 @@ STOP_SCRIPT = (
     'read -r p < "$1/pid" 2>/dev/null && kill "$p" 2>/dev/null; rm -rf -- "$1" 2>/dev/null; exit 0'
 )
 
+_COMPACT_AT = 256 * 1024
 _KINDS = {"F", "T", "S", "R", "E"}
 _TEXT_MAX_BYTES = STREAM_TEXT_MAX_CHARS * 4 + 1200
 _PAYLOAD_MAX = {
@@ -171,33 +185,51 @@ class Record:
 
 
 class RecordParser:
-    """Records out of the relay's stdout, which arrives in arbitrary pieces."""
+    """Records out of the relay's stdout, which arrives in arbitrary pieces.
+
+    A read offset moves through the buffer and the consumed front is cut once per piece (or when
+    it grows large), not once per record: a flood of tiny records costs a few operations each."""
 
     def __init__(self, *, max_buffer: int = STREAM_RELAY_BUFFER_BYTES) -> None:
         self._buffer = bytearray()
+        self._off = 0
         self._max_buffer = max_buffer
         self._header: tuple[str, int, int] | None = None
 
-    def feed(self, data: bytes) -> list[Record]:
-        self._buffer.extend(data)
+    def feed(self, data: bytes, allow: Callable[[], bool] | None = None) -> list[Record]:
+        """The records *data* completes. *allow* is asked before each record is built: False
+        raises `StreamProtocolError` (a channel that sends more records than it may is closed,
+        not skipped through: skipping a flood is the work the limit is there to refuse)."""
+        buffer = self._buffer
+        buffer.extend(data)
         out: list[Record] = []
-        while True:
-            if self._header is None:
-                end = self._buffer.find(b"\n", 0, STREAM_HEADER_MAX_BYTES + 1)
-                if end == -1:
-                    if len(self._buffer) > STREAM_HEADER_MAX_BYTES:
-                        raise StreamProtocolError("a record header is too long")
+        try:
+            while True:
+                if self._header is None:
+                    end = buffer.find(b"\n", self._off, self._off + STREAM_HEADER_MAX_BYTES + 1)
+                    if end == -1:
+                        if len(buffer) - self._off > STREAM_HEADER_MAX_BYTES:
+                            raise StreamProtocolError("a record header is too long")
+                        return out
+                    self._header = self._parse_header(bytes(buffer[self._off : end]))
+                    self._off = end + 1
+                kind, length, window = self._header
+                if len(buffer) - self._off < length:
+                    if len(buffer) - self._off > self._max_buffer:
+                        raise StreamProtocolError("the channel's buffer is full")
                     return out
-                self._header = self._parse_header(bytes(self._buffer[:end]))
-                del self._buffer[: end + 1]
-            kind, length, window = self._header
-            if len(self._buffer) < length:
-                if len(self._buffer) > self._max_buffer:
-                    raise StreamProtocolError("the channel's buffer is full")
-                return out
-            out.append(Record(kind, window, bytes(self._buffer[:length])))
-            del self._buffer[:length]
-            self._header = None
+                if allow is not None and not allow():
+                    raise StreamProtocolError("the channel sent more records than it may")
+                out.append(Record(kind, window, bytes(buffer[self._off : self._off + length])))
+                self._off += length
+                self._header = None
+                if self._off >= _COMPACT_AT:
+                    del buffer[: self._off]
+                    self._off = 0
+        finally:
+            if self._off:
+                del buffer[: self._off]
+                self._off = 0
 
     @staticmethod
     def _parse_header(line: bytes) -> tuple[str, int, int]:
