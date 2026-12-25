@@ -125,7 +125,7 @@ export function ToolEditor({
             id={`${id}-live-view`}
             label="Live view"
             checked={tool.liveView}
-            helper="Shows the employee the pictures and status lines this tool sends while it runs. The model is not told. Limits are under the environment's settings."
+            helper="Shows the employee the pictures and status lines this tool sends while it runs. The model is not told. It shows what the sandbox writes, so anything running in the same environment can draw into it. Limits are under the environment's settings."
             onChange={(liveView) => onChange({ ...tool, liveView })}
           />
         </div>

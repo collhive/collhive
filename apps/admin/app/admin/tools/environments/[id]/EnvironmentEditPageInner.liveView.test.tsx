@@ -126,6 +126,9 @@ describe("Environment live view", () => {
     renderPage();
     await openWatch(user);
     expect(screen.getByRole("checkbox", { name: "Live view" })).not.toBeChecked();
+    expect(
+      screen.getByText(/anything running in the same environment can draw into it/)
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Live view: pictures per second")).toHaveValue(10);
     expect(screen.getByLabelText("Live view: largest picture (bytes)")).toHaveValue(524288);
   });
