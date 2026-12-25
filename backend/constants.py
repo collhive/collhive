@@ -3201,24 +3201,36 @@ STREAM_HEADER_MAX_BYTES = 32
 # relay refuses a bigger one unread, so a file never carries more than one maximum record.
 STREAM_RECORD_MAX_BYTES = STREAM_HEADER_MAX_BYTES + STREAM_MAX_FRAME_BYTES_MAX
 
-# What one call may make the runner's event loop do. One runner serves every sandbox and a call
-# controls every byte its relay hands over, so the work is budgeted in loop time, not bytes (the
-# cost per byte varies 50-fold with the shape of the data). Measured on a CI-class core, the
-# WORST shapes parse at about 2 MB/s (`ff d8 ff e0 00 01` repeated for the JPEG splitter: 2.0
-# MB/s; `T 1 0 x` records for the record parser: 2.7 MB/s) against 100 MB/s for honest frames, so
-# at STREAM_PARSE_CPU_FRACTION of a core a hostile call parses at most about 0.3 MB/s, and an
-# honest one (0.15 x 100 MB/s = 15 MB/s of frames) is unaffected up to its largest settings. The
-# fraction is for the whole runner and shared equally by the relays in flight, so N hostile calls
-# together cost the same 15 % as one. A stream that spends its share and then 0.1 s more of debt
-# is closed (channel `broken`); one that is merely over its share loses frame chunks (counted).
-STREAM_PARSE_CPU_FRACTION = 0.15
+# What the calls together may make the runner's one event loop do. One runner serves every
+# sandbox and a call controls every byte its relay hands over, so the work is bounded for the
+# WHOLE runner, however many calls and however hostile, in three parts, which together stay within
+# about a quarter of one core:
+#  - reading the relays' output: STREAM_RAW_BYTES_PER_SECOND, runner-wide. Reading 512 MiB off a
+#    socket costs 0.75 s of the loop thread (680 MiB per CPU-second, asyncio streams over a socket
+#    pair; Docker's exec stream demux adds to it), so 64 MiB/s is about 10 % of a core, and is the
+#    most one honest stream can send (30 fps of 2 MiB frames);
+#  - building records: STREAM_RECORDS_PER_SECOND, runner-wide. The record parser handles tiny
+#    records at 2.7 MB/s (2.7 us a record, so 12000 a second is about 3 %); the honest maximum of
+#    one relay is about a thousand (30 frames and 30 lines a second, and 32 chunks of
+#    `collhive-stream frames` per frame);
+#  - handling them (the JPEG splitter, 2.0 MB/s on its worst shape against 1500 MB/s for honest
+#    frames): STREAM_PARSE_CPU_FRACTION, 10 % of a core, charged as the loop thread's CPU time.
+# A relay is never slowed (its writers must not block): what is over a limit is read and dropped.
+# Over the parse share, the frames and lines of a relay are dropped (counted), never a reason to
+# close it. Only a flood closes a relay: when a runner-wide cap runs dry, the relays that used
+# more than their fair share (the cap divided by the active relays) over the last
+# STREAM_USAGE_WINDOW_SECONDS are closed; a relay at or under its fair share never is. Active:
+# one that delivered bytes in the last STREAM_ACTIVE_SECONDS (an idle kept process counts for
+# nothing). Per-relay limits, which would add up with the number of relays, are not used.
+STREAM_PARSE_CPU_FRACTION = 0.10
 STREAM_PARSE_BURST_SECONDS = 0.05
-STREAM_PARSE_DEBT_SECONDS = 0.1
-# Hard limits on what one relay may hand over, tested before any parsing (a stream over them is
-# closed): raw bytes a second (the largest honest stream is 30 fps of 2 MiB frames) and records a
-# second (the largest is the 30 + 30 frames and lines plus about 32 chunks per frame of `frames`).
 STREAM_RAW_BYTES_PER_SECOND = 64 * 1024 * 1024
-STREAM_RECORDS_PER_SECOND = 4000
+STREAM_RECORDS_PER_SECOND = 12000
+STREAM_USAGE_WINDOW_SECONDS = 2.0
+STREAM_ACTIVE_SECONDS = 5.0
+# A kept process whose channel was closed gets a fresh one for a later request, at most this
+# often (the process's environment names the same directory, so it need not restart).
+STREAM_RESTART_SECONDS = 60.0
 # How long the runner waits for the relay to say it is ready (else the call runs without a
 # channel), and for it to hand over what was written before the call ended.
 STREAM_RELAY_READY_SECONDS = 3.0

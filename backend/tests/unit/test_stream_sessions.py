@@ -230,3 +230,26 @@ async def test_ending_the_session_lets_go_of_its_relay_and_window(world):
     assert ended.status_code == 200
     assert world.relays[0].stopped
     assert world.service.streams.get(world.sandbox_id, "req-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_closed_channel_comes_back_for_a_later_request_at_the_same_directory(
+    world, monkeypatch
+):
+    import backend.sandbox_runner.process_sessions as sessions
+
+    world.state["handler"] = sends(world, [(jpeg(b"\x01"), None)])
+    first = (await world.call("req-1")).json()
+    assert first["stream"]["frames_sent"] == 1
+    directory = world.relays[0].directory
+    world.relays[0].on_data(b"not a record at all\n")  # the process floods or breaks the format
+    assert world.relays[0].abandoned
+    # Too soon after the channel started: this request runs without it.
+    too_soon = (await world.call("req-2")).json()
+    assert too_soon["stream"]["channel"] == "unavailable" and len(world.relays) == 1
+    # Later (the limit is an amount of time), the next request gets a new relay at the same path.
+    monkeypatch.setattr(sessions, "STREAM_RESTART_SECONDS", 0.0)
+    third = (await world.call("req-3")).json()
+    assert len(world.relays) == 2 and world.relays[1].directory == directory
+    assert third["stream"]["channel"] == "ok" and third["stream"]["frames_sent"] == 1
+    assert len(world.channels) == 1  # the same process throughout

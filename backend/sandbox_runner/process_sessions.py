@@ -43,7 +43,11 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 
-from backend.constants import SERVICE_CALL_OUTPUT_MAX_BYTES, SERVICE_CALL_STDERR_MAX_BYTES
+from backend.constants import (
+    SERVICE_CALL_OUTPUT_MAX_BYTES,
+    SERVICE_CALL_STDERR_MAX_BYTES,
+    STREAM_RESTART_SECONDS,
+)
 from backend.sandbox_runner.docker_backend import ChannelOutputLimitError, ProcessChannel
 from backend.sandbox_runner.schemas import (
     BUSY_CODE,
@@ -56,6 +60,7 @@ from backend.sandbox_runner.schemas import (
 from backend.sandbox_runner.service_calls import build_call_argv, proxy_env_of
 from backend.sandbox_runner.service_data import data_readonly_mounted, has_service_data
 from backend.sandbox_runner.stream_hub import (
+    RelayOpener,
     StreamPump,
     payload_stream,
     stream_directory,
@@ -88,6 +93,10 @@ class ProcessSession:
     # The live-view channel of the process, made when its first request asked to stream; None
     # for a process started without one (its requests then stream nothing).
     pump: StreamPump | None = None
+    # How to start that channel's relay again (a closed channel comes back for a later request,
+    # at the same directory: the process's environment names it), and when it last started.
+    stream_open: RelayOpener | None = None
+    stream_started_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Requests holding or waiting for this session (a session with any is never evicted).
     users: int = 0
@@ -313,6 +322,21 @@ class SessionManager:
         # fixed when it started.
         document = request.payload
         window = None
+        if request.stream is not None and session.pump is not None and session.pump.broken:
+            # The channel was closed (a flood, or bad data): a fresh relay for this request, at
+            # most once in STREAM_RESTART_SECONDS, so one bad moment does not end the live view
+            # of the session for good.
+            if (
+                session.stream_open is not None
+                and time.monotonic() - session.stream_started_at >= STREAM_RESTART_SECONDS
+            ):
+                session.stream_started_at = time.monotonic()
+                try:
+                    await session.pump.restart(session.stream_open)
+                except WorkspaceUnavailableError:
+                    return await self._sandbox_lost(session, started)
+                except Exception:  # noqa: BLE001 - a channel never fails a request
+                    logger.warning("the stream channel could not be restarted", exc_info=True)
         if request.stream is not None and session.pump is not None and session.pump.alive:
             window = session.pump.open_window(request.stream)
             if window is not None:
@@ -424,15 +448,16 @@ class SessionManager:
                 # cannot change later): one relay for its whole life.
                 directory = stream_directory(str(uid))
                 pump = StreamPump(service.streams, session.sandbox_id)
-                if await pump.start(
-                    lambda on_data, on_eof: backend.open_stream_relay(
-                        user=f"{uid}:{uid}",
-                        directory=directory,
-                        on_data=on_data,
-                        on_eof=on_eof,
+
+                def open_relay(on_data, on_eof, *, user=f"{uid}:{uid}", directory=directory):
+                    return backend.open_stream_relay(
+                        user=user, directory=directory, on_data=on_data, on_eof=on_eof
                     )
-                ):
+
+                if await pump.start(open_relay):
                     session.pump = pump
+                    session.stream_open = open_relay
+                    session.stream_started_at = time.monotonic()
                     channel_env = stream_env(request.stream, directory)
             extra = {"stream_env": channel_env} if channel_env else {}
             session.channel = await backend.open_process(
