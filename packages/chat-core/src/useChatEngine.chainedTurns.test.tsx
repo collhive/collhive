@@ -272,11 +272,71 @@ describe("a chained turn, reloaded", () => {
         msg({ sequence: 2, role: "assistant", content: "from A" }),
       ],
       Date.now(),
-      { status: "running", turn_id: "srv-step-1", user_message_id: "msg-1" } as never
+      { status: "running", turn_id: "srv-step-1", user_message_id: "msg-1", chain_step: 1 } as never
     );
     expect(turns).toHaveLength(2);
     expect(turns[1]).toMatchObject({ status: "pending", chainStep: 1, attached: true });
     expect(turns[1].isRetry).toBeFalsy();
+  });
+
+  it("an attempt still reported running on the step of the answer just stored is not a bubble of its own", () => {
+    // The server keeps a turn running until its process has stored the attempt's end, a moment
+    // after the answer is stored; a read in that moment (a reload right after the answer) must
+    // show the answer once. Drawn live, the runner's text snapshot filled it a second time.
+    const messages = [
+      msg({ sequence: 1, role: "user", id: "msg-1" }),
+      msg({ sequence: 2, role: "assistant", is_error: true, content: "busy" }),
+      msg({ sequence: 3, role: "assistant", content: "the answer", is_error: false }),
+    ];
+    const finishing = {
+      status: "running",
+      turn_id: "srv-turn",
+      user_message_id: "msg-1",
+      chain_step: 0,
+    } as never;
+    const turns = buildHydratedTurns(messages, Date.now(), finishing);
+    expect(turns.map((t) => [t.responseText, t.status, t.attached ?? false])).toEqual([
+      ["", "error", false],
+      ["the answer", "done", false],
+    ]);
+    // The same for the second persona's answer of a chained turn.
+    const chained = buildHydratedTurns(
+      [
+        msg({ sequence: 1, role: "user", id: "msg-1" }),
+        msg({ sequence: 2, role: "assistant", content: "from A" }),
+        msg({ sequence: 3, role: "assistant", content: "from B", chain_step: 1 }),
+      ],
+      Date.now(),
+      { status: "running", turn_id: "srv-turn", user_message_id: "msg-1", chain_step: 1 } as never
+    );
+    expect(chained).toHaveLength(2);
+    expect(chained.some((t) => t.attached)).toBe(false);
+  });
+
+  it("a chained step paused after the first answer is drawn with its card and Stop, however its step is reported", () => {
+    const turns = buildHydratedTurns(
+      [
+        msg({ sequence: 1, role: "user", id: "msg-1" }),
+        msg({ sequence: 2, role: "assistant", content: "from A" }),
+      ],
+      Date.now(),
+      {
+        status: "paused",
+        wait_reason: "tool_limit",
+        turn_id: "srv-step-1",
+        user_message_id: "msg-1",
+        chain_step: 0,
+        question: { request_id: "claim-1", calls_made: 5, soft_limit: 5, hard_limit: 12 },
+      } as never
+    );
+    expect(turns).toHaveLength(2);
+    expect(turns[1]).toMatchObject({
+      status: "pending",
+      attached: true,
+      pausedFor: "tool_limit",
+      chainStep: 1,
+      toolLimitPrompt: { requestId: "claim-1", callsMade: 5 },
+    });
   });
 
   it("a retry attempt running after an error reply stays a retry", () => {
@@ -349,5 +409,56 @@ describe("a chained turn, live", () => {
     });
     expect(result.current.turns.map((t) => t.id)).toEqual([first, "step-1"]);
     expect(result.current.canStop).toBe(false);
+  });
+});
+
+describe("an attempt reported running that is not drawn", () => {
+  it("reads the conversation again on the turn's closing idle, and shows the next step then", async () => {
+    // A reload reads the answer of step 0 with an attempt still reported on step 0: it is
+    // finishing, not drawn. The step that follows is only on the server by the time it ends.
+    const first = [
+      msg({ sequence: 1, role: "user", id: "msg-1" }),
+      msg({ sequence: 2, role: "assistant", content: "from A" }),
+    ];
+    conversationMessages = first;
+    activeTurn = { status: "running", turn_id: "srv", user_message_id: "msg-1", chain_step: 0 };
+    const { result, ws } = await bootHook("conv-1");
+    await act(async () => {
+      result.current.hydrateTurns(first, activeTurn as never);
+    });
+    expect(result.current.turns.map((t) => [t.responseText, t.attached ?? false])).toEqual([
+      ["from A", false],
+    ]);
+    const before = conversationFetches;
+
+    // The server stores the next step's answer and ends the turn.
+    conversationMessages = [
+      ...first,
+      msg({ sequence: 3, role: "assistant", content: "from B", chain_step: 1 }),
+    ];
+    activeTurn = null;
+    await act(async () => {
+      ws.triggerFrame({
+        type: "turn_state",
+        conversation_id: "conv-1",
+        status: "idle",
+        turn_id: "srv",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.turns.map((t) => t.responseText)).toEqual(["from A", "from B"])
+    );
+    expect(conversationFetches).toBe(before + 1);
+
+    // Nothing is remembered any more: a second idle reads nothing.
+    await act(async () => {
+      ws.triggerFrame({
+        type: "turn_state",
+        conversation_id: "conv-1",
+        status: "idle",
+        turn_id: "srv",
+      });
+    });
+    expect(conversationFetches).toBe(before + 1);
   });
 });

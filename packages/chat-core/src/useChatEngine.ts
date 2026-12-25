@@ -544,9 +544,17 @@ function adoptActiveTurn(
     return;
   }
   // Answered already, the last reply a finished answer: the running attempt is the next
-  // persona's step of a chained turn (a retry only follows a failed or cut-off reply).
+  // persona's step of a chained turn (a retry only follows a failed or cut-off reply) -
+  // or the attempt that wrote that answer, not yet ended (below).
   if (!last.errorDetail && !last.cutOff && last.status === "done") {
     const step = (last.chainStep ?? 0) + 1;
+    // The server reports a turn running until its process has stored the attempt's end, a
+    // moment AFTER the answer is stored. An attempt still on the step of that answer is
+    // finishing, not starting a step of its own: drawing it live would show the answer twice
+    // (the runner's text snapshot fills it). Only an attempt past that step is a new bubble.
+    // A PAUSED turn holds no task, so it is never the attempt that wrote the answer on
+    // screen: it is drawn (its question or card and Stop), whatever step it names.
+    if (active.status !== "paused" && (active.chain_step ?? 0) < step) return;
     turns.push(
       live({
         ...hydratedTurn(latestUser.msg, null, false, step),
@@ -850,6 +858,10 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
   // connection effect below; null when there is none): the reconnect
   // re-read, a `resync` frame, and the app regaining focus.
   const refetchOpenConversationRef = useRef<(() => Promise<void>) | null>(null);
+  // The conversation whose read reported a running turn that was NOT drawn (the attempt
+  // that wrote the answer on screen, still finishing): nothing follows it, so its closing
+  // `turn_state` `idle` reads the conversation once more.
+  const undrawnActiveForRef = useRef<string | null>(null);
   // When the last frame of any kind arrived: a turn
   // this client only follows that goes silent is re-read (its process died).
   const lastFrameAtRef = useRef(Date.now());
@@ -1788,7 +1800,9 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
           pendingProgressRef.current = null;
           // A turn this client only follows has ended: its closing frame may
           // have gone by before we watched - read what was stored.
-          if (turnsRef.current.some((t) => t.attached && t.status === "pending")) {
+          const undrawn = undrawnActiveForRef.current === conversationIdRef.current;
+          undrawnActiveForRef.current = null;
+          if (undrawn || turnsRef.current.some((t) => t.attached && t.status === "pending")) {
             void refetchOpenConversationRef.current?.();
           }
           return;
@@ -2889,6 +2903,10 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     const built = buildHydratedTurns(messages, Date.now(), active);
     const attachedIndex = built.findIndex((t) => t.attached && t.status === "pending");
     const attached = attachedIndex >= 0 ? built[attachedIndex] : undefined;
+    undrawnActiveForRef.current =
+      active && !attached && active.status !== "paused"
+        ? (conversationIdRef.current ?? null)
+        : null;
     currentTurnIdRef.current = attached ? attached.id : null;
     if (attached) {
       lastTurnIdRef.current = attached.id;

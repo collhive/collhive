@@ -659,3 +659,60 @@ async def test_shutdown_cancels_the_closing_activity_reads_of_ended_turns():
         await runner.shutdown(0.1)
     assert cancelled.is_set()
     assert runner._background == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_answer_is_not_the_running_text_and_the_chain_step_follows_frames():
+    """Between a chained step's closing frame and the next step's `chain_step` frame (and
+    while the finished turn's task is still ending) a reader of the snapshot must not be
+    handed the finished answer as the running turn's text: it would draw it a second time.
+    The snapshot also names the step in flight."""
+    runner = InProcessTurnRunner(4)
+    user, conv = uuid.uuid4(), uuid.uuid4()
+    answered, next_step, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def body(ctx: TurnContext) -> None:
+        ctx.bind_prompt(uuid.uuid4(), uuid.uuid4(), "turn-4")
+        await ctx.acquire_slot(5)
+        await ctx.send(
+            {"type": "text_chunk", "turn_id": "turn-4", "content": "from A", "offset": 0}
+        )
+        await ctx.send({"type": "progress", "kind": "thinking"})
+        await ctx.send({"type": "response", "turn_id": "turn-4", "content": "from A"})
+        answered.set()
+        await next_step.wait()
+        await ctx.send({"type": "chain_step", "turn_id": "turn-5", "step": 1})
+        await ctx.send(
+            {"type": "text_chunk", "turn_id": "turn-5", "content": "from B", "offset": 0}
+        )
+        await release.wait()
+
+    runner.start(request(user, conv, Viewer(), body))
+    await answered.wait()
+    snap = runner.snapshot(user, conv)
+    assert (snap.status, snap.text, snap.progress, snap.chain_step) == ("running", "", None, 0)
+    next_step.set()
+    await until(lambda: runner.snapshot(user, conv).text == "from B")
+    assert runner.snapshot(user, conv).chain_step == 1
+    release.set()
+    await idle(runner)
+
+
+@pytest.mark.asyncio
+async def test_a_step_noted_as_it_starts_is_what_the_snapshot_names():
+    """A resumed paused step and a step another runner reclaimed start without a
+    `chain_step` frame; they note their number as they begin, so the snapshot names it."""
+    runner = InProcessTurnRunner(4)
+    user, conv = uuid.uuid4(), uuid.uuid4()
+    gate = asyncio.Event()
+
+    async def body(ctx: TurnContext) -> None:
+        ctx.bind_prompt(uuid.uuid4(), uuid.uuid4(), "turn-6")
+        await ctx.acquire_slot(5)
+        ctx.note_chain_step(3)
+        await gate.wait()
+
+    runner.start(request(user, conv, Viewer(), body))
+    await until(lambda: runner.snapshot(user, conv).chain_step == 3)
+    gate.set()
+    await idle(runner)

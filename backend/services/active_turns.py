@@ -39,6 +39,9 @@ class LiveTurn:
     # The chat runner that claimed it (None while queued): lets a process tell its
     # own turn from another's.
     runner_id: UUID | None = None
+    # The persona step of a chained turn the attempt is on (``messages.chain_step`` of the
+    # prompt, read in the same query as the row; 0 for the first persona).
+    chain_step: int = 0
 
 
 async def read_live_turn(user_id: UUID, conversation_id: UUID) -> LiveTurn | None:
@@ -56,6 +59,7 @@ async def read_live_turn(user_id: UUID, conversation_id: UUID) -> LiveTurn | Non
                     Message.turn_status,
                     Message.turn_frame_id,
                     Message.turn_runner_id,
+                    Message.chain_step,
                 )
                 .join(Conversation, Conversation.id == Message.conversation_id)
                 .where(
@@ -78,6 +82,7 @@ async def read_live_turn(user_id: UUID, conversation_id: UUID) -> LiveTurn | Non
         status=row.turn_status,
         turn_id=row.turn_frame_id,
         runner_id=row.turn_runner_id,
+        chain_step=row.chain_step or 0,
     )
 
 

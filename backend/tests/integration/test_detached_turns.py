@@ -554,6 +554,8 @@ async def test_stop_while_queued_leaves_the_queue_with_retry_only(session_factor
             detail = await _get_conversation_detail(user, conv_b.id)
             assert detail.active_turn.status == "queued"
             assert detail.active_turn.wait_reason == "capacity"
+            # Not a chained step: the first persona's.
+            assert detail.active_turn.chain_step == 0
             assert [s["status"] for s in vb.of_type("turn_state")][-1] == "queued"
 
             assert await runner.stop(TurnAddress(conv_b.id), requested_by=user.id) is True

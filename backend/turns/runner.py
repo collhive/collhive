@@ -94,6 +94,10 @@ class TurnSnapshot:
     # one. None before the first frame, after answer text began, and while the
     # process that runs the turn could not be asked.
     progress: dict[str, Any] | None = None
+    # The persona step of a chained turn the turn is on (the latest `chain_step` frame's
+    # `step`; 0 before any): what ``ActiveTurnOut.chain_step`` reports for a turn of this
+    # process, from the same memory as the rest of the snapshot.
+    chain_step: int = 0
 
     def frame(self) -> dict[str, Any]:
         """The ``turn_state`` frame of this snapshot."""
@@ -180,6 +184,11 @@ class TurnContext(Protocol):
         """A step of a chained turn begins (the turn already ran, and finished, a step
         before it): a Stop is taken again, which ``begin_finishing`` of the step before had
         started refusing."""
+
+    def note_chain_step(self, step: int) -> None:
+        """The step of a chained turn this attempt runs (0: the first persona, or a turn that
+        is not chained), noted as every step starts - a resumed or reclaimed step has no
+        `chain_step` frame - so the turn's snapshot names it."""
 
     def begin_finishing(self) -> None:
         """The model run is over and the turn now only stores its outcome:

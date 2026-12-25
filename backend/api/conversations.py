@@ -277,6 +277,7 @@ async def get_conversation(
             wait_reason=snapshot.wait_reason,
             turn_id=snapshot.turn_id,
             user_message_id=snapshot.user_message_id,
+            chain_step=snapshot.chain_step,
         )
         return detail
     # Nothing runs - but the turn may be PAUSED, which
@@ -294,6 +295,7 @@ async def get_conversation(
                 else None,  # type: ignore[arg-type]
                 turn_id=live.turn_id,
                 user_message_id=live.message_id,
+                chain_step=live.chain_step,
             )
     if paused is not None:
         pause = paused.pause
@@ -302,6 +304,7 @@ async def get_conversation(
             wait_reason=paused.reason.value,
             turn_id=pause.turn_id if pause is not None else None,
             user_message_id=paused.message_id,
+            chain_step=paused.chain_step,
             question=(
                 ActiveTurnQuestionOut(
                     request_id=paused.claim.hex,

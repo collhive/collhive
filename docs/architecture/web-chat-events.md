@@ -979,15 +979,20 @@ frame (it attached late) re-reads the conversation on `idle`.
 ### How a client follows a turn
 
 1. Opening a conversation (or a reconnect) reads it: `ConversationDetail.active_turn`
-   (`{status, wait_reason, turn_id, user_message_id, question, choice}`, null when none) says whether
+   (`{status, wait_reason, turn_id, user_message_id, chain_step, question, choice}`, null when none; `chain_step` is the persona step of a chained turn in flight, 0 for the first) says whether
    **any process** of the server has a turn queued or running for it (this process's runner, else the database's prompt state and heartbeat), or the database holds it PAUSED (`status = paused`, `wait_reason` `tool_limit | desktop | user_choice`, `question` the stored soft-limit question, `choice` the stored `ask_user` question), and the latest prompt's
    `retry.turn_status` (`queued | running | paused | ended`) is the stored state.
 2. If `active_turn` is set, `buildHydratedTurns(messages, now, active_turn)` makes the
    turn live again: a new prompt turns its own turn `pending` (`Turn.attached`,
    `Turn.waiting` while queued, `id = active_turn.turn_id`); a ↻ Retry or Continue
    of a failed prompt adds its attempt under it; a Continue of a cut-off
-   answer (no `user_message_id`) reopens that answer. The engine's current turn is
-   then that turn, so its frames render (`text_chunk` and the rest carry its `turn_id`).
+   answer (no `user_message_id`) reopens that answer. When the latest reply is a finished
+   answer, the running turn is the next persona's step only if its `chain_step` is past
+   that answer's step; otherwise it is the attempt that wrote the answer, still finishing
+   (the server reports a turn until its task has ended), and it is left undrawn - never a PAUSED turn, which holds no task and is always drawn - drawn, it
+   would show the answer twice. The client remembers it and reads the conversation again on
+   the conversation's next `turn_state` `idle`. The engine's current turn is
+   then the adopted turn, so its frames render (`text_chunk` and the rest carry its `turn_id`).
 3. A `turn_state` frame with nothing live on this client (the turn started after the
    read) makes the engine read the conversation again, which carries `active_turn`.
 4. The closing frame (`response`, `error`, `needs_consent`, `needs_credential`) ends it

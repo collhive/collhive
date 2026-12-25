@@ -35,6 +35,7 @@ from backend.tests.fixtures.waits import idle
 from backend.tests.integration.test_detached_turns import (  # noqa: F401 - fixtures
     PROMPT,
     Viewer,
+    _get_conversation_detail,
     _truncate_after,
     finish,
     prompt_row,
@@ -53,6 +54,7 @@ from backend.tests.integration.test_persona_routing import (
 )
 from backend.tests.integration.test_repeat_call_guard import _READ, _server
 from backend.turns import TurnAddress
+from backend.turns.in_process import _Turn
 
 pytestmark = pytest.mark.usefixtures("persona_selection_held_live", "one_retry_test_doubles")
 
@@ -160,10 +162,21 @@ async def test_a_pause_at_the_second_step_resumes_that_persona_only(session_fact
     router, alpha, loop, dispatches = Router(w), Alpha(), Loop(calls=3), Dispatches()
     p1, p2, p3 = patches(w, router, alpha, loop, dispatches)
     viewer = Viewer()
-    with p1, p2, p3:
+    noted: list[int] = []
+    real_note = _Turn.note_chain_step
+
+    def _record(turn, step):
+        noted.append(step)
+        real_note(turn, step)
+
+    with p1, p2, p3, patch.object(_Turn, "note_chain_step", _record):
         start(runner, session_factory, w.user, w.conv.id, viewer)
         await until(lambda: viewer.of_type("tool_limit_prompt") != [])
         await idle(runner)
+
+        # The read of the conversation names the paused step, so a reload draws its card.
+        detail = await _get_conversation_detail(w.user, w.conv.id)
+        assert (detail.active_turn.status, detail.active_turn.chain_step) == ("paused", 1)
 
         # Alpha's bubble is written and stays; Beta's step is paused, holding no task.
         messages = await _fetch_messages(session_factory, w.conv.id)
@@ -193,6 +206,9 @@ async def test_a_pause_at_the_second_step_resumes_that_persona_only(session_fact
         await finish(runner)
 
     assert (alpha.runs, router.first, router.next) == (1, 1, 1)
+    # Every step noted its number to the runner as it started: the first, the second, and
+    # the second again when its pause was answered (no `chain_step` frame for that one).
+    assert noted == [0, 1, 1]
     messages = await _fetch_messages(session_factory, w.conv.id)
     assert [m.chain_step for m in messages[1:]] == [None, 1]
     assert await persona_of(session_factory, messages[2]) == w.beta.id

@@ -510,6 +510,12 @@ class ActiveTurnOut(BaseModel):
     ) = None
     turn_id: str | None = None
     user_message_id: UUID | None = None
+    # The persona step of a chained turn the attempt is on (0: the first persona, or a turn
+    # that is not chained). A turn stays reported until its task has finished and settled
+    # (the closing frames out, up to `BUS_DELIVERY_BARRIER_SECONDS`), which is after its
+    # answer is stored: a client tells "the next persona's step" (this is past the step of
+    # the last stored answer) from "the answer just stored, finishing" (it is not).
+    chain_step: int = 0
     # The stored question of a turn paused for `tool_limit`; null otherwise.
     question: ActiveTurnQuestionOut | None = None
     # The stored `ask_user` question of a turn paused for `user_choice`; null otherwise.

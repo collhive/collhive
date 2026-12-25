@@ -16660,6 +16660,11 @@
             ],
             "title": "User Message Id"
           },
+          "chain_step": {
+            "type": "integer",
+            "title": "Chain Step",
+            "default": 0
+          },
           "question": {
             "anyOf": [
               {
