@@ -15,6 +15,8 @@ interface Props {
 
 /** The polite region announces at most about once a second; every line is shown at once. */
 export const LIVE_VIEW_ANNOUNCE_MS = 1000;
+/** A call that is over has its stream closed by the server at once; if it is not, we do it. */
+export const LIVE_VIEW_ENDING_GRACE_MS = 2000;
 
 /**
  * The live view of a running tool call: the latest picture and the latest status line,
@@ -40,6 +42,9 @@ export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Prop
   const lastAnnounce = useRef(0);
   const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const endTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const endingRef = useRef(live.ending === true);
+  endingRef.current = live.ending === true;
 
   // The latest line, announced at once if the region has been quiet for a second, else when
   // the second is up (only the newest line then; the ones in between were still shown).
@@ -66,6 +71,7 @@ export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Prop
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` is the caller's stable opener; one stream per call
   useEffect(() => {
     const controller = new AbortController();
+    controllerRef.current = controller;
     let active = true;
     const show = (data: Uint8Array) => {
       const next = URL.createObjectURL(new Blob([data as BlobPart], { type: "image/jpeg" }));
@@ -76,12 +82,22 @@ export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Prop
     };
     (async () => {
       try {
+        // The call was over before the view could open: nothing to show, let the turn go.
+        if (endingRef.current) return;
         const res = await openLiveViewRetrying(open, live.handle, controller.signal, {
           ...(retryBoundMs !== undefined ? { boundMs: retryBoundMs } : {}),
         });
         const body = res.body;
         if (!body) return;
         const reader = body.getReader();
+        // An abort ends the read at once, whatever the transport does with its own signal.
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            reader.cancel().catch(() => {});
+          },
+          { once: true }
+        );
         const parts = new LivePartReader();
         for (;;) {
           const { done, value } = await reader.read();
@@ -121,6 +137,15 @@ export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Prop
       }
     };
   }, [live.handle, live.callId]);
+
+  // The call is over: its stream closes by itself; if it somehow does not, close it, so the
+  // view ends (and announces its final line) and the turn can drop the entry.
+  const ending = live.ending === true;
+  useEffect(() => {
+    if (!ending) return;
+    const timer = setTimeout(() => controllerRef.current?.abort(), LIVE_VIEW_ENDING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [ending]);
 
   const shown = !ended && (frameUrl !== null || text !== null);
   return (

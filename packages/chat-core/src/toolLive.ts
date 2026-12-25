@@ -43,3 +43,19 @@ export function endToolLive(
 
 /** The trace rows that end a call's live view: they carry the call's id. */
 export const LIVE_VIEW_END_EVENTS: readonly string[] = ["service_call", "environment_live_view"];
+
+/**
+ * The call (every call when no id is given) is over: mark the entries as ending instead of
+ * dropping them, so a view can finish (announce its final line) before the turn lets it go.
+ */
+export function markToolLiveEnding(
+  current: ToolLive[] | undefined,
+  callId?: string
+): ToolLive[] | undefined {
+  if (!current?.some((e) => !e.ending && (callId === undefined || e.callId === callId))) {
+    return current;
+  }
+  return current.map((e) =>
+    callId === undefined || e.callId === callId ? { ...e, ending: true } : e
+  );
+}

@@ -267,6 +267,12 @@ export type ToolLive = {
   kinds: Array<"frame" | "text">;
   /** The signed access handle. A secret of this tab: never logged or put in a URL. */
   handle: string;
+  /**
+   * The call is over (a tool returned, or its trace row arrived) but the view has not been
+   * dropped yet: its stream is about to close, and the view finishes what it was doing (the
+   * last picture, the final line announced) and then reports its own end.
+   */
+  ending?: boolean;
 };
 
 /**

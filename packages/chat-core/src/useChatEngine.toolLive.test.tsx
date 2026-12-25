@@ -197,7 +197,11 @@ describe("useChatEngine — tool_live", () => {
         payload: { call_id: "a", outcome: "ok" },
       });
     });
-    expect(result.current.turns[0].liveViews).toEqual([entry("b")]);
+    // Ending, not gone: the view finishes (its final line is heard) and drops itself.
+    expect(result.current.turns[0].liveViews).toEqual([
+      { ...entry("a"), ending: true },
+      entry("b"),
+    ]);
     await act(async () => {
       ws.triggerFrame({
         type: "trace_event",
@@ -208,10 +212,10 @@ describe("useChatEngine — tool_live", () => {
         payload: { call_id: "b" },
       });
     });
-    expect(result.current.turns[0].liveViews).toBeUndefined();
+    expect(result.current.turns[0].liveViews?.map((v) => v.ending)).toEqual([true, true]);
   });
 
-  it("drops the views when a tool returns (the always-sent reading_results progress)", async () => {
+  it("marks the views as ending when a tool returns (the always-sent reading_results progress)", async () => {
     const { result, ws, turnId } = await bootAndSend();
     await act(async () => {
       ws.triggerFrame(live(turnId, "a"));
@@ -223,7 +227,7 @@ describe("useChatEngine — tool_live", () => {
     await act(async () => {
       ws.triggerFrame({ type: "progress", turn_id: turnId, kind: "reading_results" });
     });
-    expect(result.current.turns[0].liveViews).toBeUndefined();
+    expect(result.current.turns[0].liveViews).toEqual([{ ...entry("a"), ending: true }]);
     expect(result.current.turns[0].progress?.kind).toBe("reading_results");
   });
 

@@ -1313,6 +1313,9 @@ class SandboxService:
         uid: int | None = None
         gone = False
         pump: StreamPump | None = None
+        # True once the call has a uid and is going to run: a refusal before that (the 409 busy
+        # the backend retries with the SAME call id) is not the call's end.
+        ran = False
         try:
             backend = self._backend(sandbox_id)
             self.book.renew(sandbox_id)
@@ -1325,6 +1328,7 @@ class SandboxService:
                 raise SandboxRequestError(
                     409, {"code": BUSY_CODE, "message": "no clean call identity is free"}
                 )
+            ran = True
             data_dir = has_service_data(summary)
             data_readonly = data_dir and data_readonly_mounted(summary)
             argv = build_call_argv(
@@ -1392,7 +1396,7 @@ class SandboxService:
         finally:
             if pump is not None:
                 pump.abandon()  # its reader and window; the uid cleanup stops the relay itself
-            if request.stream is not None:
+            if ran and request.stream is not None:
                 self.streams.note_ended(sandbox_id, request.stream.call_id)
             # Shielded from a cancellation: the cleanup is not optional.
             await asyncio.shield(self._finish_call(sandbox_id, summary, uid, gone=gone))

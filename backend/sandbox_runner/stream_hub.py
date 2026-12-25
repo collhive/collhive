@@ -400,6 +400,7 @@ class StreamHub:
         if key in self._streams:
             return False
         self._streams[key] = stream
+        self._ended.pop(key, None)  # a call id that runs again is not over
         return True
 
     def get(self, sandbox_id: str, call_id: str) -> CallStream | None:

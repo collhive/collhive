@@ -194,3 +194,50 @@ def test_a_request_with_no_stream_spec_is_sent_exactly_as_it_always_was():
     assert (
         streaming.model_dump(exclude=_call_exclusions(streaming))["stream"]["call_id"] == "call-1"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_busy_refusal_is_not_the_calls_end_so_the_retry_with_its_id_can_be_viewed(
+    world, monkeypatch
+):
+    """The backend resends a call the runner refused as busy with the SAME call id: until it has
+    actually run, a viewer must be told "not yet" (404), never "over" (410)."""
+
+    def during(seen):
+        seen.relays[0].emit("F", jpeg(b"\x05"), 1)
+
+    Seen(monkeypatch, during=during)
+    sandbox_id = await world.create()
+    service = world.service
+    real = type(service)._clean_uid  # noqa: SLF001
+    state = {"busy": 1}
+
+    async def clean_uid(self_, backend, sid, summary):
+        if state["busy"]:
+            state["busy"] -= 1
+            return None, None
+        return await real(self_, backend, sid, summary)
+
+    monkeypatch.setattr(type(service), "_clean_uid", clean_uid)
+    refused = await world.http.post(f"/sandboxes/{sandbox_id}/calls", json={**CALL, "stream": SPEC})
+    assert refused.status_code == 409
+    # Refused, not run: the call is not over, so a viewer waits instead of being told to stop.
+    waiting = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-1/stream")
+    assert waiting.status_code == 404
+    # The retry with the same id runs with its channel and a frame.
+    ok = await world.http.post(f"/sandboxes/{sandbox_id}/calls", json={**CALL, "stream": SPEC})
+    assert ok.status_code == 200
+    assert ok.json()["stream"]["channel"] == "ok" and ok.json()["stream"]["frames_sent"] == 1
+    over = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-1/stream")
+    assert over.status_code == 410
+
+
+def test_opening_a_window_for_an_id_clears_its_ended_mark():
+    from backend.sandbox_runner.stream_hub import StreamHub
+    from backend.tests.unit.test_stream_hub import stream as make_call
+
+    hub = StreamHub()
+    hub.note_ended("sb", "c1")
+    assert hub.was_ended("sb", "c1")
+    assert hub.open("sb", make_call(call_id="c1"))
+    assert "c1" not in {k[1] for k in hub._ended}  # noqa: SLF001

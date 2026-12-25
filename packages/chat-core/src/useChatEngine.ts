@@ -69,7 +69,7 @@ import { canContinue, canResumeTurn, canStopTurns, STOPPED_TURN_DETAIL } from ".
 import { runWroteTools } from "./runRedo";
 import type { InvokedSkill } from "./skillInvocation";
 import { takeChunk, takeSnapshot } from "./streamedText";
-import { applyToolLive, endToolLive, LIVE_VIEW_END_EVENTS } from "./toolLive";
+import { applyToolLive, endToolLive, LIVE_VIEW_END_EVENTS, markToolLiveEnding } from "./toolLive";
 import { anyTurnInFlight, isTurnInFlight, sendingBlocked } from "./turnInFlight";
 import type {
   ConsentStatus,
@@ -1609,7 +1609,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
           setTurns((prev) =>
             prev.map((t) =>
               t.liveViews?.some((v) => v.callId === endedCall)
-                ? { ...t, liveViews: endToolLive(t.liveViews, endedCall) }
+                ? { ...t, liveViews: markToolLiveEnding(t.liveViews, endedCall) }
                 : t
             )
           );
@@ -1926,7 +1926,13 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         setTurns((prev) =>
           prev.map((t) =>
             t.id === turnId
-              ? { ...t, progress, ...(toolsDone && t.liveViews ? { liveViews: undefined } : {}) }
+              ? {
+                  ...t,
+                  progress,
+                  ...(toolsDone && t.liveViews
+                    ? { liveViews: markToolLiveEnding(t.liveViews) }
+                    : {}),
+                }
               : t
           )
         );

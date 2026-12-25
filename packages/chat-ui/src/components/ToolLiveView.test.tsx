@@ -298,6 +298,73 @@ function turn(overrides: Partial<Turn> = {}): Turn {
   };
 }
 
+describe("ToolLiveView in the message bubble: the end of a call", () => {
+  function bubble(
+    t: Turn,
+    open: (h: string, s: AbortSignal) => Promise<Response>,
+    onEnd = vi.fn()
+  ) {
+    return (
+      <MessageBubble
+        turn={t}
+        detailedView={false}
+        appDisplayName="Acme"
+        popupCount={0}
+        onInlineConnect={vi.fn()}
+        openLiveView={open}
+        onLiveViewEnded={onEnd}
+      />
+    );
+  }
+
+  it("announces the final line when the turn marks the view ending right after the last part", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    const onEnd = vi.fn();
+    const { rerender } = render(bubble(turn({ liveViews: [live] }), open, onEnd));
+    await act(async () => {
+      r.push(line("working"));
+    });
+    const region = await screen.findByTestId("tool-live-text");
+    await waitFor(() => expect(region.textContent).toBe("working"));
+    // The last line, then (a tool returned) the engine marks the view ending, then the stream ends.
+    await act(async () => {
+      r.push(line("all done"));
+    });
+    rerender(bubble(turn({ liveViews: [{ ...live, ending: true }] }), open, onEnd));
+    await act(async () => {
+      r.push(END);
+    });
+    // Still mounted, and the final line is announced although the throttle held it.
+    await waitFor(() => expect(screen.getByTestId("tool-live-text").textContent).toBe("all done"));
+    expect(onEnd).not.toHaveBeenCalled();
+    // Only after the hold does the turn drop it.
+    await waitFor(() => expect(onEnd).toHaveBeenCalledWith("call-1"), { timeout: 3000 });
+  });
+
+  it("closes a stream the server did not close once the call is over", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    const onEnd = vi.fn();
+    const { rerender } = render(bubble(turn({ liveViews: [live] }), open, onEnd));
+    await act(async () => {
+      r.push(frame());
+    });
+    await screen.findByRole("img");
+    rerender(bubble(turn({ liveViews: [{ ...live, ending: true }] }), open, onEnd));
+    await waitFor(() => expect(onEnd).toHaveBeenCalledWith("call-1"), { timeout: 5000 });
+    expect((open.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+  });
+
+  it("a view that was already ending when it mounted never opens", async () => {
+    const open = vi.fn();
+    const onEnd = vi.fn();
+    render(bubble(turn({ liveViews: [{ ...live, ending: true }] }), open, onEnd));
+    await waitFor(() => expect(onEnd).toHaveBeenCalledWith("call-1"));
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
 describe("ToolLiveView in the message bubble", () => {
   function bubble(t: Turn, openLiveView?: (h: string, s: AbortSignal) => Promise<Response>) {
     return (
