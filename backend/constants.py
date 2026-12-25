@@ -3205,32 +3205,41 @@ STREAM_RECORD_MAX_BYTES = STREAM_HEADER_MAX_BYTES + STREAM_MAX_FRAME_BYTES_MAX
 # sandbox and a call controls every byte its relay hands over, so the work is bounded for the
 # WHOLE runner, however many calls and however hostile, in three parts, which together stay within
 # about a quarter of one core:
-#  - reading the relays' output: STREAM_RAW_BYTES_PER_SECOND, runner-wide. Reading 512 MiB off a
-#    socket costs 0.75 s of the loop thread (680 MiB per CPU-second, asyncio streams over a socket
-#    pair; Docker's exec stream demux adds to it), so 64 MiB/s is about 10 % of a core, and is the
-#    most one honest stream can send (30 fps of 2 MiB frames);
-#  - building records: STREAM_RECORDS_PER_SECOND, runner-wide. The record parser handles tiny
-#    records at 2.7 MB/s (2.7 us a record, so 12000 a second is about 3 %); the honest maximum of
-#    one relay is about a thousand (30 frames and 30 lines a second, and 32 chunks of
-#    `collhive-stream frames` per frame);
+#  - reading the relays' output: STREAM_RAW_BYTES_PER_SECOND. Reading 512 MiB off a socket costs
+#    0.75 s of the loop thread (680 MiB per CPU-second, asyncio streams over a socket pair; Docker's
+#    exec stream demux adds to it), so 64 MiB/s is about 10 % of a core, and is the most one honest
+#    stream can send (30 fps of 2 MiB frames);
+#  - building records: STREAM_RECORDS_PER_SECOND. The record parser handles tiny records at
+#    2.7 MB/s (2.7 us a record, so 12000 a second is about 3 %); the honest maximum of one relay
+#    is about a thousand (30 frames and 30 lines a second, and 32 chunks of `collhive-stream
+#    frames` per frame);
 #  - handling them (the JPEG splitter, 2.0 MB/s on its worst shape against 1500 MB/s for honest
 #    frames): STREAM_PARSE_CPU_FRACTION, 10 % of a core, charged as the loop thread's CPU time.
-# A relay is never slowed (its writers must not block): what is over a limit is read and dropped.
-# Over the parse share, the frames and lines of a relay are dropped (counted), never a reason to
-# close it. Only a flood closes a relay: when a runner-wide cap runs dry, the relays that used
-# more than their fair share (the cap divided by the active relays) over the last
-# STREAM_USAGE_WINDOW_SECONDS are closed; a relay at or under its fair share never is. Active:
-# one that delivered bytes in the last STREAM_ACTIVE_SECONDS (an idle kept process counts for
-# nothing). Per-relay limits, which would add up with the number of relays, are not used.
+# Each is a total for the runner, divided into equal shares between the ACTIVE relays (those that
+# delivered at least STREAM_ACTIVE_MIN_BYTES_PER_SECOND over the last STREAM_USAGE_WINDOW_SECONDS,
+# so an idle kept process, or a trickle, counts for nothing). A relay that has used its share is
+# PAUSED, not closed: the runner stops reading its exec stream for the time its share needs to
+# refill (at most STREAM_PAUSE_MAX_SECONDS at a time), and its output waits in the pipe. Every
+# byte and record read is charged (a relay owes the debt of the piece it just read, so a new relay
+# has no free burst), so the total converges to the cap. A paused relay's writers never wait
+# either: they drop what they would add past STREAM_SPOOL_BACKLOG_MAX pending records, so the
+# spool in the sandbox's tmpfs stays within a few frames. Over its parse share a relay's valid
+# frames and lines are dropped (counted). A relay is closed only for data that is malformed or
+# larger than its kind allows.
 STREAM_PARSE_CPU_FRACTION = 0.10
 STREAM_PARSE_BURST_SECONDS = 0.05
 STREAM_RAW_BYTES_PER_SECOND = 64 * 1024 * 1024
 STREAM_RECORDS_PER_SECOND = 12000
 STREAM_USAGE_WINDOW_SECONDS = 2.0
-STREAM_ACTIVE_SECONDS = 5.0
+STREAM_ACTIVE_MIN_BYTES_PER_SECOND = 16 * 1024
+STREAM_SHARE_BURST_SECONDS = 0.1
+STREAM_PAUSE_MAX_SECONDS = 1.0
+STREAM_SPOOL_BACKLOG_MAX = 4
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
-# often (the process's environment names the same directory, so it need not restart).
+# often (the process's environment names the same directory, so it need not restart), and the
+# request waits at most STREAM_RESTART_WAIT_SECONDS for the old relay to be gone.
 STREAM_RESTART_SECONDS = 60.0
+STREAM_RESTART_WAIT_SECONDS = 1.0
 # How long the runner waits for the relay to say it is ready (else the call runs without a
 # channel), and for it to hand over what was written before the call ended.
 STREAM_RELAY_READY_SECONDS = 3.0

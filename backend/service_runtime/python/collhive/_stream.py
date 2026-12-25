@@ -26,6 +26,9 @@ from typing import Any
 TEXT_MAX_CHARS = 300
 MAX_FPS_CEILING = 30
 MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024
+# Records already waiting in the spool past which a writer adds none (the relay is behind or
+# paused): so a slow relay never fills the sandbox's /tmp, and the tool never waits for it.
+SPOOL_BACKLOG_MAX = 4
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
@@ -136,8 +139,11 @@ class Stream:
             self._log(f"live view: {why} was dropped (later drops are not logged)")
 
     def _send(self, kind: bytes, payload: bytes) -> None:
+        spool = os.path.join(self._dir, "spool")
+        if len(os.listdir(spool)) >= SPOOL_BACKLOG_MAX:
+            return self._drop("a record while the channel is behind")
         name = uuid.uuid4().hex[:16]
-        path = os.path.join(self._dir, "spool", name)
+        path = os.path.join(spool, name)
         header = b"%s %d %d\n" % (kind, len(payload), self._window)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:

@@ -22,6 +22,7 @@ import pytest
 from backend.constants import (
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_SPOOL_BACKLOG_MAX,
     STREAM_TEXT_MAX_CHARS,
 )
 from backend.tests.fixtures.stream_channel import LocalRelay
@@ -264,6 +265,7 @@ def test_the_python_shim_mirrors_the_runners_constants():
     assert module.TEXT_MAX_CHARS == STREAM_TEXT_MAX_CHARS
     assert module.MAX_FPS_CEILING == STREAM_MAX_FPS_MAX
     assert module.MAX_FRAME_BYTES_CEILING == STREAM_MAX_FRAME_BYTES_MAX
+    assert module.SPOOL_BACKLOG_MAX == STREAM_SPOOL_BACKLOG_MAX
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -273,6 +275,7 @@ def test_the_node_shim_mirrors_the_runners_constants():
     assert f"const STREAM_MAX_FPS_CEILING = {STREAM_MAX_FPS_MAX};" in source
     assert "const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;" in source
     assert STREAM_MAX_FRAME_BYTES_MAX == 2 * 1024 * 1024
+    assert f"const STREAM_SPOOL_BACKLOG_MAX = {STREAM_SPOOL_BACKLOG_MAX};" in source
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -297,3 +300,70 @@ def test_a_status_line_is_scrubbed_of_the_calls_secrets_like_a_log_line(runtime,
     for line in lines:
         for secret in ("service-secret-5523", "oauth-token-4417", "cred-value-9981"):
             assert secret not in line
+
+
+def stalled_channel(directory: Path):
+    """A channel whose relay never reads (it is stopped or paused): the directory a relay makes,
+    its bell held open so a writer's open succeeds, and a live pid. Returns the bell's fd."""
+    (directory / "spool").mkdir(parents=True)
+    os.mkfifo(directory / "bell")
+    (directory / "pid").write_text(f"{os.getpid()}\n")
+    return os.open(directory / "bell", os.O_RDWR)
+
+
+def spooled(directory: Path) -> list[str]:
+    return sorted(p.name for p in (directory / "spool").iterdir())
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_shim_drops_instead_of_waiting_when_the_relay_is_behind(runtime, tmp_path):
+    channel = tmp_path / "stalled"
+    bell = stalled_channel(channel)
+    try:
+        plan = [
+            item for _ in range(15) for item in (["frame", 800], ["text", "line"], ["sleep", 0.11])
+        ]
+        env = {"COLLHIVE_STREAM": str(channel)}
+        (document, code) = run_shim(runtime, tmp_path, plan, env=env)
+    finally:
+        os.close(bell)
+    # It finished (nothing waited on the relay), and what is pending is a handful, not a flood.
+    assert (code, document["ok"]) == (0, True)
+    assert 0 < len(spooled(channel)) <= STREAM_SPOOL_BACKLOG_MAX
+    assert any("channel is behind" in line for line in document["logs"])
+
+
+def test_collhive_stream_drops_instead_of_waiting_when_the_relay_is_behind(tmp_path):
+    from backend.sandbox_runner.stream_channel import CLIENT_SCRIPT
+
+    channel = tmp_path / "stalled"
+    bell = stalled_channel(channel)
+    client = tmp_path / "collhive-stream"
+    client.write_text(CLIENT_SCRIPT)
+    client.chmod(0o700)
+    frame = tmp_path / "f.jpg"
+    frame.write_bytes(jpeg_bytes())
+    env = {
+        **os.environ,
+        "COLLHIVE_STREAM": str(channel),
+        "COLLHIVE_STREAM_MAX_FRAME_BYTES": "65536",
+    }
+    try:
+        for _ in range(12):  # each returns at once, whatever the relay is doing
+            for argv in (["frame", str(frame)], ["text", "hello"]):
+                done = subprocess.run([str(client), *argv], env=env, timeout=10, check=False)
+                assert done.returncode == 0
+        # `frames` keeps reading its input to the end (its writer is never made to wait) and
+        # adds nothing past the bound.
+        stream = jpeg_bytes() * 40
+        done = subprocess.run(
+            [str(client), "frames"], input=stream, env=env, timeout=20, check=False
+        )
+        assert done.returncode == 0
+    finally:
+        os.close(bell)
+    assert 0 < len(spooled(channel)) <= STREAM_SPOOL_BACKLOG_MAX
+
+
+def jpeg_bytes() -> bytes:
+    return b"\xff\xd8\xff\xda\x00\x02" + b"\x11" * 600 + b"\xff\xd9"

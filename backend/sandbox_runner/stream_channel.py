@@ -37,7 +37,6 @@ call itself is never affected, it only stops streaming.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from backend.constants import (
@@ -46,6 +45,7 @@ from backend.constants import (
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_RECORD_MAX_BYTES,
     STREAM_RELAY_BUFFER_BYTES,
+    STREAM_SPOOL_BACKLOG_MAX,
     STREAM_TEXT_MAX_CHARS,
 )
 
@@ -53,7 +53,8 @@ from backend.constants import (
 END_NAME = "_end"
 CLIENT_COMMAND = "collhive-stream"
 
-CLIENT_SCRIPT = r"""#!/bin/sh
+CLIENT_SCRIPT = (
+    r"""#!/bin/sh
 # collhive-stream: show the chat a live view while this command runs.
 #   collhive-stream frame FILE.jpg   one JPEG
 #   collhive-stream text LINE...     one status line
@@ -74,14 +75,24 @@ alive || exit 0
 kinds=,${COLLHIVE_STREAM_KINDS:-frame,text},
 max=${COLLHIVE_STREAM_MAX_FRAME_BYTES:-0}
 # put LETTER PAYLOAD-FILE: the whole record in a file of its own, then its name on the bell.
+# A writer never waits for the relay: it adds nothing while MAX records already wait in the spool
+# (the relay is behind or paused by the runner), so the spool stays a few records and a bell write
+# (a short name, the FIFO holds thousands) always finds room.
+full() { set -- "$dir"/spool/*; [ -e "$1" ] && [ "$#" -ge "$limit" ]; }
 put() {
+  full && return 2
   _n=$(wc -c < "$2" | tr -d ' ') || return 1
   _r=$(mktemp "$dir/spool/XXXXXXXXXX") || return 1
   { printf '%s %s 0\n' "$1" "$_n"; cat -- "$2"; } > "$_r" || { rm -f "$_r"; return 1; }
   alive || { rm -f "$_r"; return 1; }
   printf '%s\n' "${_r##*/}" > "$dir/bell"
 }
+limit="""
+    + str(STREAM_SPOOL_BACKLOG_MAX)
+    + r"""
+full && exit 0
 tmp=$(mktemp "$dir/spool/XXXXXXXXXX") || exit 0
+limit=$((limit + 1))  # this command's own scratch file waits in the spool too
 trap 'rm -f "$tmp"' EXIT
 case "$1" in
   frame)
@@ -103,11 +114,13 @@ case "$1" in
     while :; do
       dd bs=65536 count=1 of="$tmp" 2>/dev/null
       [ -s "$tmp" ] || break
-      put S "$tmp" || break
+      put S "$tmp"
+      [ $? -ne 1 ] || break  # 2 = dropped (relay behind): keep reading, never block
     done;;
 esac
 exit 0
 """
+)
 
 # The relay: made by the runner as `sh -c RELAY_SCRIPT sh <dir>`, as the call's own identity.
 # It makes the directory (a path that already exists fails: nothing planted is reused), writes
@@ -196,10 +209,8 @@ class RecordParser:
         self._max_buffer = max_buffer
         self._header: tuple[str, int, int] | None = None
 
-    def feed(self, data: bytes, allow: Callable[[], bool] | None = None) -> list[Record]:
-        """The records *data* completes. *allow* is asked before each record is built: False
-        raises `StreamProtocolError` (a channel that sends more records than it may is closed,
-        not skipped through: skipping a flood is the work the limit is there to refuse)."""
+    def feed(self, data: bytes) -> list[Record]:
+        """The records *data* completes."""
         buffer = self._buffer
         buffer.extend(data)
         out: list[Record] = []
@@ -218,8 +229,6 @@ class RecordParser:
                     if len(buffer) - self._off > self._max_buffer:
                         raise StreamProtocolError("the channel's buffer is full")
                     return out
-                if allow is not None and not allow():
-                    raise StreamProtocolError("the channel sent more records than it may")
                 out.append(Record(kind, window, bytes(buffer[self._off : self._off + length])))
                 self._off += length
                 self._header = None

@@ -146,6 +146,7 @@ from backend.constants import (
     SERVICE_SANDBOX_PIDS_BASE,
     SERVICE_SHM_BYTES,
     SERVICE_TMP_TMPFS_BYTES,
+    STREAM_PAUSE_MAX_SECONDS,
     service_call_tmpdir,
 )
 from backend.sandbox_runner.gpus import GpuDevice, gpu_host_config
@@ -1200,7 +1201,7 @@ class DockerStreamRelay:
         directory: str,
         marker: str | None,
         container_id: str,
-        on_data: Callable[[bytes], None],
+        on_data: Callable[[bytes], float | None],
         on_eof: Callable[[], None],
     ) -> None:
         self._backend = backend
@@ -1224,7 +1225,11 @@ class DockerStreamRelay:
                     if message is None:
                         break
                     if message.stream != _STDERR:
-                        self._on_data(message.data)
+                        # The pump says how long to leave the relay unread (its share of the
+                        # runner's limits): its output waits in the pipe, and its writers drop.
+                        pause = self._on_data(message.data)
+                        if pause:
+                            await asyncio.sleep(min(pause, STREAM_PAUSE_MAX_SECONDS))
         except (DockerError, aiohttp.ClientError, OSError, RuntimeError):
             pass
         finally:
@@ -1433,7 +1438,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         *,
         user: str | None,
         directory: str,
-        on_data: Callable[[bytes], None],
+        on_data: Callable[[bytes], float | None],
         on_eof: Callable[[], None],
     ) -> DockerStreamRelay:
         """Start the relay of a streaming call (`RELAY_SCRIPT`) in *directory* as *user* (a
