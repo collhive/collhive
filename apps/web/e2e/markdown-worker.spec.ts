@@ -59,17 +59,27 @@ test.describe("Markdown parse in a Web Worker", () => {
       w.__workerKills = 0;
       // A worker that never answers the SLOW text, and counts the times the client kills it.
       const RealWorker = window.Worker;
-      window.Worker = class extends RealWorker {
-        postMessage(message: unknown, transfer?: Transferable[]) {
+      class SilentWorker extends RealWorker {
+        postMessage(message: unknown, transfer: Transferable[]): void;
+        postMessage(message: unknown, options?: StructuredSerializeOptions): void;
+        postMessage(
+          message: unknown,
+          transferOrOptions?: Transferable[] | StructuredSerializeOptions
+        ) {
           const text = (message as { text?: unknown } | null)?.text;
           if (typeof text === "string" && text.startsWith("SLOW ")) return;
-          super.postMessage(message, transfer as Transferable[]);
+          (super.postMessage as (m: unknown, t?: unknown) => void).call(
+            this,
+            message,
+            transferOrOptions
+          );
         }
         terminate() {
           w.__workerKills += 1;
           super.terminate();
         }
-      };
+      }
+      window.Worker = SilentWorker as unknown as typeof Worker;
       w.__longTasks = [];
       try {
         new PerformanceObserver((list) => {
