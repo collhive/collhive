@@ -1,7 +1,8 @@
 {
-  "path": ["apps", "packages", "backend", "e2e", "scripts"],
+  "path": ["apps", "packages", "backend", "scripts"],
   "format": ["typescript", "tsx", "javascript", "jsx", "python"],
   "minTokens": 70,
+  "failOnEmpty": true,
   "ignore": [
     "**/node_modules/**",
     "**/.next/**",
@@ -15,6 +16,9 @@
     "**/tests/**",
     "**/test-support/**",
     "**/e2e/**",
+    "**/testing/**",
+    "**/vitest.*",
+    "**/playwright.config.*",
     "**/*.test.*",
     "**/*.spec.*",
     "**/conftest.py",

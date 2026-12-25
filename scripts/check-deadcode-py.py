@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report-only dead-code scan of backend/ with vulture (exit 0 always).
+"""Report-only dead-code scan of backend/ with vulture (exit 0 on findings, 1 on a parse error).
 
 `npm run lint:deadcode:py`. Why a wrapper and not bare `vulture`: at the 60%
 confidence floor (the only level that reports unused functions, classes and
@@ -23,6 +23,7 @@ from pathlib import Path
 
 import vulture
 from vulture.config import make_config
+from vulture.utils import ExitCode
 
 ROOT = Path(__file__).resolve().parent.parent
 # A class deriving from one of these has its body declarations (fields, columns,
@@ -99,7 +100,9 @@ def main() -> int:
     counts = Counter(i.typ for i in kept)
     kinds = ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "none"
     print(f"\nvulture: {len(kept)} unused ({kinds}) - report only")
-    return 0
+    # Findings are reported, never a failure; a file vulture could not read or
+    # parse means the scan is incomplete, so that one does fail.
+    return 1 if v.exit_code == ExitCode.InvalidInput else 0
 
 
 if __name__ == "__main__":
