@@ -8,6 +8,7 @@ import base64
 
 import pytest
 
+from backend import constants
 from backend.constants import (
     STREAM_PARSE_BURST_SECONDS,
     STREAM_PARSE_CPU_FRACTION,
@@ -843,3 +844,33 @@ def test_trickles_do_not_idle_the_runner_while_one_relay_is_hungry():
     total = _TOTALS["raw"]
     assert hub.share(hungry, "raw", 0.0) >= total * 0.75
     assert sum(hub.share(p, "raw", 0.0) for p in [*trickles, hungry]) <= total * (1 + 1e-9)
+
+
+def test_the_hub_remembers_ended_calls_for_a_while_and_only_so_many():
+    now = [0.0]
+    hub = StreamHub(clock=lambda: now[0])
+    hub.note_ended("sb", "old")
+    assert (
+        hub.was_ended("sb", "old")
+        and not hub.was_ended("sb", "never")
+        and not hub.was_ended("other", "old")
+    )
+    # Time limit: forgotten after the window.
+    now[0] = constants.STREAM_ENDED_REMEMBER_SECONDS + 1
+    assert not hub.was_ended("sb", "old")
+    # Count limit: the oldest are evicted first.
+    for i in range(constants.STREAM_ENDED_REMEMBER_MAX + 10):
+        hub.note_ended("sb", f"call-{i}")
+    assert not hub.was_ended("sb", "call-0") and hub.was_ended("sb", "call-100")
+    assert hub.was_ended("sb", f"call-{constants.STREAM_ENDED_REMEMBER_MAX + 9}")
+    assert len(hub._ended) == constants.STREAM_ENDED_REMEMBER_MAX  # noqa: SLF001
+
+
+def test_a_call_in_flight_is_not_ended_and_closing_it_records_the_end():
+    hub = StreamHub()
+    stream = CallStream(spec(call_id="c1"), window=1, clock=hub.clock)
+    assert hub.open("sb", stream)
+    hub.note_ended("sb", "c1")
+    assert not hub.was_ended("sb", "c1")  # still in flight
+    hub.close("sb", stream)
+    assert hub.was_ended("sb", "c1")

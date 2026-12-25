@@ -37,6 +37,7 @@ from backend.db.models.conversations import Conversation
 from backend.environments.live_view import Handle, HandleError, read_handle
 from backend.sandbox_runner.client import (
     OpenedStream,
+    SandboxGoneClientError,
     SandboxRunnerError,
     SandboxRunnerRequestError,
 )
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 MULTIPART_TYPE = f"multipart/x-mixed-replace; boundary={STREAM_MULTIPART_BOUNDARY}"
 STREAM_FULL_CODE = "stream_viewers_full"
+STREAM_ENDED_CODE = "stream_ended"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _ENDED = "The live view has ended."
 
@@ -80,6 +82,10 @@ def _release(user_id: UUID) -> None:
         _user_relays.pop(user_id, None)
 
 
+class StreamEndedError(Exception):
+    """The call is over (the runner's 410): nothing to wait for, nothing to retry."""
+
+
 class ViewersFullError(Exception):
     """The call has all the viewers it takes, or this process serves all it can."""
 
@@ -97,6 +103,8 @@ async def _open_on(runner_id: UUID | None, sandbox_id: str, call_id: str) -> Ope
     try:
         client = await runners.client_for_recorded(runner_id, allow_disabled=True)
         return await client.open_stream(sandbox_id, call_id)
+    except SandboxGoneClientError as exc:
+        raise StreamEndedError from exc
     except SandboxRunnerRequestError as exc:
         if exc.status_code == 404:
             return None
@@ -155,8 +163,9 @@ async def open_view(
     poll_seconds: float | None = None,
 ) -> tuple[OpenedStream, Handle]:
     """Open the view the *token* names for *caller_id*. ``NotFoundError`` for a handle that is
-    not valid, not the caller's, or a call that is not in flight (any more); ``ViewersFullError``
-    when the call or this process has all the viewers it takes.
+    not valid, not the caller's, or a call that is not in flight; ``StreamEndedError`` as soon as
+    the runner says the call is over (it stops the wait at once); ``ViewersFullError`` when the
+    call or this process has all the viewers it takes.
 
     The announcement reaches the browser before the runner has started the call's relay, so a
     stream that is not there YET is waited for: while the handle is unexpired the runner is

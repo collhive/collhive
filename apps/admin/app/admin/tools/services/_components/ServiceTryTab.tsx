@@ -33,6 +33,8 @@ import { type SentFileInfo, TryResult } from "./TryResult";
 import { TryToolInfo } from "./TryToolInfo";
 
 const DRAFT = "draft";
+/** Try it keeps asking for its view this long: the run may first start its container. */
+const TRY_LIVE_RETRY_BOUND_MS = 120_000;
 const NO_TOOLS: ServiceToolResponse[] = [];
 
 export const FILE_TOO_LARGE =
@@ -351,6 +353,7 @@ export function ServiceTryTab({
         <ToolLiveView
           live={liveView}
           open={(handle, signal) => client.openLiveView(handle, signal)}
+          retryBoundMs={TRY_LIVE_RETRY_BOUND_MS}
         />
       )}
 

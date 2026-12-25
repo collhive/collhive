@@ -1920,7 +1920,16 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
           return;
         }
         if (frame.turn_id && frame.turn_id !== turnId) return;
-        setTurns((prev) => prev.map((t) => (t.id === turnId ? { ...t, progress } : t)));
+        // A tool returned (`reading_results`, always sent, whatever the Detailed view setting;
+        // tools run one at a time): no call of this turn is running, so no live view is.
+        const toolsDone = progress.kind === "reading_results";
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === turnId
+              ? { ...t, progress, ...(toolsDone && t.liveViews ? { liveViews: undefined } : {}) }
+              : t
+          )
+        );
         return;
       }
       if (

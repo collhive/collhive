@@ -17,7 +17,8 @@ definition_hash, session_id, idle_ttl, max_lifetime — nothing else);
 one call of a service's code as a per-call uid; 409 `busy` above the cap;
 both it and `exec` take an optional `stream` spec and answer with a `stream` summary);
 `GET /sandboxes/{id}/calls/{call_id}/stream` (the live view of a call in flight,
-`multipart/x-mixed-replace`; 404 when it is not in flight);
+`multipart/x-mixed-replace`; 410 `stream_ended` for a call that is over, 404 for one it has not
+seen);
 `GET`/`PUT /sandboxes/{id}/files?path=` (raw bytes, under `/work`);
 `GET /sandboxes/{id}/files/list?path=` (the regular files directly in
 one directory under `/work`: name, size, mtime; no subdirectories, no
@@ -109,6 +110,7 @@ from backend.sandbox_runner.schemas import (
 )
 from backend.sandbox_runner.stream_hub import (
     MULTIPART_TYPE,
+    STREAM_ENDED_CODE,
     STREAM_VIEWERS_FULL_CODE,
     stream_parts,
 )
@@ -393,6 +395,13 @@ def create_runner_app(
         # ending with the call. Looking is not use: it renews no lease.
         stream = service.streams.get(sandbox_id, call_id)
         if stream is None:
+            # 410 for a call that is over (or ran with no channel): a viewer that arrives late
+            # must stop asking. 404 only for one the runner has not seen (yet).
+            if service.streams.was_ended(sandbox_id, call_id):
+                raise HTTPException(
+                    status.HTTP_410_GONE,
+                    {"code": STREAM_ENDED_CODE, "message": "the call has ended"},
+                )
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such call in flight")
         viewer = stream.subscribe()
         if viewer is None:

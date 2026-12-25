@@ -210,6 +210,15 @@ describe("ToolLiveView: opening, ending and announcing", () => {
     expect(await screen.findByRole("img", { name: "Live view of browse" })).toBeTruthy();
   });
 
+  it("a 410 (the call is over) ends it at once: no retry, nothing shown", async () => {
+    const open = vi.fn().mockRejectedValue(Object.assign(new Error("over"), { status: 410 }));
+    const onEnded = vi.fn();
+    render(<ToolLiveView live={live} open={open} onEnded={onEnded} />);
+    await waitFor(() => expect(onEnded).toHaveBeenCalledWith("call-1"));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("tool-live-line")).toBeNull();
+  });
+
   it("reports the end of the stream so the turn can drop the entry, and lets go of the request", async () => {
     const r = relay();
     const open = vi.fn().mockResolvedValue(r.response);
@@ -221,6 +230,27 @@ describe("ToolLiveView: opening, ending and announcing", () => {
     });
     await waitFor(() => expect(onEnded).toHaveBeenCalledWith("call-1"));
     expect((open.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+  });
+
+  it("announces the final line when the stream ends, even if the throttle was holding it", async () => {
+    const r = relay();
+    const onEnded = vi.fn();
+    render(
+      <ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} onEnded={onEnded} />
+    );
+    const region = screen.getByTestId("tool-live-text");
+    await act(async () => {
+      r.push(line("first"));
+    });
+    await waitFor(() => expect(region.textContent).toBe("first"));
+    await act(async () => {
+      r.push(line("the last one"));
+      r.push(END);
+    });
+    // Not waiting the second out: the end flushes it, and the region is kept for a moment.
+    await waitFor(() => expect(region.textContent).toBe("the last one"));
+    expect(onEnded).not.toHaveBeenCalled();
+    await waitFor(() => expect(onEnded).toHaveBeenCalledWith("call-1"), { timeout: 3000 });
   });
 
   it("aborts the request at once when a part is malformed", async () => {

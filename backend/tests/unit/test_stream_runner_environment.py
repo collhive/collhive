@@ -161,7 +161,7 @@ async def test_a_command_streams_frames_and_lines_to_a_viewer_and_the_result_is_
     # Gone with the call: the relay's directory, and the route.
     assert not leftovers("call-1")
     gone = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-1/stream")
-    assert gone.status_code == 404
+    assert gone.status_code == 410 and gone.json()["detail"]["code"] == "stream_ended"
 
 
 @pytest.mark.asyncio
@@ -259,8 +259,12 @@ async def test_two_commands_with_the_same_call_id_do_not_share_a_channel(world):
     await world.until_streaming(sandbox_id, "call-8")
     second = (await world.exec(sandbox_id, 'echo "[$COLLHIVE_STREAM]"', "call-8")).json()
     assert second["stdout"] == "[]\n" and second["stream"]["channel"] == "unavailable"
+    # While the first is in flight the id is live, not ended (a viewer would see the first).
     world.go()
     assert (await first).json()["stream"]["channel"] == "ok"
+    # Over: a viewer arriving late is told 410 `stream_ended`, not 404.
+    late = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-8/stream")
+    assert late.status_code == 410 and late.json()["detail"]["code"] == "stream_ended"
 
 
 @pytest.mark.asyncio

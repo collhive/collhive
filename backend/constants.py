@@ -4114,6 +4114,10 @@ LIVE_VIEW_RELAYS_PER_USER_MAX = 8
 #: before the runner has started the relay), and how often it asks.
 LIVE_VIEW_OPEN_WAIT_SECONDS = 10.0
 LIVE_VIEW_OPEN_POLL_SECONDS = 0.25
+#: The runner remembers the calls that ended (or ran with no channel) so it can tell a viewer
+#: "ended" (410) from "not started yet" (404): at most this many ids, each for this long.
+STREAM_ENDED_REMEMBER_MAX = 4096
+STREAM_ENDED_REMEMBER_SECONDS = 300.0
 # The kept last frames of one answer (outside the answer's `send_file` allowance) and the length
 # of a kept frame's file name.
 LIVE_VIEW_FRAME_FILES_MAX = 8

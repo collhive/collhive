@@ -368,6 +368,7 @@ class SessionManager:
             raise
         stream_summary: StreamSummary | None = None
         if request.stream is not None:
+            service.streams.note_ended(session.sandbox_id, request.stream.call_id)
             stream_summary = StreamSummary(channel="unavailable")
             if window is not None and session.pump is not None:
                 try:

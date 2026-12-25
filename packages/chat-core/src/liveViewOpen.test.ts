@@ -59,6 +59,59 @@ describe("openLiveViewRetrying", () => {
     expect(open.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
+  it("stops at once on a 410: the call is over", async () => {
+    const open = vi.fn().mockRejectedValue(err(410));
+    const sleep = vi.fn();
+    await expect(
+      openLiveViewRetrying(open, handleExpiring(2_000_000_000), signal(), {
+        now: () => 1_000_000_000_000,
+        sleep,
+      })
+    ).rejects.toMatchObject({ status: 410 });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("gives up after its bound even though the handle is good for much longer", async () => {
+    const open = vi.fn().mockRejectedValue(err(404));
+    let t = 1_000_000_000_000;
+    const slept: number[] = [];
+    await expect(
+      openLiveViewRetrying(open, handleExpiring(2_000_000_000), signal(), {
+        boundMs: 5000,
+        now: () => t,
+        sleep: async (ms) => {
+          slept.push(ms);
+          t += ms;
+        },
+      })
+    ).rejects.toMatchObject({ status: 404 });
+    // About once a second for the 5 s, not for the handle's remaining lifetime.
+    expect(open.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(open.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(5000);
+  });
+
+  it("the chat's default bound is short (30 s), a longer one can be passed (Try it)", async () => {
+    const attempts = async (boundMs?: number) => {
+      const open = vi.fn().mockRejectedValue(err(404));
+      let t = 1_000_000_000_000;
+      await openLiveViewRetrying(open, handleExpiring(2_000_000_000), signal(), {
+        ...(boundMs ? { boundMs } : {}),
+        now: () => t,
+        sleep: async (ms) => {
+          t += ms;
+        },
+      }).catch(() => {});
+      return open.mock.calls.length;
+    };
+    const chat = await attempts();
+    const tryIt = await attempts(120_000);
+    expect(chat).toBeGreaterThanOrEqual(28);
+    expect(chat).toBeLessThanOrEqual(32);
+    expect(tryIt).toBeGreaterThan(100);
+  });
+
   it("retries a 429 only a couple of times, with a growing wait", async () => {
     const open = vi.fn().mockRejectedValue(err(429));
     const waits: number[] = [];

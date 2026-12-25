@@ -564,3 +564,63 @@ async def test_an_open_stops_at_once_when_the_client_disconnects(monkeypatch):
     with pytest.raises(NotFoundError):
         await asyncio.wait_for(task, timeout=2)
     assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_runner_says_is_over_stops_the_wait_at_once(monkeypatch):
+    user = uuid.uuid4()
+    token = live_view.mint_handle(_handle(user_id=user))
+    asked = []
+
+    async def runner_open(runner_id, sandbox_id, call_id):
+        asked.append(call_id)
+        raise relay.StreamEndedError
+
+    monkeypatch.setattr(relay, "_open_on", runner_open)
+    monkeypatch.setattr(relay, "_owns_conversation", AsyncMock(return_value=True))
+    started = time.monotonic()
+    with pytest.raises(relay.StreamEndedError):
+        await relay.open_view(token, user, wait_seconds=30, poll_seconds=0.5)
+    assert time.monotonic() - started < 0.4 and len(asked) == 1  # no waiting, no second ask
+    assert relay._open_relays == 0 and relay._user_relays == {}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_a_runners_410_is_the_end_of_the_call_not_a_missing_stream(monkeypatch):
+    from backend.sandbox_runner.client import SandboxGoneClientError
+
+    class Client:
+        async def open_stream(self, sandbox_id, call_id):
+            raise SandboxGoneClientError("the call has ended")
+
+    async def client_for(*_a, **_k):
+        return Client()
+
+    monkeypatch.setattr(relay.runners, "client_for_recorded", client_for)
+    with pytest.raises(relay.StreamEndedError):
+        await relay._open_on(None, "sb", "c")  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_dead_views_no_longer_starve_the_next_one(monkeypatch):
+    """Eight views of calls that are over each hold no slot afterwards, so a ninth, live one
+    gets its slot (the per-user cap is 8)."""
+    user = uuid.uuid4()
+    token = live_view.mint_handle(_handle(user_id=user))
+    live = _FakeOpened([END])
+    state = {"over": True}
+
+    async def runner_open(runner_id, sandbox_id, call_id):
+        if state["over"]:
+            raise relay.StreamEndedError
+        return live
+
+    monkeypatch.setattr(relay, "_open_on", runner_open)
+    monkeypatch.setattr(relay, "_owns_conversation", AsyncMock(return_value=True))
+    for _ in range(constants.LIVE_VIEW_RELAYS_PER_USER_MAX + 3):
+        with pytest.raises(relay.StreamEndedError):
+            await relay.open_view(token, user, wait_seconds=30)
+    state["over"] = False
+    got, _h = await relay.open_view(token, user)
+    assert got is live
+    relay._release(user)  # noqa: SLF001

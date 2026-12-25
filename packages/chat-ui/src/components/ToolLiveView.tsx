@@ -9,6 +9,8 @@ interface Props {
   open: OpenLiveView;
   /** The view's stream ended (the call is over): lets the turn drop the entry. */
   onEnded?: (callId: string) => void;
+  /** How long to keep asking for a stream that is not there (default: the chat's window). */
+  retryBoundMs?: number;
 }
 
 /** The polite region announces at most about once a second; every line is shown at once. */
@@ -25,7 +27,7 @@ export const LIVE_VIEW_ANNOUNCE_MS = 1000;
  * changes. The fetch is aborted when the call's view goes away (the call or turn ended, or
  * the component unmounts).
  */
-export default function ToolLiveView({ live, open, onEnded }: Props) {
+export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Props) {
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
@@ -37,6 +39,7 @@ export default function ToolLiveView({ live, open, onEnded }: Props) {
   const latestText = useRef<string | null>(null);
   const lastAnnounce = useRef(0);
   const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const endTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The latest line, announced at once if the region has been quiet for a second, else when
   // the second is up (only the newest line then; the ones in between were still shown).
@@ -55,6 +58,7 @@ export default function ToolLiveView({ live, open, onEnded }: Props) {
   useEffect(
     () => () => {
       if (announceTimer.current) clearTimeout(announceTimer.current);
+      if (endTimer.current) clearTimeout(endTimer.current);
     },
     []
   );
@@ -72,7 +76,9 @@ export default function ToolLiveView({ live, open, onEnded }: Props) {
     };
     (async () => {
       try {
-        const res = await openLiveViewRetrying(open, live.handle, controller.signal);
+        const res = await openLiveViewRetrying(open, live.handle, controller.signal, {
+          ...(retryBoundMs !== undefined ? { boundMs: retryBoundMs } : {}),
+        });
         const body = res.body;
         if (!body) return;
         const reader = body.getReader();
@@ -93,8 +99,16 @@ export default function ToolLiveView({ live, open, onEnded }: Props) {
         // Whatever ended it, let go of the connection (and the user's relay slot) now.
         controller.abort();
         if (active) {
+          // The last line is announced even if the throttle was holding it back.
+          if (announceTimer.current) {
+            clearTimeout(announceTimer.current);
+            announceTimer.current = null;
+          }
+          if (latestText.current !== null) setAnnounced(latestText.current);
           setEnded(true);
-          endedRef.current?.(live.callId);
+          // The region stays for a moment so the final line is heard, then the turn drops us.
+          const wait = latestText.current !== null ? LIVE_VIEW_ANNOUNCE_MS * 1.5 : 0;
+          endTimer.current = setTimeout(() => endedRef.current?.(live.callId), wait);
         }
       }
     })();
@@ -178,7 +192,7 @@ export default function ToolLiveView({ live, open, onEnded }: Props) {
           whiteSpace: "nowrap",
         }}
       >
-        {shown ? announced : ""}
+        {announced}
       </div>
     </div>
   );

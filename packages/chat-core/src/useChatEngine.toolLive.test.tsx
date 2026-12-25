@@ -211,6 +211,22 @@ describe("useChatEngine — tool_live", () => {
     expect(result.current.turns[0].liveViews).toBeUndefined();
   });
 
+  it("drops the views when a tool returns (the always-sent reading_results progress)", async () => {
+    const { result, ws, turnId } = await bootAndSend();
+    await act(async () => {
+      ws.triggerFrame(live(turnId, "a"));
+    });
+    await act(async () => {
+      ws.triggerFrame({ type: "progress", turn_id: turnId, kind: "using_tool", server_name: "S" });
+    });
+    expect(result.current.turns[0].liveViews).toHaveLength(1); // still running
+    await act(async () => {
+      ws.triggerFrame({ type: "progress", turn_id: turnId, kind: "reading_results" });
+    });
+    expect(result.current.turns[0].liveViews).toBeUndefined();
+    expect(result.current.turns[0].progress?.kind).toBe("reading_results");
+  });
+
   it("ignores a frame naming another turn or carrying no handle", async () => {
     const { result, ws, turnId } = await bootAndSend();
     await act(async () => {

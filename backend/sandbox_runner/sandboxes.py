@@ -969,6 +969,8 @@ class SandboxService:
         finally:
             if pump is not None:
                 pump.abandon()
+            # Over, with or without a channel: a viewer arriving late is told so (410).
+            self.streams.note_ended(sandbox_id, stream.call_id)
 
     async def _exec_command(
         self,
@@ -1390,6 +1392,8 @@ class SandboxService:
         finally:
             if pump is not None:
                 pump.abandon()  # its reader and window; the uid cleanup stops the relay itself
+            if request.stream is not None:
+                self.streams.note_ended(sandbox_id, request.stream.call_id)
             # Shielded from a cancellation: the cleanup is not optional.
             await asyncio.shield(self._finish_call(sandbox_id, summary, uid, gone=gone))
             self.book.renew(sandbox_id)

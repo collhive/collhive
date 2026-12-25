@@ -456,6 +456,20 @@ async def test_another_user_a_forged_or_expired_handle_and_a_finished_call_are_a
 
 
 @pytest.mark.asyncio
+async def test_a_call_that_is_over_answers_410_at_once(db, runner):
+    world = await _streaming_world(db, runner)
+    owner = world.user
+    conversation = await create_conversation(db, owner.id)
+    token = _token(owner.id, conversation.id)
+    with patch.object(relay, "_open_on", AsyncMock(side_effect=relay.StreamEndedError)):
+        started = time.monotonic()
+        response = await _post(owner, token)
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == relay.STREAM_ENDED_CODE
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.asyncio
 async def test_the_viewer_caps_answer_429(db, runner):
     world = await _streaming_world(db, runner)
     owner = world.user

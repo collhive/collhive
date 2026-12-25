@@ -23,12 +23,15 @@ import math
 import re
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
 
 from backend.constants import (
     STREAM_DEMAND_WAITING_FRACTION,
     STREAM_DIR_PREFIX,
+    STREAM_ENDED_REMEMBER_MAX,
+    STREAM_ENDED_REMEMBER_SECONDS,
     STREAM_ENV,
     STREAM_ENV_KINDS,
     STREAM_ENV_MAX_FPS,
@@ -341,6 +344,9 @@ class StreamHub:
         self.clock = clock
         self._pumps: set[StreamPump] = set()
         self._tables: dict[str, tuple[float, dict[StreamPump, float]]] = {}
+        # Calls that are over, by (sandbox, call id) -> when: bounded in number and in time, so
+        # a viewer that arrives late learns "ended" (410), not "not started yet" (404).
+        self._ended: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     def attach(self, pump: StreamPump) -> None:
         self._pumps.add(pump)
@@ -403,12 +409,33 @@ class StreamHub:
         key = (sandbox_id, stream.spec.call_id)
         if self._streams.get(key) is stream:
             del self._streams[key]
+        self.note_ended(sandbox_id, stream.spec.call_id)
         return stream.finish()
+
+    def note_ended(self, sandbox_id: str, call_id: str) -> None:
+        """Remember that this call is over (also one that ran with no channel at all)."""
+        key = (sandbox_id, call_id)
+        self._ended.pop(key, None)
+        self._ended[key] = self.clock()
+        while len(self._ended) > STREAM_ENDED_REMEMBER_MAX:
+            self._ended.popitem(last=False)
+
+    def was_ended(self, sandbox_id: str, call_id: str) -> bool:
+        """Whether the call ended recently (and is not in flight now)."""
+        key = (sandbox_id, call_id)
+        at = self._ended.get(key)
+        if at is None or key in self._streams:
+            return False
+        if self.clock() - at > STREAM_ENDED_REMEMBER_SECONDS:
+            del self._ended[key]
+            return False
+        return True
 
     def drop_sandbox(self, sandbox_id: str) -> None:
         """The sandbox is gone: every call of it ends."""
         for key in [k for k in self._streams if k[0] == sandbox_id]:
             self._streams.pop(key).finish()
+            self.note_ended(*key)
 
 
 class StreamRelay(Protocol):
@@ -727,6 +754,7 @@ def payload_stream(spec: StreamSpec, window: int) -> dict[str, object]:
 BOUNDARY = STREAM_MULTIPART_BOUNDARY
 MULTIPART_TYPE = f"multipart/x-mixed-replace; boundary={BOUNDARY}"
 STREAM_VIEWERS_FULL_CODE = "stream_viewers_full"
+STREAM_ENDED_CODE = "stream_ended"
 
 
 def multipart_part(kind: str, data: bytes) -> bytes:

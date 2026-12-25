@@ -102,6 +102,11 @@ async def test_a_call_that_may_stream_gets_its_channel_its_limits_and_a_window(w
     assert base64.b64decode(body["stream"]["last_frame"]) == jpeg(b"\x06")
     # Gone with the call, and the uid is cleaned and handed back as for any call.
     assert world.service.streams.get(sandbox_id, "call-1") is None
+    # Over, with no channel: a viewer that arrives late is told so (410), not "not started" (404).
+    late = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-1/stream")
+    assert late.status_code == 410 and late.json()["detail"]["code"] == "stream_ended"
+    never = await world.http.get(f"/sandboxes/{sandbox_id}/calls/call-2/stream")
+    assert never.status_code == 404
     assert world.service.call_uids.in_use == frozenset() and world.script.cleanups
 
 
