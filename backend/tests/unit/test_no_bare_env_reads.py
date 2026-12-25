@@ -42,8 +42,10 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BACKEND_ROOT = _REPO_ROOT / "backend"
 
-# Directories under backend/ this scan skips entirely.
-_EXCLUDED_DIR_NAMES = {"tests", "__pycache__"}
+# Directories under backend/ this scan skips entirely. `service_runtime` is the shims copied into
+# service images: they run inside a sandbox, import nothing from CollHive (so no `env_*` helper
+# exists there) and read the variables the runner sets for the call (`COLLHIVE_STREAM`).
+_EXCLUDED_DIR_NAMES = {"tests", "__pycache__", "service_runtime"}
 
 # (path relative to repo root, posix-style, 1-based line number) -> a
 # one-line reason. Keep this list SHORT — a new entry needs a real

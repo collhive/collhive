@@ -1,0 +1,275 @@
+# ruff: noqa: E501 - inline fixture sources
+"""``context.stream_frame`` / ``context.stream_text`` (Node: ``streamFrame`` / ``streamText``) in
+both service shims, in run mode, against the REAL relay of the channel on the host: what reaches
+the relay, what is dropped (rate, size, kinds, JPEG magic, text length), that it never raises
+into the tool and never fails the call, and that it does nothing without a channel."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from backend.constants import (
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_TEXT_MAX_CHARS,
+)
+from backend.tests.fixtures.stream_channel import LocalRelay
+
+RUNTIME = Path(__file__).resolve().parents[2] / "service_runtime"
+PY_SHIM = RUNTIME / "python"
+NODE_SHIM = RUNTIME / "node"
+NODE = shutil.which("node")
+CTX = {"call_id": "c-1", "user": {"id": "u1", "email": "a@b.c", "display_name": "Ann"}}
+SPEC = {"max_fps": 10, "max_frame_bytes": 4096, "kinds": ["frame", "text"], "window": 7}
+
+PYTHON_SERVICE = '''
+import json, time
+from collhive import tool
+
+def jpeg(n):
+    return b"\\xff\\xd8\\xff" + b"\\x11" * (n - 5) + b"\\xff\\xd9"
+
+@tool
+def run(context, plan: str):
+    """Runs the plan."""
+    for step in json.loads(plan):
+        op = step[0]
+        if op == "frame":
+            context.stream_frame(jpeg(step[1]))
+        elif op == "bytes":
+            context.stream_frame(bytes(step[1]))
+        elif op == "text":
+            context.stream_text(step[1])
+        elif op == "sleep":
+            time.sleep(step[1])
+        elif op == "weird":
+            context.stream_frame("not bytes")
+            context.stream_frame(None)
+            context.stream_frame(12)
+            context.stream_text(None)
+            context.stream_text(object())
+    return "done"
+'''
+
+NODE_SERVICE = """
+import { tool } from "collhive";
+
+const jpeg = (n) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(n - 5, 0x11), Buffer.from([0xff, 0xd9])]);
+const sleep = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
+
+export const run = tool(
+  { description: "Runs the plan.", parameters: { plan: { type: "string" } } },
+  async (context, { plan }) => {
+    for (const step of JSON.parse(plan)) {
+      const op = step[0];
+      if (op === "frame") context.streamFrame(jpeg(step[1]));
+      else if (op === "bytes") context.streamFrame(Uint8Array.from(step[1]));
+      else if (op === "text") context.streamText(step[1]);
+      else if (op === "sleep") await sleep(step[1]);
+      else if (op === "weird") {
+        context.streamFrame("not bytes");
+        context.streamFrame(null);
+        context.streamFrame(12);
+        context.streamText(null);
+        context.streamText({});
+      }
+    }
+    return "done";
+  },
+);
+"""
+
+
+def run_shim(runtime: str, tmp_path: Path, plan: list, *, env=None, stream=SPEC):
+    """Run the tool in the real shim; (document, exit code)."""
+    payload: dict = {"tool": "run", "args": {"plan": json.dumps(plan)}, "context": CTX}
+    if stream is not None:
+        payload["stream"] = stream
+    environment = {k: v for k, v in os.environ.items() if k != "COLLHIVE_STREAM"}
+    environment.update(env or {})
+    if runtime == "python":
+        service = tmp_path / "service.py"
+        service.write_text(textwrap.dedent(PYTHON_SERVICE))
+        command = [sys.executable, "-m", "collhive._run", str(service)]
+        environment["PYTHONPATH"] = str(PY_SHIM)
+    else:
+        modules = tmp_path / "node_modules"
+        modules.mkdir(exist_ok=True)
+        if not (modules / "collhive").exists():
+            shutil.copytree(NODE_SHIM / "collhive", modules / "collhive")
+        service = tmp_path / "service.mjs"
+        service.write_text(textwrap.dedent(NODE_SERVICE))
+        command = [NODE, str(NODE_SHIM / "run.mjs"), str(service)]
+    done = subprocess.run(
+        command,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=tmp_path,
+        timeout=60,
+    )
+    lines = done.stdout.strip().splitlines()
+    assert len(lines) == 1, (done.stdout, done.stderr)
+    return json.loads(lines[0]), done.returncode
+
+
+RUNTIMES = [
+    "python",
+    pytest.param("node", marks=pytest.mark.skipif(NODE is None, reason="node is not installed")),
+]
+
+
+def run_with_channel(runtime, tmp_path, plan, **kwargs):
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            outcome = await asyncio.to_thread(
+                run_shim, runtime, tmp_path, plan, env=relay.env, **kwargs
+            )
+            await relay.flush()
+            return outcome, list(relay.records), relay.error
+
+    return asyncio.run(go())
+
+
+def frame_sizes(records) -> list[int]:
+    return [len(r.data) for r in records if r.kind == "F"]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_frames_and_lines_reach_the_channel_stamped_with_the_requests_window(runtime, tmp_path):
+    plan = [["text", "start"], ["frame", 900], ["sleep", 0.15], ["frame", 901], ["text", "end"]]
+    (document, code), records, error = run_with_channel(runtime, tmp_path, plan)
+    assert (code, document["ok"], document["result"]) == (0, True, "done")
+    assert error is None and document.get("logs", []) == []  # nothing dropped, nothing logged
+    assert frame_sizes(records) == [900, 901]
+    assert [r.data for r in records if r.kind == "T"] == [b"start", b"end"]
+    assert {r.window for r in records} == {7}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_frames_over_the_rate_are_dropped_and_the_first_drop_is_logged_once(runtime, tmp_path):
+    plan = [["frame", 900]] * 6 + [["sleep", 0.6]] + [["frame", 900]] * 3
+    (document, _), records, _ = run_with_channel(
+        runtime, tmp_path, plan, stream={**SPEC, "max_fps": 2}
+    )
+    assert frame_sizes(records) == [900, 900]  # one in the burst, one after the pause
+    logs = [line for line in document["logs"] if "live view" in line]
+    assert len(logs) == 1 and "rate of 2 a second" in logs[0]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_frame_over_the_size_or_not_a_jpeg_is_dropped(runtime, tmp_path):
+    plan = [
+        ["frame", 4097],
+        ["sleep", 0.15],
+        ["bytes", [71, 73, 70, 56, 57]],
+        ["sleep", 0.15],
+        ["frame", 4096],
+    ]
+    (document, code), records, _ = run_with_channel(runtime, tmp_path, plan)
+    assert code == 0 and frame_sizes(records) == [4096]
+    assert len([line for line in document["logs"] if "live view" in line]) == 1
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_kind_the_call_may_not_send_is_silently_a_no_op(runtime, tmp_path):
+    plan = [["frame", 900], ["text", "hello"]]
+    (document, _), records, _ = run_with_channel(
+        runtime, tmp_path, plan, stream={**SPEC, "kinds": ["text"]}
+    )
+    (tmp_path / "again").mkdir()
+    assert [r.kind for r in records] == ["T"] and document.get("logs", []) == []
+    (document, _), records, _ = run_with_channel(
+        runtime, tmp_path / "again", plan, stream={**SPEC, "kinds": ["frame"]}
+    )
+    assert [r.kind for r in records] == ["F"] and document.get("logs", []) == []
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_status_line_is_cleaned_and_cut(runtime, tmp_path):
+    long_line = "é" * (STREAM_TEXT_MAX_CHARS + 40)
+    plan = [
+        ["text", " a\tb\nc "],
+        ["sleep", 0.15],
+        ["text", long_line],
+        ["sleep", 0.15],
+        ["text", "   "],
+    ]
+    _, records, _ = run_with_channel(runtime, tmp_path, plan)
+    assert [r.data.decode() for r in records] == ["a b c", "é" * STREAM_TEXT_MAX_CHARS]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_wrong_arguments_never_raise_into_the_tool(runtime, tmp_path):
+    (document, code), records, _ = run_with_channel(runtime, tmp_path, [["weird"]])
+    assert (code, document["ok"], document["result"]) == (0, True, "done")
+    assert records == []
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_without_a_channel_or_without_a_spec_it_does_nothing(runtime, tmp_path):
+    plan = [["frame", 900], ["text", "x"], ["weird"]]
+    # No COLLHIVE_STREAM: the call may not stream, whatever the document says.
+    (tmp_path / "a").mkdir()
+    document, code = run_shim(runtime, tmp_path / "a", plan)
+    assert (code, document["ok"], document.get("logs", [])) == (0, True, [])
+
+    # A channel but no `stream` in the document (this request may not stream).
+    async def with_directory_but_no_spec():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            out = await asyncio.to_thread(
+                run_shim, runtime, tmp_path / "b", plan, env=relay.env, stream=None
+            )
+            await relay.flush()
+            return out, relay.records
+
+    (tmp_path / "b").mkdir()
+    (document, code), records = asyncio.run(with_directory_but_no_spec())
+    assert (code, document["ok"], document.get("logs", []), records) == (0, True, [], [])
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_dead_relay_does_not_block_the_tool(runtime, tmp_path):
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            os.kill(int((relay.directory / "pid").read_text()), signal.SIGKILL)
+            await asyncio.sleep(0.2)
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    run_shim, runtime, tmp_path, [["frame", 900], ["text", "x"]], env=relay.env
+                ),
+                30,
+            )
+
+    document, code = asyncio.run(go())
+    assert (code, document["ok"]) == (0, True)
+
+
+def test_the_python_shim_mirrors_the_runners_constants():
+    spec = importlib.util.spec_from_file_location("_stream", PY_SHIM / "collhive" / "_stream.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.TEXT_MAX_CHARS == STREAM_TEXT_MAX_CHARS
+    assert module.MAX_FPS_CEILING == STREAM_MAX_FPS_MAX
+    assert module.MAX_FRAME_BYTES_CEILING == STREAM_MAX_FRAME_BYTES_MAX
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_node_shim_mirrors_the_runners_constants():
+    source = (NODE_SHIM / "run.mjs").read_text()
+    assert f"const STREAM_TEXT_MAX_CHARS = {STREAM_TEXT_MAX_CHARS};" in source
+    assert f"const STREAM_MAX_FPS_CEILING = {STREAM_MAX_FPS_MAX};" in source
+    assert "const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;" in source
+    assert STREAM_MAX_FRAME_BYTES_MAX == 2 * 1024 * 1024

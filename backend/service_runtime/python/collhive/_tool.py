@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Union
 
-CONTEXT_API = 2
+CONTEXT_API = 4
 _MARK = "__collhive_tool__"
 _HOOK_MARK = "__collhive_hook__"
 #: The hooks a service may declare (CollHive calls them; the model never sees them).

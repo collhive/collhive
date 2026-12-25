@@ -33,7 +33,7 @@ def _list(tmp_path: Path, source: str) -> tuple[dict, int, str, str]:
 def _ok(tmp_path, source) -> list[dict]:
     document, code, _, stderr = _list(tmp_path, source)
     assert code == 0, (document, stderr)
-    assert document["runtime"] == "python" and document["context_api"] == 2
+    assert document["runtime"] == "python" and document["context_api"] == 4
     return document["tools"]
 
 
@@ -41,7 +41,7 @@ def _error(tmp_path, source) -> str:
     document, code, stdout, _ = _list(tmp_path, source)
     assert code != 0
     assert set(document) == {"runtime", "context_api", "error"}
-    assert document["runtime"] == "python" and document["context_api"] == 2
+    assert document["runtime"] == "python" and document["context_api"] == 4
     assert "\n" not in document["error"] and document["error"]
     assert len(stdout.strip().splitlines()) == 1
     return document["error"]

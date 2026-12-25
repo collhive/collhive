@@ -169,6 +169,7 @@ def test_a_python_service_image_bakes_in_only_the_python_shim():
         "collhive-runtime/python/collhive/_context.py",
         "collhive-runtime/python/collhive/_list.py",
         "collhive-runtime/python/collhive/_run.py",
+        "collhive-runtime/python/collhive/_stream.py",
         "collhive-runtime/python/collhive/_tool.py",
     ]
 
