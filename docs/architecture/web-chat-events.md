@@ -351,7 +351,7 @@ On a first turn, `conversation_created` goes out between steps 8 and 9.
 | `tool_limit_prompt` | `ToolLimitPromptFrame` | yes | at most once per answer, whatever the Detailed view setting: the turn is paused at its soft tool-call limit (stored, no time limit) | `useChatEngine.ts` (`tool_limit_prompt`), `answerToolLimitPrompt` |
 | `user_choice_prompt` | `UserChoicePromptFrame` | yes | whenever the built-in `ask_user` tool asks the employee to choose, whatever the Detailed view setting: the turn is paused (stored, expires after 24 hours) | `useChatEngine.ts` (`user_choice_prompt`), `answerUserChoice` |
 | `summarised` | `SummarisedFrame` | yes | whenever an update of the conversation's rolling summary succeeds during the turn, whatever the Detailed view setting; never carries the summary text | `useChatEngine.ts` (`summarised`) |
-| `tool_live` | `ToolLiveFrame` | yes | when a tool call that may show a live view starts (never for automations or Try it) | none yet |
+| `tool_live` | `ToolLiveFrame` | yes | when a tool call that may show a live view starts (never for automations or Try it) | `useChatEngine.ts` (`tool_live`) |
 | `environment_status` | `EnvironmentStatusFrame` | yes | while an execution-environment session start waits, whatever the Detailed view setting | `useChatEngine.ts` (`environment_status`) |
 | `tool_image` | none | yes | always, before `response` | `useChatEngine.ts:832-840` |
 | `response` | `ResponseFrame` | yes | the turn's last frame on success | `useChatEngine.ts:842-856` |
@@ -462,6 +462,8 @@ chat-ui and in mobile; mobile shows the name under Detailed view).
 - `server_kind` is `service` or `environment`; `kinds` is a subset of `frame`, `text`; `max_fps` is the most frames per second the call may send.
 - `handle` opens the view: `POST /api/live-view/stream` with `{handle}` in the body (never the URL) streams `multipart/x-mixed-replace` until the call ends (404 once it has; 429 `stream_viewers_full`). It expires a little after the call's timeout. See ARCHITECTURE.md "The live view relay".
 - Live only: not stored, not replayed on a resync. The call's last frame is kept as an attachment of the answer.
+- The client (`packages/chat-core/src/toolLive.ts`, `useChatEngine.ts`) keeps `Turn.liveViews` (`{callId, tool, serverId, serverKind, maxFps, kinds, handle}`, one per call, keyed by `call_id`). An entry goes when the call's `service_call` / `environment_live_view` trace row arrives (it carries the `call_id`), when the view's own stream ends, and when the turn ends (`response` or `error`). A frame naming another turn is ignored. A page reload or a resync restores no entry, so no live view is shown for a call in progress at that moment.
+- `packages/chat-ui/src/components/ToolLiveView.tsx` opens the stream (`api.openLiveView(handle, signal)`, one `POST` with the handle in the body), reads the multipart body with `LivePartReader` (`liveViewParts.ts`: parts by their `Content-Length`; a non-JPEG frame, an unknown type or an oversize part ends the view), shows NOTHING until the first part, keeps only the newest picture's object URL (revoking the one before), and aborts the request when the entry goes, the component unmounts, or the call ends. A 404 or 429 or a broken stream shows nothing and no error.
 
 ### `environment_status`
 

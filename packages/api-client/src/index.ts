@@ -171,6 +171,7 @@ import type {
   ServiceStorageDeleteResponse,
   ServiceToolSettingBody,
   ServiceToolSettingResponse,
+  ServiceTryLive,
   ServiceTryRequest,
   ServiceTryResponse,
   SetupLinkResult,
@@ -439,6 +440,14 @@ export function createClient(config: ClientConfig) {
         inline: disposition.trimStart().toLowerCase().startsWith("inline"),
       };
     },
+
+    // The live view of a running tool call: the handle from its `tool_live`
+    // frame goes in the body (never the URL), the answer is a
+    // `multipart/x-mixed-replace` stream the caller reads until the call ends.
+    // Throws `ApiError` 404 (not valid, not yours, or no longer running) or 429
+    // (all the viewers are taken). `signal` ends the stream.
+    openLiveView: (handle: string, signal?: AbortSignal): Promise<Response> =>
+      http.raw("POST", "/api/live-view/stream", { body: { handle }, signal }),
 
     // A platform that downloaded a file itself (`attachmentDownloadRequest`)
     // reports a 401 here, so it goes through `onUnauthorized` like every
@@ -921,6 +930,12 @@ export function createClient(config: ClientConfig) {
           "DELETE",
           `/api/admin/tools/services/${serviceId}/secrets/${encodeURIComponent(name)}`
         ),
+
+      // Try it's live view: mint the call id and access handle BEFORE the run (which
+      // answers only when it ends); the run takes the id as `live_call_id` and the page
+      // opens the view with `openLiveView(handle)` while it goes.
+      tryServiceLive: (serviceId: string): Promise<ServiceTryLive> =>
+        http("POST", `/api/admin/tools/services/${serviceId}/try/live`),
 
       // Try it: always 200; a failed call is an `outcome`, not an HTTP error.
       tryService: (serviceId: string, body: ServiceTryRequest): Promise<ServiceTryResponse> =>

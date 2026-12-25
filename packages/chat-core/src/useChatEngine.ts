@@ -16,6 +16,7 @@ import type {
   RoutedPayload,
   SaveAsSuggestionOut,
   SecretItemOut,
+  ToolLiveFrame,
   TraceEventFrame,
   TraceEventOut,
   UsageOut,
@@ -68,6 +69,7 @@ import { canContinue, canResumeTurn, canStopTurns, STOPPED_TURN_DETAIL } from ".
 import { runWroteTools } from "./runRedo";
 import type { InvokedSkill } from "./skillInvocation";
 import { takeChunk, takeSnapshot } from "./streamedText";
+import { applyToolLive, endToolLive, LIVE_VIEW_END_EVENTS } from "./toolLive";
 import { anyTurnInFlight, isTurnInFlight, sendingBlocked } from "./turnInFlight";
 import type {
   ConsentStatus,
@@ -1598,6 +1600,21 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         const ownId = frame.turn_id;
         if (!ownId && !fallbackId) return;
 
+        // The row that ends a call's live view carries the call's id.
+        const endedCall = (frame.payload as { call_id?: unknown } | undefined)?.call_id;
+        if (
+          typeof endedCall === "string" &&
+          LIVE_VIEW_END_EVENTS.includes(frame.event_type ?? "")
+        ) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.liveViews?.some((v) => v.callId === endedCall)
+                ? { ...t, liveViews: endToolLive(t.liveViews, endedCall) }
+                : t
+            )
+          );
+        }
+
         const traceEvent: TraceEventFrame = {
           type: "trace_event",
           event_type: frame.event_type ?? "",
@@ -2078,6 +2095,19 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         return;
       }
 
+      // A tool call that may show a live view. Live state only,
+      // like the environment start line: dropped when its call or the turn ends.
+      if (frame.type === "tool_live") {
+        const live = frame as unknown as ToolLiveFrame;
+        if (live.turn_id && live.turn_id !== turnId) return;
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === turnId ? { ...t, liveViews: applyToolLive(t.liveViews, live) } : t
+          )
+        );
+        return;
+      }
+
       if (frame.type === "text_chunk") {
         if (frame.turn_id && frame.turn_id !== turnId) return;
         const chunk = frame.content ?? "";
@@ -2132,6 +2162,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                   toolConfirmPrompt: undefined,
                   pausedFor: undefined,
                   environmentStarts: undefined,
+                  liveViews: undefined,
                   retryWait: undefined,
                   progress: undefined,
                   waiting: undefined,
@@ -2201,6 +2232,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                   toolConfirmPrompt: undefined,
                   pausedFor: undefined,
                   environmentStarts: undefined,
+                  liveViews: undefined,
                   retryWait: undefined,
                   progress: undefined,
                   responseText: t.continuing.base,
@@ -2218,6 +2250,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                     toolConfirmPrompt: undefined,
                     pausedFor: undefined,
                     environmentStarts: undefined,
+                    liveViews: undefined,
                     retryWait: undefined,
                     progress: undefined,
                     errorDetail: frame.detail ?? "An error occurred.",

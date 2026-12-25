@@ -980,6 +980,14 @@ export default function ChatScreen({
     personas: personasApi.personas,
   });
   const fileActions = useFileActions(session.readyClient, selectedId);
+  const readyClient = session.readyClient;
+  const openLiveView = useMemo(
+    () =>
+      readyClient
+        ? (handle: string, signal: AbortSignal) => readyClient.openLiveView(handle, signal)
+        : undefined,
+    [readyClient]
+  );
   // Files already attached are re-checked when the policy changes (a
   // sandbox-only file fails once no environment persona is in play).
   // biome-ignore lint/correctness/useExhaustiveDependencies: revalidateAttachments is the engine's stable-by-behaviour function
@@ -1862,6 +1870,7 @@ export default function ChatScreen({
                         onDismissSaveAs={index === turns.length - 1 ? dismissSaveAs : undefined}
                         onToolConfirm={respondToolConfirm}
                         fileActions={fileActions}
+                        openLiveView={openLiveView}
                         // The turn's own activity dot: the latest turn only.
                         showActivity={index === turns.length - 1}
                         // "Earlier messages were summarised" and its Show summary.

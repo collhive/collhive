@@ -1,0 +1,246 @@
+/**
+ * The live view of a running tool call, against a mocked relay stream: nothing until the first
+ * part, a frame then a line, only the latest object URL held, abort on unmount and on the end,
+ * a 404 / 429 shows nothing, the enlarge action and the accessibility attributes.
+ */
+import type { ToolLive, Turn } from "@collhive/chat-core";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import MessageBubble from "./MessageBubble";
+import ToolLiveView from "./ToolLiveView";
+
+const enc = new TextEncoder();
+const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
+
+function part(type: string, data: Uint8Array): Uint8Array {
+  const head = enc.encode(
+    `--collhive-stream\r\nContent-Type: ${type}\r\nContent-Length: ${data.length}\r\n\r\n`
+  );
+  const out = new Uint8Array(head.length + data.length + 2);
+  out.set(head, 0);
+  out.set(data, head.length);
+  out.set(enc.encode("\r\n"), head.length + data.length);
+  return out;
+}
+const frame = () => part("image/jpeg", JPEG);
+const line = (t: string) => part("text/plain; charset=utf-8", enc.encode(t));
+const END = enc.encode("--collhive-stream--\r\n");
+
+/** A relay body the test pushes parts into. */
+function relay() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  return {
+    response: new Response(body, { status: 200 }),
+    push: (bytes: Uint8Array) => controller.enqueue(bytes),
+    close: () => controller.close(),
+  };
+}
+
+const live: ToolLive = {
+  callId: "call-1",
+  tool: "browse",
+  serverId: "svc",
+  serverKind: "service",
+  maxFps: 10,
+  kinds: ["frame", "text"],
+  handle: "the.handle",
+};
+
+let created: string[];
+let revoked: string[];
+
+beforeEach(() => {
+  created = [];
+  revoked = [];
+  let n = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+    const url = `blob:frame-${++n}`;
+    created.push(url);
+    return url;
+  });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+    revoked.push(url);
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe("ToolLiveView", () => {
+  it("shows nothing until the first part arrives, then the picture and the line", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    render(<ToolLiveView live={live} open={open} />);
+    expect(open).toHaveBeenCalledWith("the.handle", expect.any(AbortSignal));
+    expect(screen.queryByText("Live view")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+    await act(async () => {
+      r.push(frame());
+    });
+    const img = await screen.findByRole("img", { name: "Live view of browse" });
+    expect(img.getAttribute("src")).toBe("blob:frame-1");
+    expect(screen.getByText("Live view")).toBeTruthy();
+    await act(async () => {
+      r.push(line("Opening the page"));
+    });
+    expect(await screen.findByText("Opening the page")).toBeTruthy();
+  });
+
+  it("a line alone is enough to show the view", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    await act(async () => {
+      r.push(line("Warming up"));
+    });
+    expect(await screen.findByText("Warming up")).toBeTruthy();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("keeps only the latest picture: each new one revokes the one before", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        r.push(frame());
+      });
+      await waitFor(() => expect(created).toHaveLength(i + 1));
+    }
+    expect(screen.getByRole("img").getAttribute("src")).toBe("blob:frame-3");
+    expect(revoked).toEqual(["blob:frame-1", "blob:frame-2"]);
+  });
+
+  it("aborts the request and revokes the picture on unmount", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    const { unmount } = render(<ToolLiveView live={live} open={open} />);
+    await act(async () => {
+      r.push(frame());
+    });
+    await screen.findByRole("img");
+    const signal = open.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
+    expect(revoked).toContain("blob:frame-1");
+  });
+
+  it("disappears when the stream ends, and when the closing delimiter arrives", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    await act(async () => {
+      r.push(frame());
+    });
+    await screen.findByRole("img");
+    await act(async () => {
+      r.push(END);
+    });
+    await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
+    expect(screen.queryByText("Live view")).toBeNull();
+  });
+
+  it.each([404, 429])("shows nothing, and no error, for a %s", async (status) => {
+    const open = vi.fn().mockRejectedValue(Object.assign(new Error("no"), { status }));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<ToolLiveView live={live} open={open} />);
+    await waitFor(() => expect(open).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByText("Live view")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("a malformed body ends the view quietly", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    await act(async () => {
+      r.push(frame());
+    });
+    await screen.findByRole("img");
+    await act(async () => {
+      r.push(enc.encode("<html>garbage that is long enough to be read</html>"));
+    });
+    await waitFor(() => expect(screen.queryByRole("img")).toBeNull());
+  });
+
+  it("the picture enlarges and shrinks from a button the keyboard reaches", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    await act(async () => {
+      r.push(frame());
+    });
+    const button = await screen.findByRole("button", { name: "Enlarge the live view of browse" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.tabIndex).toBe(0);
+    fireEvent.click(button);
+    const smaller = screen.getByRole("button", { name: "Make smaller the live view of browse" });
+    expect(smaller.getAttribute("aria-expanded")).toBe("true");
+    expect((screen.getByRole("img") as HTMLImageElement).style.maxWidth).toBe("100%");
+  });
+
+  it("the status line is in a polite live region that exists before it has text", async () => {
+    const r = relay();
+    render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
+    const region = screen.getByTestId("tool-live-text");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.textContent).toBe("");
+    await act(async () => {
+      r.push(line("Step 2 of 5"));
+    });
+    await waitFor(() => expect(region.textContent).toBe("Step 2 of 5"));
+    expect(screen.getByTestId("tool-live-text")).toBe(region);
+  });
+});
+
+function turn(overrides: Partial<Turn> = {}): Turn {
+  return {
+    id: "turn-1",
+    userText: "go",
+    traceEvents: [],
+    responseText: "",
+    errorDetail: null,
+    status: "pending",
+    persona: null,
+    consentState: null,
+    credentialState: null,
+    ...overrides,
+  };
+}
+
+describe("ToolLiveView in the message bubble", () => {
+  function bubble(t: Turn, openLiveView?: (h: string, s: AbortSignal) => Promise<Response>) {
+    return (
+      <MessageBubble
+        turn={t}
+        detailedView={false}
+        appDisplayName="Acme"
+        popupCount={0}
+        onInlineConnect={vi.fn()}
+        openLiveView={openLiveView}
+      />
+    );
+  }
+
+  it("is drawn for a pending turn's live call and gone when the turn is done", async () => {
+    const r = relay();
+    const open = vi.fn().mockResolvedValue(r.response);
+    const { rerender } = render(bubble(turn({ liveViews: [live] }), open));
+    await act(async () => {
+      r.push(frame());
+    });
+    await screen.findByRole("img", { name: "Live view of browse" });
+    const signal = open.mock.calls[0][1] as AbortSignal;
+    rerender(bubble(turn({ liveViews: undefined, status: "done", responseText: "ok" }), open));
+    expect(screen.queryByRole("img", { name: "Live view of browse" })).toBeNull();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("opens nothing without an opener or without a live call", () => {
+    const open = vi.fn();
+    render(bubble(turn({ liveViews: [live] })));
+    render(bubble(turn(), open));
+    expect(open).not.toHaveBeenCalled();
+  });
+});
