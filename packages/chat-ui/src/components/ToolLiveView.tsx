@@ -105,7 +105,12 @@ export default function ToolLiveView({ live, open, onEnded, retryBoundMs }: Prop
           for (const part of parts.feed(value)) {
             if (!active) return;
             if (part.kind === "frame") show(part.data);
-            else setText(part.text);
+            else {
+              // Held now, not after the next render: the end of the stream may follow before
+              // the render that would copy it, and the final line must still be announced.
+              latestText.current = part.text;
+              setText(part.text);
+            }
           }
           if (parts.ended) break;
         }

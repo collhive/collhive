@@ -41,6 +41,15 @@ function relay() {
   };
 }
 
+/** Fake timers: the announce throttle, the retry sleep and the end hold are driven explicitly. */
+const tick = (ms = 0) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await tick(0);
+};
+
 const live: ToolLive = {
   callId: "call-1",
   tool: "browse",
@@ -67,7 +76,10 @@ beforeEach(() => {
     revoked.push(url);
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("ToolLiveView", () => {
   it("shows nothing until the first part arrives, then the picture and the line", async () => {
@@ -200,14 +212,19 @@ describe("ToolLiveView: opening, ending and announcing", () => {
   it("a first 404 (the runner has not registered the stream yet) is retried and the view then appears", async () => {
     const r = relay();
     const open = vi.fn().mockRejectedValueOnce(notThere).mockResolvedValue(r.response);
+    vi.useFakeTimers();
     render(<ToolLiveView live={live} open={open} />);
-    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(open).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("img")).toBeNull();
-    await waitFor(() => expect(open).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await tick(3000);
+    await settle();
+    expect(open).toHaveBeenCalledTimes(2);
     await act(async () => {
       r.push(frame());
     });
-    expect(await screen.findByRole("img", { name: "Live view of browse" })).toBeTruthy();
+    await settle();
+    expect(screen.getByRole("img", { name: "Live view of browse" })).toBeTruthy();
   });
 
   it("a 410 (the call is over) ends it at once: no retry, nothing shown", async () => {
@@ -233,6 +250,7 @@ describe("ToolLiveView: opening, ending and announcing", () => {
   });
 
   it("announces the final line when the stream ends, even if the throttle was holding it", async () => {
+    vi.useFakeTimers();
     const r = relay();
     const onEnded = vi.fn();
     render(
@@ -242,15 +260,21 @@ describe("ToolLiveView: opening, ending and announcing", () => {
     await act(async () => {
       r.push(line("first"));
     });
-    await waitFor(() => expect(region.textContent).toBe("first"));
+    await settle();
+    expect(region.textContent).toBe("first");
     await act(async () => {
       r.push(line("the last one"));
       r.push(END);
     });
-    // Not waiting the second out: the end flushes it, and the region is kept for a moment.
-    await waitFor(() => expect(region.textContent).toBe("the last one"));
+    await settle();
+    // No time has passed: the end flushes the line the throttle was holding, and the region is
+    // kept for a moment.
+    expect(region.textContent).toBe("the last one");
     expect(onEnded).not.toHaveBeenCalled();
-    await waitFor(() => expect(onEnded).toHaveBeenCalledWith("call-1"), { timeout: 3000 });
+    await tick(1499);
+    expect(onEnded).not.toHaveBeenCalled();
+    await tick(1);
+    expect(onEnded).toHaveBeenCalledWith("call-1");
   });
 
   it("aborts the request at once when a part is malformed", async () => {
@@ -264,22 +288,28 @@ describe("ToolLiveView: opening, ending and announcing", () => {
   });
 
   it("shows every line but announces at most about one a second", async () => {
+    vi.useFakeTimers();
     const r = relay();
     render(<ToolLiveView live={live} open={vi.fn().mockResolvedValue(r.response)} />);
     const region = screen.getByTestId("tool-live-text");
     await act(async () => {
       r.push(line("one"));
     });
-    await waitFor(() => expect(region.textContent).toBe("one"));
+    await settle();
+    expect(region.textContent).toBe("one");
     await act(async () => {
       r.push(line("two"));
       r.push(line("three"));
     });
+    await settle();
     // Shown at once ...
-    await waitFor(() => expect(screen.getByTestId("tool-live-line").textContent).toBe("three"));
+    expect(screen.getByTestId("tool-live-line").textContent).toBe("three");
     // ... but the region has not been told yet, and then hears only the newest.
     expect(region.textContent).toBe("one");
-    await waitFor(() => expect(region.textContent).toBe("three"), { timeout: 3000 });
+    await tick(999);
+    expect(region.textContent).toBe("one");
+    await tick(1);
+    expect(region.textContent).toBe("three");
   });
 });
 
@@ -321,12 +351,14 @@ describe("ToolLiveView in the message bubble: the end of a call", () => {
     const r = relay();
     const open = vi.fn().mockResolvedValue(r.response);
     const onEnd = vi.fn();
+    vi.useFakeTimers();
     const { rerender } = render(bubble(turn({ liveViews: [live] }), open, onEnd));
     await act(async () => {
       r.push(line("working"));
     });
-    const region = await screen.findByTestId("tool-live-text");
-    await waitFor(() => expect(region.textContent).toBe("working"));
+    await settle();
+    const region = screen.getByTestId("tool-live-text");
+    expect(region.textContent).toBe("working");
     // The last line, then (a tool returned) the engine marks the view ending, then the stream ends.
     await act(async () => {
       r.push(line("all done"));
@@ -335,24 +367,31 @@ describe("ToolLiveView in the message bubble: the end of a call", () => {
     await act(async () => {
       r.push(END);
     });
+    await settle();
     // Still mounted, and the final line is announced although the throttle held it.
-    await waitFor(() => expect(screen.getByTestId("tool-live-text").textContent).toBe("all done"));
+    expect(screen.getByTestId("tool-live-text").textContent).toBe("all done");
     expect(onEnd).not.toHaveBeenCalled();
     // Only after the hold does the turn drop it.
-    await waitFor(() => expect(onEnd).toHaveBeenCalledWith("call-1"), { timeout: 3000 });
+    await tick(1500);
+    expect(onEnd).toHaveBeenCalledWith("call-1");
   });
 
   it("closes a stream the server did not close once the call is over", async () => {
     const r = relay();
     const open = vi.fn().mockResolvedValue(r.response);
     const onEnd = vi.fn();
+    vi.useFakeTimers();
     const { rerender } = render(bubble(turn({ liveViews: [live] }), open, onEnd));
     await act(async () => {
       r.push(frame());
     });
-    await screen.findByRole("img");
+    await settle();
+    expect(screen.getByRole("img")).toBeTruthy();
     rerender(bubble(turn({ liveViews: [{ ...live, ending: true }] }), open, onEnd));
-    await waitFor(() => expect(onEnd).toHaveBeenCalledWith("call-1"), { timeout: 5000 });
+    await tick(2000); // the grace, then the abort closes the stream
+    await settle();
+    await tick(2000); // and the hold
+    expect(onEnd).toHaveBeenCalledWith("call-1");
     expect((open.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
   });
 
