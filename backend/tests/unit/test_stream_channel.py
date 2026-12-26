@@ -520,3 +520,71 @@ async def test_the_relay_takes_a_slot_frame_whole_skips_a_stale_ring_and_refuses
         leftover = [p.name for p in relay.directory.iterdir() if p.name == "taken"]
     assert data == [jpeg(), jpeg(b"\x01")] and error is None
     assert not left and not leftover
+
+
+def relay_with_own_stdout(tmp_path, *, nonblocking: bool):
+    """The real relay script with a pipe made here as its stdout (a 4 KiB one, optionally not
+    blocking), after it has said READY. Returns the process, our end of the pipe and the channel
+    directory."""
+    import fcntl
+    import select
+
+    reader, writer = os.pipe()
+    fcntl.fcntl(reader, 1031, 4096)  # F_SETPIPE_SZ
+    if nonblocking:
+        os.set_blocking(writer, False)
+    directory = tmp_path / "ch"
+    process = subprocess.Popen(
+        ["/bin/sh", "-c", RELAY_SCRIPT, "sh", str(directory)],
+        stdin=subprocess.DEVNULL,
+        stdout=writer,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "STREAM_RELAY_TRACE": "1"},
+        start_new_session=True,
+    )
+    os.close(writer)
+    ready = b""
+    while not ready.endswith(b"R 0 0\n"):
+        assert select.select([reader], [], [], 10)[0], "the relay did not say READY"
+        ready += os.read(reader, 6 - len(ready))
+    return process, reader, directory
+
+
+def ring_a_record(directory, size: int) -> None:
+    (directory / "spool" / "aaaa").write_bytes(b"F %d 0\n" % size + b"x" * size)
+    fd = os.open(directory / "bell", os.O_WRONLY)
+    try:
+        os.write(fd, b"aaaa\n")
+    finally:
+        os.close(fd)
+
+
+def test_a_relay_whose_channel_cannot_be_written_stops_and_never_claims_the_frame(tmp_path):
+    """The pipe is not blocking and full: the write fails part-way. The relay says so, ends, and
+    never reports the record as delivered (the runner sees the channel end)."""
+    process, reader, directory = relay_with_own_stdout(tmp_path, nonblocking=True)
+    try:
+        ring_a_record(directory, 200 * 1024)
+        _, stderr = process.communicate(timeout=20)
+        text = stderr.decode()
+        assert process.returncode == 1, text
+        assert "writing the channel failed" in text, text
+        assert "delivered" not in text, text
+        assert not (directory / "spool" / "aaaa").exists()
+    finally:
+        os.close(reader)
+        if process.poll() is None:
+            os.killpg(process.pid, 9)
+
+
+def test_a_relay_whose_reader_is_gone_ends_and_never_claims_the_frame(tmp_path):
+    process, reader, directory = relay_with_own_stdout(tmp_path, nonblocking=False)
+    os.close(reader)
+    ring_a_record(directory, 200 * 1024)
+    try:
+        _, stderr = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, 9)
+    assert process.returncode != 0
+    assert "delivered" not in stderr.decode()

@@ -95,6 +95,13 @@ class LocalRelay:
         finally:
             os.close(write_fd)  # the relay holds the only writer: its end is our EOF
         self._read_fd = read_fd
+        # A relay writing a non-blocking pipe loses what does not fit instead of waiting: refuse
+        # to run on one (the two ends of a pipe are separate descriptions: only the child's own
+        # end matters, and /proc says how it is open).
+        flags = self.relay_stdout_flags()
+        assert flags is None or not flags & os.O_NONBLOCK, (
+            f"the relay's stdout is not blocking (flags {flags:o})"
+        )
         os.set_blocking(read_fd, False)
         self._loop = asyncio.get_running_loop()
         self._loop.add_reader(read_fd, self._on_readable)
@@ -152,6 +159,17 @@ class LocalRelay:
     def resume_reading(self) -> None:
         self._loop.add_reader(self._read_fd, self._on_readable)
 
+    def relay_stdout_flags(self) -> int | None:
+        """The open flags of the relay's stdout (None where /proc does not say)."""
+        assert self._process is not None
+        try:
+            for line in Path(f"/proc/{self._process.pid}/fdinfo/1").read_text().splitlines():
+                if line.startswith("flags:"):
+                    return int(line.split()[1], 8)
+        except (OSError, ValueError):
+            pass
+        return None
+
     def bell_pending(self) -> int:
         """How many bytes of rings the bell holds, unread (looked at, not taken: the relay is the
         bell's only reader)."""
@@ -163,7 +181,17 @@ class LocalRelay:
 
     def describe(self) -> str:
         """Everything that explains a relay that is not where a test expects it."""
-        lines = [f"relay pipe: {self.pipe_bytes} bytes; eof={self.eof}; error={self.error!r}"]
+        try:
+            os.fstat(self._read_fd)
+            reader = "open"
+        except OSError:
+            reader = "CLOSED"
+        flags = self.relay_stdout_flags() if self._process is not None else None
+        lines = [
+            f"relay pipe: {self.pipe_bytes} bytes; eof={self.eof}; error={self.error!r}; "
+            f"our end {reader}; relay stdout flags "
+            f"{'unknown' if flags is None else format(flags, 'o')}"
+        ]
         process = self._process
         if process is not None:
             try:

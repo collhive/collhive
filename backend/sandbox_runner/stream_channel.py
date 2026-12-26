@@ -260,8 +260,9 @@ exit 0
 # The relay: made by the runner as `sh -c RELAY_SCRIPT sh <dir>`, as the call's own identity.
 # It makes the directory (a path that already exists fails: nothing planted is reused), writes
 # the client command, says READY on stdout and then copies, in the order rung, every record whose
-# name arrives on the bell. Its stdout is the channel; stderr carries nothing
-# unless STREAM_RELAY_TRACE is set (the tests do), when it says what the relay did with each ring.
+# name arrives on the bell. Its stdout is the channel. Its stderr carries nothing
+# unless STREAM_RELAY_TRACE is set (the tests do), when it says what the relay did with each ring,
+# and the one line it writes when it stops because the channel cannot be written (see `deliver`).
 RELAY_SCRIPT = (
     r"""umask 077
 dir=$1
@@ -277,6 +278,15 @@ chmod 0700 "$dir/bin/collhive-stream" || exit 1
 exec 3<> "$dir/bell" || exit 1
 printf 'R 0 0\n'
 trace() { [ -z "$STREAM_RELAY_TRACE" ] || printf 'relay: %s\n' "$*" >&2; }
+# broken STATUS FILE: a write to the channel failed (the reader is gone, or the pipe is not
+# blocking and was full): the record is cut or lost and the next would follow it as if whole, so
+# the relay does not go on. It says so on stderr, removes the file and ends; the runner sees the
+# channel end (and so a broken stream), never a frame that was reported delivered and was not.
+broken() {
+  echo "collhive-stream relay: writing the channel failed (status $1): stopping" >&2
+  rm -f -- "$2"
+  exit 1
+}
 # deliver FILE: one record a file, in an envelope that says how big the file is: a file over one
 # maximum record is refused unread. The file is removed either way.
 deliver() {
@@ -285,8 +295,7 @@ deliver() {
   if [ "$size" -gt 0 ] && [ "$size" -le """
     + str(STREAM_RECORD_MAX_BYTES)
     + r""" ]; then
-    printf 'P %s 0\n' "$size"
-    head -c "$size" -- "$1"
+    printf 'P %s 0\n' "$size" && head -c "$size" -- "$1" || broken $? "$1"
     trace "delivered ${1##*/}"
   else
     trace "refused ${1##*/}: $size bytes, over the most a record may be or empty"
