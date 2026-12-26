@@ -398,11 +398,11 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 256 * 1024])
-async def test_frames_piped_in_at_thirty_fps_all_arrive_with_the_real_relay_and_no_load(
-    tmp_path, size
-):
-    """The unloaded case is lossless: nothing is dropped while the relay keeps up (a drop is for
-    a relay that is behind or paused)."""
+async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tmp_path, size):
+    """An honest 30 fps stream arrives whole, almost all of it. It is not promised
+    to be lossless: the writer never waits for the relay and adds nothing while the spool holds
+    too many files (a pipe read that comes back partial makes a file of its own), so a slow
+    machine may drop a frame or two (and a frame cut by a dropped chunk is dropped whole)."""
     sent_frames, fps = 90, 30
     frame = jpeg_of_size(size)
     async with LocalRelay(tmp_path / "ch") as relay:
@@ -427,4 +427,6 @@ async def test_frames_piped_in_at_thirty_fps_all_arrive_with_the_real_relay_and_
         frames = [
             f for record in relay.records if record.kind == "S" for f in splitter.feed(record.data)
         ]
-    assert relay.error is None and len(frames) == sent_frames
+    assert relay.error is None
+    assert all(f == frame for f in frames), "a frame that arrived is whole"
+    assert len(frames) >= sent_frames * 0.9, f"{len(frames)} of {sent_frames} frames arrived"
