@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import signal
 import subprocess
 
 import pytest
 
-from backend.constants import STREAM_HEADER_MAX_BYTES, STREAM_MAX_FRAME_BYTES_MAX
+from backend.constants import (
+    STREAM_HEADER_MAX_BYTES,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_RECORD_MAX_BYTES,
+    STREAM_SPOOL_BACKLOG_FILES,
+    STREAM_SPOOL_BACKLOG_FRAMES,
+)
 from backend.sandbox_runner.stream_channel import (
     RELAY_SCRIPT,
     JpegSplitter,
@@ -396,15 +403,20 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
     assert data == [b"honest", b"honest"] and not left and error is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 256 * 1024])
-async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tmp_path, size):
-    """An honest 30 fps stream arrives whole, almost all of it. It is not promised
-    to be lossless: the writer never waits for the relay and adds nothing while the spool holds
-    too many files (a pipe read that comes back partial makes a file of its own), so a slow
-    machine may drop a frame or two (and a frame cut by a dropped chunk is dropped whole)."""
+def numbered_frame(index: int, size: int) -> bytes:
+    """A frame of exactly *size* bytes that says which it is (its entropy byte)."""
+    return jpeg(bytes([index + 1]) * (size - len(jpeg(b""))))
+
+
+def frame_number(frame: bytes) -> int:
+    return frame[len(jpeg(b"")) - 2] - 1  # the first entropy byte, before the end marker
+
+
+async def thirty_fps(tmp_path, size: int, *, starve: bool = False):
+    """90 numbered frames at 30 fps through `collhive-stream frames` and the real relay (the
+    relay stopped for 150 of every 200 ms when *starve*). Returns the frame numbers that arrived,
+    the relay's error and how full the spool got."""
     sent_frames, fps = 90, 30
-    frame = jpeg_of_size(size)
     async with LocalRelay(tmp_path / "ch") as relay:
         env = {**relay.env, "COLLHIVE_STREAM_MAX_FRAME_BYTES": str(2 * 1024 * 1024)}
         process = await asyncio.create_subprocess_exec(
@@ -413,20 +425,98 @@ async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tm
             stdin=subprocess.PIPE,
             env=env,
         )
-        started = asyncio.get_running_loop().time()
+
+        async def starver():
+            while True:
+                os.kill(relay._process.pid, signal.SIGSTOP)
+                await asyncio.sleep(0.15)
+                os.kill(relay._process.pid, signal.SIGCONT)
+                await asyncio.sleep(0.05)
+
+        starving = asyncio.ensure_future(starver()) if starve else None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         for index in range(sent_frames):
-            process.stdin.write(frame)
+            process.stdin.write(numbered_frame(index, size))
             await process.stdin.drain()
-            wait = started + (index + 1) / fps - asyncio.get_running_loop().time()
+            wait = started + (index + 1) / fps - loop.time()
             if wait > 0:
                 await asyncio.sleep(wait)
         process.stdin.close()
         assert await asyncio.wait_for(process.wait(), 60) == 0
+        if starving is not None:
+            starving.cancel()
+            await asyncio.gather(starving, return_exceptions=True)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(relay._process.pid, signal.SIGCONT)
         await relay.flush()
         splitter = JpegSplitter(2 * 1024 * 1024)
         frames = [
             f for record in relay.records if record.kind == "S" for f in splitter.feed(record.data)
         ]
-    assert relay.error is None
-    assert all(f == frame for f in frames), "a frame that arrived is whole"
-    assert len(frames) >= sent_frames * 0.9, f"{len(frames)} of {sent_frames} frames arrived"
+        peak = (relay.peak_files, relay.peak_bytes)
+    assert all(f == numbered_frame(frame_number(f), size) for f in frames), "a frame is whole"
+    return [frame_number(f) for f in frames], relay.error, peak
+
+
+def spool_limit_may_have_been_reached(peak: tuple[int, int]) -> bool:
+    """The writer adds nothing to the spool at 64 files or 4 maximum frames (8 MiB here); the
+    peak is polled, so this takes a margin."""
+    files, size = peak
+    return files >= STREAM_SPOOL_BACKLOG_FILES - 8 or size >= 0.85 * STREAM_SPOOL_BACKLOG_FRAMES * (
+        2 * 1024 * 1024
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 250 * 1024, 256 * 1024])
+async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tmp_path, size):
+    """An honest 30 fps stream arrives whole and complete: every frame, whatever the size. The
+    writer drops frames only by design, when the spool is at its limit (a relay that fell
+    behind), so when the spool never got near it ALL arrive; when it did (a machine too slow
+    to keep up), the frames that arrive are in order and the last one is among them."""
+    numbers, error, peak = await thirty_fps(tmp_path, size)
+    assert error is None
+    if spool_limit_may_have_been_reached(peak):
+        assert numbers == sorted(set(numbers)) and numbers[-1] == 89, (numbers, peak)
+    else:
+        assert numbers == list(range(90)), f"{len(numbers)} of 90 frames arrived (spool {peak})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [64 * 1024, 256 * 1024])
+async def test_a_starved_relay_loses_only_frames_in_between_and_keeps_the_last(tmp_path, size):
+    """The relay stopped for 150 of every 200 ms: the spool fills and frames between are dropped
+    by design, but what arrives is in order and the last frame written is always kept."""
+    numbers, error, peak = await thirty_fps(tmp_path, size, starve=True)
+    assert error is None
+    assert numbers == sorted(set(numbers)) and numbers[-1] == 89, (numbers, peak)
+
+
+@pytest.mark.asyncio
+async def test_the_relay_takes_a_slot_frame_whole_skips_a_stale_ring_and_refuses_an_oversize_one(
+    tmp_path,
+):
+    async with LocalRelay(tmp_path / "ch") as relay:
+        slot = relay.directory / "slot"
+        bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(bell, b"slot-gone\nslot-\nslot-a/b\n")  # no file, no id, a bad id: ignored
+        (slot / "1000000000001abcdefgh").write_bytes(_raw("F", jpeg()))
+        os.write(bell, b"slot-1000000000001abcdefgh\nslot-1000000000001abcdefgh\n")  # 2nd: stale
+        await relay.flush()
+        (slot / "1000000000002bigbigbi").write_bytes(
+            _raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10)
+        )
+        os.write(bell, b"slot-1000000000002bigbigbi\n")
+        await relay.flush()
+        # No ring at all: the call's end takes the newest by its sequence number (not by the
+        # file's time: the newest is made first here) and drops the others.
+        (slot / "1000000000005bbbbbbbb").write_bytes(_raw("F", jpeg(b"\x01")))
+        (slot / "1000000000004aaaaaaaa").write_bytes(_raw("F", jpeg(b"\x02")))
+        (slot / "1000000000003cccccccc").write_bytes(_raw("F", jpeg(b"\x03")))
+        os.close(bell)
+        await relay.flush()
+        data, left, error = [r.data for r in relay.records], list(slot.iterdir()), relay.error
+        leftover = [p.name for p in relay.directory.iterdir() if p.name == "taken"]
+    assert data == [jpeg(), jpeg(b"\x01")] and error is None
+    assert not left and not leftover

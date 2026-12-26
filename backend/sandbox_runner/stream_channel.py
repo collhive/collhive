@@ -9,6 +9,7 @@ change simply gets a relay when asked, and a shim that predates it never looks a
 
     <dir>/bell     a FIFO. The relay holds it open read-write and reads NAMES from it.
     <dir>/spool/   one file per record, made whole BEFORE its name is rung.
+    <dir>/slot/    the "latest" slot: whole frames, each under a name of its own, normally ONE.
     <dir>/pid      the relay's pid (a writer checks it is alive before ringing).
     <dir>/bin/collhive-stream   the command for shell tools (`CLIENT_SCRIPT`).
 
@@ -23,6 +24,21 @@ runner reads over the Docker exec stream) and deletes it. No lock, no sequence n
 
     <kind> <length> <window>\\n<length bytes>
 
+**The latest slot.** A writer never waits and never piles up, so a frame it cannot add to a full
+spool would be lost, and the tool's LAST frame is the one a viewer (and the kept picture) must
+not lose. So a frame that finds the spool full goes into the slot instead: made whole aside and
+renamed into `slot/<id>` (a reader never sees half a frame), then the name `slot-<id>` is rung,
+then the older slot files are removed. While the slot holds a frame every newer frame goes to the
+slot, never the spool: so the slot's frame is always newer than everything in the spool, and the
+relay, taking `slot/<id>` when it reads the ring `slot-<id>` (after the spool files rung before
+it) and the newest slot file again at `_end`, keeps the order the frames were written in. A ring
+whose file is gone (a newer frame replaced it) is skipped, so a stale ring can never deliver a
+newer frame ahead of the spool files rung before that frame. A lost ring (a full bell) is covered
+by the next ring or `_end`. The slot holds one frame per concurrent writer (one for a single
+writer), so the disk and the relay's work are bounded by one more frame each; text is never
+parked. Frames written by several writers at once (threads count; the window is a writer's whole
+frame write, from its look at the slot to its rename) have no order to keep.
+
 The relay frames each file it copies in an ENVELOPE with the file's own size,
 `P <size> 0\n<the file's bytes>`, and the runner requires that each envelope hold exactly ONE
 record whose length matches: a file with several records, or a different size, is malformed and
@@ -30,7 +46,8 @@ the channel is closed. So the number of records is the number of files the relay
 forks), and the runner charges one record per envelope header, whatever is inside.
 
 `F` a JPEG frame, `T` a UTF-8 status line, `S` a chunk of a stream of concatenated JPEGs
-(`collhive-stream frames`: the runner splits them, see `JpegSplitter`), `R` the relay is ready,
+(`collhive-stream frames`: a whole frame a file, or a piece of a larger one; the runner splits
+them, see `JpegSplitter`), `R` the relay is ready,
 `E` the answer to the `_end` name (everything rung before it has been copied). *window* is the
 request a record belongs to (0: any), so a late frame of a request that ended is never shown as
 the next request's.
@@ -47,7 +64,7 @@ from dataclasses import dataclass
 
 from backend.constants import (
     STREAM_CHUNK_BYTES,
-    STREAM_CHUNK_READS,
+    STREAM_CHUNK_MAX_READS,
     STREAM_HEADER_MAX_BYTES,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_RECORD_MAX_BYTES,
@@ -59,6 +76,17 @@ from backend.constants import (
 
 # The name the runner rings to learn that the relay has copied everything before it.
 END_NAME = "_end"
+# The slot's directory and the prefix of the name a writer rings after putting a frame there (a
+# spool file's name never holds a dash).
+SLOT_DIR = "slot"
+SLOT_RING_PREFIX = "slot-"
+# A slot file is named <SEQ><SUFFIX>: SEQ is 13 digits that begin with a 1 (so a shell reads it as a
+# decimal number) and is one more than the largest in the slot when the frame is parked, the
+# suffix 8 random characters. Names sort by SEQ, so "newer" is a bigger SEQ; a writer removes only
+# files with a smaller SEQ than its own, so concurrent writers never delete each other's frame
+# (equal SEQs both stay, and between them there is no order to keep).
+SLOT_SEQ_FIRST = 1000000000001
+SLOT_SUFFIX_LENGTH = 8
 CLIENT_COMMAND = "collhive-stream"
 
 CLIENT_SCRIPT = (
@@ -80,6 +108,9 @@ dir=${COLLHIVE_STREAM:-}
 [ -n "$dir" ] && [ -d "$dir/spool" ] && [ -p "$dir/bell" ] || exit 0
 alive() { read -r _p < "$dir/pid" 2>/dev/null && kill -0 "$_p" 2>/dev/null; }
 alive || exit 0
+LC_ALL=C
+export LC_ALL
+ffd9=$(printf '\377\331')
 kinds=,${COLLHIVE_STREAM_KINDS:-frame,text},
 max=${COLLHIVE_STREAM_MAX_FRAME_BYTES:-0}
 [ "$max" -gt 0 ] 2>/dev/null || max=2097152
@@ -103,18 +134,56 @@ full() {
     + str(STREAM_SPOOL_BACKLOG_FRAMES)
     + r""")) ]
 }
-# put LETTER PAYLOAD-FILE: the whole record in a file of its own, then its name on the bell.
+# newest_slot: sets _top to the name of the newest frame in the slot (the largest SEQ: names sort
+# by it) and succeeds, or fails when the slot is empty.
+newest_slot() {
+  _top=
+  set -- "$dir"/slot/*
+  [ -e "$1" ] || return 1
+  for _l; do _top=${_l##*/}; done
+}
+# put LETTER PAYLOAD-FILE [PARK]: the whole record in a file of its own, then its name on the bell.
+# A frame (F, S) that finds the spool full, or a frame already waiting in the slot (so this one is
+# newer than it), goes into the slot instead: made aside, renamed to slot/SEQSUFFIX (never half a
+# frame there; SEQ is one more than the newest there), `slot-SEQSUFFIX` rung, then the files of
+# a smaller SEQ removed (never another writer's of the same or a bigger one). PARK=0: a piece of
+# a frame that must not replace the slot's whole one. Text is never parked: full, it is dropped.
+# Returns 2 for a drop, 1 for a failure.
 put() {
-  full && return 2
   _n=$(wc -c < "$2" | tr -d ' ') || return 1
-  _r=$(mktemp "$dir/spool/XXXXXXXXXX") || return 1
+  _slot=0
+  if [ "$1" = T ]; then
+    full && return 2
+  elif newest_slot || full; then
+    [ "${3:-1}" -eq 1 ] || return 2
+    _slot=1
+  fi
+  if [ "$_slot" -eq 1 ]; then
+    _k="""
+    + str(SLOT_SEQ_FIRST)
+    + r"""
+    [ -z "$_top" ] || _k=$((${_top%????????} + 1)) || return 1
+    _r=$(mktemp "$dir/slot.XXXXXXXX") || return 1
+  else
+    _r=$(mktemp "$dir/spool/XXXXXXXXXX") || return 1
+  fi
   { printf '%s %s 0\n' "$1" "$_n"; cat -- "$2"; } > "$_r" || { rm -f "$_r"; return 1; }
   alive || { rm -f "$_r"; return 1; }
-  printf '%s\n' "${_r##*/}" >&4
+  if [ "$_slot" -eq 1 ]; then
+    _id=$_k${_r##*/slot.}
+    mv -f -- "$_r" "$dir/slot/$_id" || { rm -f "$_r"; return 1; }
+    printf 'slot-%s\n' "$_id" >&4
+    for _f in "$dir"/slot/*; do
+      _b=${_f##*/}
+      if [ "${_b%????????}" -lt "$_k" ] 2>/dev/null; then rm -f -- "$_f"; fi
+    done
+    return 0
+  else
+    printf '%s\n' "${_r##*/}" >&4
+  fi
 }
-full && exit 0
 tmp=$(mktemp "$dir/XXXXXXXXXX") || exit 0
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp" "$tmp.e"' EXIT
 case "$1" in
   frame)
     case $kinds in *,frame,*) ;; *) exit 0;; esac
@@ -132,25 +201,56 @@ case "$1" in
     put T "$tmp";;
   frames)
     case $kinds in *,frame,*) ;; *) cat > /dev/null; exit 0;; esac
+    # One file a frame: reads of the pipe are added to a chunk until one ends in the JPEG's end
+    # marker (FF D9, which entropy data never holds: an FF in it is stuffed as FF 00), so a frame
+    # that arrives in several partial reads is still ONE file and the 64-file limit counts
+    # frames, not reads. The end of input ends it too. A chunk is at most STREAM_CHUNK_BYTES
+    # (a larger frame goes in pieces, which the runner joins), but while the spool is full such a
+    # piece is not handed over (a long frame is dropped, the splitter finds the next one). A
+    # whole frame that finds the spool full is parked in the latest slot (see `put`), the newest
+    # replacing the older, so the last frame is never lost; a piece of a frame is not parked.
+    cont=0
     while :; do
-      # One chunk: a read of the pipe returns what is there, at most one pipe's worth (64 KiB). A
-      # full one means the tool is writing faster than it is read, so the next is added to the
-      # same chunk, up to a few: fewer files and forks for a large frame (the relay handles
-      # about 60 files a second). A partial read ends the chunk at once, so a small frame is not
-      # held for more data. (A frame that ends on exactly a full read waits for the next byte.)
       : > "$tmp"
-      reads=0
+      reads=0; aligned=0; eof=0; have=0
       while [ "$reads" -lt """
-    + str(STREAM_CHUNK_READS)
+    + str(STREAM_CHUNK_MAX_READS)
     + r""" ]; do
-        # dd says on stderr whether the block was whole (`1+0 records in`) or partial (`0+1`).
-        said=$(LC_ALL=C dd bs=65536 count=1 2>&1 >> "$tmp")
+        # One read of the pipe (at most a block, 64 KiB): dd says on stderr, read back with the
+        # shell's own `read` (no fork), how much it read (`0+0 records in` is the end of input;
+        # its third line starts with the byte count). Then the last two bytes of the chunk: `FF D9`
+        # say the frame ended there, after a whole block as after a partial one (a frame of
+        # exactly a block's multiple is handed over at once, not joined to the next, and no
+        # chunk is cut inside a frame that fits). The chunk is bounded by its BYTES (so a frame
+        # written in small pieces is still one chunk, up to a chunk's size), and by a generous
+        # number of reads.
+        dd bs=65536 count=1 2> "$tmp.e" >> "$tmp"
         reads=$((reads + 1))
-        case $said in 1+0\ records\ in*) ;; *) break;; esac
+        { read -r said; read -r _t; read -r _t; } < "$tmp.e"
+        case $said in 0+0\ records\ in*) eof=1; break;; esac
+        _t=${_t%%\ *}
+        case $_t in ''|*[!0-9]*) have=$(wc -c < "$tmp");; *) have=$((have + _t));; esac
+        said=$(tail -c 2 -- "$tmp")
+        case $said in *"$ffd9") aligned=1; break;; esac
+        [ "$have" -lt """
+    + str(STREAM_CHUNK_BYTES - 65536)
+    + r""" ] || break
       done
       [ -s "$tmp" ] || break
-      put S "$tmp"
+      # A chunk that ended on a full block (its size, or a frame of exactly that size) is looked
+      # at once, here.
+      if [ "$aligned" -eq 0 ]; then
+        case $(tail -c 2 -- "$tmp" | od -An -tx1) in *\ ff\ d9) aligned=1;; esac
+      fi
+      if [ "$aligned" -eq 0 ] && [ "$eof" -eq 0 ] && full; then
+        cont=1; continue
+      fi
+      park=0
+      [ "$aligned" -eq 1 ] && [ "$cont" -eq 0 ] && park=1
+      put S "$tmp" "$park"
       [ $? -ne 1 ] || break  # 2 = dropped (relay behind): keep reading, never block
+      cont=1
+      [ "$aligned" -eq 0 ] && [ "$eof" -eq 0 ] || cont=0
     done;;
 esac
 exit 0
@@ -165,7 +265,7 @@ RELAY_SCRIPT = (
     r"""umask 077
 dir=$1
 mkdir -m 0700 -- "$dir" 2>/dev/null || exit 1
-mkdir -m 0700 -- "$dir/spool" "$dir/bin" || exit 1
+mkdir -m 0700 -- "$dir/spool" "$dir/slot" "$dir/bin" || exit 1
 mkfifo -- "$dir/bell" || exit 1
 echo "$$" > "$dir/pid" || exit 1
 cat > "$dir/bin/collhive-stream" <<'COLLHIVE_STREAM_CLIENT'
@@ -175,27 +275,51 @@ cat > "$dir/bin/collhive-stream" <<'COLLHIVE_STREAM_CLIENT'
 chmod 0700 "$dir/bin/collhive-stream" || exit 1
 exec 3<> "$dir/bell" || exit 1
 printf 'R 0 0\n'
+# deliver FILE: one record a file, in an envelope that says how big the file is: a file over one
+# maximum record is refused unread. The file is removed either way.
+deliver() {
+  size=$(wc -c < "$1")
+  if [ "$size" -gt 0 ] && [ "$size" -le """
+    + str(STREAM_RECORD_MAX_BYTES)
+    + r""" ]; then
+    printf 'P %s 0\n' "$size"
+    head -c "$size" -- "$1"
+  fi
+  rm -f -- "$1"
+}
+# take_slot ID: the slot's file of that ring, if a newer frame has not replaced it (a stale ring
+# then points at nothing). It is taken by a rename, so a writer that fills the slot meanwhile
+# makes a new file and rings its own name.
+take_slot() {
+  [ -f "$dir/slot/$1" ] && mv -f -- "$dir/slot/$1" "$dir/taken" 2>/dev/null && deliver "$dir/taken"
+}
+# At the end of a call: the newest frame still in the slot (the largest SEQ: names sort by it),
+# the others removed. (A ring lost to a full bell leaves its frame here.)
+take_newest() {
+  set -- "$dir"/slot/*
+  [ -e "$1" ] || return 0
+  _newest=
+  for _o; do
+    [ -z "$_newest" ] || rm -f -- "$_newest"
+    _newest=$_o
+  done
+  take_slot "${_newest##*/}"
+}
 while read -r name <&3; do
   case $name in
     _end*)
       w=${name#_end}
       case $w in ''|*[!0-9]*) w=0;; esac
+      take_newest
       printf 'E 0 %s\n' "$w"; continue;;
+    slot-*)
+      _id=${name#slot-}
+      case $_id in ''|*[!A-Za-z0-9]*) ;; *) take_slot "$_id";; esac
+      continue;;
     ''|*[!A-Za-z0-9]*) continue;;
   esac
   f=$dir/spool/$name
-  if [ -f "$f" ]; then
-    # One record a file, in an envelope that says how big the file is: a file over one maximum
-    # record is refused unread.
-    size=$(wc -c < "$f")
-    if [ "$size" -gt 0 ] && [ "$size" -le """
-    + str(STREAM_RECORD_MAX_BYTES)
-    + r""" ]; then
-      printf 'P %s 0\n' "$size"
-      head -c "$size" -- "$f"
-    fi
-    rm -f -- "$f"
-  fi
+  [ -f "$f" ] && deliver "$f"
 done
 """
 )

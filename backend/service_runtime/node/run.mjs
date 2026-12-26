@@ -279,7 +279,36 @@ if (isChild) {
 // The live view of a call (context API 4): the runner made a channel directory (COLLHIVE_STREAM,
 // a spool/ and a FIFO bell/); a record is a file of its own, then its name on the bell, so
 // concurrent writers never interleave. Best effort and never a failure of the tool: no channel, a
-// limit, a full pipe or a dead relay just drops the frame (the first drop is logged once).
+// limit, a full pipe or a dead relay just drops the frame (the first drop is logged once). The
+// newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
+// parked) is written whole aside and renamed to <dir>/slot/<id> (the "latest" slot, one frame), then
+// "slot-<id>" is rung and the slot files of a smaller SEQ are removed; the relay takes it after the spool's
+// files and at the end of the call, and skips a ring whose file a newer frame replaced. Text is
+// never parked. Threads (workers) calling streamFrame count as several writers: no order is kept.
+const STREAM_SLOT_RING_PREFIX = "slot-";
+// A slot file is named <SEQ><SUFFIX>: SEQ one more than the largest in the slot when the frame is
+// parked (13 digits, so names sort by it), SUFFIX 8 random hex characters. A writer removes only
+// the files of a smaller SEQ, so concurrent writers never delete each other's.
+const STREAM_SLOT_SEQ_FIRST = 1000000000001;
+const STREAM_SLOT_SUFFIX_LENGTH = 8;
+// slot-cleanup:begin (a unit test runs this text on its own: keep it free of anything else)
+const slotSeq = (entry) => {
+  const head = entry.slice(0, entry.length - STREAM_SLOT_SUFFIX_LENGTH);
+  return entry.length > STREAM_SLOT_SUFFIX_LENGTH && /^[0-9]+$/.test(head) ? Number(head) : null;
+};
+// A newer frame replaces the older ones in the slot (their rings are then skipped); other
+// writers' files of the same or a bigger SEQ, and names that are not slot files, stay.
+const forgetOlder = (slots, seq) => {
+  for (const entry of fs.readdirSync(slots)) {
+    const other = slotSeq(entry);
+    if (other !== null && other < seq) {
+      try {
+        fs.unlinkSync(path.join(slots, entry));
+      } catch {}
+    }
+  }
+};
+// slot-cleanup:end
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
@@ -309,8 +338,9 @@ function makeStream(spec, dir, log) {
     return true;
   };
   const send = (kind, payload) => {
-    const name = crypto.randomBytes(8).toString("hex");
-    const file = path.join(dir, "spool", name);
+    let name = crypto.randomBytes(8).toString("hex");
+    const slots = path.join(dir, "slot");
+    let file = path.join(dir, "spool", name);
     try {
       // Frames' worth of bytes (of this call's frame size) or records already waiting past which
       // none is added (the relay is behind or paused): a slow relay never fills the sandbox's /tmp,
@@ -322,8 +352,18 @@ function makeStream(spec, dir, log) {
           pending += fs.statSync(path.join(dir, "spool", entry)).size;
         } catch {}
       }
-      if (waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size) {
-        return drop("a record while the channel is behind");
+      const behind = waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size;
+      // A frame goes to the slot when the spool is full or an older one is parked there (this one
+      // is newer, so it replaces it); text is dropped instead.
+      const held = kind === "F" ? fs.readdirSync(slots) : [];
+      const park = kind === "F" && (behind || held.length > 0);
+      let seq = STREAM_SLOT_SEQ_FIRST;
+      if (behind && !park) return drop("a record while the channel is behind");
+      if (park) {
+        const seqs = held.map(slotSeq).filter((n) => n !== null);
+        seq = seqs.length ? Math.max(...seqs) + 1 : STREAM_SLOT_SEQ_FIRST;
+        name = `${seq}${name.slice(0, STREAM_SLOT_SUFFIX_LENGTH)}`;
+        file = path.join(dir, `slot.${name}`);
       }
       const fd = fs.openSync(file, "wx", 0o600);
       try {
@@ -331,13 +371,15 @@ function makeStream(spec, dir, log) {
       } finally {
         fs.closeSync(fd);
       }
+      if (park) fs.renameSync(file, path.join(slots, name)); // whole or not at all
       // Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN.
       const bell = fs.openSync(path.join(dir, "bell"), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
       try {
-        fs.writeSync(bell, `${name}\n`);
+        fs.writeSync(bell, `${park ? STREAM_SLOT_RING_PREFIX : ""}${name}\n`);
       } finally {
         fs.closeSync(bell);
       }
+      if (park) forgetOlder(slots, seq);
     } catch {
       try {
         fs.unlinkSync(file);

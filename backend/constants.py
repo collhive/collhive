@@ -3049,7 +3049,8 @@ def service_call_tmpdir(uid: int) -> str:
 # can't ship unnoticed; bump this for a change in what the shim promises.)
 # 2: the shims (backend/service_runtime) are baked into the image. 3: the shims report context
 # API 4 and carry the live view (`context.stream_frame` / `stream_text`). 4: the shims report
-# context API 5 and carry `context.streaming`.
+# context API 5 and carry `context.streaming`, and keep the newest frame in the channel's latest
+# slot when its spool is full (`collhive-stream frames` writes one spool file per whole frame).
 SERVICE_RUNTIME_VERSION = 4
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
@@ -3197,10 +3198,13 @@ STREAM_SUBSCRIBER_QUEUE = 4
 # What the runner holds of the channel at once: the largest record (a frame at its ceiling) and
 # a little over. A channel that needs more is broken and is closed.
 STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
-# The largest piece `collhive-stream frames` hands over: up to STREAM_CHUNK_READS reads of a pipe
-# (64 KiB each), taken together only while each read comes back full.
+# The largest piece `collhive-stream frames` hands over: STREAM_CHUNK_BYTES, which is
+# STREAM_CHUNK_READS reads of a pipe (64 KiB each). A chunk grows by reads until it ends a frame, or
+# holds STREAM_CHUNK_BYTES less one read (so the next read still fits), or STREAM_CHUNK_MAX_READS
+# reads were made (a tool writing a byte at a time costs its own sandbox the forks, no more).
 STREAM_CHUNK_READS = 8
 STREAM_CHUNK_BYTES = STREAM_CHUNK_READS * 64 * 1024
+STREAM_CHUNK_MAX_READS = 256
 STREAM_HEADER_MAX_BYTES = 32
 # The largest file one record may be in the spool (a header and a frame at its ceiling): the
 # relay refuses a bigger one unread, so a file never carries more than one maximum record.
@@ -3263,6 +3267,9 @@ STREAM_DRAIN_SLACK_BYTES = 64 * 1024
 STREAM_DRAIN_MAX_RECORDS = 80
 STREAM_SPOOL_BACKLOG_FRAMES = 4
 STREAM_SPOOL_BACKLOG_FILES = 64
+# The latest slot (a writer's newest frame that the full spool refused, see stream_channel.py) holds
+# one more frame, which the end-of-call drain must have room for.
+STREAM_LATEST_SLOT_FRAMES = 1
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
 # often (the process's environment names the same directory, so it need not restart), and the
 # request waits at most STREAM_RESTART_WAIT_SECONDS for the old relay to be gone.

@@ -39,6 +39,7 @@ from backend.constants import (
     STREAM_ENV_KINDS,
     STREAM_ENV_MAX_FPS,
     STREAM_ENV_MAX_FRAME_BYTES,
+    STREAM_LATEST_SLOT_FRAMES,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_MULTIPART_BOUNDARY,
@@ -566,7 +567,9 @@ class StreamPump:
                 self._end.clear()
                 self._drain_left = min(
                     STREAM_DRAIN_MAX_BYTES,
-                    STREAM_SPOOL_BACKLOG_FRAMES * stream.max_frame_bytes + STREAM_DRAIN_SLACK_BYTES,
+                    (STREAM_SPOOL_BACKLOG_FRAMES + STREAM_LATEST_SLOT_FRAMES)
+                    * stream.max_frame_bytes
+                    + STREAM_DRAIN_SLACK_BYTES,
                 )
                 self._drain_records_left = STREAM_DRAIN_MAX_RECORDS
                 self._end_window = stream.window
