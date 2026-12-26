@@ -1388,3 +1388,56 @@ async def test_the_assistant_lists_and_sets_a_stdio_services_tool_settings(db, r
         confirm_cb=Asked(),
     )
     assert refused.status == "error" and "nope" in refused.error
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_knows_the_live_view_and_sets_it(db, runner, audit):
+    from backend.admin_agent.tools.registry import get_admin_tool
+    from backend.admin_agent.tools.services_write import _STREAM_RULES
+
+    # What it is told: the rules ride on both authoring tools and name the daemon statement.
+    for name in ("create_service", "update_service"):
+        description = get_admin_tool(name).description
+        assert _STREAM_RULES in description, name
+    for word in ("stream_daemon_safe", "stream_max_fps", "stream_max_frame_bytes", "daemon"):
+        assert word in _STREAM_RULES, word
+    assert "live_view" in get_admin_tool("set_service_tool_setting").description
+
+    world = await make_service_world(db, runner)
+    sid = _sid(world)
+    listed = await tool("list_service_tool_settings", {"service_id": sid}, world.admin)
+    assert listed.status == "success", listed.error
+    (search,) = listed.payload["tools"]
+    assert (search["streams"], search["live_view_override"]) == (False, None)
+
+    asked = Asked()
+    result = await tool(
+        "set_service_tool_setting",
+        {
+            "service_id": sid,
+            "tool_name": "search",
+            "enabled": True,
+            "classification": "server",
+            "description": None,
+            "live_view": True,
+        },
+        world.admin,
+        confirm_cb=asked,
+    )
+    assert result.status == "success", result.error
+    assert asked.tools == ["set_service_tool_setting"]
+    again = await tool("list_service_tool_settings", {"service_id": sid}, world.admin)
+    (search,) = again.payload["tools"]
+    assert (search["streams"], search["live_view_override"]) == (True, True)
+
+    # The authoring card names the tools that stream.
+    asked = Asked()
+    updated = await tool(
+        "update_service",
+        {"service_id": sid, "stream": {"tools": ["search"]}},
+        world.admin,
+        confirm_cb=asked,
+    )
+    assert updated.status == "success", updated.error
+    assert "search" in str(asked.cards[0].rows) and "Live view" in str(asked.cards[0].rows)
+    assert (await svc.get_service(world.service.id)).stream.tools == ["search"]

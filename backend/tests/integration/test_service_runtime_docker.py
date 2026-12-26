@@ -27,7 +27,11 @@ import pytest
 import pytest_asyncio
 from aiodocker.exceptions import DockerError
 
-from backend.constants import DEFAULT_ENVIRONMENT_BASE_IMAGE, SERVICE_RUNTIME_VERSION
+from backend.constants import (
+    DEFAULT_ENVIRONMENT_BASE_IMAGE,
+    SERVICE_CONTEXT_API_VERSION,
+    SERVICE_RUNTIME_VERSION,
+)
 from backend.environments.image import image_hash, image_tag
 from backend.sandbox_runner.config import resolve_docker_host
 from backend.sandbox_runner.docker_backend import DockerHandle
@@ -175,7 +179,7 @@ async def test_a_python_service_image_lists_its_tools(docker, work):
             assert "author output at import" in done.stderr
             assert json.loads(done.stdout) == {
                 "runtime": "python",
-                "context_api": 2,
+                "context_api": SERVICE_CONTEXT_API_VERSION,
                 "hooks": [],
                 "tools": [
                     {
@@ -228,7 +232,7 @@ async def test_a_node_service_image_lists_its_tools(docker, work):
         assert "author output at import" in done.stderr
         assert json.loads(done.stdout) == {
             "runtime": "node",
-            "context_api": 2,
+            "context_api": SERVICE_CONTEXT_API_VERSION,
             "hooks": [],
             "tools": [
                 {

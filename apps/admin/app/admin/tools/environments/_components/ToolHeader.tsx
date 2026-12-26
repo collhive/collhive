@@ -45,6 +45,7 @@ export function ToolHeader({
     program ? `runs ${program}` : "no program yet",
     `${tool.timeout || "?"}s timeout`,
     tool.readOnly ? "read-only" : tool.destructive ? "destructive" : null,
+    tool.liveView ? "live view" : null,
   ]
     .filter(Boolean)
     .join(" · ");

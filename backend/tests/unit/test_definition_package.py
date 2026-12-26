@@ -237,8 +237,19 @@ def test_python_object_tags_are_not_constructed():
 
 
 def test_an_unknown_definition_schema_is_refused():
-    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 2")
+    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 3")
     error = refused(text.encode())
+    assert (error.code, error.field) == (
+        "definition_schema_unsupported",
+        "requires.definition_schema",
+    )
+
+
+def test_a_service_reads_only_definition_schema_1():
+    # Schema 2 is a workspace with a live view; a service declares its newer features through
+    # its context API.
+    text = SERVICE_YAML.replace("definition_schema: 1", "definition_schema: 2")
+    error = refused(make_zip({"definition.yaml": text, "service.py": SERVICE_CODE}))
     assert (error.code, error.field) == (
         "definition_schema_unsupported",
         "requires.definition_schema",

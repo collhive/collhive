@@ -1,0 +1,116 @@
+"""A live-view channel on the host: the REAL relay script (`stream_channel.RELAY_SCRIPT`) run
+with the host's `/bin/sh` and coreutils, its records parsed as the runner parses them. What it
+does not cover is Docker itself (the exec stream, the call's uid): those have their own tests."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import subprocess
+from pathlib import Path
+
+from backend.sandbox_runner.stream_channel import (
+    FLUSH_SCRIPT,
+    RELAY_SCRIPT,
+    Record,
+    RecordParser,
+    StreamProtocolError,
+)
+
+# A tiny but well-formed JPEG: SOI, a DQT-free APP0, a start of scan with entropy data, EOI.
+APP0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+SOS = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+
+
+def jpeg(entropy: bytes = b"\x12\x34\xff\x00\x56", *, app1: bytes = b"") -> bytes:
+    """A JPEG as far as framing goes: markers and lengths are real, the image is not."""
+    return b"\xff\xd8" + APP0 + app1 + SOS + entropy + b"\xff\xd9"
+
+
+def jpeg_of_size(size: int) -> bytes:
+    """A frame of exactly *size* bytes (entropy data of 0x11 bytes, no marker in it)."""
+    base = len(jpeg(b""))
+    assert size >= base
+    return jpeg(b"\x11" * (size - base))
+
+
+class LocalRelay:
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.records: list[Record] = []
+        self.error: StreamProtocolError | None = None
+        self.eof = False
+        self.ready = asyncio.Event()
+        self.ended = asyncio.Event()
+        self._parser = RecordParser()
+        self._process: asyncio.subprocess.Process | None = None
+        self._reader: asyncio.Task | None = None
+        self._changed = asyncio.Event()
+
+    async def start(self) -> None:
+        self._process = await asyncio.create_subprocess_exec(
+            "/bin/sh",
+            "-c",
+            RELAY_SCRIPT,
+            "sh",
+            str(self.directory),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self._reader = asyncio.ensure_future(self._read())
+        await asyncio.wait_for(self.ready.wait(), 10)
+
+    async def _read(self) -> None:
+        assert self._process is not None and self._process.stdout is not None
+        while data := await self._process.stdout.read(65536):
+            try:
+                found = self._parser.feed(data)
+            except StreamProtocolError as exc:
+                self.error = exc
+                break
+            for record in found:
+                if record.kind == "R":
+                    self.ready.set()
+                elif record.kind == "E":
+                    self.ended.set()
+                else:
+                    self.records.append(record)
+            self._changed.set()
+        self.eof = True
+        self.ready.set()
+        self.ended.set()
+
+    @property
+    def env(self) -> dict[str, str]:
+        return {
+            **os.environ,
+            "COLLHIVE_STREAM": str(self.directory),
+            "PATH": f"{self.directory}/bin:{os.environ['PATH']}",
+        }
+
+    async def flush(self, window: int = 0) -> None:
+        """Wait until the relay has handed over everything rung so far."""
+        self.ended.clear()
+        done = await asyncio.create_subprocess_exec(
+            "/bin/sh", "-c", FLUSH_SCRIPT, "sh", str(self.directory), str(window)
+        )
+        await done.wait()
+        await asyncio.wait_for(self.ended.wait(), 10)
+
+    async def stop(self) -> None:
+        if self._process is not None and self._process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self._process.pid, 9)
+            await self._process.wait()
+        if self._reader is not None:
+            await asyncio.gather(self._reader, return_exceptions=True)
+
+    async def __aenter__(self) -> LocalRelay:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.stop()

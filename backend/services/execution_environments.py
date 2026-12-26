@@ -178,6 +178,8 @@ def _validate(
     max_instances: int,
     helper_max_count: int,
     helper_max_bytes: int,
+    stream_max_fps: int,
+    stream_max_frame_bytes: int,
     tools: list[EnvironmentToolSpec] | None,
 ) -> None:
     try:
@@ -195,6 +197,8 @@ def _validate(
             pip_packages=pip_packages,
             npm_packages=npm_packages,
             files=files,
+            stream_max_fps=stream_max_fps,
+            stream_max_frame_bytes=stream_max_frame_bytes,
         )
         if tools is not None:
             validate_tools(_definitions(tools))
@@ -218,6 +222,13 @@ def _argv_for_response(stored: Any) -> list[Any]:
     ]
 
 
+def _live_view_audit(tools: list[EnvironmentToolSpec]) -> dict[str, list[str]]:
+    """Which tools show a live view, so a switch is in the audit trail; nothing when none does,
+    so a payload without live views reads as it always did."""
+    names = [t.name for t in tools if t.live_view]
+    return {"live_view_tools": names} if names else {}
+
+
 def _tool_rows(environment_id: UUID, tools: list[EnvironmentToolSpec]) -> list[EnvironmentTool]:
     return [
         EnvironmentTool(
@@ -229,6 +240,7 @@ def _tool_rows(environment_id: UUID, tools: list[EnvironmentToolSpec]) -> list[E
             timeout_seconds=t.timeout_seconds,
             read_only=t.read_only,
             destructive=t.destructive,
+            live_view=t.live_view,
             position=index,
         )
         for index, t in enumerate(tools)
@@ -280,6 +292,8 @@ def _response(
         max_instances=environment.max_instances,
         helper_max_count=environment.helper_max_count,
         helper_max_bytes=environment.helper_max_bytes,
+        stream_max_fps=environment.stream_max_fps,
+        stream_max_frame_bytes=environment.stream_max_frame_bytes,
         tools=[
             EnvironmentToolResponse(
                 name=t.name,
@@ -289,6 +303,7 @@ def _response(
                 timeout_seconds=t.timeout_seconds,
                 read_only=t.read_only,
                 destructive=t.destructive,
+                live_view=t.live_view,
                 position=t.position,
             )
             for t in tools
@@ -412,6 +427,8 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         max_instances=body.max_instances,
         helper_max_count=body.helper_max_count,
         helper_max_bytes=body.helper_max_bytes,
+        stream_max_fps=body.stream_max_fps,
+        stream_max_frame_bytes=body.stream_max_frame_bytes,
         tools=body.tools,
     )
 
@@ -482,6 +499,8 @@ async def create_execution_environment(
             max_instances=body.max_instances,
             helper_max_count=body.helper_max_count,
             helper_max_bytes=body.helper_max_bytes,
+            stream_max_fps=body.stream_max_fps,
+            stream_max_frame_bytes=body.stream_max_frame_bytes,
         )
         db.add(environment)
         await db.flush()
@@ -506,6 +525,7 @@ async def create_execution_environment(
                 **body.model_dump(exclude={"tools", "runner_id"}),
                 "runner": await sandbox_runners.runner_label(db, body.runner_id),
                 "tool_names": [t.name for t in tools],
+                **_live_view_audit(tools),
                 "build_id": str(build_id),
             },
             tables_written=[*_TABLES, "environment_builds"],
@@ -562,6 +582,10 @@ async def update_execution_environment(
             max_instances=effective("max_instances", environment.max_instances),
             helper_max_count=effective("helper_max_count", environment.helper_max_count),
             helper_max_bytes=effective("helper_max_bytes", environment.helper_max_bytes),
+            stream_max_fps=effective("stream_max_fps", environment.stream_max_fps),
+            stream_max_frame_bytes=effective(
+                "stream_max_frame_bytes", environment.stream_max_frame_bytes
+            ),
             tools=body.tools,
         )
 
@@ -642,12 +666,16 @@ async def update_execution_environment(
             "max_instances",
             "helper_max_count",
             "helper_max_bytes",
+            "stream_max_fps",
+            "stream_max_frame_bytes",
         ):
             if field in changes:
                 setattr(environment, field, changes[field])
 
         manifest_changed = "tools" in changes or "exec_tool_enabled" in changes
+        live_before: list[str] = []
         if body.tools is not None:
+            live_before = [t.name for t in await _tools_of(db, environment_id) if t.live_view]
             await db.execute(
                 delete(EnvironmentTool).where(EnvironmentTool.environment_id == environment_id)
             )
@@ -690,6 +718,11 @@ async def update_execution_environment(
         }
         if body.tools is not None:
             payload["tool_names"] = [t.name for t in tools]
+            live_after = [t.name for t in tools if t.live_view]
+            if live_before or live_after:
+                # Before and after, so turning the last one off is in the trail too.
+                payload["live_view_tools"] = live_after
+                payload["previous_live_view_tools"] = live_before
         if build_id is not None:
             payload["build_id"] = str(build_id)
         if changes or size_sent or body.tools is not None or runner_audit is None:

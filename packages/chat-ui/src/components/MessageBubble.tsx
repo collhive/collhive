@@ -31,6 +31,7 @@ import SecretRevealBox from "./SecretRevealBox";
 import SummaryNote from "./SummaryNote";
 import ToolConfirmPrompt from "./ToolConfirmPrompt";
 import ToolLimitPrompt from "./ToolLimitPrompt";
+import ToolLiveView, { type OpenLiveView } from "./ToolLiveView";
 import ToolResultsCompactedNote from "./ToolResultsCompactedNote";
 import TracePanel from "./TracePanel";
 import TurnFileList from "./TurnFileList";
@@ -122,6 +123,10 @@ interface Props {
    * Absent, file chips render but their Download is disabled.
    */
   fileActions?: FileActions;
+  /** Opens a running call's live view (its `tool_live` handle); without it none is shown. */
+  openLiveView?: OpenLiveView;
+  /** A live view's stream ended: its call id, so the turn's state drops the entry. */
+  onLiveViewEnded?: (callId: string) => void;
   /**
    * This is the conversation's LATEST turn: it carries the turn's
    * activity dot (Working while it runs, then its outcome). Older turns show
@@ -169,6 +174,8 @@ export default function MessageBubble({
   onDismissSaveAs,
   onToolConfirm,
   fileActions,
+  openLiveView,
+  onLiveViewEnded,
   showActivity = false,
   onLoadSummary,
   summaryVersion = 0,
@@ -402,6 +409,19 @@ export default function MessageBubble({
           {/* A sandbox start the turn waits on — whatever
               the Detailed view setting. */}
           <EnvironmentStartLines turn={turn} />
+
+          {/* The live view of a running tool call: nothing until its first picture or
+              line arrives, gone when the call ends. */}
+          {turn.status === "pending" &&
+            openLiveView &&
+            (turn.liveViews ?? []).map((live) => (
+              <ToolLiveView
+                key={live.callId}
+                live={live}
+                open={openLiveView}
+                onEnded={onLiveViewEnded}
+              />
+            ))}
 
           {/* A dropped answer being written again — in place of
               the discarded partial text until the regenerated text streams,

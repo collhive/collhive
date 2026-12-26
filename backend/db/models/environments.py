@@ -53,6 +53,8 @@ from backend.constants import (
     DEFAULT_SANDBOX_CPUS,
     DEFAULT_SANDBOX_MEMORY_MIB,
     DEFAULT_SANDBOX_WORK_MIB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     ENVIRONMENT_ARGV_MAX_TOKENS,
     ENVIRONMENT_HELPER_MAX_BYTES_MAX,
     ENVIRONMENT_HELPER_MAX_BYTES_MIN,
@@ -78,6 +80,10 @@ from backend.constants import (
     SANDBOX_RUNNER_URL_MAX_LENGTH,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MAX_FRAME_BYTES_MIN,
     EnvironmentGpu,
 )
 from backend.db.base import Base
@@ -400,10 +406,33 @@ class ExecutionEnvironment(Base):
         default=EnvironmentGpu.NONE.value,
         server_default=sa.text("'none'"),
     )
+    # Migration 0215: the limits of every tool of this environment that has a live view
+    # (``environment_tools.live_view``).
+    stream_max_fps = sa.Column(
+        sa.SmallInteger,
+        nullable=False,
+        default=DEFAULT_STREAM_MAX_FPS,
+        server_default=sa.text(str(DEFAULT_STREAM_MAX_FPS)),
+    )
+    stream_max_frame_bytes = sa.Column(
+        sa.Integer,
+        nullable=False,
+        default=DEFAULT_STREAM_MAX_FRAME_BYTES,
+        server_default=sa.text(str(DEFAULT_STREAM_MAX_FRAME_BYTES)),
+    )
     created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
     updated_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
 
     __table_args__ = (
+        sa.CheckConstraint(
+            f"stream_max_fps BETWEEN {STREAM_MAX_FPS_MIN} AND {STREAM_MAX_FPS_MAX}",
+            name="ck_execution_environments_stream_max_fps",
+        ),
+        sa.CheckConstraint(
+            f"stream_max_frame_bytes BETWEEN {STREAM_MAX_FRAME_BYTES_MIN} "
+            f"AND {STREAM_MAX_FRAME_BYTES_MAX}",
+            name="ck_execution_environments_stream_max_frame_bytes",
+        ),
         sa.CheckConstraint(sql_in("gpu", EnvironmentGpu), name="ck_execution_environments_gpu"),
         sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
         *sandbox_size_checks("execution_environments", ("cpus", "memory_mib", "work_mib")),
@@ -497,6 +526,11 @@ class EnvironmentTool(Base):
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
     destructive = sa.Column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
+    # Migration 0215: the tool streams a live view (JPEG frames, status lines) while it runs.
+    # Off by default; never set on the ``exec`` tool, which has no row.
+    live_view = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
     position = sa.Column(sa.Integer, nullable=False)

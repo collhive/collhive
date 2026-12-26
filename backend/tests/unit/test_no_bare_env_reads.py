@@ -44,6 +44,10 @@ _BACKEND_ROOT = _REPO_ROOT / "backend"
 
 # Directories under backend/ this scan skips entirely.
 _EXCLUDED_DIR_NAMES = {"tests", "__pycache__"}
+# The one path skipped by its place, not by a name: `backend/service_runtime` is the shims copied
+# into service images. They run inside a sandbox, import nothing from CollHive (so no `env_*`
+# helper exists there) and read the variables the runner sets for the call (`COLLHIVE_STREAM`).
+_EXCLUDED_PATHS = ("service_runtime",)
 
 # (path relative to repo root, posix-style, 1-based line number) -> a
 # one-line reason. Keep this list SHORT — a new entry needs a real
@@ -72,7 +76,7 @@ _ALLOWLIST: dict[tuple[str, int], str] = {
         "BUS_BACKEND is a validated closed-set enum -- an explicit '' is rejected with a clear "
         "message naming every valid value, not silently defaulted"
     ),
-    ("backend/main.py", 633): (
+    ("backend/main.py", 634): (
         "_resolve_cors_origins: CORS_ALLOW_ORIGINS='' is a deliberate, documented empty "
         "allow-list -- meaningful empty, must NOT widen to "
         "DEFAULT_CORS_ALLOW_ORIGINS the way 'unset' would"
@@ -139,7 +143,8 @@ def _scan_file(path: Path) -> list[int]:
 
 def _iter_backend_py_files():
     for path in sorted(_BACKEND_ROOT.rglob("*.py")):
-        if any(part in _EXCLUDED_DIR_NAMES for part in path.relative_to(_BACKEND_ROOT).parts):
+        parts = path.relative_to(_BACKEND_ROOT).parts
+        if any(part in _EXCLUDED_DIR_NAMES for part in parts) or parts[0] in _EXCLUDED_PATHS:
             continue
         yield path
 

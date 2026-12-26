@@ -249,6 +249,33 @@ export type TurnSecret = {
 };
 
 /**
+ * A running tool call that may show a live view, from its `tool_live` frame
+ * (`Turn.liveViews`). The handle opens the view
+ * (`POST /api/live-view/stream`, the handle in the body); nothing is shown until the
+ * first frame or line arrives.
+ */
+export type ToolLive = {
+  /** The call's id: the key. */
+  callId: string;
+  /** The tool's name, for the label and the picture's alt text. */
+  tool: string;
+  serverId: string;
+  serverKind: "service" | "environment";
+  /** The most frames per second the call may send. */
+  maxFps: number;
+  /** What the call may send: `frame` (a picture), `text` (a status line). */
+  kinds: Array<"frame" | "text">;
+  /** The signed access handle. A secret of this tab: never logged or put in a URL. */
+  handle: string;
+  /**
+   * The call is over (a tool returned, or its trace row arrived) but the view has not been
+   * dropped yet: its stream is about to close, and the view finishes what it was doing (the
+   * last picture, the final line announced) and then reports its own end.
+   */
+  ending?: boolean;
+};
+
+/**
  * One execution environment's start, from its
  * `environment_status` frames (`Turn.environmentStarts`). `ready` removes the
  * entry, so only `starting` and `failed` are ever held.
@@ -502,6 +529,13 @@ export type Turn = {
    * nothing. Absent (or empty) when none.
    */
   environmentStarts?: EnvironmentStart[];
+  /**
+   * The tool calls of this turn that may show a live view, from the `tool_live` frames.
+   * Live state only: a call's entry goes when the call ends (its trace row, or the end of
+   * the view itself) and every entry when the turn ends; never stored, never replayed on
+   * a resync, so a reload during a call shows none.
+   */
+  liveViews?: ToolLive[];
   /** The skill this turn invoked (`/` picker); a retry re-sends it. */
   skillId?: string | null;
   /**

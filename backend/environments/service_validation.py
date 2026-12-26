@@ -28,6 +28,8 @@ from backend.constants import (
     DEFAULT_SERVICE_SESSION_IDLE_SECONDS,
     DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_MAX_FILES,
     ENVIRONMENT_MAX_NPM_PACKAGES,
@@ -80,6 +82,7 @@ from backend.environments.stdio_mcp_spec import (
     image_packages,
     parse_launch_spec,
 )
+from backend.environments.validation import check_stream_limits
 
 #: Why a service definition was refused - the admin UI maps on the code, never
 #: on the message. The two ``oauth_*`` codes at the end can also come from the
@@ -179,6 +182,11 @@ ServiceRefusalCode = Literal[
     "allowlist_required",
     "allowlist_with_public_web",
     "public_web_with_credential",
+    # The live view: the limits, a runtime that has none, and the daemon statement.
+    "stream_max_fps_out_of_range",
+    "stream_max_frame_bytes_out_of_range",
+    "live_view_unsupported",
+    "stream_daemons_unsafe",
 ]
 
 
@@ -191,6 +199,30 @@ def _text_storable(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def check_live_view(*, runtime: str, streams: bool, has_daemons: bool, daemon_safe: bool) -> None:
+    """The live view's rules on a service as it would be saved. *streams*: some tool streams
+    (the definition's ``stream.tools`` with the admin's switches applied). A stdio MCP service
+    has none (its tools are another server's). A service with daemons that streams needs the
+    statement that no daemon produces what is streamed: a daemon is shared by every employee, so
+    a browser daemon would show one employee another's pages."""
+    if not streams:
+        return
+    if runtime == ServiceRuntime.STDIO_MCP:
+        raise ServiceDefinitionError(
+            "live_view_unsupported",
+            "stream",
+            "A service that runs an existing MCP server has no live view.",
+        )
+    if has_daemons and not daemon_safe:
+        raise ServiceDefinitionError(
+            "stream_daemons_unsafe",
+            "stream_daemon_safe",
+            "A service with daemons may stream a live view only when no daemon produces what is "
+            "streamed (a daemon is shared by every employee, so it could show one employee "
+            "another's pages): state it with stream_daemon_safe.",
+        )
 
 
 @dataclass
@@ -483,6 +515,8 @@ def validate_service(
     session_max_lifetime_seconds: int = DEFAULT_SERVICE_SESSION_MAX_LIFETIME_SECONDS,
     max_warm_sessions: int = DEFAULT_SERVICE_MAX_WARM_SESSIONS,
     check_warm_sessions_share: bool = True,
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS,
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES,
 ) -> list[str]:
     """The service-level rules, on the EFFECTIVE values (after a patch).
     Returns the canonical network allowlist (what to store).
@@ -614,6 +648,7 @@ def validate_service(
             f"The threads per call must be between {SERVICE_CALL_NPROC_MIN} and "
             f"{SERVICE_CALL_NPROC_MAX}, got {call_nproc}.",
         )
+    check_stream_limits(stream_max_fps, stream_max_frame_bytes, ServiceDefinitionError)
     if not SERVICE_STORAGE_MB_MIN <= storage_size_mb <= SERVICE_STORAGE_MB_MAX:
         raise ServiceDefinitionError(
             "storage_size_out_of_range",

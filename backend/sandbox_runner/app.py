@@ -14,7 +14,11 @@ Routes: `GET /healthz`; `POST /sandboxes` (environment_id,
 definition_hash, session_id, idle_ttl, max_lifetime — nothing else);
 `GET /sandboxes`; `POST /sandboxes/{id}/exec` (argv, timeout);
 `POST /sandboxes/{id}/calls` (payload, timeout_seconds, runtime —
-one call of a service's code as a per-call uid; 409 `busy` above the cap);
+one call of a service's code as a per-call uid; 409 `busy` above the cap;
+both it and `exec` take an optional `stream` spec and answer with a `stream` summary);
+`GET /sandboxes/{id}/calls/{call_id}/stream` (the live view of a call in flight,
+`multipart/x-mixed-replace`; 410 `stream_ended` for a call that is over, 404 for one it has not
+seen);
 `GET`/`PUT /sandboxes/{id}/files?path=` (raw bytes, under `/work`);
 `GET /sandboxes/{id}/files/list?path=` (the regular files directly in
 one directory under `/work`: name, size, mtime; no subdirectories, no
@@ -59,7 +63,7 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.constants import (
     SANDBOX_LEASE_SWEEP_INTERVAL_SECONDS,
@@ -69,6 +73,7 @@ from backend.constants import (
     SANDBOX_RUNNER_SHUTDOWN_SETTLE_SECONDS,
     SANDBOX_SESSION_SWEEP_INTERVAL_SECONDS,
     SERVICE_SESSION_KEY_PATTERN,
+    STREAM_CALL_ID_PATTERN,
 )
 from backend.sandbox_runner.config import SandboxRunnerConfigError
 from backend.sandbox_runner.docker_backend import DockerUnavailableError
@@ -102,6 +107,12 @@ from backend.sandbox_runner.schemas import (
     ServiceDataRemoved,
     SessionEnded,
     SessionList,
+)
+from backend.sandbox_runner.stream_hub import (
+    MULTIPART_TYPE,
+    STREAM_ENDED_CODE,
+    STREAM_VIEWERS_FULL_CODE,
+    stream_parts,
 )
 
 logger = logging.getLogger(__name__)
@@ -360,6 +371,10 @@ def create_runner_app(
     async def exec_in_sandbox(
         request: ExecRequest, sandbox_id: str = Path(pattern=_SANDBOX_ID)
     ) -> ExecResponse:
+        if request.stream is not None:
+            return await service.exec(
+                sandbox_id, request.argv, request.timeout, stream=request.stream
+            )
         return await service.exec(sandbox_id, request.argv, request.timeout)
 
     @app.post("/sandboxes/{sandbox_id}/calls", response_model=CallResponse)
@@ -370,6 +385,38 @@ def create_runner_app(
         # 409 `busy` above the sandbox's concurrent-call cap. The payload is
         # never logged.
         return await service.call(sandbox_id, request)
+
+    @app.get("/sandboxes/{sandbox_id}/calls/{call_id}/stream")
+    async def stream_of_call(
+        sandbox_id: str = Path(pattern=_SANDBOX_ID),
+        call_id: str = Path(pattern=STREAM_CALL_ID_PATTERN),
+    ) -> StreamingResponse:
+        # The live view of a call in flight: JPEG frames and status lines as multipart parts,
+        # ending with the call. Looking is not use: it renews no lease.
+        stream = service.streams.get(sandbox_id, call_id)
+        if stream is None:
+            # 410 for a call that is over (or ran with no channel): a viewer that arrives late
+            # must stop asking. 404 only for one the runner has not seen (yet).
+            if service.streams.was_ended(sandbox_id, call_id):
+                raise HTTPException(
+                    status.HTTP_410_GONE,
+                    {"code": STREAM_ENDED_CODE, "message": "the call has ended"},
+                )
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no such call in flight")
+        viewer = stream.subscribe()
+        if viewer is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                {
+                    "code": STREAM_VIEWERS_FULL_CODE,
+                    "message": "the call's live view has its viewers already",
+                },
+            )
+        return StreamingResponse(
+            stream_parts(viewer),
+            media_type=MULTIPART_TYPE,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/sandboxes/{sandbox_id}/daemons", response_model=DaemonList)
     async def list_daemons(sandbox_id: str = Path(pattern=_SANDBOX_ID)) -> DaemonList:

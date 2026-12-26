@@ -57,6 +57,13 @@ export const ENVIRONMENT_HELPER_MAX_COUNT_MAX = 100;
 export const DEFAULT_ENVIRONMENT_HELPER_MAX_BYTES = 65536;
 export const ENVIRONMENT_HELPER_MAX_BYTES_MIN = 1024;
 export const ENVIRONMENT_HELPER_MAX_BYTES_MAX = 262144;
+/** A live view's limits (pictures per second; the largest picture in bytes). */
+export const DEFAULT_ENVIRONMENT_STREAM_MAX_FPS = 10;
+export const ENVIRONMENT_STREAM_MAX_FPS_MIN = 1;
+export const ENVIRONMENT_STREAM_MAX_FPS_MAX = 30;
+export const DEFAULT_ENVIRONMENT_STREAM_MAX_FRAME_BYTES = 524288;
+export const ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MIN = 16384;
+export const ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MAX = 2097152;
 /** Mirrors `ENVIRONMENT_MAX_PACKAGES`. */
 export const ENVIRONMENT_MAX_PACKAGES = 200;
 /** Mirrors `ENVIRONMENT_MAX_PIP_PACKAGES` / `ENVIRONMENT_MAX_NPM_PACKAGES`. */
@@ -220,6 +227,8 @@ export interface ToolDraft {
   timeout: string;
   readOnly: boolean;
   destructive: boolean;
+  /** The tool shows the employee a live view while it runs. */
+  liveView: boolean;
   /** The `input_schema` exactly as stored; null for a new tool. */
   storedSchema: Record<string, unknown> | null;
 }
@@ -249,6 +258,9 @@ export interface EnvironmentDraft {
   maxInstances: string;
   helperMaxCount: string;
   helperMaxBytes: string;
+  // The live view's limits, for the tools that have one.
+  streamMaxFps: string;
+  streamMaxFrameBytes: string;
   // The sandbox size. Empty means "the runner's default"; memory and work
   // space are typed in GiB.
   cpus: string;
@@ -356,6 +368,7 @@ export function newTool(): ToolDraft {
     timeout: String(DEFAULT_ENVIRONMENT_TOOL_TIMEOUT_SECONDS),
     readOnly: false,
     destructive: false,
+    liveView: false,
     storedSchema: null,
   };
 }
@@ -382,6 +395,8 @@ export const EMPTY_ENVIRONMENT_DRAFT: () => EnvironmentDraft = () => ({
   maxInstances: String(DEFAULT_ENVIRONMENT_MAX_INSTANCES),
   helperMaxCount: String(DEFAULT_ENVIRONMENT_HELPER_MAX_COUNT),
   helperMaxBytes: String(DEFAULT_ENVIRONMENT_HELPER_MAX_BYTES),
+  streamMaxFps: String(DEFAULT_ENVIRONMENT_STREAM_MAX_FPS),
+  streamMaxFrameBytes: String(DEFAULT_ENVIRONMENT_STREAM_MAX_FRAME_BYTES),
   cpus: "",
   memoryGib: "",
   workGib: "",
@@ -466,6 +481,7 @@ export function toolDraftOf(tool: EnvironmentToolSpec | EnvironmentToolResponse)
     timeout: String(tool.timeout_seconds ?? DEFAULT_ENVIRONMENT_TOOL_TIMEOUT_SECONDS),
     readOnly: Boolean(tool.read_only),
     destructive: Boolean(tool.destructive),
+    liveView: Boolean(tool.live_view),
     storedSchema: { ...schema },
   };
 }
@@ -490,6 +506,10 @@ export function environmentDraftOf(env: ExecutionEnvironmentResponse): Environme
     maxInstances: String(env.max_instances),
     helperMaxCount: String(env.helper_max_count),
     helperMaxBytes: String(env.helper_max_bytes),
+    streamMaxFps: String(env.stream_max_fps ?? DEFAULT_ENVIRONMENT_STREAM_MAX_FPS),
+    streamMaxFrameBytes: String(
+      env.stream_max_frame_bytes ?? DEFAULT_ENVIRONMENT_STREAM_MAX_FRAME_BYTES
+    ),
     ...environmentSizeDraftOf(env),
     gpu: gpuKindOf(env.gpu),
     tools: env.tools.map(toolDraftOf),
@@ -1083,6 +1103,18 @@ export function validateEnvironmentDraft(
     ENVIRONMENT_HELPER_MAX_BYTES_MAX
   );
   if (helperBytes) errors.helper_max_bytes = helperBytes;
+  const streamFps = rangeError(
+    draft.streamMaxFps,
+    ENVIRONMENT_STREAM_MAX_FPS_MIN,
+    ENVIRONMENT_STREAM_MAX_FPS_MAX
+  );
+  if (streamFps) errors.stream_max_fps = streamFps;
+  const streamBytes = rangeError(
+    draft.streamMaxFrameBytes,
+    ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MIN,
+    ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MAX
+  );
+  if (streamBytes) errors.stream_max_frame_bytes = streamBytes;
   Object.assign(errors, environmentSizeErrors(draft, stored));
 
   if (draft.tools.length > ENVIRONMENT_MAX_TOOLS) {
@@ -1165,6 +1197,8 @@ export function environmentBodyOf(
     max_instances: Number(draft.maxInstances),
     helper_max_count: Number(draft.helperMaxCount),
     helper_max_bytes: Number(draft.helperMaxBytes),
+    stream_max_fps: Number(draft.streamMaxFps),
+    stream_max_frame_bytes: Number(draft.streamMaxFrameBytes),
     tools: draft.tools.map((t) => ({
       name: t.name,
       description: t.description,
@@ -1173,6 +1207,7 @@ export function environmentBodyOf(
       timeout_seconds: Number(t.timeout),
       read_only: t.readOnly,
       destructive: t.destructive,
+      live_view: t.liveView,
     })),
   };
 }
@@ -1208,6 +1243,8 @@ const REFUSAL_CODES: readonly ExecutionEnvironmentRefusal["code"][] = [
   "max_instances_out_of_range",
   "helper_max_count_out_of_range",
   "helper_max_bytes_out_of_range",
+  "stream_max_fps_out_of_range",
+  "stream_max_frame_bytes_out_of_range",
   "too_many_tools",
   "tool_name_invalid",
   "tool_name_reserved",
@@ -1247,6 +1284,8 @@ const TOP_FIELDS = new Set([
   "max_instances",
   "helper_max_count",
   "helper_max_bytes",
+  "stream_max_fps",
+  "stream_max_frame_bytes",
   "cpus",
   "memory_mib",
   "work_mib",

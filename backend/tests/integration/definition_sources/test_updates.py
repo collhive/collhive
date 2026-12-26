@@ -526,3 +526,51 @@ async def test_a_newer_version_that_reaches_any_public_website_is_a_network_grou
             [],
             None,
         )
+
+
+async def test_a_workspace_update_from_schema_1_keeps_the_admins_live_view(
+    db, admin, source_fixture
+):
+    """A definition that predates the live view cannot state it: replacing the tools must not
+    switch off what the admin turned on."""
+    text_tools = fixture_files("text_tools")
+    document = yaml.safe_load(text_tools["definition.yaml"])
+    document["max_instances"] = 5
+    v11 = bump(text_tools, "1.1.0", **{k: v for k, v in document.items() if k != "version"})
+    async with client_for(make_app(admin)) as client:
+        sid = await _source(client)
+        used = await client.post(
+            f"{DEFS}/catalog/use",
+            json={"source_id": sid, "kind": "workspace", "definition_id": "text-tools",
+                  "version": "1.0.0"},
+        )  # fmt: skip
+        env_id = used.json()["server_id"]
+        stored = (await client.get(f"{ENVS}/{env_id}")).json()
+        tools = [
+            {
+                k: t[k]
+                for k in (
+                    "name",
+                    "description",
+                    "input_schema",
+                    "argv_template",
+                    "timeout_seconds",
+                    "read_only",
+                    "destructive",
+                )
+            }
+            | {"live_view": t["name"] == "count_words"}
+            for t in stored["tools"]
+        ]
+        patched = await client.patch(f"{ENVS}/{env_id}", json={"tools": tools})
+        assert patched.status_code == 200, patched.text
+        source_fixture.add_version(v11)
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        out = await client.post(f"{ENVS}/{env_id}/update", json={})
+        assert out.status_code == 200, out.text
+        got = (await client.get(f"{ENVS}/{env_id}")).json()
+    assert got["max_instances"] == 5
+    assert {t["name"]: t["live_view"] for t in got["tools"]} == {
+        "count_words": True,
+        "count_matches": False,
+    }

@@ -43,7 +43,11 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_ai.workspaces import WorkspaceUnavailableError
 
-from backend.constants import SERVICE_CALL_OUTPUT_MAX_BYTES, SERVICE_CALL_STDERR_MAX_BYTES
+from backend.constants import (
+    SERVICE_CALL_OUTPUT_MAX_BYTES,
+    SERVICE_CALL_STDERR_MAX_BYTES,
+    STREAM_RESTART_SECONDS,
+)
 from backend.sandbox_runner.docker_backend import ChannelOutputLimitError, ProcessChannel
 from backend.sandbox_runner.schemas import (
     BUSY_CODE,
@@ -51,9 +55,17 @@ from backend.sandbox_runner.schemas import (
     CallRequest,
     CallResponse,
     SessionInfo,
+    StreamSummary,
 )
 from backend.sandbox_runner.service_calls import build_call_argv, proxy_env_of
 from backend.sandbox_runner.service_data import data_readonly_mounted, has_service_data
+from backend.sandbox_runner.stream_hub import (
+    RelayOpener,
+    StreamPump,
+    payload_stream,
+    stream_directory,
+    stream_env,
+)
 
 if TYPE_CHECKING:
     from backend.sandbox_runner.sandboxes import SandboxService
@@ -78,6 +90,13 @@ class ProcessSession:
     requests: int = 0
     uid: int | None = None
     channel: ProcessChannel | None = None
+    # The live-view channel of the process, made when its first request asked to stream; None
+    # for a process started without one (its requests then stream nothing).
+    pump: StreamPump | None = None
+    # How to start that channel's relay again (a closed channel comes back for a later request,
+    # at the same directory: the process's environment names it), and when it last started.
+    stream_open: RelayOpener | None = None
+    stream_started_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Requests holding or waiting for this session (a session with any is never evicted).
     users: int = 0
@@ -297,7 +316,35 @@ class SessionManager:
                 return early
         channel = session.channel
         assert channel is not None
-        payload = json.dumps(request.payload, separators=(",", ":")).encode()
+        # This request's window on the process's channel: opened now and closed when the request
+        # ends, so what the process writes between requests (or for an earlier one) is dropped.
+        # The shim learns the window and limits from the document, since its environment was
+        # fixed when it started.
+        document = request.payload
+        window = None
+        if request.stream is not None and session.pump is not None and session.pump.broken:
+            # The channel was closed (a flood, or bad data): a fresh relay for this request, at
+            # most once in STREAM_RESTART_SECONDS, so one bad moment does not end the live view
+            # of the session for good.
+            if (
+                session.stream_open is not None
+                and time.monotonic() - session.stream_started_at >= STREAM_RESTART_SECONDS
+            ):
+                session.stream_started_at = time.monotonic()
+                try:
+                    await session.pump.restart(session.stream_open)
+                except WorkspaceUnavailableError:
+                    return await self._sandbox_lost(session, started)
+                except Exception:  # noqa: BLE001 - a channel never fails a request
+                    logger.warning("the stream channel could not be restarted", exc_info=True)
+        if request.stream is not None and session.pump is not None and session.pump.alive:
+            window = session.pump.open_window(request.stream)
+            if window is not None:
+                document = {
+                    **request.payload,
+                    "stream": payload_stream(request.stream, session.pump.window_id),
+                }
+        payload = json.dumps(document, separators=(",", ":")).encode()
         service.book.renew(session.sandbox_id)
         outcome = "completed"
         line: bytes | None = None
@@ -319,6 +366,15 @@ class SessionManager:
             # this request's answer, so the process must not be reused.
             await asyncio.shield(self._end(session))
             raise
+        stream_summary: StreamSummary | None = None
+        if request.stream is not None:
+            service.streams.note_ended(session.sandbox_id, request.stream.call_id)
+            stream_summary = StreamSummary(channel="unavailable")
+            if window is not None and session.pump is not None:
+                try:
+                    stream_summary = await session.pump.close_window() or stream_summary
+                except WorkspaceUnavailableError:
+                    return await self._sandbox_lost(session, started)
         stderr = channel.stderr_tail()[-SERVICE_CALL_STDERR_MAX_BYTES:]
         exit_code: int | None = None
         stdout = ""
@@ -348,6 +404,7 @@ class SessionManager:
             duration_seconds=time.monotonic() - started,
             session_reused=reused,
             session_ended=ended,
+            stream=stream_summary,
         )
 
     async def _start(
@@ -386,12 +443,31 @@ class SessionManager:
                 data_bytes=data_bytes,
                 data_dir=data_dir,
             )
+            channel_env: dict[str, str] = {}
+            if request.stream is not None:
+                # A process that may stream gets its channel at its start (its environment
+                # cannot change later): one relay for its whole life.
+                directory = stream_directory(str(uid))
+                pump = StreamPump(service.streams, session.sandbox_id)
+
+                def open_relay(on_data, on_eof, *, user=f"{uid}:{uid}", directory=directory):
+                    return backend.open_stream_relay(
+                        user=user, directory=directory, on_data=on_data, on_eof=on_eof
+                    )
+
+                if await pump.start(open_relay):
+                    session.pump = pump
+                    session.stream_open = open_relay
+                    session.stream_started_at = time.monotonic()
+                    channel_env = stream_env(request.stream, directory)
+            extra = {"stream_env": channel_env} if channel_env else {}
             session.channel = await backend.open_process(
                 argv,
                 uid=uid,
                 max_line_bytes=SERVICE_CALL_OUTPUT_MAX_BYTES,
                 data_dir=data_dir,
                 data_readonly=data_readonly,
+                **extra,
             )
             session.started_at = self._clock()
             return None
@@ -406,6 +482,9 @@ class SessionManager:
         service = self._service
         session.ended = True
         self.book.remove(session)
+        if session.pump is not None:
+            session.pump.abandon()
+            session.pump = None
         # Out of the book first, so `drop_sandbox` no longer sees this session: its uid goes
         # back here (the container's tmpfs went with it), as `_finish_call(gone=True)` does.
         if session.uid is not None:
@@ -438,6 +517,9 @@ class SessionManager:
         session.ended = True
         self.book.remove(session)
         channel, session.channel = session.channel, None
+        pump, session.pump = session.pump, None
+        if pump is not None:
+            pump.abandon()  # the uid cleanup below stops the relay itself
         try:
             if channel is not None:
                 await channel.close()
@@ -520,6 +602,9 @@ class SessionManager:
             channel, session.channel = session.channel, None
             if channel is not None:
                 channel.abandon()
+            pump, session.pump = session.pump, None
+            if pump is not None:
+                pump.abandon()
             if session.uid is not None:
                 self._service.call_uids.release(session.uid)
         self._admission.pop(sandbox_id, None)

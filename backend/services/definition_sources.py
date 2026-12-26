@@ -525,7 +525,7 @@ def _entries(
         unavailable = [
             CatalogUnavailableVersion(version=v.version, reason=reason)  # type: ignore[arg-type]
             for v in definition.versions
-            if (reason := compatibility(v)) is not None
+            if (reason := compatibility(v, definition.kind)) is not None
         ]
         order = sort_newest_first([u.version for u in unavailable])
         unavailable.sort(key=lambda u: order.index(u.version))
@@ -612,7 +612,7 @@ async def get_source_definitions(source_id: UUID) -> SourceDefinitionsResponse:
         index = _read_cached(source.catalog)
         definitions: list[SourceDefinition] = []
         for definition in index.definitions if index is not None else []:
-            reasons = {v.version: compatibility(v) for v in definition.versions}
+            reasons = {v.version: compatibility(v, definition.kind) for v in definition.versions}
             versions = [
                 SourceDefinitionVersion(
                     version=number,
@@ -696,7 +696,7 @@ async def download_version(
             "definition_id",
             "That definition and version are not in the source's catalogue.",
         )
-    if compatibility(entry) is not None:
+    if compatibility(entry, definition.kind) is not None:
         raise refusal(
             "version_unavailable",
             "version",

@@ -132,6 +132,13 @@ export {
   TURN_SILENCE_REREAD_MS,
   useLastSeenAge,
 } from "./lastSeenAlive";
+export {
+  handleExpiresAt,
+  LIVE_VIEW_CHAT_RETRY_BOUND_MS,
+  openLiveViewRetrying,
+} from "./liveViewOpen";
+export type { LivePart } from "./liveViewParts";
+export { LivePartReader } from "./liveViewParts";
 // Local user settings
 export type { LocalUserSettings, PersonaCardSection } from "./localUserSettings";
 export {
@@ -371,6 +378,7 @@ export {
   TOOL_LIMIT_STOP_LABEL,
   toolLimitPromptText,
 } from "./toolLimit";
+export { applyToolLive, endToolLive } from "./toolLive";
 // A tool result cut before the model saw it — the Detailed view's size note
 export {
   describeModelCut,
@@ -403,6 +411,7 @@ export type {
   ToolConfirmArgument,
   ToolConfirmPrompt,
   ToolLimitPrompt,
+  ToolLive,
   Turn,
   TurnFile,
   TurnProgress,

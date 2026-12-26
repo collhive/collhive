@@ -36,6 +36,7 @@ import binascii
 import json
 import logging
 import time
+import uuid
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -47,7 +48,7 @@ from backend.conversations.attachments import parse_attachment_token
 from backend.db.constants import AdminActionStatus, AdminActionType, McpServerKind
 from backend.db.models.configuration import McpServer
 from backend.db.models.services import Service
-from backend.environments import service_files
+from backend.environments import live_view, service_files
 from backend.environments.files import human_size, sanitize_filename
 from backend.environments.service_dispatch import (
     CallRecord,
@@ -61,6 +62,7 @@ from backend.oauth.consent import OAuthConsentRequired
 from backend.schemas.tool_services import (
     ServiceRefusal,
     ServiceTryCrash,
+    ServiceTryLive,
     ServiceTryNeedsCredential,
     ServiceTryRequest,
     ServiceTryResponse,
@@ -77,6 +79,8 @@ from backend.telemetry.writer import write_admin_action
 logger = logging.getLogger(__name__)
 
 _NOT_FOUND = "Service not found"
+# How long past a call's timeout Try it's handle is honoured: the run may wait for its container.
+TRY_LIVE_START_MARGIN_SECONDS = 300
 
 
 def _refusal(code: str, field: str, message: str) -> ValidationError:
@@ -141,6 +145,33 @@ def _input_files(body: ServiceTryRequest) -> dict[str, service_files.InputFile]:
             data=data,
         )
     return files
+
+
+async def mint_live(actor: Actor, service_id: UUID) -> ServiceTryLive:
+    """Try it's live view, minted before the run (which blocks until it ends): a call id for the
+    run to use and the signed handle that opens its view. The handle names the service, not a
+    sandbox (none exists yet): the relay finds the service's live container itself."""
+    async with session() as db:
+        service = await db.get(Service, service_id)
+        server = await db.get(McpServer, service_id) if service is not None else None
+        if service is None or server is None or server.kind != McpServerKind.SERVICE:
+            raise NotFoundError(_NOT_FOUND)
+        timeout = service.call_timeout_seconds
+    call_id = str(uuid.uuid4())
+    # The run may first wait for its container to start: the handle outlives that too.
+    seconds = timeout + TRY_LIVE_START_MARGIN_SECONDS
+    handle = live_view.mint_handle(
+        live_view.Handle(
+            kind="service",
+            user_id=actor.id,
+            conversation_id=None,
+            runner_id=None,
+            sandbox_id=str(service_id),
+            call_id=call_id,
+            expires_at=live_view.handle_expiry(seconds),
+        )
+    )
+    return ServiceTryLive(call_id=call_id, handle=handle, expires_in_seconds=seconds)
 
 
 async def try_service(
@@ -257,6 +288,7 @@ async def try_service(
             seq_ref=[0],
             record=record,
             deliver_files=False,
+            live_call_id=body.live_call_id,
         )
         outcome = "ok"
     except ServiceCallError as exc:
@@ -284,6 +316,11 @@ async def try_service(
             # Names, sizes and types only - never a file's bytes.
             **({"files_read": record.files_read} if record.files_read else {}),
             **({"files_sent": record.files_sent} if record.files_sent else {}),
+            **(
+                {"live_view": live_view.trace_counts(record.stream, record.live_frame)}
+                if record.stream is not None
+                else {}
+            ),
         },
         tables_written=None,
     )
@@ -306,7 +343,11 @@ async def try_service(
                 content_type=f.media_type,
                 data_base64=base64.b64encode(f.data).decode("ascii"),
             )
-            for f in (record.sent_files if outcome == "ok" else [])
+            for f in [
+                *(record.sent_files if outcome == "ok" else []),
+                # The last frame of the live view comes back like the files the call sent.
+                *([record.live_frame] if record.live_frame is not None else []),
+            ]
         ],
         duration_ms=duration_ms,
         **meta,

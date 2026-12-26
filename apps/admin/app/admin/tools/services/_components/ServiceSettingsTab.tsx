@@ -14,6 +14,7 @@ import { cpusText, mibText } from "@/lib/sandboxSizes";
 import {
   callMemoryMib,
   FORM_ERROR_KEY,
+  isStdioMcp,
   maxCallsForMemory,
   SERVICE_CALL_MEMORY_FLOOR_MIB,
   SERVICE_CALL_NPROC_MAX,
@@ -39,6 +40,7 @@ import {
 import { RunsOnField } from "../../_components/RunsOnField";
 import { ServiceConcurrencyWarning } from "./ServiceConcurrencyWarning";
 import { ServiceLifecycleCard } from "./ServiceLifecycleCard";
+import { ServiceLiveViewCard } from "./ServiceLiveViewCard";
 import { ServiceStorageCard } from "./ServiceStorageCard";
 import { TabSaveRow } from "./TabSaveRow";
 
@@ -46,7 +48,8 @@ import { TabSaveRow } from "./TabSaveRow";
  * The Settings tab: name, whether employees can call the service at all, the
  * call timeout, how many calls run at once, the warm container's idle
  * timeout and maximum lifetime, and the process lifecycle (a fresh process per
- * call, or one kept per employee), and the persistent data folder's card. None of these is part of a version: a save
+ * call, or one kept per employee), the persistent data folder's card and, for a service whose code
+ * the admin wrote, the live view card. None of these is part of a version: a save
  * applies from the next call. Switching the service off stops employees'
  * calls; Try it still works. Delete opens a plain yes/no confirm.
  */
@@ -55,9 +58,12 @@ export function ServiceSettingsTab({
   onSaved,
   onDirtyChange,
   onDelete,
+  onToolChanged,
 }: {
   service: ServiceResponse;
   onSaved: (service: ServiceResponse) => void;
+  /** A tool's live view switch was saved: the page re-reads the service. */
+  onToolChanged?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onDelete: () => void;
 }) {
@@ -243,6 +249,15 @@ export function ServiceSettingsTab({
         onDeleted={onSaved}
       />
       <ServiceLifecycleCard service={service} draft={draft} errors={errors} onChange={update} />
+      {!isStdioMcp(service) && (
+        <ServiceLiveViewCard
+          service={service}
+          draft={draft}
+          errors={errors}
+          onChange={update}
+          onToolChanged={() => onToolChanged?.()}
+        />
+      )}
       <TabSaveRow
         agentId="btn-save-service-settings"
         dirty={dirty}

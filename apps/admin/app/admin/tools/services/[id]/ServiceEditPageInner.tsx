@@ -379,6 +379,7 @@ export function ServiceEditPageInner({ serviceId }: { serviceId: string }) {
             onSaved={setService}
             onDirtyChange={setTabDirty("settings")}
             onDelete={() => setDeleting(true)}
+            onToolChanged={refresh}
           />
         )}
         {selected === "tools" &&

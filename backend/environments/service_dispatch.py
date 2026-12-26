@@ -123,7 +123,7 @@ from backend.db.constants import (
     ServiceRuntime,
     TraceEventType,
 )
-from backend.environments import service_files
+from backend.environments import live_view, service_files
 from backend.environments.context import DeliveredFile, turn_output_collector
 from backend.environments.dispatch import _check_arguments, _refuse_unknown
 from backend.environments.service_scrub import scrub_forms, scrub_text
@@ -142,6 +142,8 @@ from backend.sandbox_runner.schemas import (
     CallResponse,
     ServiceSandbox,
     SessionSpec,
+    StreamSpec,
+    StreamSummary,
 )
 from backend.services import sandbox_runners as runners
 from backend.services import service_containers as containers
@@ -474,6 +476,11 @@ class _Record:
     # a call that runs in a fresh process. The key itself is never traced.
     session: str | None = None
     session_key: str | None = field(default=None, repr=False)
+    # The live view: the spec the call was sent (None: it does not stream), what the runner
+    # counted, and the last frame (a file, kept with the answer or handed to Try it).
+    stream_spec: StreamSpec | None = None
+    stream: StreamSummary | None = None
+    live_frame: DeliveredFile | None = field(default=None, repr=False)
 
 
 CallRecord = _Record
@@ -1003,6 +1010,7 @@ def _session_spec(
     if not info.per_user or info.revision_id is None or prepared_hook:
         return None
     key = service_sessions.session_key(
+        stream=record.stream_spec,
         service_id=info.service_id,
         revision_id=info.revision_id,
         network_allowlist=info.network_allowlist,
@@ -1033,6 +1041,7 @@ async def _call_runner(
         timeout_seconds=info.call_timeout_seconds,
         runtime=info.runtime,  # type: ignore[arg-type]  # 'python' | 'node', CHECK-constrained
         session=_session_spec(info, identity, record, prepared.hook is not None),
+        stream=record.stream_spec,
     )
     # The daemons CollHive gave up on for this service: the runner does not wait for them.
     skip: set[str] = (
@@ -1057,6 +1066,18 @@ async def _call_runner(
                 f"The «{info.display_name}» service could not run this call: {exc} "
                 "Tell the user if it keeps failing."
             ) from exc
+        if record.stream_spec is not None:
+            # The chat may open the view from now on (it shows nothing until a frame arrives).
+            await live_view.announce(
+                spec=record.stream_spec,
+                tool=prepared.tool,
+                server_id=info.service_id,
+                server_kind="service",
+                user_id=identity.user_id,
+                runner_id=row.runner_id,
+                sandbox_id=row.sandbox_id,
+                timeout_seconds=info.call_timeout_seconds,
+            )
         busy_deadline: float | None = None
         while True:
             try:
@@ -1128,6 +1149,7 @@ async def _call_runner(
                 ]
                 if exhausted:
                     await _daemons_ran_out(info, row, exhausted, skip)
+            record.stream = response.stream
             return response, row
     # Both attempts ended in a replaced container: a clear failure, never an assertion.
     record.outcome = OUTCOME_FAILED
@@ -1206,6 +1228,7 @@ async def dispatch_service_tool(
     mutating: bool | None = None,
     record: _Record | None = None,
     deliver_files: bool = True,
+    live_call_id: str | None = None,
 ) -> Any:
     """Step 3 (module docstring): run the call as the employee. Returns the
     tool's ``result``. A refusal before dispatch raises ``ModelRetry``; a failure
@@ -1226,10 +1249,15 @@ async def dispatch_service_tool(
     with the employee's identity on stdin. A caller that wants the outcome or the
     logs passes its own *record*."""
     info = prepared.info
-    call_id = str(uuid.uuid4())
+    call_id = live_call_id or str(uuid.uuid4())
     loop = asyncio.get_running_loop()
     started = loop.time()
     record = record if record is not None else _Record()
+    # Whether this call streams a live view is decided here, once, from the settings read for it
+    # (never for a hook, a stdio MCP service or a daemon).
+    record.stream_spec = (
+        None if prepared.hook else live_view.service_stream_spec(info, prepared.tool, call_id)
+    )
     record.files_read = service_files.files_read_summary(list(prepared.files))
     identity = replace(identity, secrets=await service_secrets.load_values(info.service_id))
     try:
@@ -1278,8 +1306,21 @@ async def dispatch_service_tool(
         record.outcome = OUTCOME_CANCELLED
         raise
     finally:
+        # The last frame goes with the answer (an automation step's too), the counts to the
+        # trace; Try it (no turn) reads the frame back from the record.
+        record.live_frame, live_counts = live_view.settle(
+            prepared.tool, record.stream, keep=deliver_files
+        )
         if audit_event_id is not None:
-            _write_trace(prepared, call_id, record, loop.time() - started, audit_event_id, seq_ref)
+            _write_trace(
+                prepared,
+                call_id,
+                record,
+                loop.time() - started,
+                audit_event_id,
+                seq_ref,
+                live_counts,
+            )
 
 
 async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIdentity) -> Any:
@@ -1411,6 +1452,7 @@ def _write_trace(
     seconds: float,
     audit_event_id: Any,
     seq_ref: list[int],
+    live_counts: dict[str, Any] | None = None,
 ) -> None:
     info = prepared.info
     streamed: dict[str, Any] = {
@@ -1426,6 +1468,9 @@ def _write_trace(
     if record.session is not None:
         # Whether this call reused a kept-open process or started one.
         streamed["session"] = record.session
+    if live_counts:
+        # The live view: counts and the kept frame's name and size, never a caption or an image.
+        streamed["live_view"] = live_counts
     # What the call read and sent, as names, sizes and types: never the bytes.
     if record.files_read:
         streamed["files_read"] = record.files_read

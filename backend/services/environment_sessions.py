@@ -42,6 +42,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants import (
     DEFAULT_ENVIRONMENT_MAX_SANDBOXES_TOTAL,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     ENVIRONMENT_SESSION_CLEANUP_TIMEOUT_SECONDS,
     ENVIRONMENT_SESSION_STARTING_STALE_SECONDS,
     ENVIRONMENT_SESSIONS_LOCK_KEY,
@@ -87,6 +89,8 @@ class DeclaredToolSpec:
     input_schema: dict[str, Any]
     argv_template: list[Any]
     timeout_seconds: int
+    # The tool streams a live view while it runs (the environment's `live_view` flag per tool).
+    live_view: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +136,9 @@ class EnvironmentRuntime:
     # The GPU the environment asks for: none, any, nvidia, amd or intel. A new session
     # asks its runner for one; the runner picks a free one or refuses the start as busy.
     gpu: str = "none"
+    # The limits of every streaming tool of the environment.
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
 
 
 @dataclass(frozen=True)
@@ -307,12 +314,15 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             memory_mib=environment.memory_mib,
             work_mib=environment.work_mib,
             gpu=environment.gpu,
+            stream_max_fps=environment.stream_max_fps,
+            stream_max_frame_bytes=environment.stream_max_frame_bytes,
             tools={
                 t.name: DeclaredToolSpec(
                     name=t.name,
                     input_schema=dict(t.input_schema or {}),
                     argv_template=list(t.argv_template or []),
                     timeout_seconds=t.timeout_seconds,
+                    live_view=bool(t.live_view),
                 )
                 for t in tools
             },

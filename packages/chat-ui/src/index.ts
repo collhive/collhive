@@ -60,6 +60,8 @@ export { default as PersonaSelector } from "./components/PersonaSelector";
 export type { SettingsMenuItem } from "./components/SettingsMenu";
 export { default as SettingsMenu } from "./components/SettingsMenu";
 export { default as TokensPanel } from "./components/TokensPanel";
+export type { OpenLiveView } from "./components/ToolLiveView";
+export { default as ToolLiveView } from "./components/ToolLiveView";
 export { default as TracePanel } from "./components/TracePanel";
 export { default as UserBadge } from "./components/UserBadge";
 export { defaultMarkdownParser, setMarkdownWorkerFactory } from "./defaultMarkdownParser";

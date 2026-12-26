@@ -46,9 +46,12 @@ from backend.constants import (
     DEFINITION_ZIP_RATIO_FLOOR_BYTES,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
+    SERVICE_DEFINITION_SCHEMA_VERSIONS,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MIN_CONTEXT_API,
+    SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
 from backend.definitions.errors import DefinitionError
 from backend.schemas.definitions import (
@@ -177,8 +180,14 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     requires = raw.get("requires")
     if isinstance(requires, dict) and "definition_schema" in requires:
         version = requires["definition_schema"]
-        if isinstance(version, bool) or version not in DEFINITION_SCHEMA_VERSIONS:
-            supported = ", ".join(str(v) for v in DEFINITION_SCHEMA_VERSIONS)
+        # A service stays at format 1 (it declares its newer features through context_api).
+        readable = (
+            SERVICE_DEFINITION_SCHEMA_VERSIONS
+            if raw.get("kind") == "service"
+            else DEFINITION_SCHEMA_VERSIONS
+        )
+        if isinstance(version, bool) or version not in readable:
+            supported = ", ".join(str(v) for v in readable)
             raise DefinitionError(
                 "definition_schema_unsupported",
                 "requires.definition_schema",
@@ -218,7 +227,46 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     _check_storage_context_api(definition)
     _check_daemons_context_api(definition)
     _check_files_context_api(definition)
+    _check_stream(definition)
     return definition
+
+
+def _check_stream(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """The live view rules. A service with a ``stream`` block needs context API 4 or more, and
+    with daemons ``stream.daemon_safe: true`` (a daemon is shared by every employee: one that
+    produced what is streamed would show an employee another's pages). A workspace with a tool
+    that has a ``live_view`` needs definition schema 2, so an older CollHive says "needs a newer
+    CollHive" instead of dropping the setting."""
+    if isinstance(definition, WorkspaceDefinition):
+        declared_schema = definition.requires.definition_schema
+        if (
+            any(t.live_view for t in definition.tools) or definition.stream is not None
+        ) and declared_schema < WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA:
+            raise DefinitionError(
+                "definition_invalid",
+                "requires.definition_schema",
+                f"requires.definition_schema must be {WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA} "
+                f"or more for a workspace with a live view (it declares {declared_schema}).",
+            )
+        return
+    if definition.stream is None:
+        return
+    declared = definition.requires.context_api
+    if declared is not None and declared < SERVICE_STREAM_MIN_CONTEXT_API:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.context_api",
+            f"requires.context_api must be {SERVICE_STREAM_MIN_CONTEXT_API} or more for a "
+            f"service with a live view (it declares {declared}).",
+        )
+    if definition.stream.tools and definition.daemons and not definition.stream.daemon_safe:
+        raise DefinitionError(
+            "definition_invalid",
+            "stream.daemon_safe",
+            "A service with daemons that streams a live view must state stream.daemon_safe: "
+            "true, that no daemon produces what is streamed (a daemon is shared by every "
+            "employee).",
+        )
 
 
 def _check_storage_context_api(definition: WorkspaceDefinition | ServiceDefinition) -> None:

@@ -1,5 +1,7 @@
 "use client";
 
+import type { ToolLive } from "@collhive/chat-core";
+import { ToolLiveView } from "@collhive/chat-ui";
 import type {
   ServiceResponse,
   ServiceRevisionSummary,
@@ -31,6 +33,8 @@ import { type SentFileInfo, TryResult } from "./TryResult";
 import { TryToolInfo } from "./TryToolInfo";
 
 const DRAFT = "draft";
+/** Try it keeps asking for its view this long: the run may first start its container. */
+const TRY_LIVE_RETRY_BOUND_MS = 120_000;
 const NO_TOOLS: ServiceToolResponse[] = [];
 
 export const FILE_TOO_LARGE =
@@ -81,6 +85,8 @@ export function ServiceTryTab({
   const [chosenFiles, setChosenFiles] = useState<Record<string, File>>({});
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [promptDismissed, setPromptDismissed] = useState(false);
+  // The running call's live view (a tool that streams): its id and handle, minted before the run.
+  const [liveView, setLiveView] = useState<ToolLive | null>(null);
 
   const isDraft = versionId === DRAFT;
   const succeeded = revisions.filter((r) => r.status === "succeeded");
@@ -162,10 +168,31 @@ export function ServiceTryTab({
     setRunError(null);
     setPromptDismissed(false);
     setSent(prepared);
+    // A streaming tool's view is minted BEFORE the run (which answers only when it ends);
+    // a failure to mint just means the run has no live view.
+    let liveCallId: string | undefined;
+    if (tool?.streams) {
+      try {
+        const minted = await client.admin.tryServiceLive(service.id);
+        liveCallId = minted.call_id;
+        setLiveView({
+          callId: minted.call_id,
+          tool: toolName,
+          serverId: service.id,
+          serverKind: "service",
+          maxFps: service.stream_max_fps ?? 10,
+          kinds: ["frame", "text"],
+          handle: minted.handle,
+        });
+      } catch {
+        liveCallId = undefined;
+      }
+    }
     try {
       const result = await client.admin.tryService(service.id, {
         tool: toolName,
         arguments: prepared.args,
+        ...(liveCallId ? { live_call_id: liveCallId } : {}),
         ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
         ...(isDraft ? {} : { revision_id: versionId }),
       });
@@ -174,6 +201,7 @@ export function ServiceTryTab({
       setResponse(null);
       setRunError(serviceErrorText(e, "The run could not be started"));
     } finally {
+      setLiveView(null);
       setRunning(false);
     }
   }
@@ -320,6 +348,14 @@ export function ServiceTryTab({
           {TRY_NOTE}
         </p>
       </div>
+
+      {running && liveView && (
+        <ToolLiveView
+          live={liveView}
+          open={(handle, signal) => client.openLiveView(handle, signal)}
+          retryBoundMs={TRY_LIVE_RETRY_BOUND_MS}
+        />
+      )}
 
       {runError && (
         <p role="alert" className="text-xs" style={{ color: "var(--color-error)" }}>

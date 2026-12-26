@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import ssl
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
@@ -98,6 +99,7 @@ from backend.sandbox_runner.schemas import (
     SessionEnded,
     SessionInfo,
     SessionList,
+    StreamSpec,
 )
 
 logger = logging.getLogger(__name__)
@@ -337,6 +339,8 @@ def _call_exclusions(request: CallRequest) -> set[str] | None:
         out.add("session")
     if not request.skip_daemons:
         out.add("skip_daemons")
+    if request.stream is None:
+        out.add("stream")
     return out or None
 
 
@@ -521,6 +525,27 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
         if body.get(name) == today:
             del body[name]
     return body
+
+
+class OpenedStream:
+    """A live view stream the runner is serving (``SandboxRunnerClient.open_stream``): its content
+    type (the multipart boundary is in it) and the body as it arrives. Close it when done."""
+
+    def __init__(
+        self, http: httpx2.AsyncClient, response: httpx2.Response, content_type: str
+    ) -> None:
+        self._http = http
+        self._response = response
+        self.content_type = content_type
+
+    def chunks(self) -> AsyncIterator[bytes]:
+        return self._response.aiter_bytes()
+
+    async def aclose(self) -> None:
+        try:
+            await self._response.aclose()
+        finally:
+            await self._http.aclose()
 
 
 class SandboxRunnerClient:
@@ -774,14 +799,65 @@ class SandboxRunnerClient:
         )
         return set(body.images)
 
-    async def exec(self, sandbox_id: str, argv: list[str], timeout: float) -> ExecResponse:
+    async def exec(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        stream: StreamSpec | None = None,
+    ) -> ExecResponse:
+        """Run a command. With *stream* it may stream a live view (the response's `stream` says
+        what it did); without, the request is what it always was, byte for byte."""
+        request = ExecRequest(argv=argv, timeout=timeout, stream=stream)
         return await self._model(
             ExecResponse,
             "POST",
             f"/sandboxes/{sandbox_id}/exec",
-            json=ExecRequest(argv=argv, timeout=timeout).model_dump(),
+            json=request.model_dump(exclude=None if stream is not None else {"stream"}),
             timeout=timeout + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
         )
+
+    async def open_stream(self, sandbox_id: str, call_id: str) -> OpenedStream:
+        """Open the live view of a call in flight (``GET /sandboxes/{id}/calls/{call_id}/stream``):
+        `SandboxRunnerRequestError` 404 when the call is not in flight (unknown or finished) and
+        409 (``stream_viewers_full``) when it has its viewers. The body is read with
+        ``chunks()`` until the call ends; the caller closes the stream."""
+        http = httpx2.AsyncClient(
+            base_url=self._base_url,
+            headers={"Authorization": f"Bearer {self._token}"},
+            # No read timeout: a quiet call sends nothing for a while; the caller bounds the view.
+            timeout=httpx2.Timeout(None, connect=SANDBOX_RUNNER_CONNECT_TIMEOUT_SECONDS),
+            verify=self._verify,
+            transport=self._transport,
+        )
+        path = f"/sandboxes/{quote(sandbox_id, safe='')}/calls/{quote(call_id, safe='')}/stream"
+        try:
+            response = await http.send(http.build_request("GET", path), stream=True)
+        except httpx2.TransportError as exc:
+            await http.aclose()
+            raise SandboxRunnerUnavailableError(
+                f"The {self._label} is not reachable ({type(exc).__name__}).{self._check_note}"
+            ) from exc
+        if response.status_code >= 400:
+            try:
+                await response.aread()
+                if response.status_code in (401, 403):
+                    raise SandboxRunnerAuthError(
+                        f"The {self._label} refused this caller's credentials."
+                    )
+                if response.status_code >= 500:
+                    raise SandboxRunnerUnavailableError(
+                        f"The {self._label} failed ({response.status_code})."
+                    )
+                if response.status_code == 410:
+                    raise SandboxGoneClientError(_detail(response))
+                raise SandboxRunnerRequestError(
+                    response.status_code, _detail(response), _json_or_none(response)
+                )
+            finally:
+                await response.aclose()
+                await http.aclose()
+        return OpenedStream(http, response, response.headers.get("content-type", ""))
 
     async def call(self, sandbox_id: str, request: CallRequest) -> CallResponse:
         """One call of a service's code. `SandboxBusyClientError`

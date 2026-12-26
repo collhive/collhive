@@ -23,10 +23,13 @@ from backend.schemas.definitions import DEFINITION_ADAPTER
 
 BASE = "debian:trixie-slim"
 
-# Computed by origin/master's image.py, before files existed for services: a service without
-# files keeps these, so no existing service image is rebuilt by the upgrade.
-_PYTHON_SERVICE_HASH = "0d073620477381f350b473010affaf7691e6b34e750000d6d80d57b7e443aabc"
-_NODE_SERVICE_HASH = "21db8e5a122d3b967a506889dc0052e14a731a974ea54ceff40d92bd982b66c1"
+# What a service without files hashes to: files must not change it. They follow the shims' bytes
+# and SERVICE_RUNTIME_VERSION (a change to the shims rebuilds every service image, once), so a
+# shim edit re-pins them here; the line below says how.
+# Print them with: image_hash(BASE, ["jq"], python_enabled=True, pip_packages=["requests==2.32.3"],
+# service_runtime_version=SERVICE_RUNTIME_VERSION) (python) and the node call in the test below.
+_PYTHON_SERVICE_HASH = "bee0c241e8925a44fab5095930eb04a8b281d8c5d571ed1a96be3ab3543750c9"
+_NODE_SERVICE_HASH = "de9fd9a2b7cfdb959cf51218f17f7a1860ff9b7010f0c76c1a9cd4e70a14704f"
 
 _counter = iter(range(1, 10_000))
 

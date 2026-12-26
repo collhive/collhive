@@ -25,7 +25,7 @@ changes the image hash (`service_shim_digest`), so every service image rebuilds.
 
 > The Studio Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
 
-Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
+Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below; it too changes nothing the code sees through `context`. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
 
 | Python | Node | What |
 |---|---|---|
@@ -38,6 +38,8 @@ Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `con
 | `context.read_file(ref) -> bytes` | `context.readFile(ref) -> Buffer` | The bytes of a file passed to this call. |
 | `context.file_info(ref) -> {"name", "content_type", "size"}` | `context.fileInfo(ref) -> {name, contentType, size}` | Name, media type and size of that file. |
 | `context.send_file(name, data, content_type=None)` | `context.sendFile(name, data, contentType?)` | Send the employee a file with the answer. |
+| `context.stream_frame(data)` | `context.streamFrame(data)` | Show the employee a live view while the call runs: one JPEG (`bytes` / `Buffer`). Context API 4; see "Live view". |
+| `context.stream_text(text)` | `context.streamText(text)` | A one-line status next to the live view (cut at 300 characters). |
 | `collhive.Attachment` (an annotation) | `attachment(description?)` | Marks a string parameter as a file. |
 
 ### Files (the file bridge)
@@ -202,6 +204,39 @@ The daemon's files come from the service's image (the definition's `packages`, i
 - **Limits.** Each daemon runs as its own user (never one a call uses) with its own `max_processes` (a limit on processes and threads of that user, host-wide) and `memory_mib`. The memory limit is a limit on the daemon's **data segment per process** (`RLIMIT_DATA`: the process's heap and other private writable memory), **not** on the whole daemon: a daemon with several processes can use that much in each, and the container as a whole is capped by its memory (the service's memory plus every daemon's `memory_mib`, which the runner checks fits). A runtime that reserves memory up front must be told to stay inside it: for **Java** set `-Xmx` (and `-XX:MaxMetaspaceSize`) below `memory_mib`, because the JVM sizes its default heap from the machine, not from this limit, and is killed (or fails to start) when it goes over. The same goes for Node (`--max-old-space-size`) and similar.
 - **Logs.** A daemon's stdout and stderr are kept (the last 64 KiB, in the runner's memory only, so a restart of the runner or the container forgets them) and shown to admins on the Status tab, scrubbed of the service's secrets, and the end of them goes into the error of a call that failed because of the daemon. They are never shown to employees. Log what an administrator needs to diagnose a start. Never log credentials, tokens or employees' queries or data: only the service's own secrets are scrubbed, and the log is shown to every admin and to the Studio Assistant (as untrusted text).
 - **What a daemon cannot do.** It has no `context`, no credential and no way to call a tool; it runs in the container's filesystem like a call (the data folder, if any, is mounted at `/data`, writable unless full), and it ends with the container (SIGTERM, 3 s, then SIGKILL). A container idles out like any other and starts again, daemons included, on the next call.
+
+## Live view
+
+A tool may show the employee a live view of what it does while it runs (JPEG pictures and text status lines). It is off unless the definition names the tool (`stream.tools`) or an admin switches it on for the tool on the service's page, and it needs `requires.context_api: 4` (an older CollHive says "needs a newer CollHive"; a definition with a `stream` block that requires less is refused at import):
+
+```yaml
+requires:
+  context_api: 4
+stream:
+  tools: [browse]            # names of tools the code defines; a name the code does not define fails the build
+  kinds: [video, text]       # closed set, default both, at least one
+  max_fps: 10                # 1 to 30, default 10
+  max_frame_bytes: 524288    # 16384 to 2097152, default 524288
+  daemon_safe: false         # see below
+```
+
+- **Sending a picture or a status line.** Inside a tool that streams, call `context.stream_frame(jpeg_bytes)` (Node `context.streamFrame(buffer)`) for a picture and `context.stream_text("Opening the page")` (`streamText`) for a one-line status (cut at 300 characters, control characters become spaces). A frame must be a JPEG (its first bytes are checked). The shims report `context_api: 4`.
+
+  ```python
+  @tool
+  def browse(context, url: str):
+      """Open a page."""
+      page = open_page(url)  # your own code
+      context.stream_text(f"Loaded {url}")
+      context.stream_frame(page.screenshot_jpeg())
+      return page.title
+  ```
+
+- **Best effort, and never a failure.** Neither method ever raises into your tool or fails the call. A status line is scrubbed of the call's secrets, credential and OAuth token like a log line (`[redacted]`), before it is cut. When the runner is behind (a slow viewer path, or the whole runner busy), what the tool writes is dropped at the source, never waited for: your code is not slowed. A frame is dropped, silently apart from one line in the call's `logs` the first time, when it is over the tool's rate (`max_fps`) or size (`max_frame_bytes`), of a kind the tool may not send (`kinds`), not a JPEG, or sent when the call may not stream at all (the tool has no live view, the admin switched it off, or the channel could not start): then both methods do nothing, so the same code runs everywhere. Send at most about `max_fps` frames a second; the newest frame replaces the last. Sending is not free: do it between your own steps, not in a tight loop.
+- **The last frame is kept.** The final frame stays with the answer as an attachment, and a few seconds of it may be seen by the employee while the call runs: **never stream a secret**, a password field, a token, or another person's data. `context.secrets`, the credential and the OAuth token are scrubbed from your `logs` and result, **not from a picture**.
+- **Over a daemon, a kept process or a shell command.** A daemon has no `context` and cannot stream. A tool of a service that keeps a process per employee (`per_user`) streams per request: what it writes between requests is dropped. A shell tool of an environment streams with the `collhive-stream` command (`collhive-stream frame FILE.jpg`, `text LINE`, `frames` on stdin; ARCHITECTURE.md, "The live view channel"). An environment's commands share one sandbox user, so any process in the sandbox can write into a running streaming tool's view; a service call's view is private to its own uid.
+- **Daemons.** A daemon is shared by every employee's calls, so a service with `daemons` may stream only when the definition states `stream.daemon_safe: true` (or the admin confirms it on the service page): the statement that nothing a daemon draws or produces is shown. An export writes the settings in force, and declares `context_api: 4` when any tool streams.
+- **Not for the model.** The model is never told a tool has a live view, and its tool list is unchanged.
 
 ## Build-time files
 

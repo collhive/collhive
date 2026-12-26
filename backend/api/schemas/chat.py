@@ -366,6 +366,30 @@ class EnvironmentStatusFrame(BaseModel):
     message: str | None = None
 
 
+class ToolLiveFrame(BaseModel):
+    """A tool call of this turn may show a live view: sent when the call starts, only for a
+    tool whose live view is on, only to the turn's owner, whatever the Detailed view setting.
+    It carries ids and the access handle, never a picture or a line: the client shows nothing
+    until it opens the view with ``POST /api/live-view/stream`` (the handle in the body) and the
+    first frame arrives. A call of an automation run, or of Try it, sends none."""
+
+    type: Literal["tool_live"] = "tool_live"
+    # The prompt's turn id, as on the other per-turn frames.
+    turn_id: str | None = None
+    # The call's id (the same as on its trace row): what the client keys the view on.
+    call_id: str
+    # The tool's name and the service or environment it belongs to.
+    tool: str
+    server_id: str
+    server_kind: Literal["service", "environment"]
+    # What the view may carry: at most this many frames a second, of these kinds.
+    max_fps: int
+    kinds: list[Literal["frame", "text"]]
+    # The signed access handle: sent back in the body of the stream request, never in a URL. It
+    # names this user, this conversation and this call, and expires with the call's timeout.
+    handle: str
+
+
 class StreamResetFrame(BaseModel):
     """The answer shown so far is discarded and written again.
 
@@ -760,6 +784,7 @@ ChatFrame = Annotated[
     | ChainStepFrame
     | ChainDoneFrame
     | EnvironmentStatusFrame
+    | ToolLiveFrame
     | StreamResetFrame
     | SummarisedFrame
     | ToolLimitPromptFrame

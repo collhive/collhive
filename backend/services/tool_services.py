@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -86,6 +87,7 @@ from backend.environments.service_tool_settings import ToolSetting, apply_settin
 from backend.environments.service_validation import (
     ServiceDefinitionError,
     check_credential_guard,
+    check_live_view,
     default_lifecycle,
     default_max_warm_sessions,
     resolve_network_access,
@@ -102,6 +104,12 @@ from backend.schemas.service_daemons import (
     ServiceDaemonDefinition,
     daemons_json,
     daemons_memory_mib,
+)
+from backend.schemas.service_stream import (
+    ServiceStreamDefinition,
+    stream_json,
+    stream_tool_names,
+    streaming_tools,
 )
 from backend.schemas.tool_services import (
     ServiceBuildResponse,
@@ -267,12 +275,20 @@ def _check_oauth_inputs(
 
 
 def _tool_responses(
-    stored: Any, settings: dict[str, ToolSetting] | None = None
+    stored: Any,
+    settings: dict[str, ToolSetting] | None = None,
+    *,
+    stream: Mapping[str, Any] | None = None,
+    live_views: Mapping[str, bool | None] | None = None,
 ) -> list[ServiceToolResponse]:
     """The stored tools as the response carries them. A malformed stored entry
     is skipped: a read must not 500 on JSON the extraction job wrote. *settings*: a stdio
     MCP service's live per-tool settings - the tool then reads with its
-    effective flags, its switch and the overrides beside the server's own flags."""
+    effective flags, its switch and the overrides beside the server's own flags. *stream*: the
+    version's stored live view definition and *live_views*: a code service's admin switches by
+    tool name - which tools stream now (``streaming_tools``)."""
+    by_definition = set(stream_tool_names(stream))
+    streaming = streaming_tools(by_definition, live_views or {})
     if settings is not None:
         stored = apply_settings(stored if isinstance(stored, list) else [], settings)
     tools = []
@@ -298,6 +314,9 @@ def _tool_responses(
                     server_description=item.get("server_description"),
                     server_read_only=item.get("server_read_only"),
                     server_destructive=item.get("server_destructive"),
+                    streams=item["name"] in streaming,
+                    live_view_override=(live_views or {}).get(item["name"]),
+                    streams_by_definition=item["name"] in by_definition,
                 )
             )
     return tools
@@ -404,14 +423,25 @@ def _response(
     *,
     has_secrets: bool = False,
 ) -> ServiceResponse:
-    settings = tool_settings if service.runtime == ServiceRuntime.STDIO_MCP else None
+    stdio = service.runtime == ServiceRuntime.STDIO_MCP
+    settings = tool_settings if stdio else None
+    # A code service's live view switches (a stdio MCP service has no live view).
+    live_views = (
+        {name: s.live_view for name, s in (tool_settings or {}).items()} if not stdio else None
+    )
     tools = _tool_responses(
-        revisions.draft.tools if revisions.draft is not None else None, settings
+        revisions.draft.tools if revisions.draft is not None else None,
+        settings,
+        stream=revisions.draft.stream if revisions.draft is not None else None,
+        live_views=live_views,
     )
     published_tools = [
         t
         for t in _tool_responses(
-            revisions.published.tools if revisions.published is not None else None, settings
+            revisions.published.tools if revisions.published is not None else None,
+            settings,
+            stream=revisions.published.stream if revisions.published is not None else None,
+            live_views=live_views,
         )
         if t.enabled
     ]
@@ -424,7 +454,7 @@ def _response(
         runtime=service.runtime,
         source=service.source,
         launch=_launch_of(service),
-        source_hash=service_revisions.source_hash(service.source, service.daemons),
+        source_hash=service_revisions.source_hash(service.source, service.daemons, service.stream),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
@@ -441,6 +471,17 @@ def _response(
         storage_enabled=service.storage_enabled,
         storage_size_mb=service.storage_size_mb,
         daemons=service.daemons or None,
+        stream=ServiceStreamDefinition.model_validate(service.stream) if service.stream else None,
+        stream_max_fps=service.stream_max_fps,
+        stream_max_frame_bytes=service.stream_max_frame_bytes,
+        stream_daemon_safe=service.stream_daemon_safe,
+        stream_needs_daemon_statement=(
+            not stdio
+            and (
+                bool(service.daemons)
+                or (revisions.published is not None and bool(revisions.published.daemons))
+            )
+        ),
         storage_used_bytes=service.storage_used_bytes,
         storage_locked=service.storage_locked,
         storage_measured_at=service.storage_measured_at,
@@ -668,7 +709,9 @@ def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
     ``daemons_json``), the same value every audit row of a service names."""
     out = {k: v for k, v in fields.items() if k not in {"oauth_client_secret", "source"}}
     if "source" in fields:
-        out["source_hash"] = service_revisions.source_hash(fields["source"], fields.get("daemons"))
+        out["source_hash"] = service_revisions.source_hash(
+            fields["source"], fields.get("daemons"), fields.get("stream")
+        )
         out["source_bytes"] = len(fields["source"].encode())
     return out
 
@@ -750,6 +793,14 @@ def validate_create(
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
+            stream_max_fps=body.stream_max_fps,
+            stream_max_frame_bytes=body.stream_max_frame_bytes,
+        )
+        check_live_view(
+            runtime=body.runtime,
+            streams=stream_json(body.stream) is not None,
+            has_daemons=bool(body.daemons),
+            daemon_safe=body.stream_daemon_safe,
         )
         network_access = resolve_network_access(body.network_access, allowlist)
         auth_type = _normalise_auth_type(body.auth_type)
@@ -885,6 +936,10 @@ async def create_service(
             storage_enabled=body.storage_enabled,
             storage_size_mb=body.storage_size_mb,
             daemons=daemons_json(body.daemons),
+            stream=stream_json(body.stream),
+            stream_max_fps=body.stream_max_fps,
+            stream_max_frame_bytes=body.stream_max_frame_bytes,
+            stream_daemon_safe=body.stream_daemon_safe,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
             **lifecycle_fields(body),
@@ -920,6 +975,7 @@ async def create_service(
                         "network_access": network_access,
                         "source": stored_source,
                         "daemons": daemons_json(body.daemons),
+                        "stream": stream_json(body.stream),
                         "pip_packages": stored_pip,
                         "npm_packages": stored_npm,
                     }
@@ -990,13 +1046,15 @@ async def update_service(
         changes: dict[str, Any] = {
             k: v
             for k, v in sent.items()
-            if v is not None and k not in ("runner_id", "cpus", "daemons")
+            if v is not None and k not in ("runner_id", "cpus", "daemons", "stream")
         }
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
         # The daemons too: an explicit null removes them all.
         daemons_sent = "daemons" in sent
+        # The live view's tools likewise: an explicit null removes them.
+        stream_sent = "stream" in sent
         if "runtime" in sent:
             raise _refusal(
                 ServiceDefinitionError(
@@ -1083,7 +1141,24 @@ async def update_service(
                     != service.max_warm_sessions
                     or changes.get("memory_mib", service.memory_mib) != service.memory_mib
                 ),
+                stream_max_fps=effective("stream_max_fps", service.stream_max_fps),
+                stream_max_frame_bytes=effective(
+                    "stream_max_frame_bytes", service.stream_max_frame_bytes
+                ),
             )
+            if stream_sent or daemons_sent or "stream_daemon_safe" in changes:
+                # The live view with daemons needs the statement; judged on the draft this save
+                # leaves AND the published version, the admin's per-tool switches applied.
+                try:
+                    await service_tool_settings.check_live_view_rule(
+                        db,
+                        service,
+                        daemons=body.daemons if daemons_sent else service.daemons,
+                        stream=stream_json(body.stream) if stream_sent else service.stream,
+                        daemon_safe=changes.get("stream_daemon_safe", service.stream_daemon_safe),
+                    )
+                except ServiceDefinitionError as exc:
+                    raise _refusal(exc) from exc
             new_auth_type = (
                 _normalise_auth_type(changes["auth_type"])
                 if "auth_type" in changes
@@ -1233,6 +1308,10 @@ async def update_service(
             # The draft's: a container keeps up its revision's, so this changes nothing live
             # until a revision of it is published.
             service.daemons = daemons_json(body.daemons)
+        stream_before = service.stream
+        if stream_sent:
+            # The draft's, like the daemons: a revision of it carries the new definition.
+            service.stream = stream_json(body.stream)
 
         # Employee tokens: gone when OAuth is switched off, or its settings changed.
         # Stored tokens (an OAuth token, or an employee's own API key, which lives
@@ -1273,6 +1352,9 @@ async def update_service(
             "session_idle_seconds",
             "session_max_lifetime_seconds",
             "max_warm_sessions",
+            "stream_max_fps",
+            "stream_max_frame_bytes",
+            "stream_daemon_safe",
         ):
             if field in changes:
                 setattr(service, field, changes[field])
@@ -1326,6 +1408,11 @@ async def update_service(
                 if daemons_sent and daemons_json(body.daemons) != daemons_before
                 else {}
             ),
+            **(
+                {"stream": stream_json(body.stream), "previous_stream": stream_before}
+                if stream_sent and stream_json(body.stream) != stream_before
+                else {}
+            ),
         }
         if build_id is not None:
             payload["build_id"] = str(build_id)
@@ -1355,7 +1442,7 @@ async def update_service(
             tables.append("environment_builds")
         if revision_id is not None:
             tables.append("service_revisions")
-        if changes or cpus_sent or daemons_sent or runner_audit is None:
+        if changes or cpus_sent or daemons_sent or stream_sent or runner_audit is None:
             write_admin_action(
                 admin_user_id=actor.id,
                 action_type=AdminActionType.SERVICE_UPDATED,
@@ -1657,12 +1744,24 @@ async def get_revision(service_id: UUID, revision_id: UUID) -> ServiceRevisionRe
             else None
         )
         (summary,) = await _with_publisher_names(db, [_revision_summary(revision)])
+        live_views = (
+            {n: v.live_view for n, v in (await service_tool_settings.load(db, service_id)).items()}
+            if service.runtime != ServiceRuntime.STDIO_MCP
+            else None
+        )
         return ServiceRevisionResponse(
             **summary.model_dump(),
             source=revision.source,
-            tools=(_tool_responses(revision.tools) if isinstance(revision.tools, list) else None),
+            tools=(
+                _tool_responses(revision.tools, stream=revision.stream, live_views=live_views)
+                if isinstance(revision.tools, list)
+                else None
+            ),
             daemons=[ServiceDaemonDefinition.model_validate(d) for d in revision.daemons or []]
             or None,
+            stream=(
+                ServiceStreamDefinition.model_validate(revision.stream) if revision.stream else None
+            ),
             previous_number=previous.number if previous is not None else None,
             diff_from_previous=diff.text if diff is not None else None,
             diff_truncated=diff.truncated if diff is not None else False,
@@ -1716,6 +1815,14 @@ async def publish_revision(actor: Actor, service_id: UUID, revision_id: UUID) ->
         )
         if previous is not None and previous.id == revision.id:
             raise ConflictError(f"Version {revision.number} is already published.")
+        # A version that streams over daemons needs the statement, whichever way it becomes the
+        # published one (a first publish, a new version or a rollback).
+        try:
+            await service_tool_settings.check_live_view_rule(
+                db, service, published=revision, stream=service.stream, daemons=service.daemons
+            )
+        except ServiceDefinitionError as exc:
+            raise _refusal(exc) from exc
         service.published_revision_id = revision.id
         service.published_at = datetime.now(UTC)
         service.published_by = actor.id

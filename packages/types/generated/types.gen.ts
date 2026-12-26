@@ -4094,6 +4094,10 @@ export type DefinitionNeeds = {
      */
     daemons?: Array<string>;
     /**
+     * Live View Tools
+     */
+    live_view_tools?: Array<string>;
+    /**
      * Cpus
      */
     cpus?: number | null;
@@ -4252,7 +4256,7 @@ export type DefinitionRefusal = {
     /**
      * Code
      */
-    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -4279,7 +4283,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. This CollHive reads 1.
+     * The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view.
      */
     definition_schema: number;
     /**
@@ -6063,6 +6067,12 @@ export type EnvironmentToolResponse = {
      */
     destructive?: boolean;
     /**
+     * Live View
+     *
+     * The tool shows the employee a live view (JPEG frames and status lines it sends while it runs). Off by default; limited by the environment's stream_max_fps and stream_max_frame_bytes.
+     */
+    live_view?: boolean;
+    /**
      * Position
      */
     position: number;
@@ -6109,6 +6119,12 @@ export type EnvironmentToolSpec = {
      * Destructive
      */
     destructive?: boolean;
+    /**
+     * Live View
+     *
+     * The tool shows the employee a live view (JPEG frames and status lines it sends while it runs). Off by default; limited by the environment's stream_max_fps and stream_max_frame_bytes.
+     */
+    live_view?: boolean;
 };
 
 /**
@@ -6200,6 +6216,14 @@ export type ExecutionEnvironmentCreate = {
      * Helper Max Bytes
      */
     helper_max_bytes?: number;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number;
     /**
      * Tools
      */
@@ -6299,6 +6323,14 @@ export type ExecutionEnvironmentPatch = {
      */
     helper_max_bytes?: number | null;
     /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number | null;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number | null;
+    /**
      * Tools
      */
     tools?: Array<EnvironmentToolSpec> | null;
@@ -6316,7 +6348,7 @@ export type ExecutionEnvironmentRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -6430,6 +6462,14 @@ export type ExecutionEnvironmentResponse = {
      * Helper Max Bytes
      */
     helper_max_bytes: number;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes: number;
     /**
      * Tools
      */
@@ -6955,6 +6995,16 @@ export type LatestTestResult = {
      * Error Message
      */
     error_message?: string | null;
+};
+
+/**
+ * LiveViewOpenRequest
+ */
+export type LiveViewOpenRequest = {
+    /**
+     * Handle
+     */
+    handle: string;
 };
 
 /**
@@ -11449,6 +11499,19 @@ export type ServiceCreate = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number;
+    /**
+     * Stream Daemon Safe
+     */
+    stream_daemon_safe?: boolean;
     /**
      * Idle Timeout Seconds
      */
@@ -11805,6 +11868,19 @@ export type ServicePatch = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number | null;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number | null;
+    /**
+     * Stream Daemon Safe
+     */
+    stream_daemon_safe?: boolean | null;
     /**
      * Idle Timeout Seconds
      */
@@ -11908,7 +11984,7 @@ export type ServiceRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential';
+    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe';
     /**
      * Field
      */
@@ -12046,6 +12122,23 @@ export type ServiceResponse = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number;
+    /**
+     * Stream Daemon Safe
+     */
+    stream_daemon_safe?: boolean;
+    /**
+     * Stream Needs Daemon Statement
+     */
+    stream_needs_daemon_statement?: boolean;
     /**
      * Forget User Hook
      */
@@ -12274,6 +12367,7 @@ export type ServiceRevisionResponse = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
     /**
      * Previous Number
      */
@@ -12533,6 +12627,26 @@ export type ServiceStorageDeleteResponse = {
 };
 
 /**
+ * ServiceStreamDefinition
+ *
+ * The part of a live view that rides with a version.
+ */
+export type ServiceStreamDefinition = {
+    /**
+     * Tools
+     *
+     * The tools that stream; omitted or empty = none.
+     */
+    tools?: Array<string>;
+    /**
+     * Kinds
+     *
+     * What may be streamed: video (JPEG frames) and text (a short status line).
+     */
+    kinds?: Array<StreamKind>;
+};
+
+/**
  * ServiceToolResponse
  *
  * One tool of a revision. For a stdio MCP service ``read_only`` /
@@ -12591,6 +12705,18 @@ export type ServiceToolResponse = {
      * Server Destructive
      */
     server_destructive?: boolean | null;
+    /**
+     * Streams
+     */
+    streams?: boolean;
+    /**
+     * Live View Override
+     */
+    live_view_override?: boolean | null;
+    /**
+     * Streams By Definition
+     */
+    streams_by_definition?: boolean;
 };
 
 /**
@@ -12618,6 +12744,10 @@ export type ServiceToolSettingBody = {
      * Description
      */
     description: string | null;
+    /**
+     * Live View
+     */
+    live_view?: boolean | null;
 };
 
 /**
@@ -12644,6 +12774,10 @@ export type ServiceToolSettingResponse = {
      * Description
      */
     description?: string | null;
+    /**
+     * Live View
+     */
+    live_view?: boolean | null;
     /**
      * Updated At
      */
@@ -12699,6 +12833,29 @@ export type ServiceTryFile = {
 };
 
 /**
+ * ServiceTryLive
+ *
+ * Try it's live view, minted before the run: send ``call_id`` as ``live_call_id`` in the
+ * run's request and open the view with ``handle`` (``POST /api/live-view/stream``, the handle
+ * in the body). The view opens once the run has started, and ends with it; before that the
+ * stream answers 404, so retry briefly.
+ */
+export type ServiceTryLive = {
+    /**
+     * Call Id
+     */
+    call_id: string;
+    /**
+     * Handle
+     */
+    handle: string;
+    /**
+     * Expires In Seconds
+     */
+    expires_in_seconds: number;
+};
+
+/**
  * ServiceTryNeedsCredential
  *
  * The admin has not stored their own credential for this service: the same
@@ -12743,6 +12900,10 @@ export type ServiceTryRequest = {
      * Revision Id
      */
     revision_id?: string | null;
+    /**
+     * Live Call Id
+     */
+    live_call_id?: string | null;
 };
 
 /**
@@ -13312,6 +13473,14 @@ export type StepToolRef = {
      */
     mcp_tool: string;
 };
+
+/**
+ * StreamKind
+ *
+ * What a live view may carry (a definition's ``stream.kinds``): ``video`` is JPEG frames
+ * (MJPEG), ``text`` a short status line. A closed set.
+ */
+export type StreamKind = 'video' | 'text';
 
 /**
  * SystemConfigPatch
@@ -16747,6 +16916,54 @@ export type ToolLimitPromptFrame = {
 };
 
 /**
+ * ToolLiveFrame
+ *
+ * A tool call of this turn may show a live view: sent when the call starts, only for a
+ * tool whose live view is on, only to the turn's owner, whatever the Detailed view setting.
+ * It carries ids and the access handle, never a picture or a line: the client shows nothing
+ * until it opens the view with ``POST /api/live-view/stream`` (the handle in the body) and the
+ * first frame arrives. A call of an automation run, or of Try it, sends none.
+ */
+export type ToolLiveFrame = {
+    /**
+     * Type
+     */
+    type?: 'tool_live';
+    /**
+     * Turn Id
+     */
+    turn_id?: string | null;
+    /**
+     * Call Id
+     */
+    call_id: string;
+    /**
+     * Tool
+     */
+    tool: string;
+    /**
+     * Server Id
+     */
+    server_id: string;
+    /**
+     * Server Kind
+     */
+    server_kind: 'service' | 'environment';
+    /**
+     * Max Fps
+     */
+    max_fps: number;
+    /**
+     * Kinds
+     */
+    kinds: Array<'frame' | 'text'>;
+    /**
+     * Handle
+     */
+    handle: string;
+};
+
+/**
  * TraceEventFrame
  */
 export type TraceEventFrame = {
@@ -16948,6 +17165,8 @@ export type ChatFrame = ({
 } & ChainDoneFrame) | ({
     type: 'environment_status';
 } & EnvironmentStatusFrame) | ({
+    type: 'tool_live';
+} & ToolLiveFrame) | ({
     type: 'stream_reset';
 } & StreamResetFrame) | ({
     type: 'summarised';
@@ -19451,6 +19670,29 @@ export type GetDashboardApiDashboardGetResponses = {
 };
 
 export type GetDashboardApiDashboardGetResponse = GetDashboardApiDashboardGetResponses[keyof GetDashboardApiDashboardGetResponses];
+
+export type StreamLiveViewApiLiveViewStreamPostData = {
+    body: LiveViewOpenRequest;
+    path?: never;
+    query?: never;
+    url: '/api/live-view/stream';
+};
+
+export type StreamLiveViewApiLiveViewStreamPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StreamLiveViewApiLiveViewStreamPostError = StreamLiveViewApiLiveViewStreamPostErrors[keyof StreamLiveViewApiLiveViewStreamPostErrors];
+
+export type StreamLiveViewApiLiveViewStreamPostResponses = {
+    /**
+     * The live view.
+     */
+    200: unknown;
+};
 
 export type ListRelayTargetsApiLocalMcpServersRelayTargetsGetData = {
     body?: never;
@@ -22823,6 +23065,36 @@ export type PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisio
 };
 
 export type PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponse = PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponses[keyof PublishServiceRevisionApiAdminToolsServicesServiceIdRevisionsRevisionIdPublishPostResponses];
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/try/live';
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostError = TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors[keyof TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostErrors];
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ServiceTryLive;
+};
+
+export type TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponse = TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses[keyof TryServiceLiveApiAdminToolsServicesServiceIdTryLivePostResponses];
 
 export type TryServiceApiAdminToolsServicesServiceIdTryPostData = {
     body: ServiceTryRequest;

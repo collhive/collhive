@@ -66,11 +66,13 @@ from backend.schemas.tool_services import (
     ServiceStorageDeleteResponse,
     ServiceToolSettingBody,
     ServiceToolSettingResponse,
+    ServiceTryLive,
     ServiceTryRequest,
     ServiceTryResponse,
 )
 from backend.services import service_secrets, service_tool_reader, service_tool_settings
 from backend.services.errors import ConflictError, NotFoundError, ValidationError
+from backend.services.service_try import mint_live as _mint_try_live
 from backend.services.service_try import try_service as _try_service
 from backend.services.tool_services import (
     create_service as _create_service,
@@ -350,6 +352,16 @@ async def publish_service_revision(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+@router.post("/{service_id}/try/live", response_model=ServiceTryLive)
+async def try_service_live(service_id: UUID, admin: AdminActor) -> ServiceTryLive:
+    """Mint the live view of the next Try it run before it starts (the run blocks until it
+    ends): send ``call_id`` as the run's ``live_call_id`` and open the view with the handle."""
+    try:
+        return await _mint_try_live(admin, service_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
 @router.post("/{service_id}/try", response_model=ServiceTryResponse)
 async def try_service(
     service_id: UUID, body: ServiceTryRequest, admin: AdminActor, request: Request
@@ -426,7 +438,7 @@ async def list_service_tool_settings(
     service_id: UUID, admin: AdminActor
 ) -> list[ServiceToolSettingResponse]:
     """The per-tool settings that exist (a tool with no row is on, with the server's own
-    classification) of a service that runs an existing MCP server."""
+    classification, and follows the definition's live view)."""
     try:
         return await service_tool_settings.list_settings(service_id)
     except NotFoundError as exc:
@@ -442,9 +454,13 @@ async def set_service_tool_setting(
     service_id: UUID, tool_name: str, body: ServiceToolSettingBody, admin: AdminActor
 ) -> ServiceToolSettingResponse:
     """Set one tool's live setting: ``enabled`` and overrides of ``read_only`` /
-    ``destructive`` (null = the server's annotation). Effective from the next call, no new
-    version; audited. 422 ``tool_settings_unsupported`` (a code service), ``tool_not_found``,
-    ``tool_flags_conflict``."""
+    ``destructive`` (null = the server's annotation) for a service that runs an existing MCP
+    server; ``live_view`` (on / off over the definition's ``stream.tools``, null = follow it)
+    for a service whose code you wrote. Effective from the next call, no new version; audited.
+    422 ``tool_settings_unsupported`` (a code service sets only ``live_view``),
+    ``live_view_unsupported`` (a stdio MCP service), ``tool_not_found``, ``tool_flags_conflict``,
+    ``stream_daemons_unsafe`` (a live view on a service with daemons needs
+    ``stream_daemon_safe``)."""
     try:
         return await service_tool_settings.set_setting(admin, service_id, tool_name, body)
     except NotFoundError as exc:

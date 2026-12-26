@@ -3047,8 +3047,9 @@ def service_call_tmpdir(uid: int) -> str:
 # The shim's version, part of a service image's hash: bumping it rebuilds
 # every service image. (The shim files' own bytes are hashed too, so an edit
 # can't ship unnoticed; bump this for a change in what the shim promises.)
-# 2: the shims (backend/service_runtime) are baked into the image.
-SERVICE_RUNTIME_VERSION = 2
+# 2: the shims (backend/service_runtime) are baked into the image. 3: the shims report context
+# API 4 and carry the live view (`context.stream_frame` / `stream_text`).
+SERVICE_RUNTIME_VERSION = 3
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
 SERVICE_REVISIONS_KEPT = 20
@@ -3083,7 +3084,15 @@ SERVICE_MAX_LIFETIME_MAX_SECONDS = 86400
 # yaml). Every bound is checked on the bytes actually read, never on the sizes the
 # archive declares (`backend/definitions/package.py`).
 # The definition format versions this backend reads (`requires.definition_schema`).
-DEFINITION_SCHEMA_VERSIONS = (1,)
+# 2 is a workspace that declares a tool with a live view; a service's definition stays at 1 (it
+# declares its live view through `requires.context_api`).
+DEFINITION_SCHEMA_VERSIONS = (1, 2)
+# The first definition format with a workspace tool's `live_view`: an export with a streaming tool
+# declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
+# a workspace with a `live_view` tool that requires less is refused at import.
+WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA = 2
+# The definition format versions a SERVICE may declare.
+SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
 DEFINITION_UPLOAD_MAX_BYTES = 1024 * 1024
 # All the files together, unpacked (the three at their own caps would be 512 KiB).
@@ -3146,12 +3155,128 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
     "172.31.255.192/26",
 )
 
+# --- live view (a running tool call streams JPEG frames and status lines to the chat) -----------
+#
+# The limits a service's or an environment's streaming tools run under. The admin sets the two on
+# the record (`stream_max_fps`, `stream_max_frame_bytes`); a definition states them too. CollHive's
+# own ceilings are the MAX values: a setting never goes above them.
+STREAM_MAX_FPS_MIN = 1
+STREAM_MAX_FPS_MAX = 30
+DEFAULT_STREAM_MAX_FPS = 10
+# The most tools one service's `stream.tools` may name.
+SERVICE_STREAM_TOOLS_MAX = 64
+STREAM_MAX_FRAME_BYTES_MIN = 16 * 1024
+STREAM_MAX_FRAME_BYTES_MAX = 2 * 1024 * 1024
+DEFAULT_STREAM_MAX_FRAME_BYTES = 512 * 1024
+
+# The channel a streaming call writes to (the runner's side: `backend/sandbox_runner/stream_*.py`).
+# Whatever a setting says, these hold: nothing a tool writes can raise them.
+# The environment variables of a call that may stream: the channel's directory (unset: it may not),
+# and the limits a shell command (`collhive-stream`) can read.
+STREAM_ENV = "COLLHIVE_STREAM"
+STREAM_ENV_MAX_FPS = "COLLHIVE_STREAM_MAX_FPS"
+STREAM_ENV_MAX_FRAME_BYTES = "COLLHIVE_STREAM_MAX_FRAME_BYTES"
+STREAM_ENV_KINDS = "COLLHIVE_STREAM_KINDS"
+# The two kinds of a live view: JPEG frames and one-line status texts.
+STREAM_KINDS = ("frame", "text")
+# The directory a call's channel lives in, one per call (a service call: its uid; an environment
+# command: its call id), made by the relay with mode 0700 and removed with the call.
+STREAM_DIR_PREFIX = "/tmp/collhive-stream-"
+# A status line is cut to this many characters (the shims) and refused above it (the runner).
+STREAM_TEXT_MAX_CHARS = 300
+# A call id on the wire: a short opaque token (it names a directory and a URL path).
+# The boundary of a live view's `multipart/x-mixed-replace` body: the runner writes it, the
+# backend relays it under the same one.
+STREAM_MULTIPART_BOUNDARY = "collhive-stream"
+STREAM_CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+# Viewers of one call's stream at once, and the records one viewer may fall behind by before the
+# oldest is dropped (the live view shows the newest).
+STREAM_SUBSCRIBERS_MAX = 8
+STREAM_SUBSCRIBER_QUEUE = 4
+# What the runner holds of the channel at once: the largest record (a frame at its ceiling) and
+# a little over. A channel that needs more is broken and is closed.
+STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
+# The largest piece `collhive-stream frames` hands over: up to STREAM_CHUNK_READS reads of a pipe
+# (64 KiB each), taken together only while each read comes back full.
+STREAM_CHUNK_READS = 8
+STREAM_CHUNK_BYTES = STREAM_CHUNK_READS * 64 * 1024
+STREAM_HEADER_MAX_BYTES = 32
+# The largest file one record may be in the spool (a header and a frame at its ceiling): the
+# relay refuses a bigger one unread, so a file never carries more than one maximum record.
+STREAM_RECORD_MAX_BYTES = STREAM_HEADER_MAX_BYTES + STREAM_MAX_FRAME_BYTES_MAX
+
+# What the calls together may make the runner's one event loop do. One runner serves every
+# sandbox and a call controls every byte its relay hands over, so the work is bounded for the
+# WHOLE runner, however many calls and however hostile, in three parts, which together stay within
+# about a quarter of one core:
+#  - reading the relays' output: STREAM_RAW_BYTES_PER_SECOND. Reading 512 MiB off a socket costs
+#    0.75 s of the loop thread (680 MiB per CPU-second, asyncio streams over a socket pair; Docker's
+#    exec stream demux adds to it), so 64 MiB/s is about 10 % of a core, and is the most one honest
+#    stream can send (30 fps of 2 MiB frames);
+#  - building records: STREAM_RECORDS_PER_SECOND. The record parser handles tiny records at
+#    2.7 MB/s (2.7 us a record, so 12000 a second is about 3 %); the honest maximum of one relay
+#    is about a thousand (30 frames and 30 lines a second, and 32 chunks of `collhive-stream
+#    frames` per frame);
+#  - handling them (the JPEG splitter, 2.0 MB/s on its worst shape against 1500 MB/s for honest
+#    frames): STREAM_PARSE_CPU_FRACTION, 10 % of a core, charged as the loop thread's CPU time.
+# Each is a total for the runner, divided between the relays MAX-MIN FAIRLY (water-filling, four
+# times a second): a relay that uses less than an equal share frees the rest for the ones that
+# want more, so an idle kept process or a trickle costs what it uses (a little over its measured
+# rate over STREAM_USAGE_WINDOW_SECONDS). A relay that is new (the first STREAM_NEW_RELAY_SECONDS),
+# kept waiting for STREAM_DEMAND_WAITING_FRACTION of the last window (it would read more if it
+# could; a trickle's small debt now and then is not that) wants everything. A relay that has used
+# its share is PAUSED, not closed: the runner stops reading its exec stream until its share has
+# refilled (the reader sleeps at most STREAM_PAUSE_MAX_SECONDS at a time and asks again, reading
+# only when the debt is paid), and its output waits in the pipe. The relay copies one record per
+# spool file, in an envelope the runner checks holds exactly one record, so a relay's records a
+# second are bounded by the files it copies and each is charged from its envelope header. Every
+# byte and record read is charged (a relay owes the debt of the piece it just read, so a new relay
+# has no free burst), so the total converges to the cap. A paused relay's writers never wait
+# either: they drop what they would add while the spool holds STREAM_SPOOL_BACKLOG_FRAMES frames'
+# worth of bytes (of the call's own frame size) or STREAM_SPOOL_BACKLOG_FILES records, so the
+# spool in the sandbox's tmpfs stays within a few frames. Over its parse share a relay's valid
+# frames and lines are dropped (counted). A relay is closed only for data that is malformed or
+# larger than its kind allows.
+STREAM_PARSE_CPU_FRACTION = 0.10
+STREAM_PARSE_BURST_SECONDS = 0.05
+STREAM_RAW_BYTES_PER_SECOND = 64 * 1024 * 1024
+STREAM_RECORDS_PER_SECOND = 12000
+STREAM_USAGE_WINDOW_SECONDS = 2.0
+STREAM_NEW_RELAY_SECONDS = 1.0
+STREAM_DEMAND_WAITING_FRACTION = 0.2
+STREAM_SHARE_BURST_SECONDS = 0.1
+# The least a relay is granted of each total (and the margin of its demand): taken out of the
+# total before the rest is shared, never added on top of it.
+STREAM_SHARE_FLOOR_FRACTION = 0.001
+# The reader's longest sleep between asking whether its debt is paid (short, so the end of a
+# call's drain is not held up by a sleep that began before it).
+STREAM_PAUSE_MAX_SECONDS = 0.1
+# The most the end-of-call drain reads past the relay's debt (the drain itself is bounded in time
+# by STREAM_RELAY_DRAIN_SECONDS; this bounds what it may read in that time).
+STREAM_DRAIN_MAX_BYTES = 8 * 1024 * 1024
+# What an honest drain carries is the spool backlog (STREAM_SPOOL_BACKLOG_FILES records, or
+# STREAM_SPOOL_BACKLOG_FRAMES frames of the call's size): the drain reads past the debt up to
+# that plus this slack in bytes and STREAM_DRAIN_MAX_RECORDS records (the backlog and the end
+# answer, with margin), whichever is spent first.
+STREAM_DRAIN_SLACK_BYTES = 64 * 1024
+STREAM_DRAIN_MAX_RECORDS = 80
+STREAM_SPOOL_BACKLOG_FRAMES = 4
+STREAM_SPOOL_BACKLOG_FILES = 64
+# A kept process whose channel was closed gets a fresh one for a later request, at most this
+# often (the process's environment names the same directory, so it need not restart), and the
+# request waits at most STREAM_RESTART_WAIT_SECONDS for the old relay to be gone.
+STREAM_RESTART_SECONDS = 60.0
+STREAM_RESTART_WAIT_SECONDS = 1.0
+# How long the runner waits for the relay to say it is ready (else the call runs without a
+# channel), and for it to hand over what was written before the call ended.
+STREAM_RELAY_READY_SECONDS = 3.0
+STREAM_RELAY_DRAIN_SECONDS = 2.0
+
 # --- service tool extraction ---------------------------------
 #
 # The context API version this backend provides. The shims (the in-process runtime a service's
-# code runs on) keep reporting the in-process API version, 2: daemons are run by the sandbox
-# runner from outside, so raising the shims' number would rebuild every image for nothing. The
-# listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
+# code runs on) report the in-process API version, 4 (the stdio MCP bridge, which has no
+# in-process API, keeps 2). The listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
 # COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and
 # service build-time files (`files`), and, for a service of this version with network access, the
@@ -3162,7 +3287,9 @@ DEFINITION_SOURCE_DENIED_NETWORKS: tuple[str, ...] = (
 # Rule: a definition field or a runtime feature that
 # an older CollHive cannot handle raises this number (for a service) or `definition_schema`, so
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
-SERVICE_CONTEXT_API_VERSION = 3
+# 4: adds the live view of a tool call (the definition's `stream` block, `context.stream_frame` /
+# `stream_text`); the shims report it.
+SERVICE_CONTEXT_API_VERSION = 4
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3173,12 +3300,15 @@ SERVICE_DAEMONS_MIN_CONTEXT_API = 3
 # require at least this (refused at import otherwise). Daemons and files both arrive in 3, which
 # has not shipped in a release yet, so no new number is needed.
 SERVICE_FILES_MIN_CONTEXT_API = 3
+# The first context API with a live view: a service definition with a `stream` block must require
+# at least this (refused at import otherwise).
+SERVICE_STREAM_MIN_CONTEXT_API = 4
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"
@@ -3977,3 +4107,34 @@ DISCOVERY_MAX_PAGES = 10
 # this many characters. The Admin Assistant's secret scrub reads it too: a cut can leave the start
 # of a secret at the end of a string (backend/admin_agent/scrub.py).
 DEBUG_TRUNCATION_CHARS = 500
+
+
+# --- the live view, the backend's half ----------------------------------------------------
+# A live view's access handle (an HMAC-signed value in the `tool_live` frame, sent back by the
+# client in a request body): its format version, the seconds it is honoured past the call's own
+# timeout (a client that opens late), and the HKDF-style label that separates its key from every
+# other use of the signing secret.
+LIVE_VIEW_HANDLE_VERSION = 1
+LIVE_VIEW_HANDLE_MARGIN_SECONDS = 30
+LIVE_VIEW_HANDLE_KEY_LABEL = b"collhive live view handle v1"
+# Relays of live views one web process serves at once (each holds one connection to a runner).
+LIVE_VIEW_RELAYS_MAX = 256
+#: How many of those one user may hold, so one employee cannot fill the process for the others.
+LIVE_VIEW_RELAYS_PER_USER_MAX = 8
+#: How long an open waits for the runner to register the call's stream (the announcement goes out
+#: before the runner has started the relay), and how often it asks.
+LIVE_VIEW_OPEN_WAIT_SECONDS = 10.0
+LIVE_VIEW_OPEN_POLL_SECONDS = 0.25
+#: The runner remembers the calls that ended (or ran with no channel) so it can tell a viewer
+#: "ended" (410) from "not started yet" (404): at most this many ids, each for this long.
+STREAM_ENDED_REMEMBER_MAX = 4096
+STREAM_ENDED_REMEMBER_SECONDS = 300.0
+# The kept last frames of one answer (outside the answer's `send_file` allowance) and the length
+# of a kept frame's file name.
+LIVE_VIEW_FRAME_FILES_MAX = 8
+LIVE_VIEW_FILE_NAME_MAX_CHARS = 64
+# The shim version (`SERVICE_RUNTIME_VERSION` recorded on a service image's build) from which a
+# service image can stream: an older image never gets a stream spec.
+SERVICE_STREAM_MIN_RUNTIME_VERSION = 3
+# The part a relay reads at most from the runner (a frame at its ceiling and its head).
+LIVE_VIEW_PART_MAX_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 1024

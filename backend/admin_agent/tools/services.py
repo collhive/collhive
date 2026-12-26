@@ -239,7 +239,9 @@ class ListServiceToolSettingsInput(BaseModel):
         "it is enabled, its classification (server = as the server annotates it, read_only, "
         "write, destructive; this decides whether employees are asked before it runs), what "
         "the server itself says, and the description the model reads (and the admin's override "
-        "of it). A service of any other runtime has none. Read-only."
+        "of it). A python or node service lists its tools with streams (whether the tool shows a "
+        "live view now) and live_view_override (the admin's switch, null = the definition's). "
+        "Read-only."
     ),
 )
 async def list_service_tool_settings(
@@ -272,6 +274,10 @@ async def list_service_tool_settings(
                 "description": t.description,
                 "description_override": t.description_override,
                 "server_description": t.server_description,
+                # A python or node service's live view: whether the tool streams now, and the
+                # admin's switch (null = follows the definition).
+                "streams": t.streams,
+                "live_view_override": t.live_view_override,
             }
         )
     return {"service_id": str(args.service_id), "runtime": service.runtime, "tools": tools}

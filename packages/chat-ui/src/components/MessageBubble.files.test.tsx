@@ -172,3 +172,21 @@ describe("a user's image just sent", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:thumb");
   });
 });
+
+describe("the kept last frame of a live view", () => {
+  it("is an ordinary image card under the answer, previewed like any raster file", async () => {
+    const kept = {
+      id: "f-live",
+      filename: "live-view-browse.jpg",
+      media_type: "image/jpeg",
+      byte_size: 40960,
+    };
+    const preview = vi.fn().mockResolvedValue(new Blob(["x"], { type: "image/jpeg" }));
+    renderBubble(turn({ files: [kept] }), actions({ preview }));
+    expect(screen.getByRole("button", { name: /Download live-view-browse\.jpg/ })).toBeTruthy();
+    await waitFor(() =>
+      expect(preview).toHaveBeenCalledWith(expect.objectContaining({ id: "f-live" }))
+    );
+    await waitFor(() => expect(screen.getByRole("img")).toBeTruthy());
+  });
+});

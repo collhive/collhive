@@ -13,6 +13,10 @@ import {
   ENVIRONMENT_MAX_INSTANCES_MIN,
   ENVIRONMENT_MAX_LIFETIME_MAX_SECONDS,
   ENVIRONMENT_MAX_LIFETIME_MIN_SECONDS,
+  ENVIRONMENT_STREAM_MAX_FPS_MAX,
+  ENVIRONMENT_STREAM_MAX_FPS_MIN,
+  ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MAX,
+  ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MIN,
   type EnvironmentDraft,
   type EnvironmentErrors,
 } from "@/lib/executionEnvironments";
@@ -25,6 +29,8 @@ type SettingsPatch = Partial<
     | "maxInstances"
     | "helperMaxCount"
     | "helperMaxBytes"
+    | "streamMaxFps"
+    | "streamMaxFrameBytes"
     | "execToolEnabled"
     | "internetAccess"
   >
@@ -113,6 +119,33 @@ export function EnvironmentSettingsFields({
           helper="The largest one saved helper script may be. Lowering this keeps existing helpers; replacing one that is over the new size fails until it fits."
           error={errors.helper_max_bytes}
           onChange={(e) => onChange({ helperMaxBytes: e.target.value })}
+        />
+      </div>
+      <div
+        className="grid gap-4"
+        style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}
+      >
+        <Input
+          id="environment-stream-max-fps"
+          label="Live view: pictures per second"
+          type="number"
+          min={ENVIRONMENT_STREAM_MAX_FPS_MIN}
+          max={ENVIRONMENT_STREAM_MAX_FPS_MAX}
+          value={draft.streamMaxFps}
+          helper="For the tools with a live view. Faster pictures are dropped."
+          error={errors.stream_max_fps}
+          onChange={(e) => onChange({ streamMaxFps: e.target.value })}
+        />
+        <Input
+          id="environment-stream-max-frame-bytes"
+          label="Live view: largest picture (bytes)"
+          type="number"
+          min={ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MIN}
+          max={ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MAX}
+          value={draft.streamMaxFrameBytes}
+          helper="A larger picture is dropped."
+          error={errors.stream_max_frame_bytes}
+          onChange={(e) => onChange({ streamMaxFrameBytes: e.target.value })}
         />
       </div>
       <div className="flex flex-col gap-1">

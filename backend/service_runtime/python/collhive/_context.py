@@ -19,15 +19,23 @@ context.file_info(ref) {"name", "content_type", "size"} of that file
 context.send_file(name, data, content_type=None)
                        hand the employee a file with the answer (a chat attachment);
                        delivered only when the call succeeds
+context.stream_frame(data)
+                       (context API 4) show the employee a live view while the call runs:
+                       one JPEG (bytes). Best effort, never raises; dropped over the call's
+                       frame rate, size or kinds. The last frame is kept with the answer
+context.stream_text(text)
+                       a one-line status next to the live view (cut at 300 characters)
 """
 
 from __future__ import annotations
 
 import base64
+import os
 import urllib.parse
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from collhive._stream import Stream
 from collhive._tool import ToolError
 
 MAX_LOG_LINES = 100
@@ -174,6 +182,7 @@ class Context:
         "_sent",
         "_sent_bytes",
         "_limits",
+        "_stream",
     )
 
     def __init__(
@@ -182,6 +191,7 @@ class Context:
         logs: LogBuffer,
         files: Any = None,
         limits: Any = None,
+        stream: Any = None,
     ) -> None:
         self.call_id = raw.get("call_id")
         user = raw.get("user")
@@ -201,12 +211,21 @@ class Context:
             _limit(limits, "max_file_bytes", DEFAULT_MAX_FILE_BYTES),
             _limit(limits, "max_files_bytes", DEFAULT_MAX_FILES_BYTES),
         )
+        # The live view: the channel the runner made for this call (COLLHIVE_STREAM) and the
+        # limits of this request (the document's `stream`). A call not allowed to stream has
+        # neither, and both methods do nothing.
+        self._stream = Stream(stream, os.environ.get("COLLHIVE_STREAM"), self.log, scrub_text)
 
     @classmethod
     def from_payload(
-        cls, raw: dict, logs: LogBuffer, files: Any = None, limits: Any = None
+        cls,
+        raw: dict,
+        logs: LogBuffer,
+        files: Any = None,
+        limits: Any = None,
+        stream: Any = None,
     ) -> Context:
-        return cls(raw, logs, files, limits)
+        return cls(raw, logs, files, limits, stream)
 
     def _file(self, ref: Any, what: str) -> dict:
         entry = self._files.get(ref) if isinstance(ref, str) else None
@@ -302,6 +321,18 @@ class Context:
 
     def log(self, message: Any) -> None:
         self._logs.add(message)
+
+    def stream_frame(self, data: bytes) -> None:
+        """Show the employee *data* (the bytes of a JPEG) as the call's live view. The newest
+        frame replaces the last; the final one is kept with the answer, so never stream a
+        secret. Best effort: it never raises and never fails the call - a frame over the
+        call's rate or size, of a kind it may not send, or with no channel is dropped."""
+        self._stream.frame(data)
+
+    def stream_text(self, text: str) -> None:
+        """Show a one-line status (cut at 300 characters) next to the live view. Best effort,
+        like ``stream_frame``."""
+        self._stream.text(text)
 
     def __repr__(self) -> str:
         return f"Context(call_id={self.call_id!r})"

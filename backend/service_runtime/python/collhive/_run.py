@@ -366,6 +366,7 @@ def main(argv: list[str]) -> int:
             logs,
             payload.get("files"),
             limits,
+            payload.get("stream"),
         )
         set_secrets(context.scrub_list())
         wanted = limits.get("max_document_bytes") if isinstance(limits, dict) else None

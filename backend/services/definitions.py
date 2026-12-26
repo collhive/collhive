@@ -44,6 +44,8 @@ from backend.constants import (
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
     SERVICE_STORAGE_MIN_CONTEXT_API,
+    SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
     AdminActionStatus,
@@ -75,14 +77,20 @@ from backend.schemas.definitions import (
     ServiceDefinition,
     ServiceStorageDefinition,
     WorkspaceDefinition,
+    WorkspaceStreamDefinition,
 )
 from backend.schemas.execution_environments import (
     ExecutionEnvironmentCreate,
     ExecutionEnvironmentResponse,
 )
+from backend.schemas.service_stream import (
+    ServiceStreamBlock,
+    stream_tool_names,
+    streaming_tools,
+)
 from backend.schemas.tool_services import ServiceCreate, ServiceResponse
 from backend.services import execution_environments as environments
-from backend.services import service_secrets
+from backend.services import service_secrets, service_tool_settings
 from backend.services import tool_services as services
 from backend.services._session import session
 from backend.services.actor import Actor
@@ -167,6 +175,15 @@ def environment_create_body(
         max_instances=definition.max_instances,
         helper_max_count=definition.helper_max_count,
         helper_max_bytes=definition.helper_max_bytes,
+        # Only what the definition states (the create's own limits otherwise).
+        **(
+            {
+                "stream_max_fps": definition.stream.max_fps,
+                "stream_max_frame_bytes": definition.stream.max_frame_bytes,
+            }
+            if definition.stream is not None
+            else {}
+        ),
         tools=list(definition.tools),
     )
 
@@ -187,6 +204,18 @@ def _daemon_fields(definition: ServiceDefinition) -> dict[str, Any]:
     if definition.daemons is None:
         return {}
     return {"daemons": definition.daemons}
+
+
+def _stream_fields(definition: ServiceDefinition) -> dict[str, Any]:
+    """The live view a create takes: only what the definition states (none otherwise)."""
+    if definition.stream is None:
+        return {}
+    return {
+        "stream": definition.stream.version_part(),
+        "stream_max_fps": definition.stream.max_fps,
+        "stream_max_frame_bytes": definition.stream.max_frame_bytes,
+        "stream_daemon_safe": definition.stream.daemon_safe,
+    }
 
 
 def service_create_body(
@@ -225,6 +254,7 @@ def service_create_body(
         call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
         **_storage_fields(definition),
         **_daemon_fields(definition),
+        **_stream_fields(definition),
         idle_timeout_seconds=definition.idle_timeout_seconds,
         max_lifetime_seconds=definition.max_lifetime_seconds,
         lifecycle=definition.lifecycle,
@@ -265,6 +295,7 @@ def _needs(
             storage_enabled=bool(definition.storage and definition.storage.enabled),
             storage_size_mb=definition.storage.size_mb if definition.storage else None,
             daemons=[d.name for d in definition.daemons or []],
+            live_view_tools=list(definition.stream.tools) if definition.stream else [],
             cpus=definition.cpus,
             memory_mib=definition.memory_mib,
             auth_type=definition.auth_type,
@@ -283,6 +314,7 @@ def _needs(
         memory_mib=definition.memory_mib,
         work_mib=definition.work_mib,
         gpu=definition.gpu,
+        live_view_tools=[tool.name for tool in definition.tools if tool.live_view],
         tools=[tool.name for tool in definition.tools],
     )
 
@@ -475,6 +507,7 @@ async def export_environment(
         version,
         environment.imported_from.definition_version if environment.imported_from else None,
     )
+    live_view = any(t.live_view for t in environment.tools)
     try:
         definition = WorkspaceDefinition(
             kind="workspace",
@@ -482,7 +515,11 @@ async def export_environment(
             name=environment.display_name,
             description="",
             version=chosen_version,
-            requires=DefinitionRequires(definition_schema=1),
+            # An export with a tool that has a live view needs the newer format, so an older
+            # CollHive refuses it instead of dropping the setting.
+            requires=DefinitionRequires(
+                definition_schema=WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA if live_view else 1
+            ),
             base_image=environment.base_image,
             packages=environment.packages,
             python_enabled=environment.python_enabled,
@@ -504,6 +541,14 @@ async def export_environment(
             memory_mib=environment.memory_mib,
             work_mib=environment.work_mib,
             gpu=environment.gpu,
+            stream=(
+                WorkspaceStreamDefinition(
+                    max_fps=environment.stream_max_fps,
+                    max_frame_bytes=environment.stream_max_frame_bytes,
+                )
+                if live_view
+                else None
+            ),
             tools=[
                 DefinitionTool(
                     name=t.name,
@@ -513,6 +558,7 @@ async def export_environment(
                     timeout_seconds=t.timeout_seconds,
                     read_only=t.read_only,
                     destructive=t.destructive,
+                    live_view=t.live_view,
                 )
                 for t in environment.tools
             ],
@@ -532,10 +578,10 @@ def _scan_hooks(source: str) -> list[str]:
 
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
-) -> tuple[str, list[str], list[Any] | None, list[Any]]:
+) -> tuple[str, list[str], list[Any] | None, list[Any], dict[str, Any] | None, list[str] | None]:
     """The code to export (the chosen version's, else the published version's, else the draft),
-    the hooks that version declares, its daemons and its build-time files (a version's are
-    frozen on it, like its code; the draft's are the service's own).
+    the hooks that version declares, its daemons, its build-time files and its live view
+    definition (a version's are frozen on it, like its code; the draft's are the service's own).
 
     A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
     so with nothing published and no *revision_id* they come from the newest succeeded revision
@@ -545,6 +591,9 @@ async def _export_source(
     names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
     worst declares ``context_api`` 2 for a service that does not register it."""
     draft_files = [f.model_dump() for f in service.files]
+    draft_stream = service.stream.model_dump(mode="json") if service.stream else None
+    # None: the draft's tools are not known yet (never built), so nothing can be said against it.
+    draft_tools = [t.name for t in service.tools] or None
     async with session() as db:
         wanted = revision_id
         if wanted is None and service.published_revision is not None:
@@ -568,15 +617,19 @@ async def _export_source(
                     list(built.hooks or []),
                     service.daemons or None,
                     draft_files,
+                    draft_stream,
+                    [t["name"] for t in built.tools or [] if isinstance(t, dict)],
                 )
             if service.runtime == ServiceRuntime.STDIO_MCP:
                 # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
-                return service.source, [], service.daemons or None, draft_files
+                return service.source, [], service.daemons or None, draft_files, draft_stream, None
             return (
                 service.source,
                 _scan_hooks(service.source),
                 service.daemons or None,
                 draft_files,
+                draft_stream,
+                draft_tools,
             )
         revision = (
             await db.execute(
@@ -592,6 +645,8 @@ async def _export_source(
             list(revision.hooks or []),
             revision.daemons or None,
             list(revision.files or []),
+            revision.stream or None,
+            [t["name"] for t in revision.tools or [] if isinstance(t, dict)],
         )
 
 
@@ -607,7 +662,17 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source, hooks, daemons, files = await _export_source(service, revision_id)
+    source, hooks, daemons, files, stream, tool_names = await _export_source(service, revision_id)
+    # The admin's per-tool switches over the exported version's definition: the effective
+    # settings are what is written.
+    switches = {
+        s.tool_name: s.live_view for s in await service_tool_settings.list_settings(service_id)
+    }
+    streaming = (
+        []
+        if service.runtime == ServiceRuntime.STDIO_MCP
+        else _effective_stream_tools(stream, switches, tool_names)
+    )
     chosen_id, chosen_version = _export_identity(
         service.display_name,
         "service",
@@ -623,9 +688,27 @@ async def export_service(
         | set(service_secrets.referenced_names(source, service.runtime))
     )
     return _packaged(
-        _service_definition(service, chosen_id, chosen_version, names, hooks, daemons, files),
+        _service_definition(
+            service, chosen_id, chosen_version, names, hooks, daemons, files, stream, streaming
+        ),
         source,
     )
+
+
+def _effective_stream_tools(
+    stream: dict[str, Any] | None,
+    switches: dict[str, bool | None],
+    tool_names: list[str] | None = None,
+) -> list[str]:
+    """The tools that stream, definition order first: the version's ``stream.tools`` with the
+    admin's switches applied (off removes, on adds). A switch is kept by tool name across
+    versions, so only the tools the exported version HAS count (*tool_names*; None = not known,
+    a draft never built): the export says "a tool of this version streams" or says nothing."""
+    named = stream_tool_names(stream)
+    streaming = streaming_tools(named, switches)
+    if tool_names is not None:
+        streaming &= set(tool_names)
+    return [t for t in named if t in streaming] + sorted(streaming - set(named))
 
 
 def _service_definition(
@@ -636,10 +719,20 @@ def _service_definition(
     hooks: list[str],
     daemons: list[Any] | None,
     files: list[Any],
+    stream: dict[str, Any] | None,
+    streaming: list[str],
 ) -> ServiceDefinition:
     try:
         return _build_service_definition(
-            service, chosen_id, chosen_version, names, hooks, daemons, files
+            service,
+            chosen_id,
+            chosen_version,
+            names,
+            hooks,
+            daemons,
+            files,
+            stream,
+            streaming,
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
@@ -665,6 +758,8 @@ def _build_service_definition(
     hooks: list[str],
     daemons: list[Any] | None,
     files: list[Any],
+    stream: dict[str, Any] | None,
+    streaming: list[str],
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -679,7 +774,9 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_DAEMONS_MIN_CONTEXT_API
+                SERVICE_STREAM_MIN_CONTEXT_API
+                if streaming
+                else SERVICE_DAEMONS_MIN_CONTEXT_API
                 if daemons
                 else SERVICE_FILES_MIN_CONTEXT_API
                 if files
@@ -730,6 +827,19 @@ def _build_service_definition(
             else None
         ),
         daemons=daemons or None,
+        # The EFFECTIVE live view (the definition's tools with the admin's switches applied), and
+        # only when a tool streams, so an ordinary export still imports into an older CollHive.
+        stream=(
+            ServiceStreamBlock(
+                tools=streaming,
+                kinds=(stream or {}).get("kinds") or ServiceStreamBlock().kinds,
+                max_fps=service.stream_max_fps,
+                max_frame_bytes=service.stream_max_frame_bytes,
+                daemon_safe=service.stream_daemon_safe,
+            )
+            if streaming
+            else None
+        ),
         idle_timeout_seconds=service.idle_timeout_seconds,
         max_lifetime_seconds=service.max_lifetime_seconds,
         lifecycle=service.lifecycle,

@@ -194,6 +194,7 @@ async def test_exec_runs_argv_and_reports_the_result(runner):
         "exit_code": 3,
         "stdout": "a b",
         "stderr": "",
+        "stream": None,
     }
 
 

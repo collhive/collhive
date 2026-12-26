@@ -54,6 +54,8 @@ from typing import Any, Literal
 from backend.constants import (
     DEFAULT_ENVIRONMENT_HELPER_MAX_BYTES,
     DEFAULT_ENVIRONMENT_HELPER_MAX_COUNT,
+    DEFAULT_STREAM_MAX_FPS,
+    DEFAULT_STREAM_MAX_FRAME_BYTES,
     ENVIRONMENT_ARGV_MAX_TOKENS,
     ENVIRONMENT_HELPER_MAX_BYTES_MAX,
     ENVIRONMENT_HELPER_MAX_BYTES_MIN,
@@ -72,6 +74,10 @@ from backend.constants import (
     ENVIRONMENT_MAX_TOOLS,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
     ENVIRONMENT_TOOL_TIMEOUT_MIN_SECONDS,
+    STREAM_MAX_FPS_MAX,
+    STREAM_MAX_FPS_MIN,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_MAX_FRAME_BYTES_MIN,
 )
 from backend.environments.build_files import FileError, check_files
 from backend.environments.image import (
@@ -114,6 +120,8 @@ EnvironmentRefusalCode = Literal[
     "max_instances_out_of_range",
     "helper_max_count_out_of_range",
     "helper_max_bytes_out_of_range",
+    "stream_max_fps_out_of_range",
+    "stream_max_frame_bytes_out_of_range",
     "too_many_tools",
     "tool_name_invalid",
     "tool_name_reserved",
@@ -313,6 +321,8 @@ def validate_settings(
     pip_packages: list[str] | None = None,
     npm_packages: list[str] | None = None,
     files: list[dict[str, Any]] | None = None,
+    stream_max_fps: int = DEFAULT_STREAM_MAX_FPS,
+    stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES,
 ) -> None:
     """The environment-level rules, on the EFFECTIVE values (after a patch)."""
     if not display_name.strip():
@@ -411,6 +421,29 @@ def validate_settings(
         "helper_max_bytes",
         "The helper size (bytes)",
     )
+    check_stream_limits(stream_max_fps, stream_max_frame_bytes, EnvironmentDefinitionError)
+
+
+def check_stream_limits(max_fps: int, max_frame_bytes: int, error: type[Exception]) -> None:
+    """The live view's rate and frame size are within CollHive's ceilings: one rule for an
+    environment and a service (*error* is that layer's own refusal, taking ``(code, field,
+    message)``)."""
+    for value, low, high, field, label in (
+        (max_fps, STREAM_MAX_FPS_MIN, STREAM_MAX_FPS_MAX, "stream_max_fps", "frames per second"),
+        (
+            max_frame_bytes,
+            STREAM_MAX_FRAME_BYTES_MIN,
+            STREAM_MAX_FRAME_BYTES_MAX,
+            "stream_max_frame_bytes",
+            "bytes per frame",
+        ),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise error(
+                f"{field}_out_of_range",
+                field,
+                f"The live view's {label} must be a whole number from {low} to {high}.",
+            )
 
 
 def _is_number(value: Any) -> bool:

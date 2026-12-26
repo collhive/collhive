@@ -234,6 +234,8 @@ describe("a stored schema round-trips byte for byte", () => {
       max_instances: 3,
       helper_max_count: 20,
       helper_max_bytes: 65536,
+      stream_max_fps: 10,
+      stream_max_frame_bytes: 524288,
       tools: [
         {
           name: "t",
@@ -557,6 +559,8 @@ describe("environmentBodyOf", () => {
       max_instances: 3,
       helper_max_count: 20,
       helper_max_bytes: 65536,
+      stream_max_fps: 10,
+      stream_max_frame_bytes: 524288,
       tools: [
         {
           name: "a",
@@ -566,6 +570,7 @@ describe("environmentBodyOf", () => {
           timeout_seconds: 5,
           read_only: false,
           destructive: false,
+          live_view: false,
         },
       ],
     });
@@ -613,6 +618,8 @@ describe("environmentBodyOf", () => {
       max_instances: 2,
       helper_max_count: 5,
       helper_max_bytes: 2048,
+      stream_max_fps: 10,
+      stream_max_frame_bytes: 524288,
       tools: [],
     });
   });

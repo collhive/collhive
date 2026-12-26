@@ -187,7 +187,7 @@ def test_compatibility_by_schema_and_context_api():
     v.requires.context_api = SERVICE_CONTEXT_API_VERSION + 1
     assert compatibility(v) == "context_api_unsupported"
     v.requires.context_api = None
-    v.requires.definition_schema = 2
+    v.requires.definition_schema = 3
     assert compatibility(v) == "definition_schema_unsupported"
 
 
@@ -246,3 +246,11 @@ def test_an_older_collhive_marks_a_context_api_2_definition_as_needing_a_newer_o
     assert compatibility(v) == "context_api_unsupported"
     v.requires.context_api = 1
     assert compatibility(v) is None
+
+
+def test_a_service_entry_at_definition_schema_2_is_not_compatible_but_a_workspace_is():
+    v = parse(index()).definitions[0].versions[0]
+    v.requires.definition_schema = 2
+    assert compatibility(v) is None
+    assert compatibility(v, "workspace") is None
+    assert compatibility(v, "service") == "definition_schema_unsupported"

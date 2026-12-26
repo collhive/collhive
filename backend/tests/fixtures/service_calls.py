@@ -33,6 +33,7 @@ from backend.agents.groups.base import PersonaSubagent
 from backend.db.models.services import Service, ServiceRevision
 from backend.sandbox_runner.client import SandboxBusyClientError
 from backend.sandbox_runner.schemas import CallRequest, CallResponse, DaemonInfo, SessionInfo
+from backend.schemas.service_stream import stream_json
 from backend.schemas.tool_services import ServiceCreate, ServiceResponse
 from backend.services import service_revisions
 from backend.services import tool_services as svc
@@ -250,6 +251,7 @@ async def finish_revision(
     hooks: list[str] | None = None,
     daemons: list[dict[str, Any]] | None = None,
     files: list[Any] | None = None,
+    stream: Any = None,
 ) -> ServiceRevision:
     """A succeeded revision inserted directly (nothing here runs extraction).
     *publish*: also make it the one employees call (the service's published
@@ -259,12 +261,14 @@ async def finish_revision(
         d.model_dump(mode="json", exclude_none=True) if hasattr(d, "model_dump") else d
         for d in daemons or []
     ]
+    stream = stream_json(stream)
     row = ServiceRevision(
         service_id=service_id,
         source=source,
         daemons=daemons or None,
+        stream=stream,
         files=[f.model_dump() if hasattr(f, "model_dump") else f for f in files or []],
-        source_hash=service_revisions.source_hash(source, daemons),
+        source_hash=service_revisions.source_hash(source, daemons, stream),
         image_hash=image_hash,
         runtime=runtime,
         status="succeeded",
@@ -322,6 +326,7 @@ async def make_service_world(
         hooks=hooks,
         daemons=created.daemons,
         files=created.files,
+        stream=created.stream,
     )
     user = await make_user(db)
     persona = await make_persona(db, model_id=(await _llm_model(db)).id)
@@ -371,6 +376,12 @@ def setting_body(**fields: Any):
     on, the server's own classification and description."""
     from backend.schemas.tool_services import ServiceToolSettingBody
 
-    values = {"enabled": True, "read_only": None, "destructive": None, "description": None}
+    values = {
+        "enabled": True,
+        "read_only": None,
+        "destructive": None,
+        "description": None,
+        "live_view": None,
+    }
     values.update(fields)
     return ServiceToolSettingBody(**values)

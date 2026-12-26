@@ -5,7 +5,9 @@
 //    "context": {"call_id", "user": {"id","email","display_name"},
 //                "credential"?: {"scheme","value"}, "oauth_token"?: "...",
 //                "secrets"?: {"NAME":"value"}},
-//    "files"?: {"<attachment:N>": {"name","content_type"?,"size"?,"data": base64}}}
+//    "files"?: {"<attachment:N>": {"name","content_type"?,"size"?,"data": base64}},
+//    "stream"?: {"max_fps","max_frame_bytes","kinds","window"}}   (a call that may stream a live
+//    view: context.streamFrame / streamText write to the channel COLLHIVE_STREAM names)
 // calls that tool of the service file and prints ONE JSON document on stdout:
 //   {"ok":true,"result":...,"logs":[...],"files"?:[{"name","content_type"?,"data": base64}]}
 //   {"ok":false,"kind":"tool_error"|"credential_rejected","message":...,"logs":[...]}
@@ -34,6 +36,7 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { loadHooks, loadTools } from "./tools.mjs";
 
@@ -273,11 +276,109 @@ if (isChild) {
   process.on("unhandledRejection", failure);
 }
 
+// The live view of a call (context API 4): the runner made a channel directory (COLLHIVE_STREAM,
+// a spool/ and a FIFO bell/); a record is a file of its own, then its name on the bell, so
+// concurrent writers never interleave. Best effort and never a failure of the tool: no channel, a
+// limit, a full pipe or a dead relay just drops the frame (the first drop is logged once).
+const STREAM_TEXT_MAX_CHARS = 300;
+const STREAM_MAX_FPS_CEILING = 30;
+const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
+const STREAM_SPOOL_BACKLOG_FRAMES = 4;
+const STREAM_SPOOL_BACKLOG_FILES = 64;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+function makeStream(spec, dir, log) {
+  const bounded = (v, high) => (Number.isInteger(v) && v >= 1 ? Math.min(v, high) : null);
+  const fps = spec && typeof spec === "object" ? bounded(spec.max_fps, STREAM_MAX_FPS_CEILING) : null;
+  const size = spec && typeof spec === "object" ? bounded(spec.max_frame_bytes, STREAM_MAX_FRAME_BYTES_CEILING) : null;
+  const kinds = spec && Array.isArray(spec.kinds) ? new Set(spec.kinds.filter((k) => k === "frame" || k === "text")) : new Set();
+  const enabled = typeof dir === "string" && dir !== "" && fps !== null && size !== null && kinds.size > 0;
+  const window = enabled && Number.isInteger(spec.window) && spec.window >= 0 ? spec.window : 0;
+  const interval = enabled ? 1000 / fps : 0;
+  const last = { frame: -Infinity, text: -Infinity };
+  let warned = false;
+  const drop = (why) => {
+    if (warned) return;
+    warned = true;
+    log(`live view: ${why} was dropped (later drops are not logged)`);
+  };
+  const slot = (kind) => {
+    const now = Number(process.hrtime.bigint() / 1000000n);
+    if (now - last[kind] < interval) return false;
+    last[kind] = now;
+    return true;
+  };
+  const send = (kind, payload) => {
+    const name = crypto.randomBytes(8).toString("hex");
+    const file = path.join(dir, "spool", name);
+    try {
+      // Frames' worth of bytes (of this call's frame size) or records already waiting past which
+      // none is added (the relay is behind or paused): a slow relay never fills the sandbox's /tmp,
+      // and the tool never waits for it.
+      const waiting = fs.readdirSync(path.join(dir, "spool"));
+      let pending = 0;
+      for (const entry of waiting) {
+        try {
+          pending += fs.statSync(path.join(dir, "spool", entry)).size;
+        } catch {}
+      }
+      if (waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size) {
+        return drop("a record while the channel is behind");
+      }
+      const fd = fs.openSync(file, "wx", 0o600);
+      try {
+        fs.writeSync(fd, Buffer.concat([Buffer.from(`${kind} ${payload.length} ${window}\n`), payload]));
+      } finally {
+        fs.closeSync(fd);
+      }
+      // Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN.
+      const bell = fs.openSync(path.join(dir, "bell"), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+      try {
+        fs.writeSync(bell, `${name}\n`);
+      } finally {
+        fs.closeSync(bell);
+      }
+    } catch {
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+      drop("a frame could not be sent");
+    }
+  };
+  return {
+    frame(data) {
+      try {
+        if (!enabled || !kinds.has("frame")) return;
+        if (!(data instanceof Uint8Array)) return drop("stream_frame needs the bytes of a JPEG");
+        const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+        if (bytes.length < 3 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return drop("a frame that is not a JPEG");
+        if (bytes.length > size) return drop(`a frame over ${size} bytes`);
+        if (!slot("frame")) return drop(`frames over the rate of ${fps} a second`);
+        send("F", bytes);
+      } catch {
+        drop("a frame could not be sent");
+      }
+    },
+    text(text) {
+      try {
+        if (!enabled || !kinds.has("text")) return;
+        if (typeof text !== "string") return drop("stream_text needs a string");
+        const line = Array.from(scrubText(text).replace(CONTROL, " ").trim()).slice(0, STREAM_TEXT_MAX_CHARS).join("");
+        if (!line) return;
+        if (!slot("text")) return drop(`status lines over the rate of ${fps} a second`);
+        send("T", Buffer.from(line, "utf8"));
+      } catch {
+        drop("a status line could not be sent");
+      }
+    },
+  };
+}
+
 const mb = (size) => `${(size / (1024 * 1024)).toFixed(1)} MB`;
 const limitOf = (limits, key, fallback) =>
   limits && Number.isInteger(limits[key]) && limits[key] >= 0 ? limits[key] : fallback;
 
-function makeContext(raw, rawFiles, rawLimits) {
+function makeContext(raw, rawFiles, rawLimits, rawStream) {
   const files = rawFiles && typeof rawFiles === "object" && !Array.isArray(rawFiles) ? rawFiles : {};
   const maxFiles = limitOf(rawLimits, "max_files", DEFAULT_MAX_FILES);
   const maxFile = limitOf(rawLimits, "max_file_bytes", DEFAULT_MAX_FILE_BYTES);
@@ -297,6 +398,7 @@ function makeContext(raw, rawFiles, rawLimits) {
   };
   const limitError = (message) =>
     Object.assign(new Error(message), { name: "ToolError", [TOOL_ERROR]: true });
+  const stream = makeStream(rawStream, process.env.COLLHIVE_STREAM, (message) => context.log(message));
   const user = raw && typeof raw.user === "object" && raw.user ? raw.user : {};
   const cred = raw && typeof raw.credential === "object" && raw.credential ? raw.credential : null;
   let credential = null;
@@ -351,6 +453,12 @@ function makeContext(raw, rawFiles, rawLimits) {
       }
       sentFiles.push({ name, data: Buffer.from(data), contentType: contentType || undefined });
       sentBytes += data.length;
+    },
+    streamFrame(data) {
+      stream.frame(data);
+    },
+    streamText(text) {
+      stream.text(text);
     },
     log(message) {
       if (logs.length >= MAX_LOG_LINES) {
@@ -451,7 +559,7 @@ async function runTool(file, payload) {
   if (!isObject || (typeof payload.tool === "string") === (typeof payload.hook === "string")) {
     throw new TypeError("the payload must be an object with a 'tool' name or a 'hook' name");
   }
-  const context = makeContext(payload.context, payload.files, payload.limits);
+  const context = makeContext(payload.context, payload.files, payload.limits, payload.stream);
   secrets = secretsOf(payload.context);
   const wanted = payload.limits && payload.limits.max_document_bytes;
   if (Number.isInteger(wanted) && wanted > 0) limit = wanted;
