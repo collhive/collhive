@@ -631,7 +631,9 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
                     break
                 await asyncio.sleep(0.05)
             await asyncio.sleep(0.2)
-            assert not relay.records, "the relay was not blocked in the middle of the delivery"
+            # `taken` exists only while the relay copies it: it is in the middle of the delivery
+            # (blocked on the pipe, which the fixture made the smallest the kernel allows).
+            assert (relay.directory / "taken").exists(), "the relay is not mid-delivery"
             unstick(spool, "a")
             await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [300, 301])
             stick(spool, "b")

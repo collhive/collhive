@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
 import os
 import subprocess
 from pathlib import Path
@@ -49,6 +50,11 @@ class LocalRelay:
         self._changed = asyncio.Event()
         self.reading = asyncio.Event()
         self.reading.set()
+        # The most the spool held at once, watched while the relay runs (polled every few
+        # milliseconds: a peak between two looks is missed, so compare it with a margin).
+        self.peak_files = 0
+        self.peak_bytes = 0
+        self._watcher: asyncio.Task | None = None
 
     async def start(self) -> None:
         self._process = await asyncio.create_subprocess_exec(
@@ -64,6 +70,23 @@ class LocalRelay:
         )
         self._reader = asyncio.ensure_future(self._read())
         await asyncio.wait_for(self.ready.wait(), 10)
+        self._watcher = asyncio.ensure_future(self._watch())
+
+    async def _watch(self) -> None:
+        spool = self.directory / "spool"
+        while True:
+            files = size = 0
+            try:
+                with os.scandir(spool) as entries:
+                    for entry in entries:
+                        files += 1
+                        with contextlib.suppress(OSError):
+                            size += entry.stat().st_size
+            except OSError:
+                pass
+            self.peak_files = max(self.peak_files, files)
+            self.peak_bytes = max(self.peak_bytes, size)
+            await asyncio.sleep(0.002)
 
     async def _read(self) -> None:
         assert self._process is not None and self._process.stdout is not None
@@ -96,7 +119,12 @@ class LocalRelay:
         record over that blocks it, whatever the machine."""
         self.reading.clear()
         assert self._process is not None
-        self._process._transport.get_pipe_transport(1).pause_reading()  # type: ignore[attr-defined]
+        pipe = self._process._transport.get_pipe_transport(1)  # type: ignore[attr-defined]
+        pipe.pause_reading()
+        # A pipe can hold up to a megabyte on some kernels: make it the smallest, so a record of
+        # a few hundred KiB blocks the relay whatever the machine.
+        with contextlib.suppress(OSError, ValueError):
+            fcntl.fcntl(pipe.get_extra_info("pipe").fileno(), 1031, 4096)  # F_SETPIPE_SZ
 
     def resume_reading(self) -> None:
         assert self._process is not None
@@ -125,6 +153,9 @@ class LocalRelay:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(self._process.pid, 9)
             await self._process.wait()
+        if self._watcher is not None:
+            self._watcher.cancel()
+            await asyncio.gather(self._watcher, return_exceptions=True)
         if self._reader is not None:
             await asyncio.gather(self._reader, return_exceptions=True)
 
