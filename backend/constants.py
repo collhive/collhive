@@ -3198,10 +3198,13 @@ STREAM_SUBSCRIBER_QUEUE = 4
 # What the runner holds of the channel at once: the largest record (a frame at its ceiling) and
 # a little over. A channel that needs more is broken and is closed.
 STREAM_RELAY_BUFFER_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 64 * 1024
-# The largest piece `collhive-stream frames` hands over: up to STREAM_CHUNK_READS reads of a pipe
-# (64 KiB each), taken together only while each read comes back full.
+# The largest piece `collhive-stream frames` hands over: STREAM_CHUNK_BYTES, which is
+# STREAM_CHUNK_READS reads of a pipe (64 KiB each). A chunk grows by reads until it ends a frame, or
+# holds STREAM_CHUNK_BYTES less one read (so the next read still fits), or STREAM_CHUNK_MAX_READS
+# reads were made (a tool writing a byte at a time costs its own sandbox the forks, no more).
 STREAM_CHUNK_READS = 8
 STREAM_CHUNK_BYTES = STREAM_CHUNK_READS * 64 * 1024
+STREAM_CHUNK_MAX_READS = 256
 STREAM_HEADER_MAX_BYTES = 32
 # The largest file one record may be in the spool (a header and a frame at its ceiling): the
 # relay refuses a bigger one unread, so a file never carries more than one maximum record.

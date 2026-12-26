@@ -443,16 +443,19 @@ async def test_the_relay_takes_a_slot_frame_whole_skips_a_stale_ring_and_refuses
         slot = relay.directory / "slot"
         bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
         os.write(bell, b"slot-gone\nslot-\nslot-a/b\n")  # no file, no id, a bad id: ignored
-        (slot / "one").write_bytes(_raw("F", jpeg()))
-        os.write(bell, b"slot-one\nslot-one\n")  # the second ring is stale
+        (slot / "1000000000001abcdefgh").write_bytes(_raw("F", jpeg()))
+        os.write(bell, b"slot-1000000000001abcdefgh\nslot-1000000000001abcdefgh\n")  # 2nd: stale
         await relay.flush()
-        (slot / "big").write_bytes(_raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10))
-        os.write(bell, b"slot-big\n")
+        (slot / "1000000000002bigbigbi").write_bytes(
+            _raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10)
+        )
+        os.write(bell, b"slot-1000000000002bigbigbi\n")
         await relay.flush()
-        # No ring at all: the call's end takes the newest file and drops the older ones.
-        (slot / "old").write_bytes(_raw("F", jpeg(b"\x02")))
-        os.utime(slot / "old", (1, 1))
-        (slot / "new").write_bytes(_raw("F", jpeg(b"\x01")))
+        # No ring at all: the call's end takes the newest by its sequence number (not by the
+        # file's time: the newest is made first here) and drops the others.
+        (slot / "1000000000005bbbbbbbb").write_bytes(_raw("F", jpeg(b"\x01")))
+        (slot / "1000000000004aaaaaaaa").write_bytes(_raw("F", jpeg(b"\x02")))
+        (slot / "1000000000003cccccccc").write_bytes(_raw("F", jpeg(b"\x03")))
         os.close(bell)
         await relay.flush()
         data, left, error = [r.data for r in relay.records], list(slot.iterdir()), relay.error

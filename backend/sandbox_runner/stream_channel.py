@@ -63,7 +63,7 @@ from dataclasses import dataclass
 
 from backend.constants import (
     STREAM_CHUNK_BYTES,
-    STREAM_CHUNK_READS,
+    STREAM_CHUNK_MAX_READS,
     STREAM_HEADER_MAX_BYTES,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_RECORD_MAX_BYTES,
@@ -79,6 +79,13 @@ END_NAME = "_end"
 # spool file's name never holds a dash).
 SLOT_DIR = "slot"
 SLOT_RING_PREFIX = "slot-"
+# A slot file is named <SEQ><SUFFIX>: SEQ is 13 digits that begin with a 1 (so a shell reads it as a
+# decimal number) and is one more than the largest in the slot when the frame is parked, the
+# suffix 8 random characters. Names sort by SEQ, so "newer" is a bigger SEQ; a writer removes only
+# files with a smaller SEQ than its own, so concurrent writers never delete each other's frame
+# (equal SEQs both stay, and between them there is no order to keep).
+SLOT_SEQ_FIRST = 1000000000001
+SLOT_SUFFIX_LENGTH = 8
 CLIENT_COMMAND = "collhive-stream"
 
 CLIENT_SCRIPT = (
@@ -123,27 +130,35 @@ full() {
     + str(STREAM_SPOOL_BACKLOG_FRAMES)
     + r""")) ]
 }
-# parked: true while the slot holds a frame.
-parked() {
+# newest_slot: sets _top to the name of the newest frame in the slot (the largest SEQ: names sort
+# by it) and succeeds, or fails when the slot is empty.
+newest_slot() {
+  _top=
   set -- "$dir"/slot/*
-  [ -e "$1" ]
+  [ -e "$1" ] || return 1
+  for _l; do _top=${_l##*/}; done
 }
 # put LETTER PAYLOAD-FILE [PARK]: the whole record in a file of its own, then its name on the bell.
 # A frame (F, S) that finds the spool full, or a frame already waiting in the slot (so this one is
-# newer than it), goes into the slot instead: made aside, renamed to slot/ID (never half a frame
-# there), `slot-ID` rung, the older slot files removed. PARK=0: a piece of a frame that must not
-# replace the slot's whole one. Text is never parked: full, it is dropped. Returns 2 for a drop,
-# 1 for a failure.
+# newer than it), goes into the slot instead: made aside, renamed to slot/SEQSUFFIX (never half a
+# frame there; SEQ is one more than the newest there), `slot-SEQSUFFIX` rung, then the files of
+# a smaller SEQ removed (never another writer's of the same or a bigger one). PARK=0: a piece of
+# a frame that must not replace the slot's whole one. Text is never parked: full, it is dropped.
+# Returns 2 for a drop, 1 for a failure.
 put() {
   _n=$(wc -c < "$2" | tr -d ' ') || return 1
   _slot=0
   if [ "$1" = T ]; then
     full && return 2
-  elif parked || full; then
+  elif newest_slot || full; then
     [ "${3:-1}" -eq 1 ] || return 2
     _slot=1
   fi
   if [ "$_slot" -eq 1 ]; then
+    _k="""
+    + str(SLOT_SEQ_FIRST)
+    + r"""
+    [ -z "$_top" ] || _k=$((${_top%????????} + 1)) || return 1
     _r=$(mktemp "$dir/slot.XXXXXXXX") || return 1
   else
     _r=$(mktemp "$dir/spool/XXXXXXXXXX") || return 1
@@ -151,12 +166,14 @@ put() {
   { printf '%s %s 0\n' "$1" "$_n"; cat -- "$2"; } > "$_r" || { rm -f "$_r"; return 1; }
   alive || { rm -f "$_r"; return 1; }
   if [ "$_slot" -eq 1 ]; then
-    _id=${_r##*/slot.}
+    _id=$_k${_r##*/slot.}
     mv -f -- "$_r" "$dir/slot/$_id" || { rm -f "$_r"; return 1; }
     printf 'slot-%s\n' "$_id" >&4
     for _f in "$dir"/slot/*; do
-      [ "${_f##*/}" = "$_id" ] || rm -f -- "$_f"
+      _b=${_f##*/}
+      if [ "${_b%????????}" -lt "$_k" ] 2>/dev/null; then rm -f -- "$_f"; fi
     done
+    return 0
   else
     printf '%s\n' "${_r##*/}" >&4
   fi
@@ -183,7 +200,7 @@ case "$1" in
     # One file a frame: reads of the pipe are added to a chunk until one ends in the JPEG's end
     # marker (FF D9, which entropy data never holds: an FF in it is stuffed as FF 00), so a frame
     # that arrives in several partial reads is still ONE file and the 64-file limit counts
-    # frames, not reads. The end of input ends it too. A chunk is at most STREAM_CHUNK_READS reads
+    # frames, not reads. The end of input ends it too. A chunk is at most STREAM_CHUNK_BYTES
     # (a larger frame goes in pieces, which the runner joins), but while the spool is full such a
     # piece is not handed over (a long frame is dropped, the splitter finds the next one). A
     # whole frame that finds the spool full is parked in the latest slot (see `put`), the newest
@@ -191,26 +208,38 @@ case "$1" in
     cont=0
     while :; do
       : > "$tmp"
-      reads=0; aligned=0; eof=0
+      reads=0; aligned=0; eof=0; have=0
       while [ "$reads" -lt """
-    + str(STREAM_CHUNK_READS)
+    + str(STREAM_CHUNK_MAX_READS)
     + r""" ]; do
         # dd says on stderr how much it read: `0+0 records in` is the end of input, `1+0` a whole
         # block (more of the frame follows, unless the frame ends exactly there: see below), and
-        # after a partial read the last two bytes of the chunk say whether the frame ended (the
-        # same command substitution: one fork less). A full block is not looked at: that is the
-        # common read of a large frame, and a look costs three forks.
+        # after a partial read the last two bytes of the chunk and its size say whether the frame
+        # ended, in one command substitution. A full block is not looked at: that is the common
+        # read of a large frame, and a look costs three forks. The chunk is bounded by its BYTES
+        # (so a frame written in small pieces is still one chunk, up to a chunk's size), and by a
+        # generous number of reads.
         said=$(LC_ALL=C dd bs=65536 count=1 2>&1 >> "$tmp")
         reads=$((reads + 1))
         case $said in
           0+0\ records\ in*) eof=1; break;;
-          1+0\ records\ in*) continue;;
+          1+0\ records\ in*)
+            have=$((have + 65536))
+            [ "$have" -lt """
+    + str(STREAM_CHUNK_BYTES - 65536)
+    + r""" ] && continue
+            break;;
         esac
-        case $(tail -c 2 -- "$tmp" | od -An -tx1) in *\ ff\ d9) aligned=1; break;; esac
+        set -- $(tail -c 2 -- "$tmp" | od -An -tx1; wc -c < "$tmp")
+        eval "have=\${$#}"
+        [ "$#" -eq 3 ] && [ "$1 $2" = "ff d9" ] && { aligned=1; break; }
+        [ "$have" -lt """
+    + str(STREAM_CHUNK_BYTES - 65536)
+    + r""" ] || break
       done
       [ -s "$tmp" ] || break
-      # A chunk that ended on a full block (the cap, or a frame of exactly that size) is looked at
-      # once, here.
+      # A chunk that ended on a full block (its size, or a frame of exactly that size) is looked
+      # at once, here.
       if [ "$aligned" -eq 0 ]; then
         case $(tail -c 2 -- "$tmp" | od -An -tx1) in *\ ff\ d9) aligned=1;; esac
       fi
@@ -265,14 +294,17 @@ deliver() {
 take_slot() {
   [ -f "$dir/slot/$1" ] && mv -f -- "$dir/slot/$1" "$dir/taken" 2>/dev/null && deliver "$dir/taken"
 }
-# At the end of a call: the newest frame still in the slot (a lost ring), the others removed.
+# At the end of a call: the newest frame still in the slot (the largest SEQ: names sort by it),
+# the others removed. (A ring lost to a full bell leaves its frame here.)
 take_newest() {
-  set -- $(ls -t "$dir/slot" 2>/dev/null)
-  [ $# -gt 0 ] || return 0
-  _newest=$1
-  shift
-  for _old in "$@"; do rm -f -- "$dir/slot/$_old"; done
-  take_slot "$_newest"
+  set -- "$dir"/slot/*
+  [ -e "$1" ] || return 0
+  _newest=
+  for _o; do
+    [ -z "$_newest" ] || rm -f -- "$_newest"
+    _newest=$_o
+  done
+  take_slot "${_newest##*/}"
 }
 while read -r name <&3; do
   case $name in

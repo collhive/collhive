@@ -26,7 +26,12 @@ from backend.constants import (
     STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_TEXT_MAX_CHARS,
 )
-from backend.sandbox_runner.stream_channel import SLOT_DIR, SLOT_RING_PREFIX
+from backend.sandbox_runner.stream_channel import (
+    SLOT_DIR,
+    SLOT_RING_PREFIX,
+    SLOT_SEQ_FIRST,
+    SLOT_SUFFIX_LENGTH,
+)
 from backend.tests.fixtures.stream_channel import LocalRelay, jpeg_of_size
 
 RUNTIME = Path(__file__).resolve().parents[2] / "service_runtime"
@@ -339,6 +344,8 @@ def test_the_python_shim_mirrors_the_runners_constants():
     assert module.SPOOL_BACKLOG_FRAMES == STREAM_SPOOL_BACKLOG_FRAMES
     assert module.SPOOL_BACKLOG_FILES == STREAM_SPOOL_BACKLOG_FILES
     assert (module.SLOT_DIR, module.SLOT_RING_PREFIX) == (SLOT_DIR, SLOT_RING_PREFIX)
+    assert module.SLOT_SEQ_FIRST == SLOT_SEQ_FIRST
+    assert module.SLOT_SUFFIX_LENGTH == SLOT_SUFFIX_LENGTH
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -352,6 +359,8 @@ def test_the_node_shim_mirrors_the_runners_constants():
     assert f"const STREAM_SPOOL_BACKLOG_FILES = {STREAM_SPOOL_BACKLOG_FILES};" in source
     assert f'const STREAM_SLOT_RING_PREFIX = "{SLOT_RING_PREFIX}";' in source
     assert f'path.join(dir, "{SLOT_DIR}")' in source
+    assert f"const STREAM_SLOT_SEQ_FIRST = {SLOT_SEQ_FIRST};" in source
+    assert f"const STREAM_SLOT_SUFFIX_LENGTH = {SLOT_SUFFIX_LENGTH};" in source
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -606,7 +615,7 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
     """The relay is blocked in the middle of delivering the slot's frame while the bell holds the
     ring of a frame that replaced it; the writer then spools frames and fills the spool again,
     parking a newer one. Whatever the order of the rings, delivery is the order written."""
-    big = 450 * 1024
+    big = 400 * 1024
 
     async def go():
         async with LocalRelay(tmp_path / "ch") as relay:
@@ -632,3 +641,73 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
     sizes, error = asyncio.run(go())
     assert error is None
     assert sizes == [big + 1, 300, 301, 401]
+
+
+def write_one(runtime: str, relay: LocalRelay, tmp_path: Path, size: int, label: str) -> None:
+    """One writer process (its own directory), as one of several at once."""
+    directory = tmp_path / label
+    directory.mkdir()
+    write_frames(runtime, relay, directory, [size])
+
+
+@pytest.mark.parametrize("runtime", WRITERS)
+def test_concurrent_writers_never_empty_the_slot_or_each_others_frames(runtime, tmp_path):
+    """Several writers park at once while the relay is blocked: none removes another's frame
+    (a writer removes only older ones), so the slot is never left empty, and what is delivered
+    last is one of the newest batch."""
+
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            spool, slot = relay.directory / "spool", relay.directory / "slot"
+            pid = relay._process.pid
+            os.kill(pid, signal.SIGSTOP)
+            stick(spool, "a")
+            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [FIRST_SIZE])
+            empty_after, newest_batch = 0, []
+            for round_ in range(6):
+                batch = [1000 + round_ * 10 + index for index in range(4)]
+                await asyncio.gather(
+                    *(
+                        asyncio.to_thread(write_one, runtime, relay, tmp_path, size, f"w{size}")
+                        for size in batch
+                    )
+                )
+                empty_after += not list(slot.iterdir())
+                newest_batch = batch
+            os.kill(pid, signal.SIGCONT)
+            await relay.flush()
+            return frame_sizes_of(relay), relay.error, empty_after, newest_batch
+
+    sizes, error, empty_after, newest_batch = asyncio.run(go())
+    assert error is None and empty_after == 0, "a writer emptied the slot"
+    assert sizes and sizes[-1] in newest_batch
+
+
+def test_collhive_stream_keeps_a_slow_small_frame_whole_while_the_channel_is_full(tmp_path):
+    """A frame written in small pieces (4 KiB, 20 ms apart: more reads than a count of 8) is one
+    chunk, so when the spool is full it is parked whole and is the one kept."""
+    import time
+
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            stick(relay.directory / "spool", "a")
+            os.kill(relay._process.pid, signal.SIGSTOP)
+            client = write_cli(tmp_path)
+            env = {**relay.env, "COLLHIVE_STREAM_MAX_FRAME_BYTES": str(2 * 1024 * 1024)}
+            process = subprocess.Popen([str(client), "frames"], stdin=subprocess.PIPE, env=env)
+            process.stdin.write(sized_jpeg(500))
+            process.stdin.flush()
+            time.sleep(0.2)
+            last = sized_jpeg(40 * 1024)
+            for start in range(0, len(last), 4096):
+                process.stdin.write(last[start : start + 4096])
+                process.stdin.flush()
+                time.sleep(0.02)
+            process.stdin.close()
+            assert process.wait(timeout=60) == 0
+            os.kill(relay._process.pid, signal.SIGCONT)
+            await relay.flush()
+            return frame_sizes_of(relay), relay.error
+
+    sizes, error = asyncio.run(go())
+    assert error is None and sizes[-1] == 40 * 1024

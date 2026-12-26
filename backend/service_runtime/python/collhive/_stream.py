@@ -13,10 +13,10 @@ size, of a kind the tool may not send, or that are not JPEGs (the magic bytes).
 
 The newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
 parked) is written whole aside and renamed to ``<dir>/slot/<id>`` (the "latest" slot, one frame at
-most), then ``slot-<id>`` is rung and the older slot files are removed; the relay takes it after
-the spool's files and at the end of the call, and skips a ring whose file a newer frame replaced.
-Text is never parked. Threads calling ``stream_frame`` count as several writers: no order is kept
-between them.
+most), then ``slot-<id>`` is rung and the slot files of a smaller sequence number are removed;
+the relay takes it after the spool's files and at the end of the call, and skips a ring whose
+file a newer frame replaced. Text is never parked. Threads calling ``stream_frame`` count as
+several writers: no order is kept between them.
 """
 
 from __future__ import annotations
@@ -40,6 +40,11 @@ SPOOL_BACKLOG_FRAMES = 4
 SPOOL_BACKLOG_FILES = 64
 SLOT_DIR = "slot"
 SLOT_RING_PREFIX = "slot-"
+# A slot file is named <SEQ><SUFFIX>: SEQ one more than the largest in the slot when the frame is
+# parked (13 digits, so names sort by it), SUFFIX 8 random characters. A writer removes only the
+# files of a smaller SEQ, so concurrent writers (threads included) never delete each other's.
+SLOT_SEQ_FIRST = 1000000000001
+SLOT_SUFFIX_LENGTH = 8
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
@@ -166,10 +171,16 @@ class Stream:
         # A frame goes to the slot when the spool is full or an older one is parked there (this
         # one is newer, so it replaces it and stays after everything in the spool); text is
         # dropped instead.
-        park = kind == b"F" and (self._behind(spool) or any(True for _ in os.scandir(slots)))
+        held = os.listdir(slots) if kind == b"F" else []
+        park = kind == b"F" and bool(held or self._behind(spool))
         if not park and self._behind(spool):
             return self._drop("a record while the channel is behind")
-        name = uuid.uuid4().hex[:16]
+        name = uuid.uuid4().hex[: SLOT_SUFFIX_LENGTH if park else 16]
+        seq = SLOT_SEQ_FIRST
+        if park:
+            seqs = [n for n in map(_seq_of, held) if n is not None]
+            seq = max(seqs) + 1 if seqs else SLOT_SEQ_FIRST
+            name = f"{seq}{name}"
         path = os.path.join(self._dir, f"slot.{name}") if park else os.path.join(spool, name)
         header = b"%s %d %d\n" % (kind, len(payload), self._window)
         try:
@@ -187,7 +198,7 @@ class Stream:
             finally:
                 os.close(bell)
             if park:
-                self._forget_older(slots, name)
+                self._forget_older(slots, seq)
         except OSError:
             # A frame already in the slot stays there: the relay takes it at the next ring or
             # at the end of the call.
@@ -198,14 +209,21 @@ class Stream:
             self._drop("a frame could not be sent")
 
     @staticmethod
-    def _forget_older(slots: str, keep: str) -> None:
-        """A newer frame replaces the older ones in the slot (their rings are then skipped)."""
+    def _forget_older(slots: str, seq: int) -> None:
+        """A newer frame replaces the older ones in the slot (their rings are then skipped); the
+        files of the same or a bigger sequence number are other writers' and stay."""
         for entry in os.listdir(slots):
-            if entry != keep:
+            other = _seq_of(entry)
+            if other is not None and other < seq:
                 try:
                     os.unlink(os.path.join(slots, entry))
                 except OSError:
                     pass
+
+
+def _seq_of(name: str) -> int | None:
+    head = name[: len(name) - SLOT_SUFFIX_LENGTH]
+    return int(head) if len(name) > SLOT_SUFFIX_LENGTH and head.isdigit() else None
 
 
 def _bounded(value: Any, low: int, high: int) -> int | None:

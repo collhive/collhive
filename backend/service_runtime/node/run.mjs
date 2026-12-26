@@ -282,10 +282,19 @@ if (isChild) {
 // limit, a full pipe or a dead relay just drops the frame (the first drop is logged once). The
 // newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
 // parked) is written whole aside and renamed to <dir>/slot/<id> (the "latest" slot, one frame), then
-// "slot-<id>" is rung and the older slot files are removed; the relay takes it after the spool's
+// "slot-<id>" is rung and the slot files of a smaller SEQ are removed; the relay takes it after the spool's
 // files and at the end of the call, and skips a ring whose file a newer frame replaced. Text is
 // never parked. Threads (workers) calling streamFrame count as several writers: no order is kept.
 const STREAM_SLOT_RING_PREFIX = "slot-";
+// A slot file is named <SEQ><SUFFIX>: SEQ one more than the largest in the slot when the frame is
+// parked (13 digits, so names sort by it), SUFFIX 8 random hex characters. A writer removes only
+// the files of a smaller SEQ, so concurrent writers never delete each other's.
+const STREAM_SLOT_SEQ_FIRST = 1000000000001;
+const STREAM_SLOT_SUFFIX_LENGTH = 8;
+const slotSeq = (entry) => {
+  const head = entry.slice(0, entry.length - STREAM_SLOT_SUFFIX_LENGTH);
+  return entry.length > STREAM_SLOT_SUFFIX_LENGTH && /^[0-9]+$/.test(head) ? Number(head) : null;
+};
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
@@ -315,7 +324,7 @@ function makeStream(spec, dir, log) {
     return true;
   };
   const send = (kind, payload) => {
-    const name = crypto.randomBytes(8).toString("hex");
+    let name = crypto.randomBytes(8).toString("hex");
     const slots = path.join(dir, "slot");
     let file = path.join(dir, "spool", name);
     try {
@@ -332,9 +341,16 @@ function makeStream(spec, dir, log) {
       const behind = waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size;
       // A frame goes to the slot when the spool is full or an older one is parked there (this one
       // is newer, so it replaces it); text is dropped instead.
-      const park = kind === "F" && (behind || fs.readdirSync(slots).length > 0);
+      const held = kind === "F" ? fs.readdirSync(slots) : [];
+      const park = kind === "F" && (behind || held.length > 0);
+      let seq = STREAM_SLOT_SEQ_FIRST;
       if (behind && !park) return drop("a record while the channel is behind");
-      if (park) file = path.join(dir, `slot.${name}`);
+      if (park) {
+        const seqs = held.map(slotSeq).filter((n) => n !== null);
+        seq = seqs.length ? Math.max(...seqs) + 1 : STREAM_SLOT_SEQ_FIRST;
+        name = `${seq}${name.slice(0, STREAM_SLOT_SUFFIX_LENGTH)}`;
+        file = path.join(dir, `slot.${name}`);
+      }
       const fd = fs.openSync(file, "wx", 0o600);
       try {
         fs.writeSync(fd, Buffer.concat([Buffer.from(`${kind} ${payload.length} ${window}\n`), payload]));
@@ -350,9 +366,10 @@ function makeStream(spec, dir, log) {
         fs.closeSync(bell);
       }
       if (park) {
-        // A newer frame replaces the older ones in the slot (their rings are then skipped).
+        // A newer frame replaces the older ones in the slot (their rings are then skipped); other writers' files of the same or a bigger SEQ stay.
         for (const entry of fs.readdirSync(slots)) {
-          if (entry !== name) {
+          const other = slotSeq(entry);
+          if (other !== null && other < seq) {
             try {
               fs.unlinkSync(path.join(slots, entry));
             } catch {}
