@@ -624,17 +624,19 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
             os.kill(pid, signal.SIGSTOP)
             stick(spool, "a")
             await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [big, big + 1])
-            relay.reading.clear()
+            relay.pause_reading()
             os.kill(pid, signal.SIGCONT)
             for _ in range(200):  # the relay took the slot's frame and is stuck writing it
                 if not list(slot.iterdir()):
                     break
                 await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
+            assert not relay.records, "the relay was not blocked in the middle of the delivery"
             unstick(spool, "a")
             await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [300, 301])
             stick(spool, "b")
             await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [400, 401])
-            relay.reading.set()
+            relay.resume_reading()
             await relay.flush()
             return frame_sizes_of(relay), relay.error
 

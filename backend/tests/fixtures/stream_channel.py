@@ -47,8 +47,6 @@ class LocalRelay:
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._changed = asyncio.Event()
-        # Cleared, the reader stops reading the relay's stdout: the relay then blocks writing it
-        # (once the pipe is full) in the middle of a delivery, as when the runner pauses it.
         self.reading = asyncio.Event()
         self.reading.set()
 
@@ -90,6 +88,20 @@ class LocalRelay:
         self.eof = True
         self.ready.set()
         self.ended.set()
+
+    def pause_reading(self) -> None:
+        """Stop reading the relay's stdout, at the transport (so nothing more is taken into the
+        stream's buffer either): the relay then blocks writing it as soon as the pipe is full, in
+        the middle of a delivery, as when the runner pauses it. The pipe holds 64 KiB, so any
+        record over that blocks it, whatever the machine."""
+        self.reading.clear()
+        assert self._process is not None
+        self._process._transport.get_pipe_transport(1).pause_reading()  # type: ignore[attr-defined]
+
+    def resume_reading(self) -> None:
+        assert self._process is not None
+        self._process._transport.get_pipe_transport(1).resume_reading()  # type: ignore[attr-defined]
+        self.reading.set()
 
     @property
     def env(self) -> dict[str, str]:

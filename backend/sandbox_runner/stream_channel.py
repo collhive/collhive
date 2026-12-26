@@ -108,6 +108,9 @@ dir=${COLLHIVE_STREAM:-}
 [ -n "$dir" ] && [ -d "$dir/spool" ] && [ -p "$dir/bell" ] || exit 0
 alive() { read -r _p < "$dir/pid" 2>/dev/null && kill -0 "$_p" 2>/dev/null; }
 alive || exit 0
+LC_ALL=C
+export LC_ALL
+ffd9=$(printf '\377\331')
 kinds=,${COLLHIVE_STREAM_KINDS:-frame,text},
 max=${COLLHIVE_STREAM_MAX_FRAME_BYTES:-0}
 [ "$max" -gt 0 ] 2>/dev/null || max=2097152
@@ -180,7 +183,7 @@ put() {
   fi
 }
 tmp=$(mktemp "$dir/XXXXXXXXXX") || exit 0
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp" "$tmp.e"' EXIT
 case "$1" in
   frame)
     case $kinds in *,frame,*) ;; *) exit 0;; esac
@@ -213,27 +216,22 @@ case "$1" in
       while [ "$reads" -lt """
     + str(STREAM_CHUNK_MAX_READS)
     + r""" ]; do
-        # dd says on stderr how much it read: `0+0 records in` is the end of input, `1+0` a whole
-        # block (more of the frame follows, unless the frame ends exactly there: see below), and
-        # after a partial read the last two bytes of the chunk and its size say whether the frame
-        # ended, in one command substitution. A full block is not looked at: that is the common
-        # read of a large frame, and a look costs three forks. The chunk is bounded by its BYTES
-        # (so a frame written in small pieces is still one chunk, up to a chunk's size), and by a
-        # generous number of reads.
-        said=$(LC_ALL=C dd bs=65536 count=1 2>&1 >> "$tmp")
+        # One read of the pipe (at most a block, 64 KiB): dd says on stderr, read back with the
+        # shell's own `read` (no fork), how much it read (`0+0 records in` is the end of input;
+        # its third line starts with the byte count). Then the last two bytes of the chunk: `FF D9`
+        # say the frame ended there, after a whole block as after a partial one (a frame of
+        # exactly a block's multiple is handed over at once, not joined to the next, and no
+        # chunk is cut inside a frame that fits). The chunk is bounded by its BYTES (so a frame
+        # written in small pieces is still one chunk, up to a chunk's size), and by a generous
+        # number of reads.
+        dd bs=65536 count=1 2> "$tmp.e" >> "$tmp"
         reads=$((reads + 1))
-        case $said in
-          0+0\ records\ in*) eof=1; break;;
-          1+0\ records\ in*)
-            have=$((have + 65536))
-            [ "$have" -lt """
-    + str(STREAM_CHUNK_BYTES - 65536)
-    + r""" ] && continue
-            break;;
-        esac
-        set -- $(tail -c 2 -- "$tmp" | od -An -tx1; wc -c < "$tmp")
-        eval "have=\${$#}"
-        [ "$#" -eq 3 ] && [ "$1 $2" = "ff d9" ] && { aligned=1; break; }
+        { read -r said; read -r _t; read -r _t; } < "$tmp.e"
+        case $said in 0+0\ records\ in*) eof=1; break;; esac
+        _t=${_t%%\ *}
+        case $_t in ''|*[!0-9]*) have=$(wc -c < "$tmp");; *) have=$((have + _t));; esac
+        said=$(tail -c 2 -- "$tmp")
+        case $said in *"$ffd9") aligned=1; break;; esac
         [ "$have" -lt """
     + str(STREAM_CHUNK_BYTES - 65536)
     + r""" ] || break
