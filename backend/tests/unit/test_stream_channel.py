@@ -436,25 +436,26 @@ async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tm
 
 
 @pytest.mark.asyncio
-async def test_the_relay_takes_the_latest_slot_whole_and_refuses_an_oversize_one(tmp_path):
+async def test_the_relay_takes_a_slot_frame_whole_skips_a_stale_ring_and_refuses_an_oversize_one(
+    tmp_path,
+):
     async with LocalRelay(tmp_path / "ch") as relay:
-        slot = relay.directory / "latest"
+        slot = relay.directory / "slot"
         bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
-        os.write(bell, b"latest\n")  # a ring with nothing in the slot is ignored
+        os.write(bell, b"slot-gone\nslot-\nslot-a/b\n")  # no file, no id, a bad id: ignored
+        (slot / "one").write_bytes(_raw("F", jpeg()))
+        os.write(bell, b"slot-one\nslot-one\n")  # the second ring is stale
         await relay.flush()
-        slot.write_bytes(_raw("F", jpeg()))
-        os.write(bell, b"latest\n")
+        (slot / "big").write_bytes(_raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10))
+        os.write(bell, b"slot-big\n")
         await relay.flush()
-        slot.write_bytes(_raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10))
-        os.write(bell, b"latest\n")
-        await relay.flush()
-        slot.write_bytes(_raw("F", jpeg(b"\x01")))  # no ring: taken at the end of the call
+        # No ring at all: the call's end takes the newest file and drops the older ones.
+        (slot / "old").write_bytes(_raw("F", jpeg(b"\x02")))
+        os.utime(slot / "old", (1, 1))
+        (slot / "new").write_bytes(_raw("F", jpeg(b"\x01")))
         os.close(bell)
         await relay.flush()
-        data, left, error = (
-            [r.data for r in relay.records],
-            list(relay.directory.iterdir()),
-            relay.error,
-        )
+        data, left, error = [r.data for r in relay.records], list(slot.iterdir()), relay.error
+        leftover = [p.name for p in relay.directory.iterdir() if p.name == "taken"]
     assert data == [jpeg(), jpeg(b"\x01")] and error is None
-    assert not [p for p in left if p.name in ("latest", "taken")]
+    assert not left and not leftover

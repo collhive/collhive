@@ -281,10 +281,11 @@ if (isChild) {
 // concurrent writers never interleave. Best effort and never a failure of the tool: no channel, a
 // limit, a full pipe or a dead relay just drops the frame (the first drop is logged once). The
 // newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
-// parked) is written whole aside and renamed over <dir>/latest (the "latest" slot, one frame, a
-// newer one replacing it), then "latest" is rung; the relay takes it after the spool's files and
-// at the end of the call. Text is never parked.
-const STREAM_LATEST_NAME = "latest";
+// parked) is written whole aside and renamed to <dir>/slot/<id> (the "latest" slot, one frame), then
+// "slot-<id>" is rung and the older slot files are removed; the relay takes it after the spool's
+// files and at the end of the call, and skips a ring whose file a newer frame replaced. Text is
+// never parked. Threads (workers) calling streamFrame count as several writers: no order is kept.
+const STREAM_SLOT_RING_PREFIX = "slot-";
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
@@ -315,7 +316,7 @@ function makeStream(spec, dir, log) {
   };
   const send = (kind, payload) => {
     const name = crypto.randomBytes(8).toString("hex");
-    const latest = path.join(dir, STREAM_LATEST_NAME);
+    const slots = path.join(dir, "slot");
     let file = path.join(dir, "spool", name);
     try {
       // Frames' worth of bytes (of this call's frame size) or records already waiting past which
@@ -331,7 +332,7 @@ function makeStream(spec, dir, log) {
       const behind = waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size;
       // A frame goes to the slot when the spool is full or an older one is parked there (this one
       // is newer, so it replaces it); text is dropped instead.
-      const park = kind === "F" && (behind || fs.existsSync(latest));
+      const park = kind === "F" && (behind || fs.readdirSync(slots).length > 0);
       if (behind && !park) return drop("a record while the channel is behind");
       if (park) file = path.join(dir, `slot.${name}`);
       const fd = fs.openSync(file, "wx", 0o600);
@@ -340,13 +341,23 @@ function makeStream(spec, dir, log) {
       } finally {
         fs.closeSync(fd);
       }
-      if (park) fs.renameSync(file, latest); // whole or not at all, never half a frame
+      if (park) fs.renameSync(file, path.join(slots, name)); // whole or not at all
       // Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN.
       const bell = fs.openSync(path.join(dir, "bell"), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
       try {
-        fs.writeSync(bell, `${park ? STREAM_LATEST_NAME : name}\n`);
+        fs.writeSync(bell, `${park ? STREAM_SLOT_RING_PREFIX : ""}${name}\n`);
       } finally {
         fs.closeSync(bell);
+      }
+      if (park) {
+        // A newer frame replaces the older ones in the slot (their rings are then skipped).
+        for (const entry of fs.readdirSync(slots)) {
+          if (entry !== name) {
+            try {
+              fs.unlinkSync(path.join(slots, entry));
+            } catch {}
+          }
+        }
       }
     } catch {
       try {

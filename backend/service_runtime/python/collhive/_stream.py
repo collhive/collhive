@@ -12,9 +12,11 @@ over the rate (the first of a second's worth passes, the rest wait for the next 
 size, of a kind the tool may not send, or that are not JPEGs (the magic bytes).
 
 The newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
-parked) is written whole under a name of its own and renamed over ``<dir>/latest`` (the "latest"
-slot, one frame at most, a newer frame replacing the older), then ``latest`` is rung; the relay
-takes it after the spool's files and at the end of the call. Text is never parked.
+parked) is written whole aside and renamed to ``<dir>/slot/<id>`` (the "latest" slot, one frame at
+most), then ``slot-<id>`` is rung and the older slot files are removed; the relay takes it after
+the spool's files and at the end of the call, and skips a ring whose file a newer frame replaced.
+Text is never parked. Threads calling ``stream_frame`` count as several writers: no order is kept
+between them.
 """
 
 from __future__ import annotations
@@ -36,7 +38,8 @@ MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024
 # records. So a slow relay never fills the sandbox's /tmp, and the tool never waits for it.
 SPOOL_BACKLOG_FRAMES = 4
 SPOOL_BACKLOG_FILES = 64
-LATEST_NAME = "latest"
+SLOT_DIR = "slot"
+SLOT_RING_PREFIX = "slot-"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
@@ -159,11 +162,11 @@ class Stream:
 
     def _send(self, kind: bytes, payload: bytes) -> None:
         spool = os.path.join(self._dir, "spool")
-        latest = os.path.join(self._dir, LATEST_NAME)
+        slots = os.path.join(self._dir, SLOT_DIR)
         # A frame goes to the slot when the spool is full or an older one is parked there (this
         # one is newer, so it replaces it and stays after everything in the spool); text is
         # dropped instead.
-        park = kind == b"F" and (os.path.lexists(latest) or self._behind(spool))
+        park = kind == b"F" and (self._behind(spool) or any(True for _ in os.scandir(slots)))
         if not park and self._behind(spool):
             return self._drop("a record while the channel is behind")
         name = uuid.uuid4().hex[:16]
@@ -175,22 +178,34 @@ class Stream:
                 handle.write(header)
                 handle.write(payload)
             if park:
-                os.replace(path, latest)  # whole or not at all, never half a frame
+                os.replace(path, os.path.join(slots, name))  # whole or not at all
             # Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN. A write of a
             # name this short to a FIFO is atomic, so concurrent writers never interleave.
             bell = os.open(os.path.join(self._dir, "bell"), os.O_WRONLY | os.O_NONBLOCK)
             try:
-                os.write(bell, (LATEST_NAME if park else name).encode() + b"\n")
+                os.write(bell, (SLOT_RING_PREFIX if park else "").encode() + name.encode() + b"\n")
             finally:
                 os.close(bell)
+            if park:
+                self._forget_older(slots, name)
         except OSError:
-            # A frame already in the slot stays there: the relay takes it at the next name or
+            # A frame already in the slot stays there: the relay takes it at the next ring or
             # at the end of the call.
             try:
                 os.unlink(path)
             except OSError:
                 pass
             self._drop("a frame could not be sent")
+
+    @staticmethod
+    def _forget_older(slots: str, keep: str) -> None:
+        """A newer frame replaces the older ones in the slot (their rings are then skipped)."""
+        for entry in os.listdir(slots):
+            if entry != keep:
+                try:
+                    os.unlink(os.path.join(slots, entry))
+                except OSError:
+                    pass
 
 
 def _bounded(value: Any, low: int, high: int) -> int | None:

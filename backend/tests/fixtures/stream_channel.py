@@ -47,6 +47,10 @@ class LocalRelay:
         self._process: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
         self._changed = asyncio.Event()
+        # Cleared, the reader stops reading the relay's stdout: the relay then blocks writing it
+        # (once the pipe is full) in the middle of a delivery, as when the runner pauses it.
+        self.reading = asyncio.Event()
+        self.reading.set()
 
     async def start(self) -> None:
         self._process = await asyncio.create_subprocess_exec(
@@ -65,7 +69,11 @@ class LocalRelay:
 
     async def _read(self) -> None:
         assert self._process is not None and self._process.stdout is not None
-        while data := await self._process.stdout.read(65536):
+        while True:
+            await self.reading.wait()
+            data = await self._process.stdout.read(65536)
+            if not data:
+                break
             try:
                 found = self._parser.feed(data)
             except StreamProtocolError as exc:

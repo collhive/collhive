@@ -9,7 +9,7 @@ change simply gets a relay when asked, and a shim that predates it never looks a
 
     <dir>/bell     a FIFO. The relay holds it open read-write and reads NAMES from it.
     <dir>/spool/   one file per record, made whole BEFORE its name is rung.
-    <dir>/latest   the "latest" slot: ONE whole record (a frame), made aside and renamed in.
+    <dir>/slot/    the "latest" slot: whole frames, each under a name of its own, normally ONE.
     <dir>/pid      the relay's pid (a writer checks it is alive before ringing).
     <dir>/bin/collhive-stream   the command for shell tools (`CLIENT_SCRIPT`).
 
@@ -26,15 +26,17 @@ runner reads over the Docker exec stream) and deletes it. No lock, no sequence n
 
 **The latest slot.** A writer never waits and never piles up, so a frame it cannot add to a full
 spool would be lost, and the tool's LAST frame is the one a viewer (and the kept picture) must
-not lose. So a frame that finds the spool full goes into the slot instead, made whole under a name
-of its own and renamed over `latest` (a reader never sees half a frame), and the name `latest` is
-rung. While the slot holds a frame every newer frame replaces it, never the spool: so the slot is
-always newer than everything in the spool, and the relay, taking it when it reads the name
-`latest` (the names before it, the spool's files, are copied first) and again at `_end`, keeps the
-order the frames were written in. The relay takes the slot by renaming it away, so a writer that
-fills it again meanwhile makes a new one and rings again. A slot holds one record, so the disk and
-the relay's work are bounded by one more frame; text is never parked (it waits in the spool or is
-dropped). Frames written at the same instant by several writers have no order to keep.
+not lose. So a frame that finds the spool full goes into the slot instead: made whole aside and
+renamed into `slot/<id>` (a reader never sees half a frame), then the name `slot-<id>` is rung,
+then the older slot files are removed. While the slot holds a frame every newer frame goes to the
+slot, never the spool: so the slot's frame is always newer than everything in the spool, and the
+relay, taking `slot/<id>` when it reads the ring `slot-<id>` (after the spool files rung before
+it) and the newest slot file again at `_end`, keeps the order the frames were written in. A ring
+whose file is gone (a newer frame replaced it) is skipped, so a stale ring can never deliver a
+newer frame ahead of the spool files rung before that frame. A lost ring (a full bell) is covered
+by the next ring or `_end`. The slot holds one frame, so the disk and the relay's work are
+bounded by one more frame; text is never parked. Frames written at the same instant by several
+writers (threads count) have no order to keep.
 
 The relay frames each file it copies in an ENVELOPE with the file's own size,
 `P <size> 0\n<the file's bytes>`, and the runner requires that each envelope hold exactly ONE
@@ -73,9 +75,10 @@ from backend.constants import (
 
 # The name the runner rings to learn that the relay has copied everything before it.
 END_NAME = "_end"
-# The name a writer rings after renaming a frame into the slot (a spool file's name is never this:
-# those are 10 or 16 characters).
-LATEST_NAME = "latest"
+# The slot's directory and the prefix of the name a writer rings after putting a frame there (a
+# spool file's name never holds a dash).
+SLOT_DIR = "slot"
+SLOT_RING_PREFIX = "slot-"
 CLIENT_COMMAND = "collhive-stream"
 
 CLIENT_SCRIPT = (
@@ -120,17 +123,23 @@ full() {
     + str(STREAM_SPOOL_BACKLOG_FRAMES)
     + r""")) ]
 }
+# parked: true while the slot holds a frame.
+parked() {
+  set -- "$dir"/slot/*
+  [ -e "$1" ]
+}
 # put LETTER PAYLOAD-FILE [PARK]: the whole record in a file of its own, then its name on the bell.
-# A frame (F, S) that finds the spool full, or a frame already waiting in the latest slot (so this
-# one is newer than it), goes into the slot instead: made aside, renamed over `latest` (never half
-# a frame there) and `latest` rung. PARK=0: a piece of a frame that must not replace the slot's
-# whole one. Text is never parked: full, it is dropped. Returns 2 for a drop, 1 for a failure.
+# A frame (F, S) that finds the spool full, or a frame already waiting in the slot (so this one is
+# newer than it), goes into the slot instead: made aside, renamed to slot/ID (never half a frame
+# there), `slot-ID` rung, the older slot files removed. PARK=0: a piece of a frame that must not
+# replace the slot's whole one. Text is never parked: full, it is dropped. Returns 2 for a drop,
+# 1 for a failure.
 put() {
   _n=$(wc -c < "$2" | tr -d ' ') || return 1
   _slot=0
   if [ "$1" = T ]; then
     full && return 2
-  elif [ -e "$dir/latest" ] || full; then
+  elif parked || full; then
     [ "${3:-1}" -eq 1 ] || return 2
     _slot=1
   fi
@@ -142,8 +151,12 @@ put() {
   { printf '%s %s 0\n' "$1" "$_n"; cat -- "$2"; } > "$_r" || { rm -f "$_r"; return 1; }
   alive || { rm -f "$_r"; return 1; }
   if [ "$_slot" -eq 1 ]; then
-    mv -f -- "$_r" "$dir/latest" || { rm -f "$_r"; return 1; }
-    printf 'latest\n' >&4
+    _id=${_r##*/slot.}
+    mv -f -- "$_r" "$dir/slot/$_id" || { rm -f "$_r"; return 1; }
+    printf 'slot-%s\n' "$_id" >&4
+    for _f in "$dir"/slot/*; do
+      [ "${_f##*/}" = "$_id" ] || rm -f -- "$_f"
+    done
   else
     printf '%s\n' "${_r##*/}" >&4
   fi
@@ -182,13 +195,25 @@ case "$1" in
       while [ "$reads" -lt """
     + str(STREAM_CHUNK_READS)
     + r""" ]; do
-        # dd says on stderr how much it read: `0+0 records in` is the end of input.
+        # dd says on stderr how much it read: `0+0 records in` is the end of input, `1+0` a whole
+        # block (more of the frame follows, unless the frame ends exactly there: see below), and
+        # after a partial read the last two bytes of the chunk say whether the frame ended (the
+        # same command substitution: one fork less). A full block is not looked at: that is the
+        # common read of a large frame, and a look costs three forks.
         said=$(LC_ALL=C dd bs=65536 count=1 2>&1 >> "$tmp")
         reads=$((reads + 1))
-        case $said in 0+0\ records\ in*) eof=1; break;; esac
-        case $(tail -c 2 -- "$tmp" | od -An -tx1) in *ff\ d9*) aligned=1; break;; esac
+        case $said in
+          0+0\ records\ in*) eof=1; break;;
+          1+0\ records\ in*) continue;;
+        esac
+        case $(tail -c 2 -- "$tmp" | od -An -tx1) in *\ ff\ d9) aligned=1; break;; esac
       done
       [ -s "$tmp" ] || break
+      # A chunk that ended on a full block (the cap, or a frame of exactly that size) is looked at
+      # once, here.
+      if [ "$aligned" -eq 0 ]; then
+        case $(tail -c 2 -- "$tmp" | od -An -tx1) in *\ ff\ d9) aligned=1;; esac
+      fi
       if [ "$aligned" -eq 0 ] && [ "$eof" -eq 0 ] && full; then
         cont=1; continue
       fi
@@ -212,7 +237,7 @@ RELAY_SCRIPT = (
     r"""umask 077
 dir=$1
 mkdir -m 0700 -- "$dir" 2>/dev/null || exit 1
-mkdir -m 0700 -- "$dir/spool" "$dir/bin" || exit 1
+mkdir -m 0700 -- "$dir/spool" "$dir/slot" "$dir/bin" || exit 1
 mkfifo -- "$dir/bell" || exit 1
 echo "$$" > "$dir/pid" || exit 1
 cat > "$dir/bin/collhive-stream" <<'COLLHIVE_STREAM_CLIENT'
@@ -234,18 +259,32 @@ deliver() {
   fi
   rm -f -- "$1"
 }
-# The latest slot is taken by a rename (a writer that fills it meanwhile makes a new one).
-take_latest() {
-  [ -f "$dir/latest" ] && mv -f -- "$dir/latest" "$dir/taken" 2>/dev/null && deliver "$dir/taken"
+# take_slot ID: the slot's file of that ring, if a newer frame has not replaced it (a stale ring
+# then points at nothing). It is taken by a rename, so a writer that fills the slot meanwhile
+# makes a new file and rings its own name.
+take_slot() {
+  [ -f "$dir/slot/$1" ] && mv -f -- "$dir/slot/$1" "$dir/taken" 2>/dev/null && deliver "$dir/taken"
+}
+# At the end of a call: the newest frame still in the slot (a lost ring), the others removed.
+take_newest() {
+  set -- $(ls -t "$dir/slot" 2>/dev/null)
+  [ $# -gt 0 ] || return 0
+  _newest=$1
+  shift
+  for _old in "$@"; do rm -f -- "$dir/slot/$_old"; done
+  take_slot "$_newest"
 }
 while read -r name <&3; do
   case $name in
     _end*)
       w=${name#_end}
       case $w in ''|*[!0-9]*) w=0;; esac
-      take_latest
+      take_newest
       printf 'E 0 %s\n' "$w"; continue;;
-    latest) take_latest; continue;;
+    slot-*)
+      _id=${name#slot-}
+      case $_id in ''|*[!A-Za-z0-9]*) ;; *) take_slot "$_id";; esac
+      continue;;
     ''|*[!A-Za-z0-9]*) continue;;
   esac
   f=$dir/spool/$name
