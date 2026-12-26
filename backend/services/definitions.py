@@ -38,6 +38,7 @@ from backend.constants import (
     DEFAULT_DEFINITION_EXPORT_VERSION,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
+    SERVICE_CONTEXT_API_VERSION,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
@@ -576,6 +577,16 @@ def _scan_hooks(source: str) -> list[str]:
     return [HOOK_FORGET_USER] if _HOOK_NAME_RE.search(source) else []
 
 
+_STREAMING_FLAG_RE = re.compile(r"\.streaming\b")
+
+
+def _reads_streaming_flag(source: str, runtime: str) -> bool:
+    """Whether the code appears to read ``context.streaming`` (context API 5). The shims of an
+    older CollHive lack it, so the export must declare 5; over-declaring is harmless. A stdio MCP
+    service has no ``context``."""
+    return runtime != ServiceRuntime.STDIO_MCP and bool(_STREAMING_FLAG_RE.search(source))
+
+
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
 ) -> tuple[str, list[str], list[Any] | None, list[Any], dict[str, Any] | None, list[str] | None]:
@@ -689,7 +700,16 @@ async def export_service(
     )
     return _packaged(
         _service_definition(
-            service, chosen_id, chosen_version, names, hooks, daemons, files, stream, streaming
+            service,
+            chosen_id,
+            chosen_version,
+            names,
+            hooks,
+            daemons,
+            files,
+            stream,
+            streaming,
+            _reads_streaming_flag(source, service.runtime),
         ),
         source,
     )
@@ -721,6 +741,7 @@ def _service_definition(
     files: list[Any],
     stream: dict[str, Any] | None,
     streaming: list[str],
+    reads_streaming_flag: bool = False,
 ) -> ServiceDefinition:
     try:
         return _build_service_definition(
@@ -733,6 +754,7 @@ def _service_definition(
             files,
             stream,
             streaming,
+            reads_streaming_flag,
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
@@ -760,6 +782,7 @@ def _build_service_definition(
     files: list[Any],
     stream: dict[str, Any] | None,
     streaming: list[str],
+    reads_streaming_flag: bool = False,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -774,7 +797,9 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_STREAM_MIN_CONTEXT_API
+                SERVICE_CONTEXT_API_VERSION
+                if reads_streaming_flag
+                else SERVICE_STREAM_MIN_CONTEXT_API
                 if streaming
                 else SERVICE_DAEMONS_MIN_CONTEXT_API
                 if daemons

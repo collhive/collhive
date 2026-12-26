@@ -278,7 +278,7 @@ def test_context_streaming_is_true_only_with_a_channel_and_a_spec_and_cannot_be_
         "after=" + _lit(runtime, True),
     ]
 
-    # No channel (live view off, or Try it without a view): false.
+    # No channel (the tool has no live view, or it is switched off): false.
     (tmp_path / "none").mkdir()
     document, code = run_shim(runtime, tmp_path / "none", [["probe"]])
     assert code == 0

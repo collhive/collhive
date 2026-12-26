@@ -3276,7 +3276,7 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # --- service tool extraction ---------------------------------
 #
 # The context API version this backend provides. The shims (the in-process runtime a service's
-# code runs on) report the in-process API version, 4 (the stdio MCP bridge, which has no
+# code runs on) report the in-process API version, 5 (the stdio MCP bridge, which has no
 # in-process API, keeps 2). The listing accepts every number in SERVICE_LISTING_CONTEXT_APIS.
 # 1: tools, credentials, secrets, files. 2: adds the persistent data folder (`storage`,
 # COLLHIVE_DATA_DIR) and the `forget_user` hook. 3: adds service daemons (`daemons`) and

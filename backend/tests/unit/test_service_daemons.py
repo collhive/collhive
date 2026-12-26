@@ -224,7 +224,7 @@ def test_a_service_without_daemons_may_still_require_context_api_1():
     assert parsed.compatible and parsed.definition.daemons is None
 
 
-def test_an_older_collhive_would_list_context_api_5_as_needing_an_update():
+def test_a_definition_newer_than_this_collhive_is_listed_as_needing_an_update():
     text = SERVICE_YAML.replace("context_api: 1", f"context_api: {SERVICE_CONTEXT_API_VERSION + 1}")
     parsed = parse_definition_upload(
         make_zip({"definition.yaml": text, "service.py": SERVICE_CODE})
