@@ -3306,6 +3306,9 @@ SERVICE_FILES_MIN_CONTEXT_API = 3
 # The first context API with a live view: a service definition with a `stream` block must require
 # at least this (refused at import otherwise).
 SERVICE_STREAM_MIN_CONTEXT_API = 4
+# The first context API with `context.streaming`: an export whose code reads it declares at least
+# this, not the current version, so a later bump never makes such exports over-strict.
+SERVICE_STREAMING_FLAG_MIN_CONTEXT_API = 5
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the

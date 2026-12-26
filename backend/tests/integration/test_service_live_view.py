@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend import orchestrator
+from backend.constants import SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
     ENV_TEST_DATABASE_URL_ASYNC,
@@ -624,8 +625,14 @@ async def test_export_writes_the_effective_live_view_and_declares_context_api_4(
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("def run(context):\n    return context.streaming\n", 5),
-        ("export const run = async (context) => context.streaming;\n", 5),
+        (
+            "def run(context):\n    return context.streaming\n",
+            SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+        ),
+        (
+            "export const run = async (context) => context.streaming;\n",
+            SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+        ),
         ("def run(context):\n    return 1\n", 1),
     ],
 )

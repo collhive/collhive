@@ -38,7 +38,6 @@ from backend.constants import (
     DEFAULT_DEFINITION_EXPORT_VERSION,
     DEFAULT_SERVICE_CALL_NPROC,
     DEFINITION_ID_MAX_LENGTH,
-    SERVICE_CONTEXT_API_VERSION,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
@@ -46,6 +45,7 @@ from backend.constants import (
     SERVICE_SOURCE_FILE_STDIO_MCP,
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
@@ -797,7 +797,7 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_CONTEXT_API_VERSION
+                SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
                 if reads_streaming_flag
                 else SERVICE_STREAM_MIN_CONTEXT_API
                 if streaming
