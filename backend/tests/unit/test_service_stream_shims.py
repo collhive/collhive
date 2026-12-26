@@ -641,8 +641,12 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
                 if (relay.directory / "taken").exists() and not list(slot.iterdir()):
                     break
                 await asyncio.sleep(0.05)
-            assert (relay.directory / "taken").exists(), "the relay is not mid-delivery"
-            assert not relay.records, "the relay delivered a frame it should be stuck writing"
+            assert (relay.directory / "taken").exists(), (
+                f"the relay is not mid-delivery\n{relay.describe()}"
+            )
+            assert not relay.records, (
+                f"the relay delivered a frame it should be stuck writing\n{relay.describe()}"
+            )
             unstick(spool, "a")
             await threaded(write_frames, runtime, relay, tmp_path, [300, 301])
             stick(spool, "b")

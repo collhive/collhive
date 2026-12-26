@@ -38,6 +38,8 @@ def jpeg_of_size(size: int) -> bytes:
 
 # How long a test waits for the relay before it fails, in seconds.
 FLUSH_WAIT_SECONDS = 15
+F_SETPIPE_SZ, F_GETPIPE_SZ = 1031, 1032  # Linux; the fcntl module has no names for them
+SMALL_PIPE_BYTES = 4096
 
 
 class LocalRelay:
@@ -50,10 +52,9 @@ class LocalRelay:
         self.ended = asyncio.Event()
         self._parser = RecordParser()
         self._process: asyncio.subprocess.Process | None = None
-        self._reader: asyncio.Task | None = None
-        self._changed = asyncio.Event()
-        self.reading = asyncio.Event()
-        self.reading.set()
+        self._read_fd = -1
+        self.pipe_bytes = 0
+        self._stderr_path = directory.parent / f"{directory.name}.stderr"
         # The most the spool held at once, watched while the relay runs (polled every few
         # milliseconds: a peak between two looks is missed, so compare it with a margin).
         self.peak_files = 0
@@ -61,18 +62,39 @@ class LocalRelay:
         self._watcher: asyncio.Task | None = None
 
     async def start(self) -> None:
-        self._process = await asyncio.create_subprocess_exec(
-            "/bin/sh",
-            "-c",
-            RELAY_SCRIPT,
-            "sh",
-            str(self.directory),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        self._reader = asyncio.ensure_future(self._read())
+        # The relay's stdout is a pipe this fixture owns, read by this fixture alone (no asyncio
+        # stream, no transport between): pausing is not reading the fd, so a relay writing a
+        # record bigger than the pipe holds stays blocked in the write, on any machine. The
+        # pipe is made the smallest the kernel gives, and the test refuses to run on one that
+        # will not (a bigger pipe would let a few hundred KiB through).
+        read_fd, write_fd = os.pipe()
+        try:
+            fcntl.fcntl(read_fd, F_SETPIPE_SZ, SMALL_PIPE_BYTES)
+            self.pipe_bytes = fcntl.fcntl(read_fd, F_GETPIPE_SZ)
+            assert self.pipe_bytes <= 65536, f"the relay's pipe holds {self.pipe_bytes} bytes"
+            self._stderr_path = self.directory.parent / f"{self.directory.name}.stderr"
+            self._stderr_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._stderr_path, "wb") as stderr:
+                self._process = await asyncio.create_subprocess_exec(
+                    "/bin/sh",
+                    "-c",
+                    RELAY_SCRIPT,
+                    "sh",
+                    str(self.directory),
+                    stdout=write_fd,
+                    stderr=stderr,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        except BaseException:
+            os.close(read_fd)
+            raise
+        finally:
+            os.close(write_fd)  # the relay holds the only writer: its end is our EOF
+        self._read_fd = read_fd
+        os.set_blocking(read_fd, False)
+        self._loop = asyncio.get_running_loop()
+        self._loop.add_reader(read_fd, self._on_readable)
         await asyncio.wait_for(self.ready.wait(), 10)
         self._watcher = asyncio.ensure_future(self._watch())
 
@@ -92,48 +114,66 @@ class LocalRelay:
             self.peak_bytes = max(self.peak_bytes, size)
             await asyncio.sleep(0.002)
 
-    async def _read(self) -> None:
-        assert self._process is not None and self._process.stdout is not None
-        while True:
-            await self.reading.wait()
-            data = await self._process.stdout.read(65536)
-            if not data:
-                break
-            try:
-                found = self._parser.feed(data)
-            except StreamProtocolError as exc:
-                self.error = exc
-                break
-            for record in found:
-                if record.kind == "R":
-                    self.ready.set()
-                elif record.kind == "E":
-                    self.ended.set()
-                else:
-                    self.records.append(record)
-            self._changed.set()
-        self.eof = True
-        self.ready.set()
-        self.ended.set()
+    def _on_readable(self) -> None:
+        try:
+            data = os.read(self._read_fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if not data:
+            self._loop.remove_reader(self._read_fd)
+            self.eof = True
+            self.ready.set()
+            self.ended.set()
+            return
+        try:
+            found = self._parser.feed(data)
+        except StreamProtocolError as exc:
+            self.error = exc
+            self._loop.remove_reader(self._read_fd)
+            return
+        for record in found:
+            if record.kind == "R":
+                self.ready.set()
+            elif record.kind == "E":
+                self.ended.set()
+            else:
+                self.records.append(record)
 
     def pause_reading(self) -> None:
-        """Stop reading the relay's stdout, at the transport (so nothing more is taken into the
-        stream's buffer either): the relay then blocks writing it as soon as the pipe is full, in
-        the middle of a delivery, as when the runner pauses it. The pipe holds 64 KiB, so any
-        record over that blocks it, whatever the machine."""
-        self.reading.clear()
-        assert self._process is not None
-        pipe = self._process._transport.get_pipe_transport(1)  # type: ignore[attr-defined]
-        pipe.pause_reading()
-        # A pipe can hold up to a megabyte on some kernels: make it the smallest, so a record of
-        # a few hundred KiB blocks the relay whatever the machine.
-        with contextlib.suppress(OSError, ValueError):
-            fcntl.fcntl(pipe.get_extra_info("pipe").fileno(), 1031, 4096)  # F_SETPIPE_SZ
+        """Stop reading the relay's stdout. It then blocks writing it as soon as the pipe (a few
+        KiB) is full, in the middle of a delivery, as when the runner pauses it."""
+        self._loop.remove_reader(self._read_fd)
 
     def resume_reading(self) -> None:
-        assert self._process is not None
-        self._process._transport.get_pipe_transport(1).resume_reading()  # type: ignore[attr-defined]
-        self.reading.set()
+        self._loop.add_reader(self._read_fd, self._on_readable)
+
+    def describe(self) -> str:
+        """Everything that explains a relay that is not where a test expects it."""
+        lines = [f"relay pipe: {self.pipe_bytes} bytes; eof={self.eof}; error={self.error!r}"]
+        process = self._process
+        if process is not None:
+            try:
+                stat = Path(f"/proc/{process.pid}/stat").read_text()
+                state = stat[stat.rindex(")") + 2 :].split()[0]
+            except (OSError, ValueError):
+                state = "gone"
+            lines.append(f"relay pid {process.pid}: returncode={process.returncode}, state {state}")
+        for name in ("spool", "slot", "taken", "bell", "pid"):
+            path = self.directory / name
+            try:
+                if path.is_dir():
+                    items = sorted(f"{e.name}:{e.stat().st_size}" for e in os.scandir(path))
+                    lines.append(f"{name}/ ({len(items)}): {' '.join(items[:80])}")
+                else:
+                    lines.append(f"{name}: {path.stat().st_size} bytes")
+            except OSError:
+                lines.append(f"{name}: absent")
+        lines.append(f"records: {[(r.kind, len(r.data)) for r in self.records]}")
+        with contextlib.suppress(OSError):
+            lines.append(f"relay stderr: {self._stderr_path.read_text(errors='replace')[-2000:]!r}")
+        return "\n".join(lines)
 
     @property
     def env(self) -> dict[str, str]:
@@ -157,34 +197,29 @@ class LocalRelay:
                 done.kill()
             raise AssertionError(
                 "the relay did not take the end marker: it is not reading its bell "
-                "(blocked writing its output?)"
+                f"(blocked writing its output?)\n{self.describe()}"
             ) from None
         try:
             await asyncio.wait_for(self.ended.wait(), FLUSH_WAIT_SECONDS)
         except TimeoutError:
-            raise AssertionError("the relay took the end marker but never delivered it") from None
+            raise AssertionError(
+                f"the relay took the end marker but never delivered it\n{self.describe()}"
+            ) from None
 
     async def stop(self) -> None:
-        # A paused output pipe never reports its end, so a killed relay would never be reaped:
-        # read again first, and bound the wait whatever happens.
         if self._process is not None:
-            with contextlib.suppress(Exception):
-                self._process._transport.get_pipe_transport(1).resume_reading()  # type: ignore[attr-defined]
-            self.reading.set()
             if self._process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(self._process.pid, 9)
-            try:
+            with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._process.wait(), FLUSH_WAIT_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(Exception):
-                    self._process._transport.close()  # type: ignore[attr-defined]
         if self._watcher is not None:
             self._watcher.cancel()
             await asyncio.gather(self._watcher, return_exceptions=True)
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
+        if self._read_fd >= 0:
+            self._loop.remove_reader(self._read_fd)
+            os.close(self._read_fd)
+            self._read_fd = -1
 
     async def __aenter__(self) -> LocalRelay:
         await self.start()
