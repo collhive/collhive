@@ -346,6 +346,7 @@ function makeStream(spec, dir, log) {
     }
   };
   return {
+    enabled,
     frame(data) {
       try {
         if (!enabled || !kinds.has("frame")) return;
@@ -469,6 +470,9 @@ function makeContext(raw, rawFiles, rawLimits, rawStream) {
       logs.push(text.length <= MAX_LOG_LINE_CHARS ? text : text.slice(0, MAX_LOG_LINE_CHARS - TRUNCATED.length) + TRUNCATED);
     },
   };
+  // Context API 5: true when this call has a live-view channel. Fixed before the tool runs;
+  // not writable (and, with no setter, an assignment never changes it).
+  Object.defineProperty(context, "streaming", { value: stream.enabled, enumerable: true, writable: false });
   // Non-enumerable, so spreading, JSON.stringify and console.log(context) omit it.
   Object.defineProperty(context, "oauthToken", {
     value: raw && typeof raw.oauth_token === "string" ? raw.oauth_token : null,

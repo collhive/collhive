@@ -23,6 +23,7 @@ context.stream_frame(data)
                        (context API 4) show the employee a live view while the call runs:
                        one JPEG (bytes). Best effort, never raises; dropped over the call's
                        frame rate, size or kinds. The last frame is kept with the answer
+context.streaming      (context API 5) read-only: True when this call has a live-view channel
 context.stream_text(text)
                        a one-line status next to the live view (cut at 300 characters)
 """
@@ -321,6 +322,13 @@ class Context:
 
     def log(self, message: Any) -> None:
         self._logs.add(message)
+
+    @property
+    def streaming(self) -> bool:
+        """True when this call has a live-view channel (the tool may stream, the live view is on
+        and the channel started). Fixed before the tool runs, never assignable. Check it before
+        work that exists only for the live view."""
+        return self._stream.enabled
 
     def stream_frame(self, data: bytes) -> None:
         """Show the employee *data* (the bytes of a JPEG) as the call's live view. The newest

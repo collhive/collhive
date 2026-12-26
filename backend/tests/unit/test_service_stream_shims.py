@@ -55,6 +55,13 @@ def run(context, plan: str):
             context.stream_text(step[1])
         elif op == "sleep":
             time.sleep(step[1])
+        elif op == "probe":
+            context.log(f"streaming={context.streaming!r}")
+            try:
+                context.streaming = not context.streaming
+            except AttributeError:
+                context.log("assignment refused")
+            context.log(f"after={context.streaming!r}")
         elif op == "weird":
             context.stream_frame("not bytes")
             context.stream_frame(None)
@@ -79,6 +86,15 @@ export const run = tool(
       else if (op === "bytes") context.streamFrame(Uint8Array.from(step[1]));
       else if (op === "text") context.streamText(step[1]);
       else if (op === "sleep") await sleep(step[1]);
+      else if (op === "probe") {
+        context.log(`streaming=${context.streaming}`);
+        try {
+          context.streaming = !context.streaming;
+        } catch {
+          context.log("assignment refused");
+        }
+        context.log(`after=${context.streaming}`);
+      }
       else if (op === "weird") {
         context.streamFrame("not bytes");
         context.streamFrame(null);
@@ -240,6 +256,59 @@ def test_without_a_channel_or_without_a_spec_it_does_nothing(runtime, tmp_path):
     (tmp_path / "b").mkdir()
     (document, code), records = asyncio.run(with_directory_but_no_spec())
     assert (code, document["ok"], document.get("logs", []), records) == (0, True, [], [])
+
+
+def _probe_logs(document) -> list[str]:
+    return [line for line in document.get("logs", []) if not line.startswith("live view")]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_context_streaming_is_true_only_with_a_channel_and_a_spec_and_cannot_be_assigned(
+    runtime, tmp_path
+):
+    refused = ["assignment refused"]
+    for name in ("on", "nokinds"):
+        (tmp_path / name).mkdir()
+    # A channel and a spec: true, and an assignment changes nothing.
+    (document, code), _records, error = run_with_channel(runtime, tmp_path / "on", [["probe"]])
+    assert (code, error) == (0, None)
+    assert _probe_logs(document) == [
+        "streaming=" + _lit(runtime, True),
+        *refused,
+        "after=" + _lit(runtime, True),
+    ]
+
+    # No channel (live view off, or Try it without a view): false.
+    (tmp_path / "none").mkdir()
+    document, code = run_shim(runtime, tmp_path / "none", [["probe"]])
+    assert code == 0
+    assert _probe_logs(document) == [
+        "streaming=" + _lit(runtime, False),
+        *refused,
+        "after=" + _lit(runtime, False),
+    ]
+
+    # A channel but no `stream` in the document (this request may not stream): false.
+    async def without_spec():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            return await asyncio.to_thread(
+                run_shim, runtime, tmp_path / "nospec", [["probe"]], env=relay.env, stream=None
+            )
+
+    (tmp_path / "nospec").mkdir()
+    document, code = asyncio.run(without_spec())
+    assert code == 0
+    assert _probe_logs(document)[0] == "streaming=" + _lit(runtime, False)
+
+    # A spec that allows no kind: no channel in effect, false.
+    (document, code), _records, _error = run_with_channel(
+        runtime, tmp_path / "nokinds", [["probe"]], stream={**SPEC, "kinds": []}
+    )
+    assert _probe_logs(document)[0] == "streaming=" + _lit(runtime, False)
+
+
+def _lit(runtime: str, value: bool) -> str:
+    return str(value) if runtime == "python" else str(value).lower()
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)

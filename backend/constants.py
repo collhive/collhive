@@ -3048,8 +3048,9 @@ def service_call_tmpdir(uid: int) -> str:
 # every service image. (The shim files' own bytes are hashed too, so an edit
 # can't ship unnoticed; bump this for a change in what the shim promises.)
 # 2: the shims (backend/service_runtime) are baked into the image. 3: the shims report context
-# API 4 and carry the live view (`context.stream_frame` / `stream_text`).
-SERVICE_RUNTIME_VERSION = 3
+# API 4 and carry the live view (`context.stream_frame` / `stream_text`). 4: the shims report
+# context API 5 and carry `context.streaming`.
+SERVICE_RUNTIME_VERSION = 4
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
 SERVICE_REVISIONS_KEPT = 20
@@ -3289,7 +3290,9 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # that the older CollHive reports "needs a newer CollHive" instead of failing on the unknown field.
 # 4: adds the live view of a tool call (the definition's `stream` block, `context.stream_frame` /
 # `stream_text`); the shims report it.
-SERVICE_CONTEXT_API_VERSION = 4
+# 5: adds the read-only `context.streaming` (true when this call has a live-view channel); the
+# shims report it.
+SERVICE_CONTEXT_API_VERSION = 5
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3308,7 +3311,7 @@ SERVICE_STREAM_MIN_CONTEXT_API = 4
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"

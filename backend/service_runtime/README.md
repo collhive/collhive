@@ -25,7 +25,7 @@ changes the image hash (`service_shim_digest`), so every service image rebuilds.
 
 > The Studio Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
 
-Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below; it too changes nothing the code sees through `context`. A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
+Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below; it changes nothing the code sees through `context` by itself. **Version 5** adds the read-only `context.streaming` (see "Live view"). A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
 
 | Python | Node | What |
 |---|---|---|
@@ -40,6 +40,7 @@ Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `con
 | `context.send_file(name, data, content_type=None)` | `context.sendFile(name, data, contentType?)` | Send the employee a file with the answer. |
 | `context.stream_frame(data)` | `context.streamFrame(data)` | Show the employee a live view while the call runs: one JPEG (`bytes` / `Buffer`). Context API 4; see "Live view". |
 | `context.stream_text(text)` | `context.streamText(text)` | A one-line status next to the live view (cut at 300 characters). |
+| `context.streaming` | `context.streaming` | `True`/`true` when this call has a live-view channel, `False`/`false` otherwise. Introduced in context API 5; see "Live view". |
 | `collhive.Attachment` (an annotation) | `attachment(description?)` | Marks a string parameter as a file. |
 
 ### Files (the file bridge)
@@ -221,6 +222,8 @@ stream:
 ```
 
 - **Sending a picture or a status line.** Inside a tool that streams, call `context.stream_frame(jpeg_bytes)` (Node `context.streamFrame(buffer)`) for a picture and `context.stream_text("Opening the page")` (`streamText`) for a one-line status (cut at 300 characters, control characters become spaces). A frame must be a JPEG (its first bytes are checked). The shims report `context_api: 4`.
+
+- **Knowing whether anyone can see it.** `context.streaming` (Python and Node, introduced in context API 5) is `True` when this call has a live-view channel and `False` when it has none: the tool has no live view, the admin switched it off, the channel could not start, or the call is a Try it without a view. It is set before your tool runs, is the same for the whole call and is read-only (assigning to it raises in Python and in strict-mode Node). Check it before work that exists only for the live view (taking screenshots, encoding frames); when it is false, `stream_frame` and `stream_text` would do nothing anyway. A service that uses it requires `context_api: 5`, so an older CollHive says "needs a newer CollHive" instead of running it with `context.streaming` undefined.
 
   ```python
   @tool

@@ -4,8 +4,8 @@ Imports the service file, collects its ``@tool`` functions in definition
 order (and the hooks it declares: ``hooks`` lists their names, never as tools) and prints
 ONE JSON document on stdout:
 
-    {"runtime": "python", "context_api": 4, "tools": [...], "hooks": ["forget_user"]}
-    {"runtime": "python", "context_api": 4, "error": "<one line>"}   (exit 1)
+    {"runtime": "python", "context_api": 5, "tools": [...], "hooks": ["forget_user"]}
+    {"runtime": "python", "context_api": 5, "error": "<one line>"}   (exit 1)
 
 The author's top-level code runs here, so anything it prints is sent to
 stderr (at the file-descriptor level too); only the shim writes stdout.
