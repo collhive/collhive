@@ -279,7 +279,12 @@ if (isChild) {
 // The live view of a call (context API 4): the runner made a channel directory (COLLHIVE_STREAM,
 // a spool/ and a FIFO bell/); a record is a file of its own, then its name on the bell, so
 // concurrent writers never interleave. Best effort and never a failure of the tool: no channel, a
-// limit, a full pipe or a dead relay just drops the frame (the first drop is logged once).
+// limit, a full pipe or a dead relay just drops the frame (the first drop is logged once). The
+// newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
+// parked) is written whole aside and renamed over <dir>/latest (the "latest" slot, one frame, a
+// newer one replacing it), then "latest" is rung; the relay takes it after the spool's files and
+// at the end of the call. Text is never parked.
+const STREAM_LATEST_NAME = "latest";
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
@@ -310,7 +315,8 @@ function makeStream(spec, dir, log) {
   };
   const send = (kind, payload) => {
     const name = crypto.randomBytes(8).toString("hex");
-    const file = path.join(dir, "spool", name);
+    const latest = path.join(dir, STREAM_LATEST_NAME);
+    let file = path.join(dir, "spool", name);
     try {
       // Frames' worth of bytes (of this call's frame size) or records already waiting past which
       // none is added (the relay is behind or paused): a slow relay never fills the sandbox's /tmp,
@@ -322,19 +328,23 @@ function makeStream(spec, dir, log) {
           pending += fs.statSync(path.join(dir, "spool", entry)).size;
         } catch {}
       }
-      if (waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size) {
-        return drop("a record while the channel is behind");
-      }
+      const behind = waiting.length >= STREAM_SPOOL_BACKLOG_FILES || pending >= STREAM_SPOOL_BACKLOG_FRAMES * size;
+      // A frame goes to the slot when the spool is full or an older one is parked there (this one
+      // is newer, so it replaces it); text is dropped instead.
+      const park = kind === "F" && (behind || fs.existsSync(latest));
+      if (behind && !park) return drop("a record while the channel is behind");
+      if (park) file = path.join(dir, `slot.${name}`);
       const fd = fs.openSync(file, "wx", 0o600);
       try {
         fs.writeSync(fd, Buffer.concat([Buffer.from(`${kind} ${payload.length} ${window}\n`), payload]));
       } finally {
         fs.closeSync(fd);
       }
+      if (park) fs.renameSync(file, latest); // whole or not at all, never half a frame
       // Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN.
       const bell = fs.openSync(path.join(dir, "bell"), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
       try {
-        fs.writeSync(bell, `${name}\n`);
+        fs.writeSync(bell, `${park ? STREAM_LATEST_NAME : name}\n`);
       } finally {
         fs.closeSync(bell);
       }

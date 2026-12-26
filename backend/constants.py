@@ -3049,7 +3049,8 @@ def service_call_tmpdir(uid: int) -> str:
 # can't ship unnoticed; bump this for a change in what the shim promises.)
 # 2: the shims (backend/service_runtime) are baked into the image. 3: the shims report context
 # API 4 and carry the live view (`context.stream_frame` / `stream_text`). 4: the shims report
-# context API 5 and carry `context.streaming`.
+# context API 5 and carry `context.streaming`, and keep the newest frame in the channel's latest
+# slot when its spool is full (`collhive-stream frames` writes one spool file per whole frame).
 SERVICE_RUNTIME_VERSION = 4
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
@@ -3263,6 +3264,9 @@ STREAM_DRAIN_SLACK_BYTES = 64 * 1024
 STREAM_DRAIN_MAX_RECORDS = 80
 STREAM_SPOOL_BACKLOG_FRAMES = 4
 STREAM_SPOOL_BACKLOG_FILES = 64
+# The latest slot (a writer's newest frame that the full spool refused, see stream_channel.py) holds
+# one more frame, which the end-of-call drain must have room for.
+STREAM_LATEST_SLOT_FRAMES = 1
 # A kept process whose channel was closed gets a fresh one for a later request, at most this
 # often (the process's environment names the same directory, so it need not restart), and the
 # request waits at most STREAM_RESTART_WAIT_SECONDS for the old relay to be gone.

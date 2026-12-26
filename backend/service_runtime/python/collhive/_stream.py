@@ -10,6 +10,11 @@ Best effort and never a failure of the tool: no channel, a limit passed, a full 
 or a wrong argument all just drop the frame (the first drop is logged once). Frames are dropped
 over the rate (the first of a second's worth passes, the rest wait for the next slot), over the
 size, of a kind the tool may not send, or that are not JPEGs (the magic bytes).
+
+The newest frame is never lost to a full spool: a frame that finds it full (or finds an older one
+parked) is written whole under a name of its own and renamed over ``<dir>/latest`` (the "latest"
+slot, one frame at most, a newer frame replacing the older), then ``latest`` is rung; the relay
+takes it after the spool's files and at the end of the call. Text is never parked.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024
 # records. So a slow relay never fills the sandbox's /tmp, and the tool never waits for it.
 SPOOL_BACKLOG_FRAMES = 4
 SPOOL_BACKLOG_FILES = 64
+LATEST_NAME = "latest"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
@@ -153,24 +159,33 @@ class Stream:
 
     def _send(self, kind: bytes, payload: bytes) -> None:
         spool = os.path.join(self._dir, "spool")
-        if self._behind(spool):
+        latest = os.path.join(self._dir, LATEST_NAME)
+        # A frame goes to the slot when the spool is full or an older one is parked there (this
+        # one is newer, so it replaces it and stays after everything in the spool); text is
+        # dropped instead.
+        park = kind == b"F" and (os.path.lexists(latest) or self._behind(spool))
+        if not park and self._behind(spool):
             return self._drop("a record while the channel is behind")
         name = uuid.uuid4().hex[:16]
-        path = os.path.join(spool, name)
+        path = os.path.join(self._dir, f"slot.{name}") if park else os.path.join(spool, name)
         header = b"%s %d %d\n" % (kind, len(payload), self._window)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(header)
                 handle.write(payload)
+            if park:
+                os.replace(path, latest)  # whole or not at all, never half a frame
             # Never blocks: no reader (a dead relay) is ENXIO, a full pipe EAGAIN. A write of a
             # name this short to a FIFO is atomic, so concurrent writers never interleave.
             bell = os.open(os.path.join(self._dir, "bell"), os.O_WRONLY | os.O_NONBLOCK)
             try:
-                os.write(bell, name.encode() + b"\n")
+                os.write(bell, (LATEST_NAME if park else name).encode() + b"\n")
             finally:
                 os.close(bell)
         except OSError:
+            # A frame already in the slot stays there: the relay takes it at the next name or
+            # at the end of the call.
             try:
                 os.unlink(path)
             except OSError:

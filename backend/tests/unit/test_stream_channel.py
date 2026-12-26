@@ -10,7 +10,11 @@ import subprocess
 
 import pytest
 
-from backend.constants import STREAM_HEADER_MAX_BYTES, STREAM_MAX_FRAME_BYTES_MAX
+from backend.constants import (
+    STREAM_HEADER_MAX_BYTES,
+    STREAM_MAX_FRAME_BYTES_MAX,
+    STREAM_RECORD_MAX_BYTES,
+)
 from backend.sandbox_runner.stream_channel import (
     RELAY_SCRIPT,
     JpegSplitter,
@@ -399,10 +403,9 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 256 * 1024])
 async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tmp_path, size):
-    """An honest 30 fps stream arrives whole, almost all of it. It is not promised
-    to be lossless: the writer never waits for the relay and adds nothing while the spool holds
-    too many files (a pipe read that comes back partial makes a file of its own), so a slow
-    machine may drop a frame or two (and a frame cut by a dropped chunk is dropped whole)."""
+    """An honest 30 fps stream arrives whole and complete: every frame, whatever the size (a
+    frame that comes in several partial pipe reads is still one spool file, so the file limit
+    counts frames, not reads)."""
     sent_frames, fps = 90, 30
     frame = jpeg_of_size(size)
     async with LocalRelay(tmp_path / "ch") as relay:
@@ -429,4 +432,29 @@ async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tm
         ]
     assert relay.error is None
     assert all(f == frame for f in frames), "a frame that arrived is whole"
-    assert len(frames) >= sent_frames * 0.9, f"{len(frames)} of {sent_frames} frames arrived"
+    assert len(frames) == sent_frames, f"{len(frames)} of {sent_frames} frames arrived"
+
+
+@pytest.mark.asyncio
+async def test_the_relay_takes_the_latest_slot_whole_and_refuses_an_oversize_one(tmp_path):
+    async with LocalRelay(tmp_path / "ch") as relay:
+        slot = relay.directory / "latest"
+        bell = os.open(relay.directory / "bell", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(bell, b"latest\n")  # a ring with nothing in the slot is ignored
+        await relay.flush()
+        slot.write_bytes(_raw("F", jpeg()))
+        os.write(bell, b"latest\n")
+        await relay.flush()
+        slot.write_bytes(_raw("F", b"x") * (STREAM_RECORD_MAX_BYTES // 5 + 10))
+        os.write(bell, b"latest\n")
+        await relay.flush()
+        slot.write_bytes(_raw("F", jpeg(b"\x01")))  # no ring: taken at the end of the call
+        os.close(bell)
+        await relay.flush()
+        data, left, error = (
+            [r.data for r in relay.records],
+            list(relay.directory.iterdir()),
+            relay.error,
+        )
+    assert data == [jpeg(), jpeg(b"\x01")] and error is None
+    assert not [p for p in left if p.name in ("latest", "taken")]

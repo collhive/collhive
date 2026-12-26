@@ -26,7 +26,8 @@ from backend.constants import (
     STREAM_SPOOL_BACKLOG_FRAMES,
     STREAM_TEXT_MAX_CHARS,
 )
-from backend.tests.fixtures.stream_channel import LocalRelay
+from backend.sandbox_runner.stream_channel import LATEST_NAME
+from backend.tests.fixtures.stream_channel import LocalRelay, jpeg_of_size
 
 RUNTIME = Path(__file__).resolve().parents[2] / "service_runtime"
 PY_SHIM = RUNTIME / "python"
@@ -337,6 +338,7 @@ def test_the_python_shim_mirrors_the_runners_constants():
     assert module.MAX_FRAME_BYTES_CEILING == STREAM_MAX_FRAME_BYTES_MAX
     assert module.SPOOL_BACKLOG_FRAMES == STREAM_SPOOL_BACKLOG_FRAMES
     assert module.SPOOL_BACKLOG_FILES == STREAM_SPOOL_BACKLOG_FILES
+    assert module.LATEST_NAME == LATEST_NAME
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -348,6 +350,7 @@ def test_the_node_shim_mirrors_the_runners_constants():
     assert STREAM_MAX_FRAME_BYTES_MAX == 2 * 1024 * 1024
     assert f"const STREAM_SPOOL_BACKLOG_FRAMES = {STREAM_SPOOL_BACKLOG_FRAMES};" in source
     assert f"const STREAM_SPOOL_BACKLOG_FILES = {STREAM_SPOOL_BACKLOG_FILES};" in source
+    assert f'const STREAM_LATEST_NAME = "{LATEST_NAME}";' in source
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -444,3 +447,119 @@ def test_collhive_stream_drops_instead_of_waiting_when_the_relay_is_behind(tmp_p
 
 def jpeg_bytes() -> bytes:
     return b"\xff\xd8\xff\xda\x00\x02" + b"\x11" * 600 + b"\xff\xd9"
+
+
+# --- the latest slot: a full spool never costs the tool's newest frame -------------------
+
+FILL_SPEC = {**SPEC, "max_fps": 30, "max_frame_bytes": 2 * 1024 * 1024}
+FIRST_SIZE = 100
+
+
+def sized_jpeg(size: int) -> bytes:
+    return jpeg_of_size(size)  # well-formed, so the splitter reads it back
+
+
+def write_cli(tmp_path: Path) -> Path:
+    from backend.sandbox_runner.stream_channel import CLIENT_SCRIPT
+
+    client = tmp_path / "cli" / "collhive-stream"
+    client.parent.mkdir(exist_ok=True)
+    client.write_text(CLIENT_SCRIPT)
+    client.chmod(0o700)
+    return client
+
+
+def write_frames(runtime: str, relay: LocalRelay, tmp_path: Path, sizes: list[int]) -> None:
+    """The frames of these sizes, written in order by *runtime* (a shim, or `collhive-stream`
+    with `frame` / `frames`)."""
+    env = {**relay.env, "COLLHIVE_STREAM_MAX_FRAME_BYTES": str(2 * 1024 * 1024)}
+    if runtime in ("python", "node"):
+        plan = [item for size in sizes for item in (["frame", size], ["sleep", 0.04])]
+        document, code = run_shim(runtime, tmp_path, plan, env=relay.env, stream=FILL_SPEC)
+        assert (code, document["ok"]) == (0, True)
+        return
+    client = write_cli(tmp_path)
+    if runtime == "frame":
+        for size in sizes:
+            path = tmp_path / "one.jpg"
+            path.write_bytes(sized_jpeg(size))
+            assert (
+                subprocess.run([str(client), "frame", str(path)], env=env, timeout=30).returncode
+                == 0
+            )
+    else:
+        # one process, a pipe: each frame is written on its own, a moment apart
+        process = subprocess.Popen([str(client), "frames"], stdin=subprocess.PIPE, env=env)
+        import time
+
+        for size in sizes:
+            process.stdin.write(sized_jpeg(size))
+            process.stdin.flush()
+            time.sleep(0.02)
+        process.stdin.close()
+        assert process.wait(timeout=60) == 0
+
+
+def frame_sizes_of(relay: LocalRelay) -> list[int]:
+    from backend.sandbox_runner.stream_channel import JpegSplitter
+
+    splitter = JpegSplitter(2 * 1024 * 1024)
+    sizes: list[int] = []
+    for record in relay.records:
+        if record.kind == "F":
+            sizes.append(len(record.data))
+        elif record.kind == "S":
+            sizes.extend(len(f) for f in splitter.feed(record.data))
+    return sizes
+
+
+WRITERS = [*RUNTIMES, "frame", "frames"]
+
+
+@pytest.mark.parametrize("runtime", WRITERS)
+def test_a_frame_written_while_the_spool_is_full_is_the_one_kept(runtime, tmp_path):
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            spool = relay.directory / "spool"
+            # A spool at its file limit that the relay knows nothing about (never rung).
+            for index in range(STREAM_SPOOL_BACKLOG_FILES):
+                (spool / f"stuck{index}").write_bytes(b"x")
+            sizes = [FIRST_SIZE + index for index in range(5)]
+            os.kill(relay._process.pid, signal.SIGSTOP)  # a relay that is behind
+            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, sizes)
+            os.kill(relay._process.pid, signal.SIGCONT)
+            await relay.flush()
+            return frame_sizes_of(relay), relay.error, (relay.directory / "latest").exists()
+
+    sizes, error, slot_left = asyncio.run(go())
+    assert error is None and not slot_left
+    # Only the newest is delivered (the older ones were replaced in the slot), and it is whole.
+    assert sizes == [FIRST_SIZE + 4]
+
+
+@pytest.mark.parametrize("runtime", WRITERS)
+def test_the_slot_keeps_the_order_the_frames_were_written_in(runtime, tmp_path):
+    """Frames fill the spool of a stopped relay, the rest replace one another in the slot, and once
+    the relay runs again the frames written later come after the slot's, never before."""
+
+    async def go():
+        async with LocalRelay(tmp_path / "ch") as relay:
+            process = relay._process
+            os.kill(process.pid, signal.SIGSTOP)
+            total = STREAM_SPOOL_BACKLOG_FILES + 6
+            first = [FIRST_SIZE + index for index in range(total)]
+            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, first)
+            os.kill(process.pid, signal.SIGCONT)
+            await relay.flush()
+            after_first = frame_sizes_of(relay)
+            later = [FIRST_SIZE + total + index for index in range(3)]
+            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, later)
+            await relay.flush()
+            return first, later, after_first, frame_sizes_of(relay), relay.error
+
+    first, later, after_first, everything, error = asyncio.run(go())
+    assert error is None
+    assert after_first[-1] == first[-1], "the last frame written is the last one delivered"
+    assert after_first == sorted(after_first), "never out of order"
+    assert everything == sorted(everything) and everything[-1] == later[-1]
+    assert everything[len(after_first) :] == later
