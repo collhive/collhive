@@ -480,6 +480,14 @@ def write_cli(tmp_path: Path) -> Path:
     return client
 
 
+async def threaded(function, *arguments):
+    """Run a blocking writer in a thread, bounded: a stuck writer fails the test, not the run."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(function, *arguments), 90)
+    except TimeoutError:
+        raise AssertionError(f"{function.__name__} did not finish in 90 s") from None
+
+
 def write_frames(runtime: str, relay: LocalRelay, tmp_path: Path, sizes: list[int]) -> None:
     """The frames of these sizes, written in order by *runtime* (a shim, or `collhive-stream`
     with `frame` / `frames`)."""
@@ -537,7 +545,7 @@ def test_a_frame_written_while_the_spool_is_full_is_the_one_kept(runtime, tmp_pa
                 (spool / f"stuck{index}").write_bytes(b"x")
             sizes = [FIRST_SIZE + index for index in range(5)]
             os.kill(relay._process.pid, signal.SIGSTOP)  # a relay that is behind
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, sizes)
+            await threaded(write_frames, runtime, relay, tmp_path, sizes)
             os.kill(relay._process.pid, signal.SIGCONT)
             await relay.flush()
             return frame_sizes_of(relay), relay.error, list((relay.directory / "slot").iterdir())
@@ -560,12 +568,12 @@ def test_the_slot_keeps_the_order_the_frames_were_written_in(runtime, tmp_path):
             os.kill(process.pid, signal.SIGSTOP)
             total = STREAM_SPOOL_BACKLOG_FILES + 6
             first = [FIRST_SIZE + index for index in range(total)]
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, first)
+            await threaded(write_frames, runtime, relay, tmp_path, first)
             os.kill(process.pid, signal.SIGCONT)
             await relay.flush()
             after_first = frame_sizes_of(relay)
             later = [FIRST_SIZE + total + index for index in range(3)]
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, later)
+            await threaded(write_frames, runtime, relay, tmp_path, later)
             await relay.flush()
             return first, later, after_first, frame_sizes_of(relay), relay.error
 
@@ -598,9 +606,9 @@ def test_a_frame_goes_to_the_slot_while_it_holds_an_older_one_even_if_the_spool_
             pid = relay._process.pid
             os.kill(pid, signal.SIGSTOP)
             stick(spool, "a")
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [FIRST_SIZE])
+            await threaded(write_frames, runtime, relay, tmp_path, [FIRST_SIZE])
             unstick(spool, "a")  # the spool has room again, the slot still holds the first
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [FIRST_SIZE + 1])
+            await threaded(write_frames, runtime, relay, tmp_path, [FIRST_SIZE + 1])
             os.kill(pid, signal.SIGCONT)
             await relay.flush()
             return frame_sizes_of(relay), relay.error
@@ -623,21 +631,22 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
             pid = relay._process.pid
             os.kill(pid, signal.SIGSTOP)
             stick(spool, "a")
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [big, big + 1])
+            await threaded(write_frames, runtime, relay, tmp_path, [big, big + 1])
             relay.pause_reading()
             os.kill(pid, signal.SIGCONT)
-            for _ in range(200):  # the relay took the slot's frame and is stuck writing it
-                if not list(slot.iterdir()):
+            # The relay takes the slot's frame and is stuck writing it: `taken` exists only while
+            # it copies it, so it being there proves the relay is mid-delivery (blocked on the pipe,
+            # which the fixture made the smallest the kernel allows).
+            for _ in range(200):
+                if (relay.directory / "taken").exists() and not list(slot.iterdir()):
                     break
                 await asyncio.sleep(0.05)
-            await asyncio.sleep(0.2)
-            # `taken` exists only while the relay copies it: it is in the middle of the delivery
-            # (blocked on the pipe, which the fixture made the smallest the kernel allows).
             assert (relay.directory / "taken").exists(), "the relay is not mid-delivery"
+            assert not relay.records, "the relay delivered a frame it should be stuck writing"
             unstick(spool, "a")
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [300, 301])
+            await threaded(write_frames, runtime, relay, tmp_path, [300, 301])
             stick(spool, "b")
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [400, 401])
+            await threaded(write_frames, runtime, relay, tmp_path, [400, 401])
             relay.resume_reading()
             await relay.flush()
             return frame_sizes_of(relay), relay.error
@@ -666,13 +675,13 @@ def test_concurrent_writers_never_empty_the_slot_or_each_others_frames(runtime, 
             pid = relay._process.pid
             os.kill(pid, signal.SIGSTOP)
             stick(spool, "a")
-            await asyncio.to_thread(write_frames, runtime, relay, tmp_path, [FIRST_SIZE])
+            await threaded(write_frames, runtime, relay, tmp_path, [FIRST_SIZE])
             empty_after, newest_batch = 0, []
             for round_ in range(6):
                 batch = [1000 + round_ * 10 + index for index in range(4)]
                 await asyncio.gather(
                     *(
-                        asyncio.to_thread(write_one, runtime, relay, tmp_path, size, f"w{size}")
+                        threaded(write_one, runtime, relay, tmp_path, size, f"w{size}")
                         for size in batch
                     )
                 )

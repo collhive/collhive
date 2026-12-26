@@ -36,6 +36,10 @@ def jpeg_of_size(size: int) -> bytes:
     return jpeg(b"\x11" * (size - base))
 
 
+# How long a test waits for the relay before it fails, in seconds.
+FLUSH_WAIT_SECONDS = 15
+
+
 class LocalRelay:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -140,23 +144,46 @@ class LocalRelay:
         }
 
     async def flush(self, window: int = 0) -> None:
-        """Wait until the relay has handed over everything rung so far."""
+        """Wait until the relay has handed over everything rung so far. Every wait is bounded: a
+        relay that cannot finish fails the test in seconds, naming what it was waiting for."""
         self.ended.clear()
         done = await asyncio.create_subprocess_exec(
             "/bin/sh", "-c", FLUSH_SCRIPT, "sh", str(self.directory), str(window)
         )
-        await done.wait()
-        await asyncio.wait_for(self.ended.wait(), 10)
+        try:
+            await asyncio.wait_for(done.wait(), FLUSH_WAIT_SECONDS)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                done.kill()
+            raise AssertionError(
+                "the relay did not take the end marker: it is not reading its bell "
+                "(blocked writing its output?)"
+            ) from None
+        try:
+            await asyncio.wait_for(self.ended.wait(), FLUSH_WAIT_SECONDS)
+        except TimeoutError:
+            raise AssertionError("the relay took the end marker but never delivered it") from None
 
     async def stop(self) -> None:
-        if self._process is not None and self._process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self._process.pid, 9)
-            await self._process.wait()
+        # A paused output pipe never reports its end, so a killed relay would never be reaped:
+        # read again first, and bound the wait whatever happens.
+        if self._process is not None:
+            with contextlib.suppress(Exception):
+                self._process._transport.get_pipe_transport(1).resume_reading()  # type: ignore[attr-defined]
+            self.reading.set()
+            if self._process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(self._process.pid, 9)
+            try:
+                await asyncio.wait_for(self._process.wait(), FLUSH_WAIT_SECONDS)
+            except TimeoutError:
+                with contextlib.suppress(Exception):
+                    self._process._transport.close()  # type: ignore[attr-defined]
         if self._watcher is not None:
             self._watcher.cancel()
             await asyncio.gather(self._watcher, return_exceptions=True)
         if self._reader is not None:
+            self._reader.cancel()
             await asyncio.gather(self._reader, return_exceptions=True)
 
     async def __aenter__(self) -> LocalRelay:
