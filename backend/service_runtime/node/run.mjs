@@ -291,10 +291,24 @@ const STREAM_SLOT_RING_PREFIX = "slot-";
 // the files of a smaller SEQ, so concurrent writers never delete each other's.
 const STREAM_SLOT_SEQ_FIRST = 1000000000001;
 const STREAM_SLOT_SUFFIX_LENGTH = 8;
+// slot-cleanup:begin (a unit test runs this text on its own: keep it free of anything else)
 const slotSeq = (entry) => {
   const head = entry.slice(0, entry.length - STREAM_SLOT_SUFFIX_LENGTH);
   return entry.length > STREAM_SLOT_SUFFIX_LENGTH && /^[0-9]+$/.test(head) ? Number(head) : null;
 };
+// A newer frame replaces the older ones in the slot (their rings are then skipped); other
+// writers' files of the same or a bigger SEQ, and names that are not slot files, stay.
+const forgetOlder = (slots, seq) => {
+  for (const entry of fs.readdirSync(slots)) {
+    const other = slotSeq(entry);
+    if (other !== null && other < seq) {
+      try {
+        fs.unlinkSync(path.join(slots, entry));
+      } catch {}
+    }
+  }
+};
+// slot-cleanup:end
 const STREAM_TEXT_MAX_CHARS = 300;
 const STREAM_MAX_FPS_CEILING = 30;
 const STREAM_MAX_FRAME_BYTES_CEILING = 2 * 1024 * 1024;
@@ -365,17 +379,7 @@ function makeStream(spec, dir, log) {
       } finally {
         fs.closeSync(bell);
       }
-      if (park) {
-        // A newer frame replaces the older ones in the slot (their rings are then skipped); other writers' files of the same or a bigger SEQ stay.
-        for (const entry of fs.readdirSync(slots)) {
-          const other = slotSeq(entry);
-          if (other !== null && other < seq) {
-            try {
-              fs.unlinkSync(path.join(slots, entry));
-            } catch {}
-          }
-        }
-      }
+      if (park) forgetOlder(slots, seq);
     } catch {
       try {
         fs.unlinkSync(file);

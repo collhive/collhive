@@ -401,7 +401,7 @@ async def test_the_relay_refuses_a_spool_file_larger_than_one_maximum_record(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 256 * 1024])
+@pytest.mark.parametrize("size", [16 * 1024, 64 * 1024, 250 * 1024, 256 * 1024])
 async def test_frames_piped_in_at_thirty_fps_arrive_whole_with_the_real_relay(tmp_path, size):
     """An honest 30 fps stream arrives whole and complete: every frame, whatever the size (a
     frame that comes in several partial pipe reads is still one spool file, so the file limit

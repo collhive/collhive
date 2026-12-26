@@ -34,9 +34,10 @@ relay, taking `slot/<id>` when it reads the ring `slot-<id>` (after the spool fi
 it) and the newest slot file again at `_end`, keeps the order the frames were written in. A ring
 whose file is gone (a newer frame replaced it) is skipped, so a stale ring can never deliver a
 newer frame ahead of the spool files rung before that frame. A lost ring (a full bell) is covered
-by the next ring or `_end`. The slot holds one frame, so the disk and the relay's work are
-bounded by one more frame; text is never parked. Frames written at the same instant by several
-writers (threads count) have no order to keep.
+by the next ring or `_end`. The slot holds one frame per concurrent writer (one for a single
+writer), so the disk and the relay's work are bounded by one more frame each; text is never
+parked. Frames written by several writers at once (threads count; the window is a writer's whole
+frame write, from its look at the slot to its rename) have no order to keep.
 
 The relay frames each file it copies in an ENVELOPE with the file's own size,
 `P <size> 0\n<the file's bytes>`, and the runner requires that each envelope hold exactly ONE

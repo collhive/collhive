@@ -711,3 +711,56 @@ def test_collhive_stream_keeps_a_slow_small_frame_whole_while_the_channel_is_ful
 
     sizes, error = asyncio.run(go())
     assert error is None and sizes[-1] == 40 * 1024
+
+
+# --- the slot cleanup itself: a writer removes only the files of a smaller sequence number ---
+
+SEQ = 1000000000005
+PLANTED = {
+    f"{SEQ - 2}aaaaaaaa": True,  # smaller: removed
+    f"{SEQ - 1}bbbbbbbb": True,  # smaller: removed
+    f"{SEQ}cccccccc": False,  # equal (another writer's, concurrent): stays
+    f"{SEQ + 2}dddddddd": False,  # larger (a newer frame): stays
+    "junk": False,  # not a slot file: stays
+    "xx12345678": False,  # no digits in front of the suffix: stays
+    "short": False,
+}
+
+
+def plant(slots: Path) -> None:
+    slots.mkdir()
+    for name in PLANTED:
+        (slots / name).write_bytes(b"x")
+
+
+def test_the_python_shim_removes_only_the_older_slot_files(tmp_path):
+    spec = importlib.util.spec_from_file_location("_stream", PY_SHIM / "collhive" / "_stream.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    plant(tmp_path / "slot")
+    module.Stream._forget_older(str(tmp_path / "slot"), SEQ)
+    assert sorted(p.name for p in (tmp_path / "slot").iterdir()) == sorted(
+        name for name, removed in PLANTED.items() if not removed
+    )
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_node_shim_removes_only_the_older_slot_files(tmp_path):
+    source = (NODE_SHIM / "run.mjs").read_text()
+    begin = source.index("// slot-cleanup:begin")
+    end = source.index("// slot-cleanup:end")
+    program = tmp_path / "cleanup.mjs"
+    program.write_text(
+        'import fs from "node:fs";\nimport path from "node:path";\n'
+        f"const STREAM_SLOT_SUFFIX_LENGTH = {SLOT_SUFFIX_LENGTH};\n"
+        + source[begin:end]
+        + f"\nforgetOlder(process.argv[2], {SEQ});\n"
+    )
+    plant(tmp_path / "slot")
+    done = subprocess.run(
+        [NODE, str(program), str(tmp_path / "slot")], capture_output=True, text=True, timeout=30
+    )
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in (tmp_path / "slot").iterdir()) == sorted(
+        name for name, removed in PLANTED.items() if not removed
+    )
