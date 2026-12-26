@@ -633,6 +633,16 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
             stick(spool, "a")
             await threaded(write_frames, runtime, relay, tmp_path, [big, big + 1])
             relay.pause_reading()
+            # The relay is stopped: what the writers left is exactly known. One file in the
+            # slot, the newer frame whole, and the bell holds the two rings written (a stale one
+            # and its replacement: `slot-` + 13 digits + 8 characters + newline each).
+            files = sorted(slot.iterdir())
+            assert [f.stat().st_size for f in files] == [len(f"F {big + 1} 0\n") + big + 1], (
+                f"the slot does not hold the newer frame alone\n{relay.describe()}"
+            )
+            assert relay.bell_pending() == 2 * len("slot-") + 2 * 21 + 2, (
+                f"the bell does not hold the two rings\n{relay.describe()}"
+            )
             os.kill(pid, signal.SIGCONT)
             # The relay takes the slot's frame and is stuck writing it: `taken` exists only while
             # it copies it, so it being there proves the relay is mid-delivery (blocked on the pipe,

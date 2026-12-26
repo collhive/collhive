@@ -8,7 +8,9 @@ import asyncio
 import contextlib
 import fcntl
 import os
+import struct
 import subprocess
+import termios
 from pathlib import Path
 
 from backend.sandbox_runner.stream_channel import (
@@ -84,6 +86,7 @@ class LocalRelay:
                     stdout=write_fd,
                     stderr=stderr,
                     stdin=subprocess.DEVNULL,
+                    env={**os.environ, "STREAM_RELAY_TRACE": "1"},
                     start_new_session=True,
                 )
         except BaseException:
@@ -149,6 +152,15 @@ class LocalRelay:
     def resume_reading(self) -> None:
         self._loop.add_reader(self._read_fd, self._on_readable)
 
+    def bell_pending(self) -> int:
+        """How many bytes of rings the bell holds, unread (looked at, not taken: the relay is the
+        bell's only reader)."""
+        fd = os.open(self.directory / "bell", os.O_RDWR | os.O_NONBLOCK)
+        try:
+            return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
+        finally:
+            os.close(fd)
+
     def describe(self) -> str:
         """Everything that explains a relay that is not where a test expects it."""
         lines = [f"relay pipe: {self.pipe_bytes} bytes; eof={self.eof}; error={self.error!r}"]
@@ -160,7 +172,7 @@ class LocalRelay:
             except (OSError, ValueError):
                 state = "gone"
             lines.append(f"relay pid {process.pid}: returncode={process.returncode}, state {state}")
-        for name in ("spool", "slot", "taken", "bell", "pid"):
+        for name in ("spool", "slot", "taken", "pid"):
             path = self.directory / name
             try:
                 if path.is_dir():
@@ -170,6 +182,8 @@ class LocalRelay:
                     lines.append(f"{name}: {path.stat().st_size} bytes")
             except OSError:
                 lines.append(f"{name}: absent")
+        with contextlib.suppress(OSError):
+            lines.append(f"bell: {self.bell_pending()} bytes of rings unread")
         lines.append(f"records: {[(r.kind, len(r.data)) for r in self.records]}")
         with contextlib.suppress(OSError):
             lines.append(f"relay stderr: {self._stderr_path.read_text(errors='replace')[-2000:]!r}")

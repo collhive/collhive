@@ -260,7 +260,8 @@ exit 0
 # The relay: made by the runner as `sh -c RELAY_SCRIPT sh <dir>`, as the call's own identity.
 # It makes the directory (a path that already exists fails: nothing planted is reused), writes
 # the client command, says READY on stdout and then copies, in the order rung, every record whose
-# name arrives on the bell. Its stdout is the channel; stderr carries nothing.
+# name arrives on the bell. Its stdout is the channel; stderr carries nothing
+# unless STREAM_RELAY_TRACE is set (the tests do), when it says what the relay did with each ring.
 RELAY_SCRIPT = (
     r"""umask 077
 dir=$1
@@ -275,15 +276,20 @@ cat > "$dir/bin/collhive-stream" <<'COLLHIVE_STREAM_CLIENT'
 chmod 0700 "$dir/bin/collhive-stream" || exit 1
 exec 3<> "$dir/bell" || exit 1
 printf 'R 0 0\n'
+trace() { [ -z "$STREAM_RELAY_TRACE" ] || printf 'relay: %s\n' "$*" >&2; }
 # deliver FILE: one record a file, in an envelope that says how big the file is: a file over one
 # maximum record is refused unread. The file is removed either way.
 deliver() {
   size=$(wc -c < "$1")
+  trace "deliver ${1##*/}: $size bytes"
   if [ "$size" -gt 0 ] && [ "$size" -le """
     + str(STREAM_RECORD_MAX_BYTES)
     + r""" ]; then
     printf 'P %s 0\n' "$size"
     head -c "$size" -- "$1"
+    trace "delivered ${1##*/}"
+  else
+    trace "refused ${1##*/}: $size bytes, over the most a record may be or empty"
   fi
   rm -f -- "$1"
 }
@@ -291,7 +297,10 @@ deliver() {
 # then points at nothing). It is taken by a rename, so a writer that fills the slot meanwhile
 # makes a new file and rings its own name.
 take_slot() {
-  [ -f "$dir/slot/$1" ] && mv -f -- "$dir/slot/$1" "$dir/taken" 2>/dev/null && deliver "$dir/taken"
+  [ -f "$dir/slot/$1" ] || { trace "slot ring $1: no such file (stale)"; return 1; }
+  mv -f -- "$dir/slot/$1" "$dir/taken" 2>/dev/null ||
+    { trace "slot ring $1: cannot take it"; return 1; }
+  deliver "$dir/taken"
 }
 # At the end of a call: the newest frame still in the slot (the largest SEQ: names sort by it),
 # the others removed. (A ring lost to a full bell leaves its frame here.)
@@ -306,6 +315,7 @@ take_newest() {
   take_slot "${_newest##*/}"
 }
 while read -r name <&3; do
+  trace "ring $name"
   case $name in
     _end*)
       w=${name#_end}
@@ -314,7 +324,10 @@ while read -r name <&3; do
       printf 'E 0 %s\n' "$w"; continue;;
     slot-*)
       _id=${name#slot-}
-      case $_id in ''|*[!A-Za-z0-9]*) ;; *) take_slot "$_id";; esac
+      case $_id in
+        ''|*[!A-Za-z0-9]*) trace "slot ring with a bad id: $_id";;
+        *) take_slot "$_id";;
+      esac
       continue;;
     ''|*[!A-Za-z0-9]*) continue;;
   esac
