@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend import orchestrator
+from backend.constants import SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
     ENV_TEST_DATABASE_URL_ASYNC,
@@ -618,6 +619,48 @@ async def test_export_writes_the_effective_live_view_and_declares_context_api_4(
     await service_tool_settings.set_setting(admin, sid, "search", setting_body(live_view=False))
     document = _yaml_of(await definitions.export_service(sid))
     assert "stream" not in document and document["requires"]["context_api"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "def run(context):\n    return context.streaming\n",
+            SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+        ),
+        (
+            "export const run = async (context) => context.streaming;\n",
+            SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+        ),
+        ("def run(context):\n    return 1\n", 1),
+    ],
+)
+async def test_export_declares_context_api_5_when_the_code_reads_the_streaming_flag(
+    db, runner, source, expected
+):
+    world = await make_service_world(db, runner)
+    sid = world.service.id
+    await finish_revision(
+        db,
+        sid,
+        source=source,
+        image_hash=world.service.image_hash,
+        tools=[SEARCH_TOOL],
+        minutes=3,
+        publish=True,
+    )
+    document = _yaml_of(await definitions.export_service(sid))
+    assert document["requires"]["context_api"] == expected
+
+
+def test_the_streaming_flag_is_not_looked_for_in_a_stdio_mcp_launch_spec():
+    from backend.db.constants import ServiceRuntime
+
+    assert definitions._reads_streaming_flag("x.streaming", ServiceRuntime.PYTHON)
+    assert definitions._reads_streaming_flag("x.streaming", ServiceRuntime.NODE)
+    assert not definitions._reads_streaming_flag("x.streaming", ServiceRuntime.STDIO_MCP)
+    assert not definitions._reads_streaming_flag("streaming = 1", ServiceRuntime.PYTHON)
 
 
 @pytest.mark.asyncio
