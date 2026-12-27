@@ -65,6 +65,8 @@ class SessionRunner:
         self.heartbeats: list[str] = []
         self.reads: list[tuple[str, str]] = []
         self.writes: list[tuple[str, str, bytes]] = []
+        # The mode each write asked for, in the order of ``writes`` (None: the runner's default).
+        self.write_modes: list[int | None] = []
         self.sandboxes: dict[str, SandboxInfo] = {}
         self.files: dict[str, dict[str, bytes]] = {}
         # Per-file modification time (a counter), set by `put`.
@@ -268,6 +270,7 @@ class SessionRunner:
         await self._seen("write_file")
         self._alive(sandbox_id)
         self.writes.append((sandbox_id, path, data))
+        self.write_modes.append(mode)
         self._maybe_lost(sandbox_id)
         if self.fail_write_at is not None:
             self.fail_write_at -= 1
