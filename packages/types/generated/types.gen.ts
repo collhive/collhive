@@ -4029,6 +4029,40 @@ export type DefinitionFileInfo = {
 };
 
 /**
+ * DefinitionHelper
+ *
+ * A helper file of a workspace or a service, listed in ``definition.yaml``: its bytes are
+ * the file ``helpers/<path>`` of the version folder (and of the zip), pinned by ``sha256`` and
+ * ``size``. Text only (UTF-8, no NUL byte).
+ */
+export type DefinitionHelper = {
+    /**
+     * Path
+     *
+     * Relative, '/'-separated, up to 4 names of letters, digits, '.', '_' and '-' (none starting with '.'), at most 200 characters, unique ignoring case; never a definition file name or a service's entry file.
+     */
+    path: string;
+    /**
+     * Sha256
+     *
+     * The SHA-256 of the file's bytes (lower-case hex).
+     */
+    sha256: string;
+    /**
+     * Size
+     *
+     * The file's size in bytes.
+     */
+    size: number;
+    /**
+     * Executable
+     *
+     * Placed executable (0555) instead of read-only (0444). Absent: false.
+     */
+    executable?: boolean;
+};
+
+/**
  * DefinitionImportResponse
  */
 export type DefinitionImportResponse = {
@@ -4069,6 +4103,10 @@ export type DefinitionNeeds = {
      * Files
      */
     files?: Array<EnvironmentFile>;
+    /**
+     * Helpers
+     */
+    helpers?: Array<DefinitionHelper>;
     /**
      * Network Allowlist
      */
@@ -4256,7 +4294,7 @@ export type DefinitionRefusal = {
     /**
      * Code
      */
-    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'helper_file_missing' | 'helper_file_mismatch' | 'helper_file_invalid' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -4283,7 +4321,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view.
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files.
      */
     definition_schema: number;
     /**
@@ -6189,6 +6227,10 @@ export type ExecutionEnvironmentCreate = {
      */
     files?: Array<EnvironmentFile>;
     /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileBody>;
+    /**
      * Internet Access
      */
     internet_access?: boolean;
@@ -6295,6 +6337,10 @@ export type ExecutionEnvironmentPatch = {
      */
     files?: Array<EnvironmentFile> | null;
     /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileBody> | null;
+    /**
      * Internet Access
      */
     internet_access?: boolean | null;
@@ -6348,7 +6394,7 @@ export type ExecutionEnvironmentRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -6434,6 +6480,10 @@ export type ExecutionEnvironmentResponse = {
      * Files
      */
     files?: Array<EnvironmentFile>;
+    /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileSummary>;
     /**
      * Internet Access
      */
@@ -6813,6 +6863,145 @@ export type HealthResponse = {
     checks: {
         [key: string]: 'ok' | 'down';
     };
+};
+
+/**
+ * HelperFileBody
+ *
+ * One helper file as a request carries it.
+ */
+export type HelperFileBody = {
+    /**
+     * Path
+     *
+     * Relative, '/'-separated: up to 4 names of letters, digits, '.', '_' and '-' (none starting with '.'), at most 200 characters, unique ignoring case.
+     */
+    path: string;
+    /**
+     * Content
+     *
+     * UTF-8 text with no NUL byte.
+     */
+    content: string;
+    /**
+     * Executable
+     *
+     * Placed executable (0555) instead of read-only (0444).
+     */
+    executable?: boolean;
+};
+
+/**
+ * HelperFileRead
+ */
+export type HelperFileRead = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Size
+     *
+     * The content's size in bytes (UTF-8).
+     */
+    size: number;
+    /**
+     * Sha256
+     *
+     * The SHA-256 of the content's UTF-8 bytes.
+     */
+    sha256: string;
+    /**
+     * Executable
+     */
+    executable: boolean;
+    /**
+     * Content
+     */
+    content: string;
+};
+
+/**
+ * HelperFileSummary
+ *
+ * What a listing shows of a helper file: never its content.
+ */
+export type HelperFileSummary = {
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Size
+     *
+     * The content's size in bytes (UTF-8).
+     */
+    size: number;
+    /**
+     * Sha256
+     *
+     * The SHA-256 of the content's UTF-8 bytes.
+     */
+    sha256: string;
+    /**
+     * Executable
+     */
+    executable: boolean;
+};
+
+/**
+ * HelperFileWrite
+ *
+ * Create a helper file, or replace one (``PUT``): the content, the executable flag and,
+ * to rename, ``rename_to`` (the file's new path).
+ */
+export type HelperFileWrite = {
+    /**
+     * Content
+     */
+    content: string;
+    /**
+     * Executable
+     */
+    executable?: boolean;
+    /**
+     * Rename To
+     *
+     * Move the file to this path (its content is the one sent).
+     */
+    rename_to?: string | null;
+};
+
+/**
+ * HelperFilesResponse
+ *
+ * The helper files of a workspace or service draft, with the limits.
+ */
+export type HelperFilesResponse = {
+    /**
+     * Files
+     */
+    files: Array<HelperFileSummary>;
+    /**
+     * Total Bytes
+     */
+    total_bytes: number;
+    /**
+     * Max Files
+     */
+    max_files?: number;
+    /**
+     * Max File Bytes
+     */
+    max_file_bytes?: number;
+    /**
+     * Max Total Bytes
+     */
+    max_total_bytes?: number;
+    /**
+     * Placed At
+     */
+    placed_at: string;
 };
 
 /**
@@ -11456,6 +11645,12 @@ export type ServiceCreate = {
      */
     files?: Array<EnvironmentFile>;
     /**
+     * Helper Files
+     *
+     * Helper files: small text files written beside the entry file, versioned with the code (a Python service imports them, a Node service imports them with a relative path). Not for a stdio MCP service. Needs context API 6.
+     */
+    helper_files?: Array<HelperFileBody>;
+    /**
      * Allow Install Scripts
      */
     allow_install_scripts?: boolean;
@@ -11829,6 +12024,10 @@ export type ServicePatch = {
      */
     files?: Array<EnvironmentFile> | null;
     /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileBody> | null;
+    /**
      * Allow Install Scripts
      */
     allow_install_scripts?: boolean | null;
@@ -11984,7 +12183,7 @@ export type ServiceRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe';
+    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe';
     /**
      * Field
      */
@@ -12062,6 +12261,10 @@ export type ServiceResponse = {
      * Files
      */
     files: Array<EnvironmentFile>;
+    /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileSummary>;
     /**
      * Allow Install Scripts
      */
@@ -22489,6 +22692,138 @@ export type GetEnvironmentHelperApiAdminToolsEnvironmentsEnvironmentIdHelpersHel
 
 export type GetEnvironmentHelperApiAdminToolsEnvironmentsEnvironmentIdHelpersHelperIdGetResponse = GetEnvironmentHelperApiAdminToolsEnvironmentsEnvironmentIdHelpersHelperIdGetResponses[keyof GetEnvironmentHelperApiAdminToolsEnvironmentsEnvironmentIdHelpersHelperIdGetResponses];
 
+export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetData = {
+    body?: never;
+    path: {
+        /**
+         * Environment Id
+         */
+        environment_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/{environment_id}/helper-files';
+};
+
+export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetError = ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetErrors[keyof ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetErrors];
+
+export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponse = ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponses[keyof ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponses];
+
+export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Environment Id
+         */
+        environment_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/{environment_id}/helper-files/{path}';
+};
+
+export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteError = DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteErrors[keyof DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteErrors];
+
+export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteResponse = DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteResponses[keyof DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteResponses];
+
+export type ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetData = {
+    body?: never;
+    path: {
+        /**
+         * Environment Id
+         */
+        environment_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/{environment_id}/helper-files/{path}';
+};
+
+export type ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetError = ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetErrors[keyof ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetErrors];
+
+export type ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFileRead;
+};
+
+export type ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetResponse = ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetResponses[keyof ReadHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathGetResponses];
+
+export type WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutData = {
+    body: HelperFileWrite;
+    path: {
+        /**
+         * Environment Id
+         */
+        environment_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/{environment_id}/helper-files/{path}';
+};
+
+export type WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutErrors = {
+    /**
+     * The environment definition was refused.
+     */
+    422: ExecutionEnvironmentRefusalResponse;
+};
+
+export type WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutError = WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutErrors[keyof WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutErrors];
+
+export type WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutResponse = WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutResponses[keyof WriteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathPutResponses];
+
 export type ListServicesApiAdminToolsServicesGetData = {
     body?: never;
     path?: never;
@@ -23324,6 +23659,138 @@ export type ReadServiceToolsAsMeApiAdminToolsServicesServiceIdReadToolsPostRespo
 };
 
 export type ReadServiceToolsAsMeApiAdminToolsServicesServiceIdReadToolsPostResponse = ReadServiceToolsAsMeApiAdminToolsServicesServiceIdReadToolsPostResponses[keyof ReadServiceToolsAsMeApiAdminToolsServicesServiceIdReadToolsPostResponses];
+
+export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/helper-files';
+};
+
+export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetError = ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetErrors[keyof ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetErrors];
+
+export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponse = ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses[keyof ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses];
+
+export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/helper-files/{path}';
+};
+
+export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteError = DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteErrors[keyof DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteErrors];
+
+export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteResponse = DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteResponses[keyof DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteResponses];
+
+export type ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetData = {
+    body?: never;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/helper-files/{path}';
+};
+
+export type ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetError = ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetErrors[keyof ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetErrors];
+
+export type ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFileRead;
+};
+
+export type ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetResponse = ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetResponses[keyof ReadHelperFileApiAdminToolsServicesServiceIdHelperFilesPathGetResponses];
+
+export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutData = {
+    body: HelperFileWrite;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+        /**
+         * Path
+         */
+        path: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/helper-files/{path}';
+};
+
+export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutErrors = {
+    /**
+     * The service definition was refused.
+     */
+    422: ServiceRefusalResponse;
+};
+
+export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutError = WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutErrors[keyof WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutErrors];
+
+export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: HelperFilesResponse;
+};
+
+export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponse = WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponses[keyof WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponses];
 
 export type DefinitionCatalogApiAdminToolsDefinitionsCatalogGetData = {
     body?: never;

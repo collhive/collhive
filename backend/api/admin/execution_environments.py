@@ -73,6 +73,19 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentPatch,
     ExecutionEnvironmentResponse,
 )
+from backend.schemas.helper_files import HelperFileRead, HelperFilesResponse, HelperFileWrite
+from backend.services.definition_helper_files import (
+    delete_environment_helper as _delete_helper_file,
+)
+from backend.services.definition_helper_files import (
+    list_environment_helpers as _list_helper_files,
+)
+from backend.services.definition_helper_files import (
+    read_environment_helper as _read_helper_file,
+)
+from backend.services.definition_helper_files import (
+    write_environment_helper as _write_helper_file,
+)
 from backend.services.environment_builds import get_build as _get_build_service
 from backend.services.environment_builds import list_builds as _list_builds_service
 from backend.services.environment_builds import request_build as _request_build_service
@@ -305,3 +318,52 @@ async def delete_environment_helper(
         await _delete_helper_service(admin, environment_id, helper_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{environment_id}/helper-files", response_model=HelperFilesResponse)
+async def list_helper_files(environment_id: UUID, admin: AdminActor) -> HelperFilesResponse:
+    """The helper files of a workspace with the limits and where they are placed (no content)."""
+    try:
+        return await _list_helper_files(environment_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{environment_id}/helper-files/{path:path}", response_model=HelperFileRead)
+async def read_helper_file(environment_id: UUID, path: str, admin: AdminActor) -> HelperFileRead:
+    try:
+        return await _read_helper_file(environment_id, path)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.put(
+    "/{environment_id}/helper-files/{path:path}",
+    response_model=HelperFilesResponse,
+    responses=EXECUTION_ENVIRONMENT_REFUSAL_RESPONSES,
+)
+async def write_helper_file(
+    environment_id: UUID, path: str, body: HelperFileWrite, admin: AdminActor
+) -> HelperFilesResponse:
+    """Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit
+    (path, size, sha256 and executable flag, never the content)."""
+    try:
+        return await _write_helper_file(admin, environment_id, path, body)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.delete("/{environment_id}/helper-files/{path:path}", response_model=HelperFilesResponse)
+async def delete_helper_file(
+    environment_id: UUID, path: str, admin: AdminActor
+) -> HelperFilesResponse:
+    try:
+        return await _delete_helper_file(admin, environment_id, path)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc

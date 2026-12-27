@@ -138,7 +138,10 @@ _CODE_RULES = (
     "forgetUser(async (context, userId) => {...})'. It is not a tool, may run more than once "
     "(be idempotent) and must delete every record of that user; context.user has only the id "
     "there. "
-    "Never put a password, key or token in the source. "
+    "Helper files: a python or node service may carry text helper files beside its entry file "
+    "(a module the source imports: Python 'import helper_module', Node 'import \"./helper.mjs\"'); "
+    "see list_service_helper_files, write_service_helper_file. "
+    "Never put a password, key or token in the source or a helper file. "
 )
 
 _SERVICE_FILES_RULES = (
@@ -571,7 +574,7 @@ async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> 
 @admin_tool(
     name="create_service",
     mutating=True,
-    redact_args=("source",),
+    redact_args=("source", "helper_files"),
     secret_args=("oauth_client_secret",),
     input_model=CreateServiceInput,
     confirm_details=_create_confirm_details,
@@ -619,7 +622,7 @@ async def create_service(args: CreateServiceInput, *, actor: Actor) -> dict[str,
 @admin_tool(
     name="update_service",
     mutating=True,
-    redact_args=("source",),
+    redact_args=("source", "helper_files"),
     secret_args=("oauth_client_secret",),
     redact_card=True,
     input_model=UpdateServiceInput,

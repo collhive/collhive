@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -82,6 +82,7 @@ from backend.db.models.services import (
     ServiceRevision,
     ServiceSecret,
 )
+from backend.environments import helper_files as helper_rules
 from backend.environments.service_manifest import service_manifest
 from backend.environments.service_tool_settings import ToolSetting, apply_settings
 from backend.environments.service_validation import (
@@ -100,6 +101,7 @@ from backend.mcp_client.manifest import manifest_tools
 from backend.oauth import discovery
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerRequestError
 from backend.schemas.execution_environments import EnvironmentBuildResponse, EnvironmentFile
+from backend.schemas.helper_files import HelperFileSummary
 from backend.schemas.service_daemons import (
     ServiceDaemonDefinition,
     daemons_json,
@@ -454,12 +456,17 @@ def _response(
         runtime=service.runtime,
         source=service.source,
         launch=_launch_of(service),
-        source_hash=service_revisions.source_hash(service.source, service.daemons, service.stream),
+        source_hash=service_revisions.source_hash(
+            service.source, service.daemons, service.stream, service.helper_files
+        ),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
         npm_packages=list(service.npm_packages or []),
         files=[EnvironmentFile(**f) for f in service.files or []],
+        helper_files=[
+            HelperFileSummary(**h) for h in helper_rules.summary(service.helper_files or [])
+        ],
         allow_install_scripts=service.allow_install_scripts,
         network_allowlist=list(service.network_allowlist or []),
         network_access=service.network_access,
@@ -707,10 +714,20 @@ def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
     (up to 256 KiB) source as its hash and size. ``source_hash`` is the revision's own hash
     (``service_revisions.source_hash``: the code AND the daemons the row carries, as
     ``daemons_json``), the same value every audit row of a service names."""
-    out = {k: v for k, v in fields.items() if k not in {"oauth_client_secret", "source"}}
+    out = {
+        k: v
+        for k, v in fields.items()
+        if k not in {"oauth_client_secret", "source", "helper_files"}
+    }
+    if fields.get("helper_files"):
+        # Never the content: each file's path, size, sha256 and executable flag.
+        out["helper_files"] = helper_rules.audit_summary(fields["helper_files"])
     if "source" in fields:
         out["source_hash"] = service_revisions.source_hash(
-            fields["source"], fields.get("daemons"), fields.get("stream")
+            fields["source"],
+            fields.get("daemons"),
+            fields.get("stream"),
+            fields.get("helper_files"),
         )
         out["source_bytes"] = len(fields["source"].encode())
     return out
@@ -783,6 +800,7 @@ def validate_create(
             pip_packages=pip_packages,
             npm_packages=npm_packages,
             files=[f.model_dump() for f in body.files],
+            helper_files=[h.model_dump() for h in body.helper_files],
             network_allowlist=body.network_allowlist,
             network_access=body.network_access,
             call_timeout_seconds=body.call_timeout_seconds,
@@ -925,6 +943,7 @@ async def create_service(
             pip_packages=list(stored_pip),
             npm_packages=list(stored_npm),
             files=[f.model_dump() for f in body.files],
+            helper_files=helper_rules.check_helpers([h.model_dump() for h in body.helper_files]),
             allow_install_scripts=body.allow_install_scripts,
             network_allowlist=allowlist,
             network_access=network_access,
@@ -1026,10 +1045,15 @@ async def update_service(
     body: ServicePatch,
     *,
     provenance: ImportRecord | None = None,
+    helper_edit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
 ) -> ServiceResponse:
     """Apply the fields *body* carries after validating the merged definition,
     queue a build when the image hash changed and a revision when the source or
     the image hash did, and write the audit row.
+
+    *helper_edit*: a change to the helper files made on the list as it is when this update
+    reads the (locked) service, so two edits of different files never overwrite each other; it
+    takes the stored list and returns the new one. It replaces ``body.helper_files``.
 
     *provenance*: an update from a newer version of the record's
     definition - its ``definition_imports`` row (``action='update'``) is written in
@@ -1048,6 +1072,8 @@ async def update_service(
             for k, v in sent.items()
             if v is not None and k not in ("runner_id", "cpus", "daemons", "stream")
         }
+        if helper_edit is not None:
+            changes["helper_files"] = helper_edit([dict(h) for h in service.helper_files or []])
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
@@ -1099,6 +1125,7 @@ async def update_service(
                 pip_packages=effective("pip_packages", list(service.pip_packages or [])),
                 npm_packages=effective("npm_packages", list(service.npm_packages or [])),
                 files=effective("files", list(service.files or [])),
+                helper_files=effective("helper_files", list(service.helper_files or [])),
                 network_allowlist=effective(
                     "network_allowlist", list(service.network_allowlist or [])
                 ),
@@ -1229,6 +1256,12 @@ async def update_service(
             )
 
         hashes_before = service_revisions.current_hashes(service)
+        helper_files_before = helper_rules.audit_summary(service.helper_files or [])
+        if "helper_files" in changes:
+            # Stored in its normal form (sorted by path).
+            changes["helper_files"] = helper_rules.check_helpers(
+                changes["helper_files"], reserved=helper_rules.reserved_for_runtime(service.runtime)
+            )
         daemons_before = service.daemons
         image_before = hashes_before[1]
         source_before = service.source
@@ -1339,6 +1372,7 @@ async def update_service(
             "pip_packages",
             "npm_packages",
             "files",
+            "helper_files",
             "allow_install_scripts",
             "call_timeout_seconds",
             "max_concurrent_calls",
@@ -1399,6 +1433,7 @@ async def update_service(
         payload: dict[str, Any] = {
             "service_id": str(service_id),
             **_audit_fields(changes),
+            **({"previous_helper_files": helper_files_before} if "helper_files" in changes else {}),
             **({"cpus": sent["cpus"]} if cpus_sent else {}),
             **(
                 {

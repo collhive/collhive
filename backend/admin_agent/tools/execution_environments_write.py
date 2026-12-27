@@ -263,6 +263,7 @@ async def _update_confirm_details(
 @admin_tool(
     name="create_environment",
     mutating=True,
+    redact_args=("helper_files",),
     input_model=CreateExecutionEnvironmentInput,
     confirm_details=_create_confirm_details,
     on_success_ui=UiEffect(navigate=_LIST_ROUTE, focus=Ref("result.id")),
@@ -296,6 +297,7 @@ async def create_environment(
 @admin_tool(
     name="update_environment",
     mutating=True,
+    redact_args=("helper_files",),
     input_model=UpdateExecutionEnvironmentInput,
     confirm_details=_update_confirm_details,
     on_success_ui=_EDIT_PAGE_BY_ID,

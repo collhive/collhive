@@ -65,6 +65,13 @@ from backend.constants import (
 from backend.db.constants import McpAuthType, ServiceLifecycle, ServiceNetworkAccess, ServiceRuntime
 from backend.egress_proxy.sandbox_rules import RuleError, parse_entry
 from backend.environments.build_files import FileError, check_files
+from backend.environments.helper_files import (
+    HelperFileError,
+    check_helpers,
+    refusal_code,
+    refusal_field,
+    reserved_for_runtime,
+)
 from backend.environments.image import (
     IMAGE_REFERENCE_RE,
     PACKAGE_NAME_RE,
@@ -116,6 +123,18 @@ ServiceRefusalCode = Literal[
     "file_path_duplicate",
     "too_many_files",
     "files_need_code_service",
+    # Helper files: the codes of ``helper_files.check_helpers`` (the environments' too), and
+    # the one a stdio MCP service gets.
+    "helper_path_invalid",
+    "helper_path_reserved",
+    "helper_not_text",
+    "helper_file_too_large",
+    "helper_total_too_large",
+    "helper_too_many",
+    "helper_duplicate",
+    "helper_folder_conflict",
+    "helper_executable_invalid",
+    "helper_files_need_code_service",
     "network_allowlist_invalid",
     "too_many_network_allowlist_entries",
     "call_timeout_out_of_range",
@@ -490,6 +509,27 @@ def _validate_files(files: list[dict[str, Any]], *, stdio: bool) -> None:
         raise ServiceDefinitionError(exc.code, field, str(exc)) from exc  # type: ignore[arg-type]
 
 
+def _validate_helper_files(helpers: list[dict[str, Any]], *, runtime: str, stdio: bool) -> None:
+    """The helper files, by the one validator (``helper_files.check_helpers``), which also keeps
+    a helper off the entry file's name. A stdio MCP service runs a launch spec, not code beside
+    which a file could be imported, so it takes none."""
+    if helpers and stdio:
+        raise ServiceDefinitionError(
+            "helper_files_need_code_service",
+            "helper_files",
+            "A stdio MCP service runs the program its launch spec names; helper files are for a "
+            "Python or Node.js service.",
+        )
+    try:
+        check_helpers(helpers, reserved=reserved_for_runtime(runtime))
+    except HelperFileError as exc:
+        raise ServiceDefinitionError(
+            refusal_code(exc),  # type: ignore[arg-type]
+            refusal_field(exc, helpers),
+            str(exc),
+        ) from exc
+
+
 def validate_service(
     *,
     display_name: str,
@@ -504,6 +544,7 @@ def validate_service(
     max_concurrent_calls: int,
     network_access: str | None = None,
     files: list[dict[str, Any]] | None = None,
+    helper_files: list[dict[str, Any]] | None = None,
     idle_timeout_seconds: int = DEFAULT_SERVICE_IDLE_TIMEOUT_SECONDS,
     max_lifetime_seconds: int = DEFAULT_SERVICE_MAX_LIFETIME_SECONDS,
     memory_mib: int = DEFAULT_SERVICE_MEMORY_MIB,
@@ -612,6 +653,7 @@ def validate_service(
         box="Python",
     )
     _validate_files(files or [], stdio=stdio)
+    _validate_helper_files(helper_files or [], runtime=runtime, stdio=stdio)
     allowlist = canonical_allowlist(network_allowlist)
     check_network_pairing(resolve_network_access(network_access, allowlist), allowlist)
     if not (

@@ -44,6 +44,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.api.admin.deps import AdminActor
 from backend.constants import SERVICE_CALL_FILES_MAX_BYTES, SERVICE_TRY_ARGUMENTS_MAX_BYTES
+from backend.schemas.helper_files import HelperFileRead, HelperFilesResponse, HelperFileWrite
 from backend.schemas.tool_services import (
     SERVICE_REFUSAL_RESPONSES,
     ServiceBuildResponse,
@@ -71,6 +72,18 @@ from backend.schemas.tool_services import (
     ServiceTryResponse,
 )
 from backend.services import service_secrets, service_tool_reader, service_tool_settings
+from backend.services.definition_helper_files import (
+    delete_service_helper as _delete_helper_file,
+)
+from backend.services.definition_helper_files import (
+    list_service_helpers as _list_helper_files,
+)
+from backend.services.definition_helper_files import (
+    read_service_helper as _read_helper_file,
+)
+from backend.services.definition_helper_files import (
+    write_service_helper as _write_helper_file,
+)
 from backend.services.errors import ConflictError, NotFoundError, ValidationError
 from backend.services.service_try import mint_live as _mint_try_live
 from backend.services.service_try import try_service as _try_service
@@ -489,5 +502,52 @@ async def read_service_tools_as_me(
         ) from exc
     except NotFoundError as exc:
         raise _not_found(exc) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
+
+
+@router.get("/{service_id}/helper-files", response_model=HelperFilesResponse)
+async def list_helper_files(service_id: UUID, admin: AdminActor) -> HelperFilesResponse:
+    """The helper files of the service's DRAFT with the limits and where they sit (no content)."""
+    try:
+        return await _list_helper_files(service_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{service_id}/helper-files/{path:path}", response_model=HelperFileRead)
+async def read_helper_file(service_id: UUID, path: str, admin: AdminActor) -> HelperFileRead:
+    try:
+        return await _read_helper_file(service_id, path)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.put(
+    "/{service_id}/helper-files/{path:path}",
+    response_model=HelperFilesResponse,
+    responses=SERVICE_REFUSAL_RESPONSES,
+)
+async def write_helper_file(
+    service_id: UUID, path: str, body: HelperFileWrite, admin: AdminActor
+) -> HelperFilesResponse:
+    """Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit
+    (path, size, sha256 and executable flag, never the content)."""
+    try:
+        return await _write_helper_file(admin, service_id, path, body)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.delete("/{service_id}/helper-files/{path:path}", response_model=HelperFilesResponse)
+async def delete_helper_file(service_id: UUID, path: str, admin: AdminActor) -> HelperFilesResponse:
+    try:
+        return await _delete_helper_file(admin, service_id, path)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc

@@ -8153,6 +8153,233 @@
         }
       }
     },
+    "/api/admin/tools/environments/{environment_id}/helper-files": {
+      "get": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "List Helper Files",
+        "description": "The helper files of a workspace with the limits and where they are placed (no content).",
+        "operationId": "list_helper_files_api_admin_tools_environments__environment_id__helper_files_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/environments/{environment_id}/helper-files/{path}": {
+      "get": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Read Helper File",
+        "operationId": "read_helper_file_api_admin_tools_environments__environment_id__helper_files__path__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFileRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Write Helper File",
+        "description": "Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
+        "operationId": "write_helper_file_api_admin_tools_environments__environment_id__helper_files__path__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelperFileWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The environment definition was refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionEnvironmentRefusalResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Delete Helper File",
+        "operationId": "delete_helper_file_api_admin_tools_environments__environment_id__helper_files__path__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/services": {
       "get": {
         "tags": [
@@ -9563,6 +9790,233 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceRefusalResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/services/{service_id}/helper-files": {
+      "get": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "List Helper Files",
+        "description": "The helper files of the service's DRAFT with the limits and where they sit (no content).",
+        "operationId": "list_helper_files_api_admin_tools_services__service_id__helper_files_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/services/{service_id}/helper-files/{path}": {
+      "get": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Read Helper File",
+        "operationId": "read_helper_file_api_admin_tools_services__service_id__helper_files__path__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFileRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Write Helper File",
+        "description": "Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
+        "operationId": "write_helper_file_api_admin_tools_services__service_id__helper_files__path__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelperFileWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The service definition was refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRefusalResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Delete Helper File",
+        "operationId": "delete_helper_file_api_admin_tools_services__service_id__helper_files__path__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -22478,6 +22932,43 @@
         "title": "DefinitionFileInfo",
         "description": "One file of a definition: its name, the sha256 of its bytes and its size."
       },
+      "DefinitionHelper": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "Relative, '/'-separated, up to 4 names of letters, digits, '.', '_' and '-' (none starting with '.'), at most 200 characters, unique ignoring case; never a definition file name or a service's entry file."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "description": "The SHA-256 of the file's bytes (lower-case hex)."
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 262144.0,
+            "minimum": 0.0,
+            "title": "Size",
+            "description": "The file's size in bytes."
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable",
+            "description": "Placed executable (0555) instead of read-only (0444). Absent: false.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "sha256",
+          "size"
+        ],
+        "title": "DefinitionHelper",
+        "description": "A helper file of a workspace or a service, listed in ``definition.yaml``: its bytes are\nthe file ``helpers/<path>`` of the version folder (and of the zip), pinned by ``sha256`` and\n``size``. Text only (UTF-8, no NUL byte)."
+      },
       "DefinitionImportResponse": {
         "properties": {
           "kind": {
@@ -22538,6 +23029,14 @@
             },
             "type": "array",
             "title": "Files",
+            "default": []
+          },
+          "helpers": {
+            "items": {
+              "$ref": "#/components/schemas/DefinitionHelper"
+            },
+            "type": "array",
+            "title": "Helpers",
             "default": []
           },
           "network_allowlist": {
@@ -22928,6 +23427,9 @@
                   "zip_too_large",
                   "zip_ratio_too_high",
                   "file_not_utf8",
+                  "helper_file_missing",
+                  "helper_file_mismatch",
+                  "helper_file_invalid",
                   "definition_file_missing",
                   "entry_file_missing",
                   "entry_file_unexpected",
@@ -22975,6 +23477,16 @@
                   "file_path_duplicate",
                   "too_many_files",
                   "files_need_code_service",
+                  "helper_path_invalid",
+                  "helper_path_reserved",
+                  "helper_not_text",
+                  "helper_file_too_large",
+                  "helper_total_too_large",
+                  "helper_too_many",
+                  "helper_duplicate",
+                  "helper_folder_conflict",
+                  "helper_executable_invalid",
+                  "helper_files_need_code_service",
                   "network_allowlist_invalid",
                   "too_many_network_allowlist_entries",
                   "call_timeout_out_of_range",
@@ -23066,6 +23578,15 @@
                   "file_path_invalid",
                   "file_path_duplicate",
                   "too_many_files",
+                  "helper_path_invalid",
+                  "helper_path_reserved",
+                  "helper_not_text",
+                  "helper_file_too_large",
+                  "helper_total_too_large",
+                  "helper_too_many",
+                  "helper_duplicate",
+                  "helper_folder_conflict",
+                  "helper_executable_invalid",
                   "idle_timeout_out_of_range",
                   "max_lifetime_out_of_range",
                   "idle_timeout_exceeds_lifetime",
@@ -23138,7 +23659,7 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Definition Schema",
-            "description": "The definition format version. A service reads 1; a workspace reads 1, and 2 when a tool has a live view."
+            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files."
           },
           "context_api": {
             "anyOf": [
@@ -26166,6 +26687,14 @@
             "title": "Files",
             "default": []
           },
+          "helper_files": {
+            "items": {
+              "$ref": "#/components/schemas/HelperFileBody"
+            },
+            "type": "array",
+            "title": "Helper Files",
+            "default": []
+          },
           "internet_access": {
             "type": "boolean",
             "title": "Internet Access",
@@ -26405,6 +26934,20 @@
             ],
             "title": "Files"
           },
+          "helper_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HelperFileBody"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Helper Files"
+          },
           "internet_access": {
             "anyOf": [
               {
@@ -26550,6 +27093,15 @@
               "file_path_invalid",
               "file_path_duplicate",
               "too_many_files",
+              "helper_path_invalid",
+              "helper_path_reserved",
+              "helper_not_text",
+              "helper_file_too_large",
+              "helper_total_too_large",
+              "helper_too_many",
+              "helper_duplicate",
+              "helper_folder_conflict",
+              "helper_executable_invalid",
               "idle_timeout_out_of_range",
               "max_lifetime_out_of_range",
               "idle_timeout_exceeds_lifetime",
@@ -26732,6 +27284,14 @@
             },
             "type": "array",
             "title": "Files",
+            "default": []
+          },
+          "helper_files": {
+            "items": {
+              "$ref": "#/components/schemas/HelperFileSummary"
+            },
+            "type": "array",
+            "title": "Helper Files",
             "default": []
           },
           "internet_access": {
@@ -27264,6 +27824,174 @@
           "checks"
         ],
         "title": "HealthResponse"
+      },
+      "HelperFileBody": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "Relative, '/'-separated: up to 4 names of letters, digits, '.', '_' and '-' (none starting with '.'), at most 200 characters, unique ignoring case."
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "UTF-8 text with no NUL byte."
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable",
+            "description": "Placed executable (0555) instead of read-only (0444).",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "HelperFileBody",
+        "description": "One helper file as a request carries it."
+      },
+      "HelperFileRead": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "description": "The content's size in bytes (UTF-8)."
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "The SHA-256 of the content's UTF-8 bytes."
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256",
+          "executable",
+          "content"
+        ],
+        "title": "HelperFileRead"
+      },
+      "HelperFileSummary": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size",
+            "description": "The content's size in bytes (UTF-8)."
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "The SHA-256 of the content's UTF-8 bytes."
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256",
+          "executable"
+        ],
+        "title": "HelperFileSummary",
+        "description": "What a listing shows of a helper file: never its content."
+      },
+      "HelperFileWrite": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable",
+            "default": false
+          },
+          "rename_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rename To",
+            "description": "Move the file to this path (its content is the one sent)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "HelperFileWrite",
+        "description": "Create a helper file, or replace one (``PUT``): the content, the executable flag and,\nto rename, ``rename_to`` (the file's new path)."
+      },
+      "HelperFilesResponse": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/HelperFileSummary"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "title": "Total Bytes"
+          },
+          "max_files": {
+            "type": "integer",
+            "title": "Max Files",
+            "default": 32
+          },
+          "max_file_bytes": {
+            "type": "integer",
+            "title": "Max File Bytes",
+            "default": 262144
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "title": "Max Total Bytes",
+            "default": 1048576
+          },
+          "placed_at": {
+            "type": "string",
+            "title": "Placed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files",
+          "total_bytes",
+          "placed_at"
+        ],
+        "title": "HelperFilesResponse",
+        "description": "The helper files of a workspace or service draft, with the limits."
       },
       "HolderOut": {
         "properties": {
@@ -35147,6 +35875,15 @@
             "description": "Pinned build-time files, as an execution environment's: each an https:// url pinned by sha256, placed or unpacked under /opt/ or /usr/local/share/ when the image is built (needs context API 3). Nothing from them runs at build time.",
             "default": []
           },
+          "helper_files": {
+            "items": {
+              "$ref": "#/components/schemas/HelperFileBody"
+            },
+            "type": "array",
+            "title": "Helper Files",
+            "description": "Helper files: small text files written beside the entry file, versioned with the code (a Python service imports them, a Node service imports them with a relative path). Not for a stdio MCP service. Needs context API 6.",
+            "default": []
+          },
           "allow_install_scripts": {
             "type": "boolean",
             "title": "Allow Install Scripts",
@@ -35884,6 +36621,20 @@
             ],
             "title": "Files"
           },
+          "helper_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HelperFileBody"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Helper Files"
+          },
           "allow_install_scripts": {
             "anyOf": [
               {
@@ -36340,6 +37091,16 @@
               "file_path_duplicate",
               "too_many_files",
               "files_need_code_service",
+              "helper_path_invalid",
+              "helper_path_reserved",
+              "helper_not_text",
+              "helper_file_too_large",
+              "helper_total_too_large",
+              "helper_too_many",
+              "helper_duplicate",
+              "helper_folder_conflict",
+              "helper_executable_invalid",
+              "helper_files_need_code_service",
               "network_allowlist_invalid",
               "too_many_network_allowlist_entries",
               "call_timeout_out_of_range",
@@ -36550,6 +37311,14 @@
             },
             "type": "array",
             "title": "Files"
+          },
+          "helper_files": {
+            "items": {
+              "$ref": "#/components/schemas/HelperFileSummary"
+            },
+            "type": "array",
+            "title": "Helper Files",
+            "default": []
           },
           "allow_install_scripts": {
             "type": "boolean",
