@@ -13,6 +13,7 @@ import { environmentDraftOf } from "@/lib/executionEnvironments";
 import { DefinitionOrigin } from "../../_components/DefinitionOrigin";
 import { DefinitionUpdateNote } from "../../_components/DefinitionUpdateNote";
 import { ExportDefinitionPanel } from "../../_components/ExportDefinitionPanel";
+import { HelperFilesCard } from "../../_components/HelperFilesCard";
 import { RunsOnField } from "../../_components/RunsOnField";
 import { useRetainedUpdate } from "../../_components/useRetainedUpdate";
 import { DeleteEnvironmentModal } from "../_components/DeleteEnvironmentModal";
@@ -200,7 +201,17 @@ export function EnvironmentEditPageInner({ environmentId }: { environmentId: str
           />
         }
         helpersSlot={
-          <EnvironmentHelpers environmentId={environment.id} reloadSignal={helpersTick} />
+          <>
+            <HelperFilesCard
+              kind="workspace"
+              id={environment.id}
+              reloadSignal={helpersTick}
+              onChanged={() => {
+                load().catch(() => {});
+              }}
+            />
+            <EnvironmentHelpers environmentId={environment.id} reloadSignal={helpersTick} />
+          </>
         }
         onCancel={() => router.push("/admin/tools/environments")}
         onSubmit={async (body) => {

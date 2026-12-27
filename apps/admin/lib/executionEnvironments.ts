@@ -1162,13 +1162,15 @@ export function validateEnvironmentDraft(
  * shape: the server replaces `tools` whole on a PATCH, so an edit sends
  * the complete definition, never a diff. Rows map 1:1 to the body's lists,
  * so a refusal's `packages[2]` / `tools[1]` index is the draft's own. */
+// The helper files are edited on their own card (and API), never sent by this form: a save of the
+// form leaves them alone.
 export function environmentBodyOf(
   draft: EnvironmentDraft,
   stored?: EnvironmentDraft
 ): Required<
   Omit<
     ExecutionEnvironmentCreate,
-    "name" | "runner_id" | "cpus" | "memory_mib" | "work_mib" | "gpu"
+    "name" | "runner_id" | "cpus" | "memory_mib" | "work_mib" | "gpu" | "helper_files"
   >
 > &
   EnvironmentSizeBody & { gpu?: EnvironmentGpu } {

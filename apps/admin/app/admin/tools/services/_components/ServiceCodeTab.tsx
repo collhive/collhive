@@ -15,6 +15,7 @@ import {
   serviceRefusalOf,
   versionLabel,
 } from "@/lib/services";
+import { HelperFilesCard } from "../../_components/HelperFilesCard";
 import { ServiceCodeEditor } from "./ServiceCodeEditor";
 import { ServiceExtractionState } from "./ServiceExtractionState";
 import { ServiceLaunchEditor } from "./ServiceLaunchEditor";
@@ -200,6 +201,7 @@ export function ServiceCodeTab({
         polling={polling}
         onRefresh={onRefresh}
       />
+      {!stdio && <HelperFilesCard kind="service" id={service.id} onChanged={onRefresh} />}
     </div>
   );
 }
