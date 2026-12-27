@@ -160,3 +160,38 @@ def test_payload_and_summary_never_depend_on_order_and_hold_no_content():
     for view in (rules.summary([a, b]), rules.audit_summary([a, b])):
         assert all("content" not in entry for entry in view)
         assert [e["size"] for e in view] == [1, 1]
+
+
+def test_the_entry_file_is_reserved_as_a_first_folder_too():
+    # ``service.py/x.txt`` would need the entry file to be a folder: refused for that runtime.
+    reserved = rules.reserved_for_runtime("python")
+    assert _rule(lambda: rules.check_path("service.py/x.txt", reserved=reserved)) == "path_reserved"
+    assert _rule(lambda: rules.check_path("Service.PY/a/b", reserved=reserved)) == "path_reserved"
+    assert rules.check_path("sub/service.py", reserved=reserved) == "sub/service.py"
+    assert rules.check_path("service.py/x.txt") == "service.py/x.txt"  # a workspace has no entry
+    # The definition's own names stay reserved only as a whole path.
+    assert rules.check_path("README.md/x.txt") == "README.md/x.txt"
+
+
+@pytest.mark.parametrize("char", ["\x01", "\x08", "\x0b", "\x0c", "\x1b", "\x1f", "\x7f"])
+def test_control_characters_are_not_text(char):
+    # They JSON-escape to six bytes each: 1 MiB of them would overrun the runner's request cap.
+    with pytest.raises(HelperFileError) as caught:
+        rules.check_helpers([_file("a.txt", f"ok{char}ok")])
+    assert caught.value.rule == "not_text" and "a.txt" in caught.value.message
+    assert "control character" in caught.value.message
+
+
+def test_tab_newline_and_carriage_return_are_text():
+    assert rules.check_helpers([_file("a.txt", "a\tb\r\nc\n")])[0]["content"] == "a\tb\r\nc\n"
+
+
+def test_a_full_list_of_allowed_text_stays_under_the_runners_request_cap():
+    import json
+
+    from backend.constants import SANDBOX_RUNNER_MAX_JSON_BYTES
+
+    worst = '"' * (HELPER_FILE_MAX_BYTES // 4)  # quotes escape to two bytes each
+    files = [_file(f"f{n}", worst) for n in range(4)]
+    rules.check_helpers(files)
+    assert len(json.dumps(files)) < SANDBOX_RUNNER_MAX_JSON_BYTES

@@ -168,3 +168,24 @@ def test_a_downgrade_refuses_while_helper_files_exist(migrated_db):
         assert "helper_files" not in _columns(engine, "execution_environments")
     finally:
         engine.dispose()
+
+
+def test_frozen_copies_never_block_a_downgrade(migrated_db):
+    """A build's or a version's copy cannot be cleared by an admin: only a LIVE list blocks."""
+    db = migrated_db("0216")
+    engine = sqlalchemy.create_engine(db.sync_url)
+    try:
+        with engine.begin() as conn:
+            server = _environment(conn)
+            conn.execute(
+                T(
+                    "INSERT INTO environment_builds (id, environment_id, image_hash, base_image, "
+                    "packages, status, helper_files) VALUES (gen_random_uuid(), :s, "
+                    "repeat('a', 64), 'debian', '{}', 'queued', CAST(:f AS jsonb))"
+                ),
+                {"s": server, "f": json.dumps([_file()])},
+            )
+        command.downgrade(db.cfg, "0215")
+        assert "helper_files" not in _columns(engine, "environment_builds")
+    finally:
+        engine.dispose()

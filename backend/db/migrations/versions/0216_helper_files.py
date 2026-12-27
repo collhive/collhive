@@ -23,7 +23,7 @@ revision, a join in every hash, export and listing, and a clean-up of its own.
 * ``service_revisions.helper_files``: the copy frozen on a revision when it is queued, what the
   published version's calls and an export of that version carry.
 
-CHECK ``ck_<table>_helper_files`` (the three that hold a live list; a build's and a revision's copy
+CHECK ``ck_<table>_helper_files`` (the two that hold a live list; a build's and a revision's copy
 only need to be a list): a list of at most 32 objects, each with a text ``path`` made of 1 to 4
 names of letters, digits, ``.``, ``_`` and ``-`` (none starting with ``.``, so no ``.`` or ``..``),
 at most 200 characters, a text ``content`` and a boolean ``executable``; and the JSON text of the
@@ -32,8 +32,9 @@ case-insensitive uniqueness, the folder rule and the reserved names need more th
 say: the service layer enforces them.
 
 The upgrade changes nothing for an existing install: every definition has no helpers, so no image
-hash or source hash changes. Downgrade refuses while a table holds helpers (the old model could
-not express them). The shapes are frozen here as literals.
+hash or source hash changes. Downgrade refuses while a LIVE list (a workspace's or a service's
+draft) holds helpers, which an admin can clear; the frozen copies on builds and versions are dropped with the columns (they
+hold what was, not what is). The shapes are frozen here as literals.
 """
 
 from __future__ import annotations
@@ -88,14 +89,13 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    for table, _constraint, _check in _TABLES:
+    for table in ("execution_environments", "services"):
         if bind.execute(
             sa.text(f"SELECT 1 FROM {table} WHERE jsonb_array_length(helper_files) > 0 LIMIT 1")
         ).first():
             raise RuntimeError(
                 f"Cannot downgrade 0216 while a row of {table} has helper files: remove the "
-                "helper files from those workspaces and services first (a version that holds "
-                "them has to be deleted)."
+                "helper files from those workspaces and services first."
             )
     for table, constraint, _check in reversed(_TABLES):
         op.drop_constraint(constraint, table, type_="check")

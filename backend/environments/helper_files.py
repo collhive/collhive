@@ -40,6 +40,10 @@ from backend.constants import (
 #: ``.``, no ``..``, no hidden file, and CollHive's own ``.collhive-write-*`` files stay out).
 _SEGMENT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
+#: C0 control characters other than tab, newline and carriage return, and DEL: not text. (They
+#: also JSON-escape to six bytes each, which would push a 1 MiB list past the runner's request cap.)
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
 #: The names a helper may never take, at the top of the folder (compared case-insensitively):
 #: the definition's own files. A service adds its entry file (``reserved_for_runtime``).
 RESERVED_NAMES = (DEFINITION_YAML_FILE, DEFINITION_README_FILE)
@@ -112,8 +116,13 @@ def check_path(path: object, *, reserved: Collection[str] = ()) -> str:
                 "path_invalid",
                 "names use only letters, digits, '.', '_' and '-' ('/' separates folders).",
             )
-    if len(segments) == 1 and path.lower() in {n.lower() for n in (*RESERVED_NAMES, *reserved)}:
+    # The definition's own file names only as a whole path; the service's ENTRY file also as the
+    # first folder (``service.py/x.txt`` would need the entry file to be a folder: the write of
+    # the helper would fail on every extraction).
+    if len(segments) == 1 and path.lower() in {n.lower() for n in RESERVED_NAMES}:
         raise _refuse(path, "path_reserved", "that name belongs to the definition itself.")
+    if segments[0].lower() in {n.lower() for n in reserved}:
+        raise _refuse(path, "path_reserved", "that name belongs to the service's own code.")
     return path
 
 
@@ -124,6 +133,13 @@ def content_bytes(path: str, content: object) -> bytes:
         raise _refuse(path, "not_text", "the content must be text.")
     if "\x00" in content:
         raise _refuse(path, "not_text", "only text is allowed: the content has a NUL byte.")
+    if _CONTROL_RE.search(content):
+        raise _refuse(
+            path,
+            "not_text",
+            "only text is allowed: the content has a control character (only tab, newline and "
+            "carriage return are allowed).",
+        )
     try:
         data = content.encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -288,6 +304,26 @@ REFUSAL_CODES = (
     "helper_folder_conflict",
     "helper_executable_invalid",
 )
+
+
+def card_text(helpers: Iterable[Any]) -> str:
+    """The helper list as a confirm card shows it: path, size, the first 12 characters of the
+    sha256 and the executable flag of each file, never the content. *helpers*: dicts or models,
+    with ``content`` (a list being written) or ``size`` and ``sha256`` (a stored summary)."""
+    parts = []
+    for h in helpers:
+
+        def get(key: str, h: Any = h) -> Any:
+            return h.get(key) if isinstance(h, Mapping) else getattr(h, key, None)
+
+        content = get("content")
+        size = len(content.encode("utf-8")) if content is not None else get("size")
+        digest = sha256_of(content) if content is not None else get("sha256")
+        parts.append(
+            f"{get('path')} · {size} bytes · {str(digest)[:12]}"
+            + (" · executable" if get("executable") else "")
+        )
+    return "; ".join(sorted(parts)) or "none"
 
 
 def audit_summary(helpers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
