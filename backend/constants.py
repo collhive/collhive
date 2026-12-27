@@ -3051,7 +3051,9 @@ def service_call_tmpdir(uid: int) -> str:
 # API 4 and carry the live view (`context.stream_frame` / `stream_text`). 4: the shims report
 # context API 5 and carry `context.streaming`, and keep the newest frame in the channel's latest
 # slot when its spool is full (`collhive-stream frames` writes one spool file per whole frame).
-SERVICE_RUNTIME_VERSION = 4
+# 5: the shims report context API 6 and put the entry file's folder at the END of Python's module
+# path, so a service can `import` the helper files that sit beside its entry file.
+SERVICE_RUNTIME_VERSION = 5
 # Finished revisions kept per service (newest first), plus the draft's and the
 # published one (employees call the published revision).
 SERVICE_REVISIONS_KEPT = 20
@@ -3079,6 +3081,29 @@ DEFAULT_SERVICE_MAX_LIFETIME_SECONDS = 7200
 SERVICE_MAX_LIFETIME_MIN_SECONDS = 300
 SERVICE_MAX_LIFETIME_MAX_SECONDS = 86400
 
+# --- helper files ------------------------------------------------
+#
+# A workspace or a service may carry helper files (decision 2026-12-27): small UTF-8 text files
+# (a shared script, a module, a config) that belong to the definition, live in CollHive, are edited
+# in Studio and by the Studio Assistant, and ship with the definition. Text only: a file with a NUL
+# byte or invalid UTF-8 is refused by name. The one validator is
+# `backend/environments/helper_files.py`; the same numbers are CHECKed in the database (migration
+# 0216) as shape and count.
+HELPER_FILES_MAX_COUNT = 32
+HELPER_FILE_MAX_BYTES = 256 * 1024
+HELPER_FILES_MAX_TOTAL_BYTES = 1024 * 1024
+HELPER_PATH_MAX_LENGTH = 200
+HELPER_PATH_MAX_SEGMENTS = 4
+# Where a workspace's helpers sit in its image (root-owned, 0444, or 0555 when executable). Under
+# /opt/collhive, which a build-time file may never use, so the two cannot collide.
+WORKSPACE_HELPERS_DIR = "/opt/collhive/definition"
+# The build-context folder the helpers travel in to the image build.
+WORKSPACE_HELPERS_CONTEXT_DIR = "collhive-helpers"
+# A definition's helper files sit under this folder of the version folder and of the zip, never at
+# its root: `helpers/lib/wrap.py` can never collide with `definition.yaml`, `README.md` or a
+# service's entry file, and a root file that is not listed stays an extra file.
+DEFINITION_HELPERS_DIR = "helpers"
+
 # --- definitions ------------------------------------------------
 #
 # A definition is an importable workspace or service: a `definition.yaml`, a
@@ -3088,22 +3113,28 @@ SERVICE_MAX_LIFETIME_MAX_SECONDS = 86400
 # The definition format versions this backend reads (`requires.definition_schema`).
 # 2 is a workspace that declares a tool with a live view; a service's definition stays at 1 (it
 # declares its live view through `requires.context_api`).
-DEFINITION_SCHEMA_VERSIONS = (1, 2)
+# 3 is a workspace with helper files (see DEFINITION_HELPERS_DIR).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
 WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA = 2
+# The first definition format with helper files: a workspace definition with `helpers` declares at
+# least this, and one that requires less is refused at import.
+WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA = 3
 # The definition format versions a SERVICE may declare.
 SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
-DEFINITION_UPLOAD_MAX_BYTES = 1024 * 1024
-# All the files together, unpacked (the three at their own caps would be 512 KiB).
-DEFINITION_UNPACKED_MAX_BYTES = 400 * 1024
+# (The helper files of a definition may hold up to HELPER_FILES_MAX_TOTAL_BYTES themselves.)
+DEFINITION_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+# All the files together, unpacked (the three at their own caps would be 512 KiB), plus the helper
+# files' own total.
+DEFINITION_UNPACKED_MAX_BYTES = 400 * 1024 + 1024 * 1024
 DEFINITION_YAML_MAX_BYTES = 128 * 1024
 DEFINITION_README_MAX_BYTES = 128 * 1024
 # The most entries an archive may hold (the definition, the entry file and the README
 # are the only valid ones; the margin makes a stray file a named refusal, not a count).
-DEFINITION_ZIP_MAX_FILES = 8
+DEFINITION_ZIP_MAX_FILES = 8 + 32
 # Unpacked bytes over the upload's own size: above it the archive is a bomb. Only
 # checked once the unpacked bytes pass the floor, so a small repetitive file is fine.
 DEFINITION_ZIP_MAX_RATIO = 100
@@ -3299,7 +3330,10 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # `stream_text`); the shims report it.
 # 5: adds the read-only `context.streaming` (true when this call has a live-view channel); the
 # shims report it.
-SERVICE_CONTEXT_API_VERSION = 5
+# 6: adds helper files (the definition's `helpers`): small text files that ship with the service,
+# sit beside the entry file (a Python service `import`s them, a Node service imports them with a
+# relative path) and are versioned with the code; the shims report it.
+SERVICE_CONTEXT_API_VERSION = 6
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3316,12 +3350,15 @@ SERVICE_STREAM_MIN_CONTEXT_API = 4
 # The first context API with `context.streaming`: an export whose code reads it declares at least
 # this, not the current version, so a later bump never makes such exports over-strict.
 SERVICE_STREAMING_FLAG_MIN_CONTEXT_API = 5
+# The first context API with helper files: a service definition with `helpers` must require at
+# least this (refused at import otherwise), and an export with helpers declares exactly this.
+SERVICE_HELPERS_MIN_CONTEXT_API = 6
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"

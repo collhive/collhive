@@ -102,6 +102,7 @@ from backend.db.constants import (
 from backend.db.models.environments import (
     DEBIAN_PACKAGE_NAME_PATTERN,
     FILES_CHECK,
+    HELPER_FILES_CHECK,
     _spec_list_check,
 )
 from backend.environments.image import NPM_SPEC_PATTERN, PIP_SPEC_PATTERN
@@ -139,6 +140,12 @@ class Service(Base):
     # ``files``: fetched, verified and placed when the image is built. The DRAFT's; a build
     # freezes it (``environment_builds.files``) with the rest of the image definition.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    # Helper files (migration 0216), [{path, content, executable}]: the DRAFT's, versioned with
+    # its code. Written beside the entry file when a container starts; part of the revision's
+    # source hash, and frozen on a revision when it is queued.
+    helper_files = sa.Column(
+        JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
+    )
     allow_install_scripts = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
@@ -367,6 +374,7 @@ class Service(Base):
             name="ck_services_packages",
         ),
         sa.CheckConstraint(FILES_CHECK, name="ck_services_files"),
+        sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_services_helper_files"),
         sa.CheckConstraint(
             _spec_list_check(
                 "pip_packages",
@@ -568,6 +576,12 @@ class ServiceRevision(Base):
     # image was built from, and what an export of this version carries. They are part of the
     # image hash, so ``image_hash`` already tells two revisions with different files apart.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    # The draft's helper files when this revision was queued (migration 0216): frozen like the
+    # code, written beside the entry file in every container of this version, carried by an
+    # export of it, and part of ``source_hash`` (so a changed helper is a new version).
+    helper_files = sa.Column(
+        JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
+    )
     requested_by = sa.Column(
         UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -605,6 +619,9 @@ class ServiceRevision(Base):
         ),
         sa.CheckConstraint(sql_in("runtime", ServiceRuntime), name="ck_service_revisions_runtime"),
         sa.CheckConstraint("jsonb_typeof(files) = 'array'", name="ck_service_revisions_files"),
+        sa.CheckConstraint(
+            "jsonb_typeof(helper_files) = 'array'", name="ck_service_revisions_helper_files"
+        ),
         sa.CheckConstraint(
             "stream IS NULL OR (jsonb_typeof(stream) = 'object' "
             "AND jsonb_typeof(stream -> 'tools') = 'array' "
