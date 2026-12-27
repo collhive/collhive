@@ -796,3 +796,38 @@ async def test_the_assistant_write_follows_what_the_approved_card_showed(db, adm
         assert (await client.get(f"{collection}/helper-files/lib/b.txt")).json()[
             "content"
         ] == "theirs"
+
+
+@pytest.mark.asyncio
+async def test_the_environment_assistant_write_follows_what_the_approved_card_showed(db, admin):
+    actor = make_actor(admin)
+    async with _client(_app(admin)) as client:
+        env = await _environment(client)
+        collection = f"{_ENVS}/{env}"
+        await _add(client, collection, "lib/a.txt", "old")
+        args = {"environment_id": env, "path": "lib/a.txt", "content": "new"}
+
+        async def delete_during_confirm(_tool, _args) -> bool:
+            assert (await client.delete(f"{collection}/helper-files/lib/a.txt")).status_code == 200
+            return True
+
+        # The card said "Replaces"; the file is deleted while it is open: refused, not re-created.
+        refused = await _run(
+            "write_environment_helper_file", args, actor, confirm_cb=delete_during_confirm
+        )
+        assert refused.status == "error", refused
+        assert (await client.get(f"{collection}/helper-files")).json()["files"] == []
+
+        async def create_during_confirm(_tool, _args) -> bool:
+            assert (await _add(client, collection, "lib/b.txt", "theirs")).status_code == 201
+            return True
+
+        # The card said "Creates"; another admin created the file meanwhile: refused, kept.
+        args = {**args, "path": "lib/b.txt"}
+        refused = await _run(
+            "write_environment_helper_file", args, actor, confirm_cb=create_during_confirm
+        )
+        assert refused.status == "error", refused
+        assert (await client.get(f"{collection}/helper-files/lib/b.txt")).json()[
+            "content"
+        ] == "theirs"
