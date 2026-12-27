@@ -35,7 +35,9 @@ from backend.constants import (
     DEFAULT_SERVICE_CALL_NPROC,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
+    SERVICE_HELPERS_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
     EnvironmentGpu,
 )
@@ -202,6 +204,76 @@ def _file_changes(current: Any, definition: Any) -> list[DefinitionChange]:
             )
         )
     return changes
+
+
+def _helper_text(helper: Any, *, with_hash: bool = False) -> str:
+    text = f"{helper.size} bytes" + (" · executable" if helper.executable else "")
+    return f"{text} · sha256 {helper.sha256[:12]}" if with_hash else text
+
+
+def _helper_changes(current: Any, after: list[Any]) -> list[DefinitionChange]:
+    """The helper files added, removed or changed, by path (*current*: the record's summaries,
+    *after*: what the update would leave). A file whose bytes changed reads "new version"."""
+    before = {h.path: h for h in current.helper_files}
+    wanted = {h.path: h for h in after}
+    changes = []
+    for path, new in wanted.items():
+        old = before.get(path)
+        if old is None:
+            changes.append(
+                DefinitionChange(
+                    field=f"helpers.{path}",
+                    label=f"Helper file {path}",
+                    before=_NONE,
+                    after=_helper_text(new),
+                )
+            )
+        elif (old.sha256, old.executable) != (new.sha256, new.executable):
+            note = "new version" if old.sha256 != new.sha256 else "changed"
+            changes.append(
+                DefinitionChange(
+                    field=f"helpers.{path}",
+                    label=f"Helper file {path}",
+                    before=_helper_text(old, with_hash=True),
+                    after=f"{_helper_text(new, with_hash=True)} ({note})",
+                )
+            )
+    for path, old in before.items():
+        if path not in wanted:
+            changes.append(
+                DefinitionChange(
+                    field=f"helpers.{path}",
+                    label=f"Helper file {path}",
+                    before=_helper_text(old),
+                    after=_NONE,
+                )
+            )
+    return changes
+
+
+def _workspace_helpers_stated(definition: WorkspaceDefinition) -> bool:
+    """Whether the definition speaks for the helper files: it lists some, or is of a format that
+    knows them (definition schema 3 or more; then no list means none)."""
+    return bool(definition.helpers) or (
+        definition.requires.definition_schema >= WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
+    )
+
+
+def _service_helpers_stated(definition: ServiceDefinition) -> bool:
+    """Likewise for a service: it lists some, or is of context API 6 or more."""
+    declared = definition.requires.context_api
+    return bool(definition.helpers) or (
+        declared is not None and declared >= SERVICE_HELPERS_MIN_CONTEXT_API
+    )
+
+
+def _helpers_after(
+    current: Any, definition: WorkspaceDefinition | ServiceDefinition, stated: bool
+) -> list[Any]:
+    """The helper files the update would leave: the definition's when it speaks for them (an
+    update replaces them), else the record's own (an older definition could not have stated them
+    and must not remove what an admin added)."""
+    return list(definition.helpers) if stated else list(current.helper_files)
 
 
 def _change(field: str, label: str, before: Any, after: Any) -> DefinitionChange | None:
@@ -682,7 +754,9 @@ async def _service_view(server_id: UUID, version: str | None) -> _ServiceView:
         pass  # validate_create below refuses it with the spec's own code
     try:
         _, allowlist, auth_type, network_access = services.validate_create(
-            definitions_service.service_create_body(definition, source, current.display_name),
+            definitions_service.service_create_body(
+                definition, source, current.display_name, None, plan.parsed.helper_contents
+            ),
             defer_oauth_client=True,
             declared_secrets=len(definition.secrets),
         )
@@ -724,6 +798,9 @@ async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
             definition,
         )
         + _service_file_changes(current, definition)
+        + _helper_changes(
+            current, _helpers_after(current, definition, _service_helpers_stated(definition))
+        )
         + _daemon_changes(current, definition)
         + _stream_changes(current, definition),
         setting_changes=_setting_changes(
@@ -783,6 +860,17 @@ async def apply_service_update(
         allow_install_scripts=definition.allow_install_scripts,
         # The files likewise (the draft's own when the definition predates them).
         files=_files_after(view.current, definition),
+        # The helper files likewise: the definition's replace the draft's when it speaks for
+        # them, else the draft's own stay.
+        **(
+            {
+                "helper_files": definitions_service.helper_bodies(
+                    definition, view.plan.parsed.helper_contents
+                )
+            }
+            if _service_helpers_stated(definition)
+            else {}
+        ),
         # The daemons go into the draft with the code, whichever way they change (a definition
         # of a version that knows daemons and states none removes them); one that predates them
         # leaves the draft's own.
@@ -943,7 +1031,9 @@ async def _workspace_view(server_id: UUID, version: str | None) -> _WorkspaceVie
     assert isinstance(definition, WorkspaceDefinition)
     try:
         environments.validate_create(
-            definitions_service.environment_create_body(definition, current.display_name)
+            definitions_service.environment_create_body(
+                definition, current.display_name, None, plan.parsed.helper_contents
+            )
         )
     except ValidationError as exc:
         raise definitions_service._in_definition_terms(exc) from exc
@@ -965,6 +1055,9 @@ def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
         package_changes=[
             *_diff_fields(_WORKSPACE_PACKAGE_FIELDS, current, definition),
             *_file_changes(current, definition),
+            *_helper_changes(
+                current, _helpers_after(current, definition, _workspace_helpers_stated(definition))
+            ),
         ],
         setting_changes=[],
         workspace_changes=[
@@ -1039,6 +1132,13 @@ async def apply_workspace_update(
         npm_packages=d.npm_packages,
         allow_install_scripts=d.allow_install_scripts,
         files=list(d.files),
+        # The helper files: replaced by the definition's when it speaks for them (schema 3 or
+        # more, or it lists some), else the record's own stay.
+        **(
+            {"helper_files": definitions_service.helper_bodies(d, view.plan.parsed.helper_contents)}
+            if _workspace_helpers_stated(d)
+            else {}
+        ),
         internet_access=d.internet_access,
         exec_tool_enabled=d.exec_tool_enabled,
         idle_timeout_seconds=d.idle_timeout_seconds,

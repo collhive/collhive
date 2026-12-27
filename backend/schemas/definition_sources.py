@@ -31,6 +31,7 @@ from pydantic import (
 )
 
 from backend.constants import (
+    DEFINITION_HELPERS_DIR,
     DEFINITION_INDEX_MAX_DEFINITIONS,
     DEFINITION_INDEX_MAX_VERSIONS,
     DEFINITION_README_FILE,
@@ -42,6 +43,8 @@ from backend.constants import (
     DEFINITION_YAML_FILE,
     DEFINITION_YAML_MAX_BYTES,
     DEFINITION_ZIP_MAX_FILES,
+    HELPER_FILE_MAX_BYTES,
+    HELPER_PATH_MAX_LENGTH,
     SERVICE_SOURCE_MAX_BYTES,
 )
 from backend.schemas.definition_provenance import DefinitionKindName
@@ -61,7 +64,19 @@ RELATIVE_PATH_PATTERN = r"^[A-Za-z0-9._~+@=-]+(/[A-Za-z0-9._~+@=-]+)*$"
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
 RelativePath = Annotated[str, StringConstraints(pattern=RELATIVE_PATH_PATTERN, max_length=256)]
-FileName = Annotated[str, StringConstraints(pattern=DEFINITION_ENTRY_PATTERN)]
+#: A file of a version folder: a name at its root, or a helper file under ``helpers/`` (a path of
+#: up to 4 plain names, none starting with a dot).
+_HELPER_NAME = r"[A-Za-z0-9_-][A-Za-z0-9._-]*"
+FileName = Annotated[
+    str,
+    StringConstraints(
+        pattern=(
+            f"^(?:{DEFINITION_ENTRY_PATTERN[1:-1]}|"
+            f"{DEFINITION_HELPERS_DIR}/{_HELPER_NAME}(?:/{_HELPER_NAME}){{0,3}})$"
+        ),
+        max_length=HELPER_PATH_MAX_LENGTH + len(DEFINITION_HELPERS_DIR) + 1,
+    ),
+]
 Sha256 = Annotated[str, StringConstraints(pattern=SHA256_PATTERN)]
 
 
@@ -86,6 +101,8 @@ class IndexFile(BaseModel):
             return DEFINITION_YAML_MAX_BYTES
         if self.path == DEFINITION_README_FILE:
             return DEFINITION_README_MAX_BYTES
+        if self.path.startswith(f"{DEFINITION_HELPERS_DIR}/"):
+            return HELPER_FILE_MAX_BYTES
         return SERVICE_SOURCE_MAX_BYTES
 
 

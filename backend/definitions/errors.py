@@ -27,6 +27,10 @@ DefinitionRefusalCode = Literal[
     "zip_too_large",
     "zip_ratio_too_high",
     "file_not_utf8",
+    # Helper files (the `helpers` list and the `helpers/` folder of a version).
+    "helper_file_missing",
+    "helper_file_mismatch",
+    "helper_file_invalid",
     "definition_file_missing",
     "entry_file_missing",
     "entry_file_unexpected",

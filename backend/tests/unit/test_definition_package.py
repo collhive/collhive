@@ -16,6 +16,7 @@ from backend.constants import (
     DEFINITION_UNPACKED_MAX_BYTES,
     DEFINITION_YAML_MAX_BYTES,
     DEFINITION_ZIP_MAX_FILES,
+    HELPER_FILE_MAX_BYTES,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_SOURCE_MAX_BYTES,
 )
@@ -191,6 +192,8 @@ def test_the_total_unpacked_size_is_bounded():
         "definition.yaml": "# " + noise(DEFINITION_YAML_MAX_BYTES - 2),
         "service.py": noise(SERVICE_SOURCE_MAX_BYTES),
         "README.md": noise(DEFINITION_README_MAX_BYTES),
+        # The helper files at their own limits (4 x 256 KiB) are part of the total too.
+        **{f"helpers/h{n}.txt": noise(HELPER_FILE_MAX_BYTES) for n in range(4)},
     }
     assert sum(len(v) for v in files.values()) > DEFINITION_UNPACKED_MAX_BYTES
     assert refused(make_zip(files)).code == "zip_too_large"
@@ -237,7 +240,7 @@ def test_python_object_tags_are_not_constructed():
 
 
 def test_an_unknown_definition_schema_is_refused():
-    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 3")
+    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 4")
     error = refused(text.encode())
     assert (error.code, error.field) == (
         "definition_schema_unsupported",

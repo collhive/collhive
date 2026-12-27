@@ -8,9 +8,11 @@ untrusted:
 - the archive is read by the **bytes actually read**, never the sizes it declares: each
   member is read through a cap, the total is capped, and the unpacked bytes over the
   upload's own size must stay under a ratio (a bomb is a few hundred bytes of ``a``);
-- only the known names sit at the root: no directory, no ``..``, no absolute or drive
-  path, no backslash, no symlink or other special file, no encrypted member, no
-  duplicate name, and at most ``DEFINITION_ZIP_MAX_FILES`` entries;
+- only the known names sit at the root, and the helper files the definition lists under
+  ``helpers/``: no directory, no ``..``, no absolute or drive path, no backslash, no symlink or
+  other special file, no encrypted member, no duplicate name, and at most
+  ``DEFINITION_ZIP_MAX_FILES`` entries. A helper file the definition does not list, or lists and
+  is missing, or whose sha256 or size differs, is a named refusal; a helper must be text;
 - the YAML is ``safe_load`` (no Python objects), bounded in size, with no aliases (a
   billion-laughs document) and no duplicate keys;
 - a refusal names its code and the offending path and never echoes a value from the file.
@@ -27,13 +29,14 @@ import re
 import stat
 import zipfile
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 
 from backend.constants import (
+    DEFINITION_HELPERS_DIR,
     DEFINITION_README_FILE,
     DEFINITION_README_MAX_BYTES,
     DEFINITION_SCHEMA_VERSIONS,
@@ -44,19 +47,24 @@ from backend.constants import (
     DEFINITION_ZIP_MAX_FILES,
     DEFINITION_ZIP_MAX_RATIO,
     DEFINITION_ZIP_RATIO_FLOOR_BYTES,
+    HELPER_FILE_MAX_BYTES,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_DEFINITION_SCHEMA_VERSIONS,
     SERVICE_FILES_MIN_CONTEXT_API,
+    SERVICE_HELPERS_MIN_CONTEXT_API,
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
 from backend.definitions.errors import DefinitionError
+from backend.environments import helper_files as helper_rules
 from backend.schemas.definitions import (
     DEFINITION_ADAPTER,
     DefinitionFileInfo,
+    DefinitionHelper,
     ServiceDefinition,
     WorkspaceDefinition,
     definition_json,
@@ -91,6 +99,9 @@ class ParsedDefinition:
     files: list[DefinitionFileInfo]
     source: str | None
     incompatible: DefinitionError | None = None
+    #: The helper files' text by path (as listed in ``definition.yaml``; the archive holds each
+    #: as ``helpers/<path>``). Verified against the listed sha256 and size.
+    helper_contents: dict[str, str] = field(default_factory=dict)
 
     @property
     def compatible(self) -> bool:
@@ -228,7 +239,34 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     _check_daemons_context_api(definition)
     _check_files_context_api(definition)
     _check_stream(definition)
+    _check_helpers_version(definition)
     return definition
+
+
+def _check_helpers_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """Helper files need a newer CollHive than one that does not know them: a workspace with
+    ``helpers`` declares ``definition_schema`` 3 or more, a service ``context_api`` 6 or more,
+    so an older CollHive says "needs a newer CollHive" instead of failing on an unknown field."""
+    if not definition.helpers:
+        return
+    if isinstance(definition, WorkspaceDefinition):
+        declared_schema = definition.requires.definition_schema
+        if declared_schema < WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA:
+            raise DefinitionError(
+                "definition_invalid",
+                "requires.definition_schema",
+                f"requires.definition_schema must be {WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA} "
+                f"or more for a workspace with helper files (it declares {declared_schema}).",
+            )
+        return
+    declared = definition.requires.context_api
+    if declared is not None and declared < SERVICE_HELPERS_MIN_CONTEXT_API:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.context_api",
+            f"requires.context_api must be {SERVICE_HELPERS_MIN_CONTEXT_API} or more for a "
+            f"service with helper files (it declares {declared}).",
+        )
 
 
 def _check_stream(definition: WorkspaceDefinition | ServiceDefinition) -> None:
@@ -349,11 +387,12 @@ def _check_member(info: zipfile.ZipInfo, seen: set[str]) -> None:
         raise DefinitionError(
             "zip_unsafe_path", None, "The archive holds a path that leaves its folder."
         )
-    if name.endswith("/") or "/" in name:
+    if name.endswith("/") or ("/" in name and not name.startswith(f"{DEFINITION_HELPERS_DIR}/")):
         raise DefinitionError(
             "zip_directory_entry",
             None,
-            "The archive must hold its files at the root, with no folders.",
+            "The archive must hold its files at the root (helper files under helpers/), with no "
+            "folder entries.",
         )
     if name in seen:
         raise DefinitionError("zip_duplicate_file", name, f"{name} appears twice in the archive.")
@@ -368,6 +407,8 @@ def _check_member(info: zipfile.ZipInfo, seen: set[str]) -> None:
 
 
 def _cap_for(name: str) -> int:
+    if name.startswith(f"{DEFINITION_HELPERS_DIR}/"):
+        return HELPER_FILE_MAX_BYTES
     if name == DEFINITION_YAML_FILE:
         return DEFINITION_YAML_MAX_BYTES
     if name == DEFINITION_README_FILE:
@@ -456,6 +497,8 @@ def parse_definition_upload(data: bytes) -> ParsedDefinition:
     )
     source: str | None = None
     allowed = {DEFINITION_YAML_FILE, DEFINITION_README_FILE}
+    helper_contents = _read_helpers(definition.helpers, files)
+    allowed.update(f"{DEFINITION_HELPERS_DIR}/{path}" for path in helper_contents)
     if isinstance(definition, ServiceDefinition):
         if definition.entry not in files:
             raise DefinitionError(
@@ -474,7 +517,35 @@ def parse_definition_upload(data: bytes) -> ParsedDefinition:
         files=[_info(name, content) for name, content in files.items()],
         source=source,
         incompatible=_compatibility(definition),
+        helper_contents=helper_contents,
     )
+
+
+def _read_helpers(listed: list[DefinitionHelper], files: dict[str, bytes]) -> dict[str, str]:
+    """The text of each helper file the definition lists, read from the files of the archive
+    (``helpers/<path>``): a listed file that is missing, whose size or sha256 differs from the
+    listing, or that is not UTF-8 text without a NUL byte is refused naming the file."""
+    out: dict[str, str] = {}
+    for helper in listed:
+        name = f"{DEFINITION_HELPERS_DIR}/{helper.path}"
+        data = files.get(name)
+        if data is None:
+            raise DefinitionError(
+                "helper_file_missing",
+                name,
+                f"{name} is listed in helpers but is not in the definition.",
+            )
+        if len(data) != helper.size or hashlib.sha256(data).hexdigest() != helper.sha256:
+            raise DefinitionError(
+                "helper_file_mismatch",
+                name,
+                f"{name} is not the size and sha256 listed for it in helpers; refused.",
+            )
+        try:
+            out[helper.path] = helper_rules.decode_text(helper.path, data)
+        except helper_rules.HelperFileError as exc:
+            raise DefinitionError("helper_file_invalid", name, str(exc)) from exc
+    return out
 
 
 # --- writing -------------------------------------------------------------------------------
@@ -494,15 +565,25 @@ def definition_yaml(definition: WorkspaceDefinition | ServiceDefinition) -> str:
 
 
 def build_definition_zip(
-    definition: WorkspaceDefinition | ServiceDefinition, source: str | None
+    definition: WorkspaceDefinition | ServiceDefinition,
+    source: str | None,
+    helper_contents: dict[str, str] | None = None,
 ) -> tuple[bytes, list[DefinitionFileInfo]]:
-    """The zip of a definition: ``definition.yaml`` and, for a service, its entry file.
+    """The zip of a definition: ``definition.yaml``, for a service its entry file and each helper
+    file under ``helpers/`` (*helper_contents*, the text of each path the definition lists).
     Returns the bytes and the files' hashes."""
     members: list[tuple[str, bytes]] = [
         (DEFINITION_YAML_FILE, definition_yaml(definition).encode("utf-8"))
     ]
     if isinstance(definition, ServiceDefinition):
         members.append((definition.entry, (source or "").encode("utf-8")))
+    for helper in definition.helpers:
+        members.append(
+            (
+                f"{DEFINITION_HELPERS_DIR}/{helper.path}",
+                (helper_contents or {})[helper.path].encode("utf-8"),
+            )
+        )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, content in members:

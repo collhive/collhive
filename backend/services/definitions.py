@@ -40,12 +40,14 @@ from backend.constants import (
     DEFINITION_ID_MAX_LENGTH,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
+    SERVICE_HELPERS_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
     SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+    WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
@@ -63,12 +65,14 @@ from backend.definitions.package import (
     build_definition_zip,
     parse_definition_upload,
 )
+from backend.environments import helper_files as helper_rules
 from backend.environments.service_validation import resolve_network_access
 from backend.environments.stdio_mcp_spec import LaunchSpecError, image_packages, parse_launch_spec
 from backend.schemas.definition_provenance import DefinitionFileInfo
 from backend.schemas.definitions import (
     DEFINITION_ID_PATTERN,
     DEFINITION_VERSION_PATTERN,
+    DefinitionHelper,
     DefinitionImportResponse,
     DefinitionNeeds,
     DefinitionPreviewResponse,
@@ -84,14 +88,15 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentCreate,
     ExecutionEnvironmentResponse,
 )
+from backend.schemas.helper_files import HelperFileBody
 from backend.schemas.service_stream import (
     ServiceStreamBlock,
     stream_tool_names,
     streaming_tools,
 )
 from backend.schemas.tool_services import ServiceCreate, ServiceResponse
+from backend.services import definition_helper_files, service_secrets, service_tool_settings
 from backend.services import execution_environments as environments
-from backend.services import service_secrets, service_tool_settings
 from backend.services import tool_services as services
 from backend.services._session import session
 from backend.services.actor import Actor
@@ -148,11 +153,45 @@ def parse_upload(data: bytes) -> ParsedDefinition:
 # --- definition -> create body ---------------------------------------------------------------
 
 
+def helper_bodies(
+    definition: WorkspaceDefinition | ServiceDefinition, contents: dict[str, str] | None
+) -> list[HelperFileBody]:
+    """The helper files a create takes: each listed file with the text read from the definition."""
+    return [
+        HelperFileBody(path=h.path, content=(contents or {})[h.path], executable=h.executable)
+        for h in definition.helpers
+    ]
+
+
+def listed_helpers(
+    helpers: list[dict[str, Any]],
+) -> tuple[list[DefinitionHelper], dict[str, str]]:
+    """The ``helpers`` list of a definition for stored helper files, sorted by path, and the
+    text of each by path (what the archive carries as ``helpers/<path>``)."""
+    ordered = sorted(helpers, key=lambda h: h["path"])
+    return (
+        [
+            DefinitionHelper(
+                path=h["path"],
+                sha256=helper_rules.sha256_of(h["content"]),
+                size=len(h["content"].encode("utf-8")),
+                executable=bool(h.get("executable", False)),
+            )
+            for h in ordered
+        ],
+        {h["path"]: h["content"] for h in ordered},
+    )
+
+
 def environment_create_body(
-    definition: WorkspaceDefinition, display_name: str, runner_id: UUID | None = None
+    definition: WorkspaceDefinition,
+    display_name: str,
+    runner_id: UUID | None = None,
+    helper_contents: dict[str, str] | None = None,
 ) -> ExecutionEnvironmentCreate:
     """The body an environment create takes for *definition*: disabled, named *display_name*, on
-    *runner_id* (None: follow the default runner)."""
+    *runner_id* (None: follow the default runner). *helper_contents*: the text of the helper
+    files the definition lists, by path."""
     return ExecutionEnvironmentCreate(
         display_name=display_name,
         enabled=False,
@@ -169,6 +208,7 @@ def environment_create_body(
         npm_packages=definition.npm_packages,
         allow_install_scripts=definition.allow_install_scripts,
         files=list(definition.files),
+        helper_files=helper_bodies(definition, helper_contents),
         internet_access=definition.internet_access,
         exec_tool_enabled=definition.exec_tool_enabled,
         idle_timeout_seconds=definition.idle_timeout_seconds,
@@ -224,10 +264,11 @@ def service_create_body(
     source: str,
     display_name: str,
     runner_id: UUID | None = None,
+    helper_contents: dict[str, str] | None = None,
 ) -> ServiceCreate:
     """The body a service create takes for *definition* and its entry file: disabled,
     named *display_name*, without an OAuth client, on *runner_id* (None: follow the default
-    runner)."""
+    runner). *helper_contents*: the text of the helper files the definition lists, by path."""
     # The lifecycle settings a definition does not state are the create's own defaults.
     stated = {
         field: value
@@ -246,6 +287,7 @@ def service_create_body(
         pip_packages=definition.pip_packages,
         npm_packages=definition.npm_packages,
         files=list(definition.files),
+        helper_files=helper_bodies(definition, helper_contents),
         allow_install_scripts=definition.allow_install_scripts,
         network_allowlist=definition.network_allowlist,
         network_access=definition.network_access,
@@ -288,6 +330,7 @@ def _needs(
             packages=definition.packages,
             allow_install_scripts=definition.allow_install_scripts,
             files=list(definition.files),
+            helpers=list(definition.helpers),
             network_allowlist=definition.network_allowlist,
             network_access=resolve_network_access(
                 definition.network_access, definition.network_allowlist
@@ -310,6 +353,7 @@ def _needs(
         packages=definition.packages,
         allow_install_scripts=definition.allow_install_scripts,
         files=list(definition.files),
+        helpers=list(definition.helpers),
         internet_access=definition.internet_access,
         cpus=definition.cpus,
         memory_mib=definition.memory_mib,
@@ -329,12 +373,16 @@ def _validated(parsed: ParsedDefinition, display_name: str) -> None:
     try:
         if isinstance(definition, ServiceDefinition):
             services.validate_create(
-                service_create_body(definition, parsed.source or "", display_name),
+                service_create_body(
+                    definition, parsed.source or "", display_name, None, parsed.helper_contents
+                ),
                 defer_oauth_client=True,
                 declared_secrets=len(definition.secrets),
             )
         else:
-            environments.validate_create(environment_create_body(definition, display_name))
+            environments.validate_create(
+                environment_create_body(definition, display_name, None, parsed.helper_contents)
+            )
     except ValidationError as exc:
         raise _in_definition_terms(exc) from exc
 
@@ -406,14 +454,18 @@ async def import_definition(
         if isinstance(definition, ServiceDefinition):
             created: ServiceResponse | ExecutionEnvironmentResponse = await services.create_service(
                 actor,
-                service_create_body(definition, parsed.source or "", name, runner_id),
+                service_create_body(
+                    definition, parsed.source or "", name, runner_id, parsed.helper_contents
+                ),
                 provenance=record,
                 defer_oauth_client=True,
                 declared_secrets=len(definition.secrets),
             )
         else:
             created = await environments.create_execution_environment(
-                actor, environment_create_body(definition, name, runner_id), provenance=record
+                actor,
+                environment_create_body(definition, name, runner_id, parsed.helper_contents),
+                provenance=record,
             )
     except ValidationError as exc:
         raise _in_definition_terms(exc) from exc
@@ -483,9 +535,11 @@ def _export_identity(
 
 
 def _packaged(
-    definition: WorkspaceDefinition | ServiceDefinition, source: str | None
+    definition: WorkspaceDefinition | ServiceDefinition,
+    source: str | None,
+    helper_contents: dict[str, str] | None = None,
 ) -> ExportedDefinition:
-    content, files = build_definition_zip(definition, source)
+    content, files = build_definition_zip(definition, source, helper_contents)
     return ExportedDefinition(
         filename=f"{definition.id}-{definition.version}.zip",
         content=content,
@@ -509,6 +563,9 @@ async def export_environment(
         environment.imported_from.definition_version if environment.imported_from else None,
     )
     live_view = any(t.live_view for t in environment.tools)
+    helpers, helper_contents = listed_helpers(
+        await definition_helper_files.environment_helper_files(environment_id)
+    )
     try:
         definition = WorkspaceDefinition(
             kind="workspace",
@@ -518,8 +575,16 @@ async def export_environment(
             version=chosen_version,
             # An export with a tool that has a live view needs the newer format, so an older
             # CollHive refuses it instead of dropping the setting.
+            # An export declares exactly what it needs: helper files need the newest format, a
+            # live view the one before it, else 1.
             requires=DefinitionRequires(
-                definition_schema=WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA if live_view else 1
+                definition_schema=(
+                    WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
+                    if helpers
+                    else WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA
+                    if live_view
+                    else 1
+                )
             ),
             base_image=environment.base_image,
             packages=environment.packages,
@@ -529,6 +594,7 @@ async def export_environment(
             npm_packages=environment.npm_packages,
             allow_install_scripts=environment.allow_install_scripts,
             files=list(environment.files),
+            helpers=helpers,
             internet_access=environment.internet_access,
             exec_tool_enabled=environment.exec_tool_enabled,
             idle_timeout_seconds=environment.idle_timeout_seconds,
@@ -566,7 +632,7 @@ async def export_environment(
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
-    return _packaged(definition, None)
+    return _packaged(definition, None, helper_contents)
 
 
 _HOOK_NAME_RE = re.compile(r"\b(?:forget_user|forgetUser)\b")
@@ -589,10 +655,19 @@ def _reads_streaming_flag(source: str, runtime: str) -> bool:
 
 async def _export_source(
     service: ServiceResponse, revision_id: UUID | None
-) -> tuple[str, list[str], list[Any] | None, list[Any], dict[str, Any] | None, list[str] | None]:
+) -> tuple[
+    str,
+    list[str],
+    list[Any] | None,
+    list[Any],
+    dict[str, Any] | None,
+    list[str] | None,
+    list[dict[str, Any]],
+]:
     """The code to export (the chosen version's, else the published version's, else the draft),
-    the hooks that version declares, its daemons, its build-time files and its live view
-    definition (a version's are frozen on it, like its code; the draft's are the service's own).
+    the hooks that version declares, its daemons, its build-time files, its live view
+    definition and its helper files (a version's are frozen on it, like its code; the draft's are
+    the service's own).
 
     A draft's hooks are stored too (``finish_revision`` records them on every succeeded build),
     so with nothing published and no *revision_id* they come from the newest succeeded revision
@@ -602,6 +677,7 @@ async def _export_source(
     names (Python ``forget_user``, Node ``forgetUser``): a hit counts as the hook, which at
     worst declares ``context_api`` 2 for a service that does not register it."""
     draft_files = [f.model_dump() for f in service.files]
+    draft_helpers = await definition_helper_files.service_helper_files(service.id)
     draft_stream = service.stream.model_dump(mode="json") if service.stream else None
     # None: the draft's tools are not known yet (never built), so nothing can be said against it.
     draft_tools = [t.name for t in service.tools] or None
@@ -630,10 +706,19 @@ async def _export_source(
                     draft_files,
                     draft_stream,
                     [t["name"] for t in built.tools or [] if isinstance(t, dict)],
+                    draft_helpers,
                 )
             if service.runtime == ServiceRuntime.STDIO_MCP:
                 # A launch spec cannot register hooks (see ``forget_user_hook``): no scan.
-                return service.source, [], service.daemons or None, draft_files, draft_stream, None
+                return (
+                    service.source,
+                    [],
+                    service.daemons or None,
+                    draft_files,
+                    draft_stream,
+                    None,
+                    [],
+                )
             return (
                 service.source,
                 _scan_hooks(service.source),
@@ -641,6 +726,7 @@ async def _export_source(
                 draft_files,
                 draft_stream,
                 draft_tools,
+                draft_helpers,
             )
         revision = (
             await db.execute(
@@ -658,6 +744,7 @@ async def _export_source(
             list(revision.files or []),
             revision.stream or None,
             [t["name"] for t in revision.tools or [] if isinstance(t, dict)],
+            [dict(h) for h in revision.helper_files or []],
         )
 
 
@@ -673,7 +760,10 @@ async def export_service(
     names the service stores or its code reads, never a value. ``NotFoundError`` (404);
     ``ValidationError`` (422) for a malformed *definition_id* or *version*."""
     service = await services.get_service(service_id)
-    source, hooks, daemons, files, stream, tool_names = await _export_source(service, revision_id)
+    source, hooks, daemons, files, stream, tool_names, stored_helpers = await _export_source(
+        service, revision_id
+    )
+    helpers, helper_contents = listed_helpers(stored_helpers)
     # The admin's per-tool switches over the exported version's definition: the effective
     # settings are what is written.
     switches = {
@@ -710,8 +800,10 @@ async def export_service(
             stream,
             streaming,
             _reads_streaming_flag(source, service.runtime),
+            helpers,
         ),
         source,
+        helper_contents,
     )
 
 
@@ -742,6 +834,7 @@ def _service_definition(
     stream: dict[str, Any] | None,
     streaming: list[str],
     reads_streaming_flag: bool = False,
+    helpers: list[DefinitionHelper] | None = None,
 ) -> ServiceDefinition:
     try:
         return _build_service_definition(
@@ -755,6 +848,7 @@ def _service_definition(
             stream,
             streaming,
             reads_streaming_flag,
+            helpers,
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
@@ -783,6 +877,7 @@ def _build_service_definition(
     stream: dict[str, Any] | None,
     streaming: list[str],
     reads_streaming_flag: bool = False,
+    helpers: list[DefinitionHelper] | None = None,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -797,7 +892,9 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
+                SERVICE_HELPERS_MIN_CONTEXT_API
+                if helpers
+                else SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
                 if reads_streaming_flag
                 else SERVICE_STREAM_MIN_CONTEXT_API
                 if streaming
@@ -821,6 +918,7 @@ def _build_service_definition(
         pip_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.pip_packages,
         npm_packages=[] if service.runtime == ServiceRuntime.STDIO_MCP else service.npm_packages,
         files=files,
+        helpers=helpers or [],
         allow_install_scripts=service.allow_install_scripts,
         network_allowlist=service.network_allowlist,
         # Only when the allowlist does not already say it (in practice `public_web`): a none or
