@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import fcntl
 import os
+import shutil
 import struct
 import subprocess
 import termios
@@ -38,6 +39,22 @@ def jpeg_of_size(size: int) -> bytes:
     return jpeg(b"\x11" * (size - base))
 
 
+# `head` is what the relay copies a record to its stdout with. A test that must hold the relay in
+# the middle of a delivery puts this wrapper first on the relay's PATH: while the file `hold` exists
+# in the control directory it touches `in-delivery` and waits for `hold` to go, then runs the real
+# `head`. It does not depend on how much a pipe holds or on what a kernel does with a full one.
+HEAD_WRAPPER = """#!/bin/sh
+for _last; do :; done
+case $_last in
+  */taken)
+    if [ -e "$HEAD_CONTROL/hold" ]; then
+      : > "$HEAD_CONTROL/in-delivery"
+      while [ -e "$HEAD_CONTROL/hold" ]; do sleep 0.05; done
+    fi;;
+esac
+exec "$REAL_HEAD" "$@"
+"""
+
 # How long a test waits for the relay before it fails, in seconds.
 FLUSH_WAIT_SECONDS = 15
 F_SETPIPE_SZ, F_GETPIPE_SZ = 1031, 1032  # Linux; the fcntl module has no names for them
@@ -55,6 +72,7 @@ class LocalRelay:
         self._parser = RecordParser()
         self._process: asyncio.subprocess.Process | None = None
         self._read_fd = -1
+        self.control = directory.parent / f"{directory.name}.control"
         self.pipe_bytes = 0
         self._stderr_path = directory.parent / f"{directory.name}.stderr"
         # The most the spool held at once, watched while the relay runs (polled every few
@@ -76,6 +94,13 @@ class LocalRelay:
             assert self.pipe_bytes <= 65536, f"the relay's pipe holds {self.pipe_bytes} bytes"
             self._stderr_path = self.directory.parent / f"{self.directory.name}.stderr"
             self._stderr_path.parent.mkdir(parents=True, exist_ok=True)
+            self.control = self.directory.parent / f"{self.directory.name}.control"
+            (self.control / "bin").mkdir(parents=True, exist_ok=True)
+            wrapper = self.control / "bin" / "head"
+            wrapper.write_text(HEAD_WRAPPER)
+            wrapper.chmod(0o755)
+            real_head = shutil.which("head")
+            assert real_head, "no head on PATH"
             with open(self._stderr_path, "wb") as stderr:
                 self._process = await asyncio.create_subprocess_exec(
                     "/bin/sh",
@@ -86,7 +111,13 @@ class LocalRelay:
                     stdout=write_fd,
                     stderr=stderr,
                     stdin=subprocess.DEVNULL,
-                    env={**os.environ, "STREAM_RELAY_TRACE": "1"},
+                    env={
+                        **os.environ,
+                        "STREAM_RELAY_TRACE": "1",
+                        "PATH": f"{self.control / 'bin'}:{os.environ['PATH']}",
+                        "HEAD_CONTROL": str(self.control),
+                        "REAL_HEAD": real_head,
+                    },
                     start_new_session=True,
                 )
         except BaseException:
@@ -151,6 +182,22 @@ class LocalRelay:
             else:
                 self.records.append(record)
 
+    def hold_deliveries(self) -> None:
+        """From now on a delivery stops, with its file in `taken` and its header written, until
+        `release_deliveries()`."""
+        (self.control / "hold").touch()
+
+    def release_deliveries(self) -> None:
+        (self.control / "hold").unlink(missing_ok=True)
+
+    async def wait_in_delivery(self) -> None:
+        """Wait until the relay is held in a delivery (bounded)."""
+        for _ in range(int(FLUSH_WAIT_SECONDS / 0.02)):
+            if (self.control / "in-delivery").exists():
+                return
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"the relay never reached a delivery\n{self.describe()}")
+
     def pause_reading(self) -> None:
         """Stop reading the relay's stdout. It then blocks writing it as soon as the pipe (a few
         KiB) is full, in the middle of a delivery, as when the runner pauses it."""
@@ -212,6 +259,7 @@ class LocalRelay:
                 lines.append(f"{name}: absent")
         with contextlib.suppress(OSError):
             lines.append(f"bell: {self.bell_pending()} bytes of rings unread")
+        lines.append(f"held in a delivery: {(self.control / 'in-delivery').exists()}")
         lines.append(f"records: {[(r.kind, len(r.data)) for r in self.records]}")
         with contextlib.suppress(OSError):
             lines.append(f"relay stderr: {self._stderr_path.read_text(errors='replace')[-2000:]!r}")

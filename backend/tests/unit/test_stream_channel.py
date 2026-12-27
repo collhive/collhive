@@ -522,32 +522,30 @@ async def test_the_relay_takes_a_slot_frame_whole_skips_a_stale_ring_and_refuses
     assert not left and not leftover
 
 
-def relay_with_own_stdout(tmp_path, *, nonblocking: bool):
-    """The real relay script with a pipe made here as its stdout (a 4 KiB one, optionally not
-    blocking), after it has said READY. Returns the process, our end of the pipe and the channel
-    directory."""
-    import fcntl
+def relay_with_failing_head(tmp_path, head_body: str):
+    """The real relay script, with a `head` first on its PATH that runs *head_body* instead of
+    copying (the copy of a record to stdout failing, deterministically, whatever the kernel does
+    with a full pipe), after it has said READY. Returns the process and the channel directory."""
     import select
 
-    reader, writer = os.pipe()
-    fcntl.fcntl(reader, 1031, 4096)  # F_SETPIPE_SZ
-    if nonblocking:
-        os.set_blocking(writer, False)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "head").write_text(f"#!/bin/sh\n{head_body}\n")
+    (bin_dir / "head").chmod(0o755)
     directory = tmp_path / "ch"
     process = subprocess.Popen(
         ["/bin/sh", "-c", RELAY_SCRIPT, "sh", str(directory)],
         stdin=subprocess.DEVNULL,
-        stdout=writer,
+        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={**os.environ, "STREAM_RELAY_TRACE": "1"},
+        env={**os.environ, "STREAM_RELAY_TRACE": "1", "PATH": f"{bin_dir}:{os.environ['PATH']}"},
         start_new_session=True,
     )
-    os.close(writer)
     ready = b""
     while not ready.endswith(b"R 0 0\n"):
-        assert select.select([reader], [], [], 10)[0], "the relay did not say READY"
-        ready += os.read(reader, 6 - len(ready))
-    return process, reader, directory
+        assert select.select([process.stdout], [], [], 10)[0], "the relay did not say READY"
+        ready += os.read(process.stdout.fileno(), 6 - len(ready))
+    return process, directory
 
 
 def ring_a_record(directory, size: int) -> None:
@@ -559,32 +557,26 @@ def ring_a_record(directory, size: int) -> None:
         os.close(fd)
 
 
-def test_a_relay_whose_channel_cannot_be_written_stops_and_never_claims_the_frame(tmp_path):
-    """The pipe is not blocking and full: the write fails part-way. The relay says so, ends, and
-    never reports the record as delivered (the runner sees the channel end)."""
-    process, reader, directory = relay_with_own_stdout(tmp_path, nonblocking=True)
+@pytest.mark.parametrize(
+    ("head_body", "status"),
+    [("exit 1", 1), ("kill -PIPE $$", 141)],
+    ids=["write fails", "killed by SIGPIPE"],
+)
+def test_a_relay_whose_copy_to_the_channel_fails_stops_and_never_claims_the_frame(
+    tmp_path, head_body, status
+):
+    """The copy of a record to stdout fails (the reader is gone, or a full non-blocking pipe):
+    the relay says so with the status, ends, and never reports the record as delivered, so the
+    runner sees the channel end."""
+    process, directory = relay_with_failing_head(tmp_path, head_body)
     try:
-        ring_a_record(directory, 200 * 1024)
-        _, stderr = process.communicate(timeout=20)
+        ring_a_record(directory, 50 * 1024)
+        _, stderr = process.communicate(timeout=10)
         text = stderr.decode()
         assert process.returncode == 1, text
-        assert "writing the channel failed" in text, text
+        assert f"writing the channel failed (status {status})" in text, text
         assert "delivered" not in text, text
         assert not (directory / "spool" / "aaaa").exists()
     finally:
-        os.close(reader)
         if process.poll() is None:
             os.killpg(process.pid, 9)
-
-
-def test_a_relay_whose_reader_is_gone_ends_and_never_claims_the_frame(tmp_path):
-    process, reader, directory = relay_with_own_stdout(tmp_path, nonblocking=False)
-    os.close(reader)
-    ring_a_record(directory, 200 * 1024)
-    try:
-        _, stderr = process.communicate(timeout=20)
-    finally:
-        if process.poll() is None:
-            os.killpg(process.pid, 9)
-    assert process.returncode != 0
-    assert "delivered" not in stderr.decode()

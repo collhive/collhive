@@ -632,7 +632,7 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
             os.kill(pid, signal.SIGSTOP)
             stick(spool, "a")
             await threaded(write_frames, runtime, relay, tmp_path, [big, big + 1])
-            relay.pause_reading()
+            relay.hold_deliveries()
             # The relay is stopped: what the writers left is exactly known. One file in the
             # slot, the newer frame whole, and the bell holds the two rings written (a stale one
             # and its replacement: `slot-` + 13 digits + 8 characters + newline each).
@@ -644,24 +644,18 @@ def test_a_stale_slot_ring_never_delivers_a_newer_frame_ahead_of_the_spool(runti
                 f"the bell does not hold the two rings\n{relay.describe()}"
             )
             os.kill(pid, signal.SIGCONT)
-            # The relay takes the slot's frame and is stuck writing it: `taken` exists only while
-            # it copies it, so it being there proves the relay is mid-delivery (blocked on the pipe,
-            # which the fixture made the smallest the kernel allows).
-            for _ in range(200):
-                if (relay.directory / "taken").exists() and not list(slot.iterdir()):
-                    break
-                await asyncio.sleep(0.05)
+            # The relay takes the slot's frame and is held in its delivery (a `head` that waits):
+            # `taken` is then the frame being copied, and nothing was delivered.
+            await relay.wait_in_delivery()
             assert (relay.directory / "taken").exists(), (
                 f"the relay is not mid-delivery\n{relay.describe()}"
             )
-            assert not relay.records, (
-                f"the relay delivered a frame it should be stuck writing\n{relay.describe()}"
-            )
+            assert not list(slot.iterdir()), f"the slot still holds a frame\n{relay.describe()}"
             unstick(spool, "a")
             await threaded(write_frames, runtime, relay, tmp_path, [300, 301])
             stick(spool, "b")
             await threaded(write_frames, runtime, relay, tmp_path, [400, 401])
-            relay.resume_reading()
+            relay.release_deliveries()
             await relay.flush()
             return frame_sizes_of(relay), relay.error
 
