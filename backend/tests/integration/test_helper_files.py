@@ -573,3 +573,168 @@ async def test_a_service_without_helpers_exports_no_helper_key(db, admin):
     document = yaml.safe_load(files["definition.yaml"])
     assert "helpers" not in document
     assert not [n for n in files if n.startswith("helpers/")]
+
+
+# --- no content in a card, a trace or an audit row ---------------------------------------------
+
+_SECRET = "TOP-SECRET-BODY-12345"
+
+
+class _Traces:
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def __call__(self, audit_event_id, seq, event_type, actor, payload) -> None:
+        self.events.append((event_type, payload))
+
+    def text(self) -> str:
+        return repr(self.events)
+
+
+@pytest.fixture
+def traces():
+    recorder = _Traces()
+    with patch("backend.admin_agent.tools.wrapper.write_trace_event", recorder):
+        yield recorder
+
+
+def _two_files(secret: str = _SECRET) -> list[dict]:
+    return [
+        {"path": "lib/a.py", "content": f"A = '{secret}'\n", "executable": False},
+        {"path": "bin/b.sh", "content": f"echo {secret}\n", "executable": True},
+    ]
+
+
+def _confirm_events(traces: _Traces) -> list[dict]:
+    return [p for t, p in traces.events if str(getattr(t, "value", t)) == "admin_confirm"]
+
+
+@pytest.mark.asyncio
+async def test_no_helper_content_reaches_a_card_a_trace_or_an_audit_row(db, admin, audit, traces):
+    actor = make_actor(admin)
+    async with _client(_app(admin)) as client:
+        env = await _environment(client)
+        service = await _service(client)
+    env_tool = [{"name": "go", "argv_template": ["/opt/collhive/definition/run.sh"]}]
+    cases = [
+        (
+            "write_environment_helper_file",
+            {"environment_id": env, "path": "lib/a.txt", "content": _SECRET, "executable": False},
+        ),
+        (
+            "write_service_helper_file",
+            {"service_id": service, "path": "lib/a.txt", "content": _SECRET, "executable": True},
+        ),
+        (
+            "create_environment",
+            {"display_name": "Made", "tools": env_tool, "helper_files": _two_files()},
+        ),
+        ("update_environment", {"environment_id": env, "helper_files": _two_files()}),
+        (
+            "create_service",
+            {
+                "display_name": "Made svc",
+                "runtime": "python",
+                "source": "from collhive import tool\n",
+                "helper_files": _two_files(),
+            },
+        ),
+        ("update_service", {"service_id": service, "helper_files": _two_files()}),
+        # A second, one-file update: the shape that once printed its content.
+        ("update_service", {"service_id": service, "helper_files": _two_files()[:1]}),
+        ("delete_service_helper_file", {"service_id": service, "path": "lib/a.py"}),
+    ]
+    for name, args in cases:
+        tool = get_admin_tool(name)
+        parsed = tool.input_model(**args)
+        if tool.confirm_details is not None:
+            card = await tool.confirm_details(parsed, actor=actor)
+            assert _SECRET not in repr(card.rows) + repr(card.notes), name
+        result = await _run(name, args, actor, confirm_cb=_approve)
+        assert result.status == "success", (name, result)
+
+    assert traces.events and _confirm_events(traces), "the confirm events were recorded"
+    assert _SECRET not in traces.text(), "a trace holds helper content"
+    assert _SECRET not in repr(audit.calls), "an audit row holds helper content"
+
+
+@pytest.mark.asyncio
+async def test_the_cards_list_each_file_by_path_size_hash_and_flag(db, admin, traces):
+    actor = make_actor(admin)
+    async with _client(_app(admin)) as client:
+        env = await _environment(client)
+        service = await _service(client)
+    for name, key, ident in (
+        ("update_environment", "environment_id", env),
+        ("update_service", "service_id", service),
+    ):
+        tool = get_admin_tool(name)
+        card = await tool.confirm_details(
+            tool.input_model(**{key: ident, "helper_files": _two_files()}), actor=actor
+        )
+        [row] = [r for r in card.rows if r[0] == "Helper files"]
+        assert "lib/a.py" in row[2] and "bin/b.sh" in row[2] and "executable" in row[2]
+        assert "bytes" in row[2]
+        assert row[1] == "none"
+    # A service's helper change is a new version, like its code.
+    tool = get_admin_tool("update_service")
+    card = await tool.confirm_details(
+        tool.input_model(service_id=service, helper_files=_two_files()), actor=actor
+    )
+    assert any("unpublished draft" in n for n in card.notes)
+    # The trace keeps the labels only.
+    result = await _run(
+        "update_service",
+        {"service_id": service, "helper_files": _two_files()},
+        actor,
+        confirm_cb=_approve,
+    )
+    assert result.status == "success"
+    [event] = _confirm_events(traces)
+    assert event["confirm_rows"] == [["Helper files"]] and "lib/a.py" not in repr(event)
+
+
+@pytest.mark.asyncio
+async def test_the_write_card_says_replaces_when_the_file_exists(db, admin):
+    actor = make_actor(admin)
+    async with _client(_app(admin)) as client:
+        service = await _service(client)
+        assert (
+            await client.put(f"{_SERVICES}/{service}/helper-files/lib/a.txt", json=_put("old"))
+        ).status_code == 200
+    tool = get_admin_tool("write_service_helper_file")
+    fresh = await tool.confirm_details(
+        tool.input_model(service_id=service, path="lib/new.txt", content="x"), actor=actor
+    )
+    assert fresh.notes == ["Creates a new helper file in the service draft."]
+    # Case-insensitive: the existing file is the one replaced.
+    again = await tool.confirm_details(
+        tool.input_model(service_id=service, path="LIB/A.txt", content="new body"), actor=actor
+    )
+    assert again.notes[0].startswith("Replaces the existing helper file 'lib/a.txt'")
+    assert "new body" not in repr(again.rows) + repr(again.notes)
+
+
+@pytest.mark.asyncio
+async def test_adding_a_file_never_replaces_one_and_a_put_still_does(db, admin):
+    async with _client(_app(admin)) as client:
+        for base, ident in (
+            (_ENVS, await _environment(client)),
+            (_SERVICES, await _service(client)),
+        ):
+            url = f"{base}/{ident}/helper-files"
+            body = {"path": "lib/a.txt", "content": "first", "executable": False}
+            assert (await client.post(url, json=body)).status_code == 201
+            for path in ("lib/a.txt", "LIB/A.TXT"):
+                clash = await client.post(url, json={**body, "path": path, "content": "second"})
+                assert clash.status_code == 409, clash.text
+            listed = (await client.get(url)).json()
+            assert [f["path"] for f in listed["files"]] == ["lib/a.txt"]
+            read = (await client.get(f"{url}/lib/a.txt")).json()
+            assert read["content"] == "first"
+            # An edit of the file in place (PUT) replaces it.
+            put = await client.put(f"{url}/lib/a.txt", json=_put("third"))
+            assert put.status_code == 200
+            assert (await client.get(f"{url}/lib/a.txt")).json()["content"] == "third"
+            # A refused file is a 422 on create as on replace.
+            assert (await client.post(url, json={**body, "path": ".bad"})).status_code == 422

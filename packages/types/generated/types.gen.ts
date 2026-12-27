@@ -6892,6 +6892,31 @@ export type HelperFileBody = {
 };
 
 /**
+ * HelperFileCreate
+ *
+ * Add a NEW helper file (``POST``): the path, the content and the executable flag. A file at
+ * that path already (compared ignoring case) is a 409, never a silent replace.
+ */
+export type HelperFileCreate = {
+    /**
+     * Content
+     */
+    content: string;
+    /**
+     * Executable
+     */
+    executable?: boolean;
+    /**
+     * Rename To
+     */
+    rename_to?: null;
+    /**
+     * Path
+     */
+    path: string;
+};
+
+/**
  * HelperFileRead
  */
 export type HelperFileRead = {
@@ -22722,6 +22747,36 @@ export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetR
 
 export type ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponse = ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponses[keyof ListHelperFilesApiAdminToolsEnvironmentsEnvironmentIdHelperFilesGetResponses];
 
+export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostData = {
+    body: HelperFileCreate;
+    path: {
+        /**
+         * Environment Id
+         */
+        environment_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/{environment_id}/helper-files';
+};
+
+export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostError = CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors[keyof CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors];
+
+export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: HelperFilesResponse;
+};
+
+export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostResponse = CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostResponses[keyof CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostResponses];
+
 export type DeleteHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPathDeleteData = {
     body?: never;
     path: {
@@ -23689,6 +23744,36 @@ export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses
 };
 
 export type ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponse = ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses[keyof ListHelperFilesApiAdminToolsServicesServiceIdHelperFilesGetResponses];
+
+export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostData = {
+    body: HelperFileCreate;
+    path: {
+        /**
+         * Service Id
+         */
+        service_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/services/{service_id}/helper-files';
+};
+
+export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostError = CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors[keyof CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors];
+
+export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: HelperFilesResponse;
+};
+
+export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostResponse = CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostResponses[keyof CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostResponses];
 
 export type DeleteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathDeleteData = {
     body?: never;

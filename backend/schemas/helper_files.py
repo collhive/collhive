@@ -67,6 +67,14 @@ class HelperFileWrite(BaseModel):
     )
 
 
+class HelperFileCreate(HelperFileWrite):
+    """Add a NEW helper file (``POST``): the path, the content and the executable flag. A file at
+    that path already (compared ignoring case) is a 409, never a silent replace."""
+
+    path: str
+    rename_to: None = None  # a create never renames
+
+
 class HelperFilesResponse(BaseModel):
     """The helper files of a workspace or service draft, with the limits."""
 

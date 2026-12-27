@@ -44,7 +44,12 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.api.admin.deps import AdminActor
 from backend.constants import SERVICE_CALL_FILES_MAX_BYTES, SERVICE_TRY_ARGUMENTS_MAX_BYTES
-from backend.schemas.helper_files import HelperFileRead, HelperFilesResponse, HelperFileWrite
+from backend.schemas.helper_files import (
+    HelperFileCreate,
+    HelperFileRead,
+    HelperFilesResponse,
+    HelperFileWrite,
+)
 from backend.schemas.tool_services import (
     SERVICE_REFUSAL_RESPONSES,
     ServiceBuildResponse,
@@ -513,6 +518,32 @@ async def list_helper_files(service_id: UUID, admin: AdminActor) -> HelperFilesR
         return await _list_helper_files(service_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{service_id}/helper-files",
+    response_model=HelperFilesResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_helper_file(
+    service_id: UUID, body: HelperFileCreate, admin: AdminActor
+) -> HelperFilesResponse:
+    """Add a NEW helper file: 409 when one exists at that path (ignoring case), 422 for a
+    refused file."""
+    try:
+        return await _write_helper_file(
+            admin,
+            service_id,
+            body.path,
+            HelperFileWrite(content=body.content, executable=body.executable),
+            must_exist=False,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get("/{service_id}/helper-files/{path:path}", response_model=HelperFileRead)

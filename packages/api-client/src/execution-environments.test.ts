@@ -191,4 +191,22 @@ describe("helper file wrappers", () => {
     );
     expect(del.call().method).toBe("DELETE");
   });
+
+  it("creates a helper file with a POST on the collection route", async () => {
+    const post = setup(201, {});
+    await post.client.admin.createEnvironmentHelperFile("e1", {
+      path: "a b.py",
+      content: "x",
+      executable: false,
+    });
+    expect(post.call()).toEqual({
+      url: `${BASE}/e1/helper-files`,
+      method: "POST",
+      body: { path: "a b.py", content: "x", executable: false },
+    });
+    const svc = setup(201, {});
+    await svc.client.admin.createServiceHelperFile("s1", { path: "a.py", content: "" });
+    expect(svc.call().url).toBe("http://localhost:8000/api/admin/tools/services/s1/helper-files");
+    expect(svc.call().method).toBe("POST");
+  });
 });

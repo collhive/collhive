@@ -22,10 +22,12 @@ from backend.constants import (
     HELPER_FILES_MAX_COUNT,
     HELPER_FILES_MAX_TOTAL_BYTES,
 )
+from backend.environments import helper_files as helper_rules
 from backend.schemas.helper_files import HelperFileRead, HelperFilesResponse, HelperFileWrite
 from backend.services import definition_helper_files as helper_files
 from backend.services.actor import Actor
 from backend.services.confirm_details import ConfirmDetails
+from backend.services.errors import NotFoundError
 
 _RULES = (
     f"A helper file is a UTF-8 text file (no binary): at most {HELPER_FILES_MAX_COUNT} files, "
@@ -84,27 +86,49 @@ def _environment_route(environment_id: UUID) -> str:
     return f"{ADMIN_PAGE_ROUTES[AdminPage.ENVIRONMENTS]}/{environment_id}"
 
 
-def _write_details(args: HelperFileWrite, path: str, noun: str) -> ConfirmDetails:
-    size = len(args.content.encode("utf-8"))
+def _write_details(
+    args: HelperFileWrite, path: str, noun: str, existing: HelperFilesResponse | None
+) -> ConfirmDetails:
+    """The card: path, size, sha and flag, never the content; "replaces" when a file is there."""
+    folded = path.lower()
+    there = next(
+        (f for f in (existing.files if existing else []) if f.path.lower() == folded), None
+    )
+    content = {
+        "content": args.content,
+        "path": args.rename_to or path,
+        "executable": args.executable,
+    }
     rows = [
         ["Path", path],
         *([["Renamed to", args.rename_to]] if args.rename_to else []),
-        ["Size", f"{size} bytes"],
+        ["File", helper_rules.card_text([content])],
         ["Executable", "yes" if args.executable else "no"],
     ]
-    return ConfirmDetails(
-        columns=["", "Value"],
-        rows=rows,
-        notes=[f"Creates the {noun}'s helper file, or replaces the one at that path."],
-    )
+    if there is None:
+        note = f"Creates a new helper file in the {noun}."
+    else:
+        note = (
+            f"Replaces the existing helper file {there.path!r} of the {noun} "
+            f"({there.size} bytes, sha256 {there.sha256[:12]})."
+        )
+    return ConfirmDetails(columns=["", "Value"], rows=rows, notes=[note])
 
 
 async def _env_write_details(args: WriteEnvironmentHelperInput, *, actor: Actor) -> ConfirmDetails:
-    return _write_details(args, args.path, "workspace")
+    try:
+        existing = await helper_files.list_environment_helpers(args.environment_id)
+    except NotFoundError:
+        existing = None
+    return _write_details(args, args.path, "workspace", existing)
 
 
 async def _service_write_details(args: WriteServiceHelperInput, *, actor: Actor) -> ConfirmDetails:
-    return _write_details(args, args.path, "service draft")
+    try:
+        existing = await helper_files.list_service_helpers(args.service_id)
+    except NotFoundError:
+        existing = None
+    return _write_details(args, args.path, "service draft", existing)
 
 
 @admin_tool(

@@ -88,6 +88,7 @@ import type {
   ExecutionEnvironmentResponse,
   GraphValidateResponse,
   HealthResponse,
+  HelperFileCreate,
   HelperFileRead,
   HelperFilesResponse,
   HelperFileWrite,
@@ -884,6 +885,12 @@ export function createClient(config: ClientConfig) {
           `/api/admin/tools/environments/${environmentId}/helper-files/${helperPath(path)}`
         ),
 
+      createEnvironmentHelperFile: (
+        environmentId: string,
+        body: HelperFileCreate
+      ): Promise<HelperFilesResponse> =>
+        http("POST", `/api/admin/tools/environments/${environmentId}/helper-files`, { body }),
+
       writeEnvironmentHelperFile: (
         environmentId: string,
         path: string,
@@ -911,6 +918,12 @@ export function createClient(config: ClientConfig) {
 
       readServiceHelperFile: (serviceId: string, path: string): Promise<HelperFileRead> =>
         http("GET", `/api/admin/tools/services/${serviceId}/helper-files/${helperPath(path)}`),
+
+      createServiceHelperFile: (
+        serviceId: string,
+        body: HelperFileCreate
+      ): Promise<HelperFilesResponse> =>
+        http("POST", `/api/admin/tools/services/${serviceId}/helper-files`, { body }),
 
       writeServiceHelperFile: (
         serviceId: string,

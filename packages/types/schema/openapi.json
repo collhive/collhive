@@ -8200,6 +8200,63 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Create Helper File",
+        "description": "Add a NEW helper file: 409 when one exists at that path (ignoring case), 422 for a\nrefused file.",
+        "operationId": "create_helper_file_api_admin_tools_environments__environment_id__helper_files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelperFileCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/admin/tools/environments/{environment_id}/helper-files/{path}": {
@@ -9824,6 +9881,63 @@
         ],
         "responses": {
           "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HelperFilesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin-services"
+        ],
+        "summary": "Create Helper File",
+        "description": "Add a NEW helper file: 409 when one exists at that path (ignoring case), 422 for a\nrefused file.",
+        "operationId": "create_helper_file_api_admin_tools_services__service_id__helper_files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelperFileCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
@@ -27852,6 +27966,35 @@
         ],
         "title": "HelperFileBody",
         "description": "One helper file as a request carries it."
+      },
+      "HelperFileCreate": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "executable": {
+            "type": "boolean",
+            "title": "Executable",
+            "default": false
+          },
+          "rename_to": {
+            "type": "null",
+            "title": "Rename To"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content",
+          "path"
+        ],
+        "title": "HelperFileCreate",
+        "description": "Add a NEW helper file (``POST``): the path, the content and the executable flag. A file at\nthat path already (compared ignoring case) is a 409, never a silent replace."
       },
       "HelperFileRead": {
         "properties": {

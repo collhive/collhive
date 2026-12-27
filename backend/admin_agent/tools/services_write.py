@@ -59,6 +59,7 @@ from backend.constants import (
     SERVICE_CALL_MEMORY_FLOOR_BYTES,
     service_max_concurrent_calls_allowed,
 )
+from backend.environments import helper_files as helper_rules
 from backend.environments.files import human_size
 from backend.schemas.execution_environments import EnvironmentBuildResponse  # noqa: F401
 from backend.schemas.service_daemons import daemons_json
@@ -325,6 +326,7 @@ _VERSIONED = frozenset(
         "files",
         "allow_install_scripts",
         "stream",
+        "helper_files",
     }
 )
 
@@ -428,6 +430,14 @@ async def _update_confirm_details(args: UpdateServiceInput, *, actor: Actor) -> 
                 [f.model_dump() for f in current.files]
             ):
                 rows.append(["Build-time files", _files_text(current.files), _files_text(new)])
+                versioned = True
+            continue
+        if field == "helper_files":
+            # Path, size, sha and flag of each file, never a content; a new version like the code.
+            before_helpers = helper_rules.card_text(current.helper_files)
+            after_helpers = helper_rules.card_text(new)
+            if before_helpers != after_helpers:
+                rows.append(["Helper files", before_helpers, after_helpers])
                 versioned = True
             continue
         if field == "daemons":
@@ -552,6 +562,9 @@ async def _create_confirm_details(args: CreateServiceInput, *, actor: Actor) -> 
         elif field == "files":
             if value:
                 rows.append(["Build-time files", _files_text(value)])
+        elif field == "helper_files":
+            if value:
+                rows.append(["Helper files", helper_rules.card_text(value)])
         elif field == "daemons":
             rows.append(["Daemons", _daemon_names(daemons_json(value))])
         elif field == "stream":

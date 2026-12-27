@@ -92,10 +92,11 @@ describe("HelperFilesCard", () => {
     await user.type(screen.getByLabelText("Content"), "print(1)");
     await user.click(screen.getByRole("button", { name: "Save file" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    // Adding is a create (POST): it never replaces a file already there.
     expect(calls()[1]).toEqual([
-      "PUT",
-      "http://localhost:8000/api/admin/tools/services/r1/helper-files/tools/convert.py",
-      { content: "print(1)", executable: true, rename_to: null },
+      "POST",
+      "http://localhost:8000/api/admin/tools/services/r1/helper-files",
+      { content: "print(1)", executable: true, path: "tools/convert.py" },
     ]);
     expect(await screen.findByRole("status")).toHaveTextContent("new unpublished version");
   });
@@ -149,5 +150,24 @@ describe("HelperFilesCard", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(calls()[1][0]).toBe("DELETE");
     expect(await screen.findByText("No helper files.")).toBeInTheDocument();
+  });
+
+  it("shows a conflict inline when adding a file whose path is taken, and replaces nothing", async () => {
+    fetchStub
+      .mockResolvedValueOnce(jsonResponse(LISTING))
+      .mockResolvedValueOnce(
+        jsonResponse({ detail: "A helper file already exists at 'tools/convert.py'." }, 409)
+      );
+    const onChanged = setup("workspace");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add file" }));
+    await user.type(screen.getByLabelText("Path"), "Tools/Convert.py");
+    await user.type(screen.getByLabelText("Content"), "x");
+    await user.click(screen.getByRole("button", { name: "Save file" }));
+    expect(await screen.findByTestId("helper-files-error")).toHaveTextContent("already exists");
+    expect(calls()[1][0]).toBe("POST");
+    expect(calls().some(([method]) => method === "PUT")).toBe(false);
+    expect(screen.getByTestId("helper-file-editor")).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });

@@ -108,10 +108,17 @@ export function HelperFilesCard({
         editing.original !== null && editing.path !== editing.original ? editing.path : null,
     };
     try {
+      // Adding a file is a create: a file at that path already (any case) is a conflict shown
+      // inline, never a silent replace. Editing replaces (and renames) the file being edited.
+      const created = { content: body.content, executable: body.executable, path: target };
       const next =
-        kind === "workspace"
-          ? await client.admin.writeEnvironmentHelperFile(id, target, body)
-          : await client.admin.writeServiceHelperFile(id, target, body);
+        editing.original === null
+          ? kind === "workspace"
+            ? await client.admin.createEnvironmentHelperFile(id, created)
+            : await client.admin.createServiceHelperFile(id, created)
+          : kind === "workspace"
+            ? await client.admin.writeEnvironmentHelperFile(id, target, body)
+            : await client.admin.writeServiceHelperFile(id, target, body);
       setListing(next);
       setEditing(null);
       setNote(EFFECT[kind]);
