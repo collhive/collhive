@@ -1606,14 +1606,20 @@ class SandboxService:
 
         return await self._file_op(sandbox_id, listing)
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, *, mode: str | None = None
+    ) -> None:
+        """*mode*: ``"444"`` or ``"555"``, the permissions of the written file (None: the
+        umask's). Only a service's helper files ask for one."""
         if len(data) > ENVIRONMENT_FILE_MAX_BYTES:
             raise SandboxRequestError(
                 413, f"the file is larger than {ENVIRONMENT_FILE_MAX_BYTES} bytes"
             )
+        if mode is not None and mode not in ("444", "555"):
+            raise SandboxRequestError(422, "mode is 444 or 555")
 
         async def write(backend: DockerWorkspaceBackend) -> None:
-            await backend.write_bytes(await self._work_path(backend, path), data)
+            await backend.write_bytes(await self._work_path(backend, path), data, mode=mode)
 
         await self._file_op(sandbox_id, write)
 

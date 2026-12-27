@@ -12,6 +12,9 @@ must not import ``backend.db``) and the service layer share one definition:
   the hash also holds the pinned build-time files (each url,
   sha256, path, unpack and strip_components, in the order they are applied) and the
   digest of the fetch stage; an environment with no files hashes exactly as before.
+  It also holds the helper files (each path, the sha256 of its content and its executable flag)
+  and the digest of the lines that copy them, only when there are some; a SERVICE image never
+  holds them (a service's helpers travel with its code, not in its image).
 - ``image_tag`` — ``collhive-env/<environment_id>:<image_hash>``.
 - ``build_dockerfile`` — the Dockerfile, generated in memory (the runner
   sends it to Docker as a tar context; it is never written to disk).
@@ -39,8 +42,10 @@ from backend.constants import (
     ENVIRONMENT_LABEL_FILES_STAGE,
     ENVIRONMENT_MAX_FILES,
     SERVICE_MCP_PREFIX,
+    WORKSPACE_HELPERS_CONTEXT_DIR,
+    WORKSPACE_HELPERS_DIR,
 )
-from backend.environments import build_files
+from backend.environments import build_files, helper_files
 
 # Debian Policy §5.6.1 — the same pattern as the packages CHECK. The last
 # character is never '-': apt reads "pkg-" as "remove pkg". A trailing '+'
@@ -240,6 +245,7 @@ def image_hash(
     service_runtime_version: int | None = None,
     mcp_program: str | None = None,
     files: Iterable[Mapping[str, Any]] = (),
+    helpers: Iterable[Mapping[str, Any]] = (),
 ) -> str:
     """The image's hash: the base image, the sorted packages and the
     Python / Node.js switches, the sorted pip / npm lists and the
@@ -288,6 +294,15 @@ def image_hash(
         # it runs in and its Dockerfile lines) makes an edit to the fetch code rebuild them.
         payload["files"] = build_files.files_payload(listed)
         payload["files_stage"] = files_stage_digest()
+    placed = list(helpers)
+    if placed:
+        if service_runtime_version is not None:
+            raise ValueError("a service image has no helper files (they travel with its code)")
+        # Joined only when there are some, so every image built before them keeps its hash. The
+        # stage digest (the lines that copy them, the root folder and the modes) makes a change
+        # to how they are placed rebuild them.
+        payload["helpers"] = helper_files.helpers_payload(placed)
+        payload["helpers_stage"] = helpers_stage_digest()
     return _digest(payload)
 
 
@@ -308,6 +323,12 @@ def definition_image_hash(definition: Any) -> str:
         service_runtime_version=getattr(definition, "service_runtime_version", None),
         mcp_program=getattr(definition, "mcp_program", None),
         files=getattr(definition, "files", None) or (),
+        # A service's helpers are not in its image (they are part of its revision's source hash).
+        helpers=(
+            ()
+            if getattr(definition, "service_runtime_version", None) is not None
+            else getattr(definition, "helper_files", None) or ()
+        ),
     )
 
 
@@ -623,6 +644,61 @@ def files_stage_digest() -> str:
     )
 
 
+# --- helper files -----------------------------------------------------------------
+
+
+def helpers_copy_lines(helpers: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The Dockerfile line that places the helper files: the context's ``collhive-helpers``
+    folder, whole, at ``/opt/collhive/definition``. ``COPY`` makes everything root-owned and keeps
+    the modes the context carries (``helper_context_files``); nothing runs afterwards, and no
+    command from a definition ever runs. Empty with no helpers."""
+    if not helpers:
+        return []
+    return [
+        "COPY " + json.dumps([f"{WORKSPACE_HELPERS_CONTEXT_DIR}/", f"{WORKSPACE_HELPERS_DIR}/"])
+    ]
+
+
+@lru_cache(maxsize=1)
+def helpers_stage_digest() -> str:
+    """A digest of how helpers are placed: the copy line, the folder and the two modes."""
+    return _digest(
+        {
+            "lines": helpers_copy_lines([{}]),
+            "dir": WORKSPACE_HELPERS_DIR,
+            "modes": [HELPER_FILE_MODE, HELPER_EXECUTABLE_MODE, HELPER_DIR_MODE],
+        }
+    )
+
+
+#: The modes of a placed helper file (read-only; read-only and executable) and of its folders.
+HELPER_FILE_MODE = 0o444
+HELPER_EXECUTABLE_MODE = 0o555
+HELPER_DIR_MODE = 0o755
+
+
+def helper_context_files(helpers: Sequence[Mapping[str, Any]]) -> dict[str, bytes]:
+    """The helper files as the build context carries them, keyed by path in the context
+    (``collhive-helpers/<path>``). Empty with no helpers."""
+    return {
+        f"{WORKSPACE_HELPERS_CONTEXT_DIR}/{h['path']}": str(h["content"]).encode("utf-8")
+        for h in helpers
+    }
+
+
+def helper_context_modes(helpers: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The tar mode of each entry ``helper_context_files`` adds, and of every folder above them
+    (keyed like the files; a folder's key ends in ``/``)."""
+    modes: dict[str, int] = {}
+    for h in helpers:
+        key = f"{WORKSPACE_HELPERS_CONTEXT_DIR}/{h['path']}"
+        modes[key] = HELPER_EXECUTABLE_MODE if h.get("executable") else HELPER_FILE_MODE
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            modes["/".join(parts[:i]) + "/"] = HELPER_DIR_MODE
+    return modes
+
+
 def build_context_files(files: Sequence[Mapping[str, Any]], token: str) -> dict[str, bytes]:
     """What the fetch stage needs in the build context, keyed by path: CollHive's script and the
     list (with the build's token and the caps). Empty when there are no files."""
@@ -647,6 +723,7 @@ def build_dockerfile(
     service: bool = False,
     mcp_program: str | None = None,
     files: Sequence[Mapping[str, Any]] = (),
+    helpers: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """The Dockerfile of an environment's image (or, with *service*, of a
     service's: the same build plus ``SERVICE_PREREQUISITES`` and the shim hook
@@ -687,6 +764,11 @@ def build_dockerfile(
     may have them (a stdio MCP service's, whose one package is its whole image, may not); they
     land after the shim and everything else, so nothing runs after them.
 
+    *helpers* are the workspace's helper files: one last ``COPY`` of the build context's
+    ``collhive-helpers`` folder to ``/opt/collhive/definition`` (``helpers_copy_lines``), whose
+    modes (0444, or 0555 when executable) and root ownership come from the context
+    (``helper_context_files``). A service image has none.
+
     The caller validated every value (``IMAGE_REFERENCE_RE``,
     ``PACKAGE_NAME_RE``, ``PIP_SPEC_RE``, ``NPM_SPEC_RE``); this re-checks
     them, since a value reaching the Dockerfile unchecked would be a shell
@@ -694,6 +776,12 @@ def build_dockerfile(
     """
     if files and mcp_program is not None:
         raise ValueError("a stdio MCP service image has no build-time files")
+    if helpers and (service or mcp_program is not None):
+        raise ValueError("a service image has no helper files (they travel with its code)")
+    try:
+        helper_files.check_helpers(helpers)
+    except helper_files.HelperFileError as exc:
+        raise ValueError(str(exc)) from exc
     try:
         build_files.check_files(files, max_files=ENVIRONMENT_MAX_FILES)
     except build_files.FileError as exc:
@@ -799,6 +887,7 @@ def build_dockerfile(
             lines.append(f"ENV NODE_PATH={NODE_MODULES_DIR}")
     # The pinned files land last: nothing of CollHive's runs after them.
     lines.extend(files_copy_lines(files, listing_token))
+    lines.extend(helpers_copy_lines(helpers))
     return "\n".join(lines) + "\n"
 
 

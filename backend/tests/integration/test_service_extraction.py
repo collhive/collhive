@@ -147,7 +147,9 @@ class ExtractionRunner(FakeRunner):
             deadline=1,
         )
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, mode: int | None = None
+    ) -> None:
         if self.write_error is not None:
             raise self.write_error
         self.files[path] = data

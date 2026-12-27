@@ -325,6 +325,12 @@ async def _queue(
                 npm_packages=list(definition.npm_packages or []),
                 allow_install_scripts=bool(definition.allow_install_scripts),
                 files=list(getattr(definition, "files", None) or []),
+                # A service's helpers are not in its image: its builds never freeze any.
+                helper_files=(
+                    []
+                    if getattr(definition, "service_runtime_version", None) is not None
+                    else list(getattr(definition, "helper_files", None) or [])
+                ),
                 service_runtime_version=getattr(definition, "service_runtime_version", None),
                 mcp_program=getattr(definition, "mcp_program", None),
                 status=EnvironmentBuildStatus.QUEUED,
@@ -492,6 +498,8 @@ class ClaimedBuild:
     allow_install_scripts: bool = False
     # The pinned build-time files this build fetches (frozen at queue time).
     files: tuple[dict[str, Any], ...] = ()
+    # The helper files this build puts in the image (frozen at queue time; a workspace's only).
+    helper_files: tuple[dict[str, Any], ...] = ()
     # Set for a service image build (the shim's version).
     service_runtime_version: int | None = None
     # Set for a stdio MCP service's image build (the bin to check).
@@ -512,6 +520,7 @@ def _claimed(build: EnvironmentBuild) -> ClaimedBuild:
         npm_packages=tuple(build.npm_packages or ()),
         allow_install_scripts=build.allow_install_scripts,
         files=tuple(build.files or ()),
+        helper_files=tuple(build.helper_files or ()),
         service_runtime_version=build.service_runtime_version,
         mcp_program=build.mcp_program,
     )
@@ -948,6 +957,7 @@ _FROZEN_COLUMNS = (
     EnvironmentBuild.npm_packages,
     EnvironmentBuild.allow_install_scripts,
     EnvironmentBuild.files,
+    EnvironmentBuild.helper_files,
     EnvironmentBuild.installed,
 )
 
@@ -971,6 +981,8 @@ class SessionImage:
     using_previous_build: bool
     # The pinned build-time files of that build's frozen definition.
     files: tuple[dict[str, Any], ...] = ()
+    # Its helper files.
+    helper_files: tuple[dict[str, Any], ...] = ()
 
 
 async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> SessionImage:
@@ -998,6 +1010,7 @@ async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> 
             installed=InstalledPackages(),
             using_previous_build=False,
             files=tuple(environment.files or ()),
+            helper_files=tuple(environment.helper_files or ()),
         )
     return SessionImage(
         image_hash=active.image_hash,
@@ -1011,6 +1024,7 @@ async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> 
         installed=InstalledPackages.from_json(active.installed),
         using_previous_build=previous,
         files=tuple(active.files or ()),
+        helper_files=tuple(active.helper_files or ()),
     )
 
 

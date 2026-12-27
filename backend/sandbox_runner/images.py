@@ -65,6 +65,8 @@ from backend.constants import (
 from backend.environments.image import (
     build_context_files,
     build_dockerfile,
+    helper_context_files,
+    helper_context_modes,
     image_tag,
     service_context_files,
 )
@@ -173,15 +175,27 @@ class LogTail:
         return b"".join(self._chunks).decode("utf-8", "ignore")
 
 
-def _context(dockerfile: str, files: Mapping[str, bytes] | None = None) -> io.BytesIO:
+def _context(
+    dockerfile: str,
+    files: Mapping[str, bytes] | None = None,
+    modes: Mapping[str, int] | None = None,
+) -> io.BytesIO:
     """A tar archive holding the Dockerfile (and, for a service image, the
-    runtime shim *files*, keyed by their path in the context) — built in memory."""
+    runtime shim *files*, keyed by their path in the context) — built in memory.
+    *modes* sets the tar mode of an entry (default 0644); a key ending in ``/`` is a
+    folder entry (the helper files' folders, so ``COPY`` places them 0755 root-owned)."""
     buffer = io.BytesIO()
+    modes = modes or {}
     with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name in sorted(k for k in modes if k.endswith("/")):
+            folder = tarfile.TarInfo(name.rstrip("/"))
+            folder.type = tarfile.DIRTYPE
+            folder.mode = modes[name]
+            archive.addfile(folder)
         for name, data in {_DOCKERFILE: dockerfile.encode(), **(files or {})}.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
-            info.mode = 0o644
+            info.mode = modes.get(name, 0o644)
             archive.addfile(info, io.BytesIO(data))
     buffer.seek(0)
     return buffer
@@ -265,6 +279,7 @@ async def _build(
         ENVIRONMENT_LABEL_IMAGE_HASH: request.image_hash,
     }
     files = [f.model_dump() for f in request.files]
+    helpers = [h.model_dump() for h in request.helpers]
     if files:
         # The first stage's image: pulled like the base image, since the build
         # itself never pulls (`open_build` sends pull=False).
@@ -281,6 +296,7 @@ async def _build(
         service=request.service_runtime_version is not None,
         mcp_program=request.mcp_program,
         files=files,
+        helpers=helpers,
     )
     shim_files = (
         service_context_files(
@@ -291,8 +307,12 @@ async def _build(
         if request.service_runtime_version is not None
         else None
     )
-    context_files = {**(shim_files or {}), **build_context_files(files, token or "")}
-    context = _context(dockerfile, context_files).getvalue()
+    context_files = {
+        **(shim_files or {}),
+        **build_context_files(files, token or ""),
+        **helper_context_files(helpers),
+    }
+    context = _context(dockerfile, context_files, helper_context_modes(helpers)).getvalue()
     try:
         async with open_build(
             docker,

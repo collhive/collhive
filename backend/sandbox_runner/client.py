@@ -947,11 +947,19 @@ class SandboxRunnerClient:
         )
         return bool(body.ended)
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, *, mode: int | None = None
+    ) -> None:
+        """Write *data* to *path* under `/work`. *mode* (0o444 or 0o555, an octal permission set
+        on the new file; None: the umask's) is how a service's helper files are placed read-only,
+        executable only when declared. A runner older than the parameter ignores it."""
+        params = {"path": path}
+        if mode is not None:
+            params["mode"] = f"{mode:o}"
         await self._send(
             "PUT",
             f"/sandboxes/{sandbox_id}/files",
-            params={"path": path},
+            params=params,
             content=data,
             timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
         )

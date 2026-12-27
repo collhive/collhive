@@ -262,7 +262,9 @@ class SessionRunner:
             stderr="",
         )
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, mode: int | None = None
+    ) -> None:
         await self._seen("write_file")
         self._alive(sandbox_id)
         self.writes.append((sandbox_id, path, data))
