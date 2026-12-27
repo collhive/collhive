@@ -63,6 +63,7 @@ from backend.db.constants import (
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import EnvironmentBuild
 from backend.db.models.services import Service, ServiceRevision
+from backend.environments import helper_files
 from backend.environments.image import definition_image_hash
 from backend.environments.service_tool_settings import apply_settings, offered
 from backend.schemas.service_stream import stream_json, stream_tool_names
@@ -81,7 +82,10 @@ _QUEUE_ATTEMPTS = 3
 
 
 def source_hash(
-    source: str, daemons: Sequence[Any] | None = None, stream: Mapping[str, Any] | None = None
+    source: str,
+    daemons: Sequence[Any] | None = None,
+    stream: Mapping[str, Any] | None = None,
+    helpers: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """The hash of a service's source (64 lower-case hex characters), with its daemons and its
     live view definition when it declares any: a revision is the code AND its daemons AND the
@@ -89,7 +93,11 @@ def source_hash(
     revision (needs its own extraction - the stream tools are checked against the tools read
     from the code -, is publishable, and a rollback brings them back). Without either it is the
     plain hash of the source, as it always was. *daemons*: the models or their stored JSON, in
-    their order. *stream*: the stored ``{tools, kinds}`` (None or no tool: none)."""
+    their order. *stream*: the stored ``{tools, kinds}`` (None or no tool: none). *helpers*: the
+    helper files (``[{path, content, executable}]``), which sit beside the code: each one's path,
+    the sha256 of its content and its executable flag, sorted by path (the order never matters), so
+    changing one is a new revision (needs its own build and publish) and a rollback brings the
+    old ones back; none: the hash is what it was before helper files."""
     body = source.encode()
     if daemons:
         document = json.dumps(
@@ -104,6 +112,13 @@ def source_hash(
     stored = stream_json(stream)
     if stored is not None:
         body += b"\0stream\0" + json.dumps(stored, sort_keys=True, separators=(",", ":")).encode()
+    if helpers:
+        body += (
+            b"\0helpers\0"
+            + json.dumps(
+                helper_files.helpers_payload(helpers), sort_keys=True, separators=(",", ":")
+            ).encode()
+        )
     return hashlib.sha256(body).hexdigest()
 
 
@@ -124,7 +139,7 @@ async def published_daemons(db: AsyncSession, service: Service) -> list[Any] | N
 def current_hashes(service: Service) -> tuple[str, str]:
     """The service's current ``(source hash, image hash)``: the draft's."""
     return (
-        source_hash(service.source, service.daemons, service.stream),
+        source_hash(service.source, service.daemons, service.stream, service.helper_files),
         definition_image_hash(service),
     )
 
@@ -289,6 +304,7 @@ async def queue_revision(
                 daemons=service.daemons,
                 stream=stream_json(service.stream),
                 files=list(service.files or []),
+                helper_files=list(service.helper_files or []),
                 source_hash=source_hash_,
                 image_hash=image_hash,
                 runtime=service.runtime,
@@ -402,6 +418,9 @@ class ClaimedRevision:
     service_runtime_version: int
     # The pinned build-time files of the image (part of its hash), in their order.
     files: tuple[dict[str, Any], ...] = ()
+    # The revision's helper files (frozen with its code), written beside the entry file in the
+    # extraction sandbox. Not part of the image.
+    helper_files: tuple[dict[str, Any], ...] = ()
     # A stdio MCP service's program (None for a code service).
     mcp_program: str | None = None
     # The tools the version's definition says stream: checked against the tools read from the code.
@@ -461,6 +480,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                     created_at=revision.created_at,
                     runtime=revision.runtime,
                     source=revision.source,
+                    helper_files=tuple(revision.helper_files or ()),
                     source_hash=revision.source_hash,
                     image_hash=revision.image_hash,
                     base_image=build.base_image,
@@ -499,6 +519,7 @@ async def claim_next_revision() -> ClaimedRevision | None:
                 created_at=revision.created_at,
                 runtime=revision.runtime,
                 source=revision.source,
+                helper_files=tuple(revision.helper_files or ()),
                 source_hash=revision.source_hash,
                 image_hash=revision.image_hash,
                 base_image=service.base_image,
@@ -746,6 +767,7 @@ async def _queue_published_rebuild(db: AsyncSession, service: Service) -> UUID |
         daemons=published.daemons,
         stream=published.stream,
         files=list(published.files or []),
+        helper_files=list(published.helper_files or []),
         source_hash=published.source_hash,
         image_hash=new_hash,
         runtime=published.runtime,

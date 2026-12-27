@@ -28,8 +28,8 @@ BASE = "debian:trixie-slim"
 # shim edit re-pins them here; the line below says how.
 # Print them with: image_hash(BASE, ["jq"], python_enabled=True, pip_packages=["requests==2.32.3"],
 # service_runtime_version=SERVICE_RUNTIME_VERSION) (python) and the node call in the test below.
-_PYTHON_SERVICE_HASH = "656dc4bb0f293e5619796ce59df493e09f5539edaecef1809cb7c821bcc310c2"
-_NODE_SERVICE_HASH = "81e344511f38ed3387125c997e4369826c54c00cbdca466df7dd581e96059683"
+_PYTHON_SERVICE_HASH = "139cf401c613aa860ed24106a17f5205b35d275f57cdbc6c153a89a60d13bb31"
+_NODE_SERVICE_HASH = "bfb9c055c940568b25c481e1eb542eafdf0ebcf3f6bdf2da7c294441f155e335"
 
 _counter = iter(range(1, 10_000))
 
@@ -342,11 +342,11 @@ async def test_an_older_runners_refusal_of_service_files_names_the_version_misma
     from backend import orchestrator
     from backend.sandbox_runner.client import SandboxRunnerRequestError
 
-    claimed = SimpleNamespace(files=(f(),), runner_id=None)
+    claimed = SimpleNamespace(files=(f(),), helper_files=(), runner_id=None)
     text = await orchestrator._runner_error_text(claimed, SandboxRunnerRequestError(422, refusal))
     assert "runs a different CollHive version" in text
     # a build without files keeps the runner's own words
-    plain = SimpleNamespace(files=(), runner_id=None)
+    plain = SimpleNamespace(files=(), helper_files=(), runner_id=None)
     assert "different CollHive" not in await orchestrator._runner_error_text(
         plain, SandboxRunnerRequestError(422, refusal)
     )

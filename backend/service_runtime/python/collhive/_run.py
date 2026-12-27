@@ -53,6 +53,7 @@ from collhive._context import Context, LogBuffer, scrub_text, set_secrets
 from collhive._tool import (
     CredentialRejected,
     ToolError,
+    allow_helper_imports,
     check_hook,
     describe,
     hook_of,
@@ -145,6 +146,7 @@ def _tool_error(message: str) -> _Failure:
 
 
 def _load(path: str) -> Any:
+    allow_helper_imports(path)
     spec = importlib.util.spec_from_file_location(MODULE_NAME, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")

@@ -4,8 +4,8 @@ Imports the service file, collects its ``@tool`` functions in definition
 order (and the hooks it declares: ``hooks`` lists their names, never as tools) and prints
 ONE JSON document on stdout:
 
-    {"runtime": "python", "context_api": 5, "tools": [...], "hooks": ["forget_user"]}
-    {"runtime": "python", "context_api": 5, "error": "<one line>"}   (exit 1)
+    {"runtime": "python", "context_api": 6, "tools": [...], "hooks": ["forget_user"]}
+    {"runtime": "python", "context_api": 6, "error": "<one line>"}   (exit 1)
 
 The author's top-level code runs here, so anything it prints is sent to
 stderr (at the file-descriptor level too); only the shim writes stdout.
@@ -20,7 +20,15 @@ import os
 import sys
 import traceback
 
-from collhive._tool import CONTEXT_API, ToolDefinitionError, check_hook, describe, hook_of, is_tool
+from collhive._tool import (
+    CONTEXT_API,
+    ToolDefinitionError,
+    allow_helper_imports,
+    check_hook,
+    describe,
+    hook_of,
+    is_tool,
+)
 
 RUNTIME = "python"
 MODULE_NAME = "collhive_service"
@@ -43,6 +51,7 @@ def _error_text(exc: BaseException, path: str) -> str:
 
 
 def _collect(path: str) -> tuple[list[dict], list[str]]:
+    allow_helper_imports(path)
     spec = importlib.util.spec_from_file_location(MODULE_NAME, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
