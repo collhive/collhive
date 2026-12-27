@@ -8247,11 +8247,11 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "The environment definition was refused.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ExecutionEnvironmentRefusalResponse"
                 }
               }
             }
@@ -8320,7 +8320,7 @@
           "admin-execution-environments"
         ],
         "summary": "Write Helper File",
-        "description": "Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
+        "description": "Replace the file at *path* (404 when there is none: a file another admin deleted stays\ndeleted, only POST creates); ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
         "operationId": "write_helper_file_api_admin_tools_environments__environment_id__helper_files__path__put",
         "security": [
           {
@@ -9948,11 +9948,11 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "The service definition was refused.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ServiceRefusalResponse"
                 }
               }
             }
@@ -10021,7 +10021,7 @@
           "admin-services"
         ],
         "summary": "Write Helper File",
-        "description": "Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
+        "description": "Replace the file at *path* (404 when there is none: a file another admin deleted stays\ndeleted, only POST creates); ``rename_to`` moves it. Audited like any edit\n(path, size, sha256 and executable flag, never the content).",
         "operationId": "write_helper_file_api_admin_tools_services__service_id__helper_files__path__put",
         "security": [
           {

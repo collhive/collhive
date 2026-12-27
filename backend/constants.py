@@ -3092,6 +3092,9 @@ SERVICE_MAX_LIFETIME_MAX_SECONDS = 86400
 HELPER_FILES_MAX_COUNT = 32
 HELPER_FILE_MAX_BYTES = 256 * 1024
 HELPER_FILES_MAX_TOTAL_BYTES = 1024 * 1024
+# The helper list as JSON (escapes counted) sent to the sandbox runner, kept well under its
+# SANDBOX_RUNNER_MAX_JSON_BYTES (4 MiB) so the rest of a request still fits.
+HELPER_FILES_MAX_WIRE_BYTES = 3 * 1024 * 1024
 HELPER_PATH_MAX_LENGTH = 200
 HELPER_PATH_MAX_SEGMENTS = 4
 # Where a workspace's helpers sit in its image (root-owned, 0444, or 0555 when executable). Under

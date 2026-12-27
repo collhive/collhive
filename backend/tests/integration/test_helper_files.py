@@ -143,6 +143,14 @@ def _put(content="x", executable=False, rename_to=None) -> dict:
     return {"content": content, "executable": executable, "rename_to": rename_to}
 
 
+async def _add(client, collection: str, path: str, content="x", executable=False):
+    """Create the file at *path* (POST on the collection): the only way to add one."""
+    return await client.post(
+        f"{collection}/helper-files",
+        json={"path": path, "content": content, "executable": executable},
+    )
+
+
 @pytest.mark.asyncio
 async def test_non_admin_is_refused_on_every_helper_route(db):
     user = await make_user(db)
@@ -153,6 +161,8 @@ async def test_non_admin_is_refused_on_every_helper_route(db):
             assert (await client.get(url)).status_code == 403
             assert (await client.get(f"{url}/a.py")).status_code == 403
             assert (await client.put(f"{url}/a.py", json=_put())).status_code == 403
+            posted = await client.post(url, json={"path": "a.py", "content": "x"})
+            assert posted.status_code == 403
             assert (await client.delete(f"{url}/a.py")).status_code == 403
 
 
@@ -166,8 +176,8 @@ async def test_workspace_helper_files_crud_and_the_build_each_edit_queues(db, ad
         assert empty["files"] == [] and empty["placed_at"] == "/opt/collhive/definition"
         assert empty["max_files"] == HELPER_FILES_MAX_COUNT
 
-        written = await client.put(f"{url}/run.sh", json=_put(_SCRIPT, True))
-        assert written.status_code == 200, written.text
+        written = await _add(client, url[: -len("/helper-files")], "run.sh", _SCRIPT, True)
+        assert written.status_code == 201, written.text
         (entry,) = written.json()["files"]
         assert (entry["path"], entry["size"], entry["executable"]) == ("run.sh", len(_SCRIPT), True)
         assert len(entry["sha256"]) == 64 and "content" not in entry
@@ -201,7 +211,7 @@ async def test_workspace_helper_files_crud_and_the_build_each_edit_queues(db, ad
         assert all("content" not in f for f in shown)
 
         # A second file keeps the first (each edit applies to the list as it is).
-        await client.put(f"{url}/lib.txt", json=_put("data"))
+        await _add(client, url[: -len("/helper-files")], "lib.txt", "data")
         assert [f["path"] for f in (await client.get(url)).json()["files"]] == [
             "bin/run.sh",
             "lib.txt",
@@ -239,7 +249,7 @@ async def test_workspace_helper_files_crud_and_the_build_each_edit_queues(db, ad
 async def test_a_refused_file_is_a_structured_422_naming_the_file(db, admin, path, content, code):
     async with _client(_app(admin)) as client:
         env = await _environment(client)
-        response = await client.put(f"{_ENVS}/{env}/helper-files/{path}", json=_put(content))
+        response = await _add(client, f"{_ENVS}/{env}", path, content)
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
         assert detail["code"] == code
@@ -253,12 +263,12 @@ async def test_case_insensitive_duplicates_and_folder_conflicts_are_refused(db, 
     async with _client(_app(admin)) as client:
         env = await _environment(client)
         url = f"{_ENVS}/{env}/helper-files"
-        assert (await client.put(f"{url}/Tools.py", json=_put())).status_code == 200
+        assert (await _add(client, url[: -len("/helper-files")], "Tools.py")).status_code == 201
         # Renaming a second file onto the first's path, ignoring case.
-        assert (await client.put(f"{url}/other.py", json=_put())).status_code == 200
+        assert (await _add(client, url[: -len("/helper-files")], "other.py")).status_code == 201
         clash = await client.put(f"{url}/other.py", json=_put(rename_to="tools.PY"))
         assert (clash.status_code, clash.json()["detail"]["code"]) == (422, "helper_duplicate")
-        folder = await client.put(f"{url}/Tools.py/x.py", json=_put())
+        folder = await _add(client, url[: -len("/helper-files")], "Tools.py/x.py")
         assert (folder.status_code, folder.json()["detail"]["code"]) == (
             422,
             "helper_folder_conflict",
@@ -276,7 +286,7 @@ async def test_the_file_count_limit(db, admin):
             ]
         }
         assert (await client.patch(f"{_ENVS}/{env}", json=body)).status_code == 200
-        over = await client.put(f"{_ENVS}/{env}/helper-files/one-more.txt", json=_put())
+        over = await _add(client, f"{_ENVS}/{env}", "one-more.txt")
         assert (over.status_code, over.json()["detail"]["code"]) == (422, "helper_too_many")
 
 
@@ -289,8 +299,8 @@ async def test_service_helper_files_version_with_the_code(db, admin, audit):
         before_id, before_hash = before.id, before.source_hash
         assert before.helper_files == []
 
-        written = await client.put(f"{url}/helper_module.py", json=_put("X = 1\n"))
-        assert written.status_code == 200, written.text
+        written = await _add(client, url[: -len("/helper-files")], "helper_module.py", "X = 1\n")
+        assert written.status_code == 201, written.text
         assert written.json()["placed_at"].startswith("/work")
         after = await _latest_revision(db, service)
         # A new version, with the helper frozen on it and in its source hash.
@@ -306,7 +316,7 @@ async def test_service_helper_files_version_with_the_code(db, admin, audit):
         assert third.source_hash not in {before.source_hash, after.source_hash}
 
         # The service's entry file name is reserved; so is a stray executable flag type.
-        reserved = await client.put(f"{url}/service.py", json=_put())
+        reserved = await _add(client, url[: -len("/helper-files")], "service.py")
         assert (reserved.status_code, reserved.json()["detail"]["code"]) == (
             422,
             "helper_path_reserved",
@@ -342,10 +352,12 @@ async def test_the_node_entry_file_is_reserved_for_a_node_service(db, admin):
     async with _client(_app(admin)) as client:
         service = await _service(client, "Node svc", runtime="node")
         url = f"{_SERVICES}/{service}/helper-files"
-        assert (await client.put(f"{url}/service.mjs", json=_put())).status_code == 422
-        assert (await client.put(f"{url}/helper.mjs", json=_put("export {}"))).status_code == 200
+        assert (await _add(client, url[: -len("/helper-files")], "service.mjs")).status_code == 422
+        assert (
+            await _add(client, url[: -len("/helper-files")], "helper.mjs", "export {}")
+        ).status_code == 201
         # service.py is only a normal name for a node service.
-        assert (await client.put(f"{url}/service.py", json=_put())).status_code == 200
+        assert (await _add(client, url[: -len("/helper-files")], "service.py")).status_code == 201
 
 
 # --- the Studio Assistant ------------------------------------------------------------------------
@@ -545,9 +557,7 @@ async def test_import_refuses_missing_extra_and_under_declared_helpers(db, admin
 async def test_a_service_with_helpers_exports_context_api_6_and_round_trips(db, admin):
     async with _client(_app(admin)) as client:
         service = await _service(client, "Exporting")
-        await client.put(
-            f"{_SERVICES}/{service}/helper-files/helper_module.py", json=_put("X = 1\n")
-        )
+        await _add(client, f"{_SERVICES}/{service}", "helper_module.py", "X = 1\n")
         exported = await client.get(f"{_SERVICES}/{service}/export")
         assert exported.status_code == 200, exported.text
         files = _unzip(exported.content)
@@ -699,9 +709,7 @@ async def test_the_write_card_says_replaces_when_the_file_exists(db, admin):
     actor = make_actor(admin)
     async with _client(_app(admin)) as client:
         service = await _service(client)
-        assert (
-            await client.put(f"{_SERVICES}/{service}/helper-files/lib/a.txt", json=_put("old"))
-        ).status_code == 200
+        assert (await _add(client, f"{_SERVICES}/{service}", "lib/a.txt", "old")).status_code == 201
     tool = get_admin_tool("write_service_helper_file")
     fresh = await tool.confirm_details(
         tool.input_model(service_id=service, path="lib/new.txt", content="x"), actor=actor
@@ -738,3 +746,53 @@ async def test_adding_a_file_never_replaces_one_and_a_put_still_does(db, admin):
             assert (await client.get(f"{url}/lib/a.txt")).json()["content"] == "third"
             # A refused file is a 422 on create as on replace.
             assert (await client.post(url, json={**body, "path": ".bad"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_a_put_to_a_missing_path_is_a_404_and_creates_nothing(db, admin):
+    async with _client(_app(admin)) as client:
+        for base, ident in (
+            (_ENVS, await _environment(client)),
+            (_SERVICES, await _service(client)),
+        ):
+            url = f"{base}/{ident}/helper-files"
+            missing = await client.put(f"{url}/gone.txt", json=_put("x"))
+            assert missing.status_code == 404, missing.text
+            renaming = await client.put(f"{url}/gone.txt", json=_put("x", rename_to="new.txt"))
+            assert renaming.status_code == 404
+            assert (await client.get(url)).json()["files"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_write_follows_what_the_approved_card_showed(db, admin):
+    actor = make_actor(admin)
+    async with _client(_app(admin)) as client:
+        service = await _service(client)
+        collection = f"{_SERVICES}/{service}"
+        await _add(client, collection, "lib/a.txt", "old")
+        args = {"service_id": service, "path": "lib/a.txt", "content": "new"}
+
+        async def delete_during_confirm(_tool, _args) -> bool:
+            assert (await client.delete(f"{collection}/helper-files/lib/a.txt")).status_code == 200
+            return True
+
+        # The card said "Replaces"; the file is deleted while it is open: refused, not re-created.
+        refused = await _run(
+            "write_service_helper_file", args, actor, confirm_cb=delete_during_confirm
+        )
+        assert refused.status == "error", refused
+        assert (await client.get(f"{collection}/helper-files")).json()["files"] == []
+
+        async def create_during_confirm(_tool, _args) -> bool:
+            assert (await _add(client, collection, "lib/b.txt", "theirs")).status_code == 201
+            return True
+
+        # The card said "Creates"; another admin created the file meanwhile: refused, kept.
+        args = {**args, "path": "lib/b.txt"}
+        refused = await _run(
+            "write_service_helper_file", args, actor, confirm_cb=create_during_confirm
+        )
+        assert refused.status == "error", refused
+        assert (await client.get(f"{collection}/helper-files/lib/b.txt")).json()[
+            "content"
+        ] == "theirs"

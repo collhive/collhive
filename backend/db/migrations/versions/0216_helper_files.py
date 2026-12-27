@@ -97,6 +97,18 @@ def downgrade() -> None:
                 f"Cannot downgrade 0216 while a row of {table} has helper files: remove the "
                 "helper files from those workspaces and services first."
             )
+    # A published version's frozen helpers are what its calls import: dropping them would break
+    # every call of that service with an ImportError, so refuse (the draft may be clear).
+    if bind.execute(
+        sa.text(
+            "SELECT 1 FROM services s JOIN service_revisions r ON r.id = s.published_revision_id "
+            "WHERE jsonb_array_length(r.helper_files) > 0 LIMIT 1"
+        )
+    ).first():
+        raise RuntimeError(
+            "Cannot downgrade 0216 while a published service version has helper files: publish "
+            "a version without helper files for each such service first."
+        )
     for table, constraint, _check in reversed(_TABLES):
         op.drop_constraint(constraint, table, type_="check")
         op.drop_column(table, "helper_files")

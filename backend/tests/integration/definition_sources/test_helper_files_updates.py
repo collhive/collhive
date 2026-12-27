@@ -159,11 +159,11 @@ async def test_a_definition_that_predates_helpers_leaves_the_records_own_alone(
     async with client_for(make_app(admin)) as client:
         sid, server_id, base = await _setup(client, source_fixture, kind)
         route = _route(kind)
-        put = await client.put(
-            f"{route}/{server_id}/helper-files/mine.txt",
-            json={"content": "kept\n", "executable": False, "rename_to": None},
+        put = await client.post(
+            f"{route}/{server_id}/helper-files",
+            json={"path": "mine.txt", "content": "kept\n", "executable": False},
         )
-        assert put.status_code == 200, put.text
+        assert put.status_code == 201, put.text
         # 1.1.0 with no helpers and the OLD declared requirements.
         source_fixture.add_version(bump(base, "1.1.0", description="newer"))
         await client.post(f"{SOURCES}/{sid}/refresh")
@@ -182,9 +182,9 @@ async def test_an_update_whose_helpers_fail_validation_changes_nothing(
     async with client_for(make_app(admin)) as client:
         sid, server_id, base = await _setup(client, source_fixture, kind)
         route = _route(kind)
-        await client.put(
-            f"{route}/{server_id}/helper-files/mine.txt",
-            json={"content": "kept\n", "executable": False, "rename_to": None},
+        await client.post(
+            f"{route}/{server_id}/helper-files",
+            json={"path": "mine.txt", "content": "kept\n", "executable": False},
         )
         before = (await client.get(f"{route}/{server_id}")).json()
         source_fixture.add_version(

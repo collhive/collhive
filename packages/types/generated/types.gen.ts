@@ -22761,9 +22761,9 @@ export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPos
 
 export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors = {
     /**
-     * Validation Error
+     * The environment definition was refused.
      */
-    422: HttpValidationError;
+    422: ExecutionEnvironmentRefusalResponse;
 };
 
 export type CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostError = CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors[keyof CreateHelperFileApiAdminToolsEnvironmentsEnvironmentIdHelperFilesPostErrors];
@@ -23759,9 +23759,9 @@ export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostData = 
 
 export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors = {
     /**
-     * Validation Error
+     * The service definition was refused.
      */
-    422: HttpValidationError;
+    422: ServiceRefusalResponse;
 };
 
 export type CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostError = CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors[keyof CreateHelperFileApiAdminToolsServicesServiceIdHelperFilesPostErrors];

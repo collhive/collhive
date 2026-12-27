@@ -326,6 +326,7 @@ _VERSIONED = frozenset(
         "files",
         "allow_install_scripts",
         "stream",
+        # A safety net: the dedicated helper_files branch marks the change versioned itself.
         "helper_files",
     }
 )

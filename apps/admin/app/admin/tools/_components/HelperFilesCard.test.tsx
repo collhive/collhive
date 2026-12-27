@@ -170,4 +170,20 @@ describe("HelperFilesCard", () => {
     expect(screen.getByTestId("helper-file-editor")).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  it("shows a 404 inline when the file being edited was deleted meanwhile, recreating nothing", async () => {
+    fetchStub
+      .mockResolvedValueOnce(jsonResponse(LISTING))
+      .mockResolvedValueOnce(jsonResponse({ ...LISTING.files[0], content: "old" }))
+      .mockResolvedValueOnce(jsonResponse({ detail: "No helper file at that path." }, 404));
+    const onChanged = setup("workspace");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByLabelText("Path");
+    await user.click(screen.getByRole("button", { name: "Save file" }));
+    expect(await screen.findByTestId("helper-files-error")).toHaveTextContent("No helper file");
+    expect(calls()[2][0]).toBe("PUT");
+    expect(calls().some(([method]) => method === "POST")).toBe(false);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
 });

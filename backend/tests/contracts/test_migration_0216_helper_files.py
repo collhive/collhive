@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import uuid
 from pathlib import Path
 
 import pytest
@@ -187,5 +188,47 @@ def test_frozen_copies_never_block_a_downgrade(migrated_db):
             )
         command.downgrade(db.cfg, "0215")
         assert "helper_files" not in _columns(engine, "environment_builds")
+    finally:
+        engine.dispose()
+
+
+def test_a_downgrade_refuses_while_a_published_version_has_helper_files(migrated_db):
+    """The draft's helpers may be cleared while the published version's code still imports its
+    own: downgrading would break every call of the service."""
+    db = migrated_db("0216")
+    engine = sqlalchemy.create_engine(db.sync_url)
+    try:
+        sid, rid = uuid.uuid4(), uuid.uuid4()
+        with engine.begin() as conn:
+            conn.execute(
+                T("INSERT INTO mcp_servers (id, display_name, kind) VALUES (:i, 'Svc', 'service')"),
+                {"i": sid},
+            )
+            conn.execute(
+                T("INSERT INTO services (id, runtime, source) VALUES (:i, 'python', '')"),
+                {"i": sid},
+            )
+            conn.execute(
+                T(
+                    "INSERT INTO service_revisions (id, service_id, number, source, source_hash,"
+                    " image_hash, runtime, status, helper_files) VALUES (:r, :s, 1, '',"
+                    " repeat('a', 64), repeat('b', 64), 'python', 'queued', CAST(:f AS jsonb))"
+                ),
+                {"r": rid, "s": sid, "f": json.dumps([_file("lib/x.py")])},
+            )
+            conn.execute(
+                T(
+                    "UPDATE services SET published_revision_id = :r, published_at = now() "
+                    "WHERE id = :s"
+                ),
+                {"r": rid, "s": sid},
+            )
+        with pytest.raises(RuntimeError, match="published service version"):
+            command.downgrade(db.cfg, "0215")
+        # An unpublished revision's copy never blocks.
+        with engine.begin() as conn:
+            conn.execute(T("UPDATE services SET published_revision_id = NULL, published_at = NULL"))
+        command.downgrade(db.cfg, "0215")
+        assert "helper_files" not in _columns(engine, "service_revisions")
     finally:
         engine.dispose()

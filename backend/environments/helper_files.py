@@ -19,6 +19,7 @@ checked here.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from backend.constants import (
     HELPER_FILE_MAX_BYTES,
     HELPER_FILES_MAX_COUNT,
     HELPER_FILES_MAX_TOTAL_BYTES,
+    HELPER_FILES_MAX_WIRE_BYTES,
     HELPER_PATH_MAX_LENGTH,
     HELPER_PATH_MAX_SEGMENTS,
     SERVICE_SOURCE_FILE_NODE,
@@ -39,10 +41,6 @@ from backend.constants import (
 #: One path segment: letters, digits, ``.``, ``_`` and ``-``, not starting with a ``.`` (so no
 #: ``.``, no ``..``, no hidden file, and CollHive's own ``.collhive-write-*`` files stay out).
 _SEGMENT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
-
-#: C0 control characters other than tab, newline and carriage return, and DEL: not text. (They
-#: also JSON-escape to six bytes each, which would push a 1 MiB list past the runner's request cap.)
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 #: The names a helper may never take, at the top of the folder (compared case-insensitively):
 #: the definition's own files. A service adds its entry file (``reserved_for_runtime``).
@@ -133,13 +131,6 @@ def content_bytes(path: str, content: object) -> bytes:
         raise _refuse(path, "not_text", "the content must be text.")
     if "\x00" in content:
         raise _refuse(path, "not_text", "only text is allowed: the content has a NUL byte.")
-    if _CONTROL_RE.search(content):
-        raise _refuse(
-            path,
-            "not_text",
-            "only text is allowed: the content has a control character (only tab, newline and "
-            "carriage return are allowed).",
-        )
     try:
         data = content.encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -236,7 +227,32 @@ def check_helpers(
     check_path_set([e["path"] for e in out], reserved=reserved)
     if total > HELPER_FILES_MAX_TOTAL_BYTES:
         raise too_large_in_all(total)
-    return sorted(out, key=lambda e: e["path"])
+    result = sorted(out, key=lambda e: e["path"])
+    wire = wire_bytes(result)
+    if wire > HELPER_FILES_MAX_WIRE_BYTES:
+        raise HelperFileError(
+            None,
+            "total_too_large",
+            f"The helper files take {wire} bytes once escaped for the sandbox runner; at most "
+            f"{HELPER_FILES_MAX_WIRE_BYTES // 1024} KiB (control characters escape to six bytes "
+            "each).",
+        )
+    return result
+
+
+def wire_bytes(helpers: Iterable[Mapping[str, Any]]) -> int:
+    """The size of the helper list as the runner client serialises it (JSON, compact separators,
+    ``ensure_ascii=False``): what counts against the runner's request cap."""
+    return len(
+        json.dumps(
+            [
+                {"path": h["path"], "content": h["content"], "executable": h.get("executable")}
+                for h in helpers
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
 
 
 def total_bytes(helpers: Iterable[Mapping[str, Any]]) -> int:

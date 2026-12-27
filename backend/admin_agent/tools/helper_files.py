@@ -26,7 +26,7 @@ from backend.environments import helper_files as helper_rules
 from backend.schemas.helper_files import HelperFileRead, HelperFilesResponse, HelperFileWrite
 from backend.services import definition_helper_files as helper_files
 from backend.services.actor import Actor
-from backend.services.confirm_details import ConfirmDetails
+from backend.services.confirm_details import ConfirmDetails, approved_confirm_details
 from backend.services.errors import NotFoundError
 
 _RULES = (
@@ -78,6 +78,16 @@ class WriteServiceHelperInput(_ServiceFileInput, HelperFileWrite):
 _PAGE_BY_ROUTE = UiEffect(navigate=Ref("result.route"))
 
 
+def _approved_replaces() -> bool | None:
+    """What the approved card said: True for "Replaces" (the file must still be there), False for
+    "Creates" (it must still be absent), so a change during the confirm window is refused rather
+    than silently overwritten or re-created. None when the call had no card."""
+    approved = approved_confirm_details.get()
+    if approved is None or not isinstance(approved.payload, dict):
+        return None
+    return bool(approved.payload["replaces"])
+
+
 def _with_route(listing: HelperFilesResponse, route: str) -> dict[str, Any]:
     return {**listing.model_dump(mode="json"), "route": route}
 
@@ -112,7 +122,9 @@ def _write_details(
             f"Replaces the existing helper file {there.path!r} of the {noun} "
             f"({there.size} bytes, sha256 {there.sha256[:12]})."
         )
-    return ConfirmDetails(columns=["", "Value"], rows=rows, notes=[note])
+    return ConfirmDetails(
+        columns=["", "Value"], rows=rows, notes=[note], payload={"replaces": there is not None}
+    )
 
 
 async def _env_write_details(args: WriteEnvironmentHelperInput, *, actor: Actor) -> ConfirmDetails:
@@ -184,7 +196,7 @@ async def write_environment_helper_file(
         content=args.content, executable=args.executable, rename_to=args.rename_to
     )
     listing = await helper_files.write_environment_helper(
-        actor, args.environment_id, args.path, body
+        actor, args.environment_id, args.path, body, must_exist=_approved_replaces()
     )
     return _with_route(listing, _environment_route(args.environment_id))
 
@@ -254,7 +266,9 @@ async def write_service_helper_file(
     body = HelperFileWrite(
         content=args.content, executable=args.executable, rename_to=args.rename_to
     )
-    listing = await helper_files.write_service_helper(actor, args.service_id, args.path, body)
+    listing = await helper_files.write_service_helper(
+        actor, args.service_id, args.path, body, must_exist=_approved_replaces()
+    )
     return _with_route(listing, service_route(args.service_id, "code"))
 
 

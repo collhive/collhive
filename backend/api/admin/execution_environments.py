@@ -338,6 +338,7 @@ async def list_helper_files(environment_id: UUID, admin: AdminActor) -> HelperFi
     "/{environment_id}/helper-files",
     response_model=HelperFilesResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=EXECUTION_ENVIRONMENT_REFUSAL_RESPONSES,
 )
 async def create_helper_file(
     environment_id: UUID, body: HelperFileCreate, admin: AdminActor
@@ -376,10 +377,11 @@ async def read_helper_file(environment_id: UUID, path: str, admin: AdminActor) -
 async def write_helper_file(
     environment_id: UUID, path: str, body: HelperFileWrite, admin: AdminActor
 ) -> HelperFilesResponse:
-    """Create the file at *path*, or replace it; ``rename_to`` moves it. Audited like any edit
+    """Replace the file at *path* (404 when there is none: a file another admin deleted stays
+    deleted, only POST creates); ``rename_to`` moves it. Audited like any edit
     (path, size, sha256 and executable flag, never the content)."""
     try:
-        return await _write_helper_file(admin, environment_id, path, body)
+        return await _write_helper_file(admin, environment_id, path, body, must_exist=True)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValidationError as exc:

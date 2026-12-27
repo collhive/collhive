@@ -173,25 +173,45 @@ def test_the_entry_file_is_reserved_as_a_first_folder_too():
     assert rules.check_path("README.md/x.txt") == "README.md/x.txt"
 
 
-@pytest.mark.parametrize("char", ["\x01", "\x08", "\x0b", "\x0c", "\x1b", "\x1f", "\x7f"])
-def test_control_characters_are_not_text(char):
-    # They JSON-escape to six bytes each: 1 MiB of them would overrun the runner's request cap.
+def test_realistic_control_characters_are_text():
+    # Form feeds (older Python and C sources) and ESC colour codes (shell scripts) are fine.
+    ff = "def a():\n    pass\n\x0c\ndef b():\n    pass\n"
+    esc = 'RED="\x1b[31m"\nRESET="\x1b[0m"\necho "${RED}x${RESET}"\n'
+    out = rules.check_helpers([_file("a.py", ff), _file("c.sh", esc)])
+    assert [e["content"] for e in out] == [ff, esc]
+
+
+def test_only_a_nul_byte_is_refused_as_not_text():
     with pytest.raises(HelperFileError) as caught:
-        rules.check_helpers([_file("a.txt", f"ok{char}ok")])
+        rules.check_helpers([_file("a.txt", "ok\x00ok")])
     assert caught.value.rule == "not_text" and "a.txt" in caught.value.message
-    assert "control character" in caught.value.message
+
+
+def test_a_list_that_escapes_past_the_wire_cap_is_refused_by_its_escaped_size():
+    # 1 MiB of ESC is allowed by the byte limits but is 6 MiB once JSON-escaped.
+    files = [_file(f"f{n}", "\x1b" * HELPER_FILE_MAX_BYTES) for n in range(4)]
+    assert rules.total_bytes(files) == 1024 * 1024
+    with pytest.raises(HelperFileError) as caught:
+        rules.check_helpers(files)
+    assert caught.value.rule == "total_too_large" and "escaped" in caught.value.message
+    assert rules.check_helpers(files[:1])  # 256 KiB of them: 1.5 MiB escaped, fine
 
 
 def test_tab_newline_and_carriage_return_are_text():
     assert rules.check_helpers([_file("a.txt", "a\tb\r\nc\n")])[0]["content"] == "a\tb\r\nc\n"
 
 
-def test_a_full_list_of_allowed_text_stays_under_the_runners_request_cap():
+def test_the_worst_case_that_passes_stays_under_the_runners_request_cap():
     import json
 
-    from backend.constants import SANDBOX_RUNNER_MAX_JSON_BYTES
+    from backend.constants import HELPER_FILES_MAX_WIRE_BYTES, SANDBOX_RUNNER_MAX_JSON_BYTES
 
-    worst = '"' * (HELPER_FILE_MAX_BYTES // 4)  # quotes escape to two bytes each
-    files = [_file(f"f{n}", worst) for n in range(4)]
-    rules.check_helpers(files)
-    assert len(json.dumps(files)) < SANDBOX_RUNNER_MAX_JSON_BYTES
+    assert HELPER_FILES_MAX_WIRE_BYTES < SANDBOX_RUNNER_MAX_JSON_BYTES
+    # The densest escape is six bytes per ESC: as many as the wire cap allows pass, no more.
+    per_file = HELPER_FILES_MAX_WIRE_BYTES // 6 // 12 - 100
+    files = [_file(f"f{n}", "\x1b" * per_file) for n in range(12)]
+    out = rules.check_helpers(files)
+    assert len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()) < (
+        SANDBOX_RUNNER_MAX_JSON_BYTES
+    )
+    assert rules.wire_bytes(out) <= HELPER_FILES_MAX_WIRE_BYTES
