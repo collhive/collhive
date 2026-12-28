@@ -44,10 +44,13 @@ from backend.constants import (
     DEFINITION_UPLOAD_MAX_BYTES,
     DEFINITION_YAML_FILE,
     DEFINITION_YAML_MAX_BYTES,
+    DEFINITION_ZIP_MAX_ENTRIES,
     DEFINITION_ZIP_MAX_FILES,
     DEFINITION_ZIP_MAX_RATIO,
     DEFINITION_ZIP_RATIO_FLOOR_BYTES,
     HELPER_FILE_MAX_BYTES,
+    MACOS_ARCHIVE_JUNK_DIR,
+    MACOS_DS_STORE_FILE,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_DEFINITION_SCHEMA_VERSIONS,
@@ -375,8 +378,7 @@ def _decode(name: str, data: bytes, *, signature: bool = False) -> str:
         raise DefinitionError("file_not_utf8", name, f"{name} is not UTF-8 text.") from exc
 
 
-def _check_member(info: zipfile.ZipInfo, seen: set[str]) -> None:
-    name = info.filename
+def _check_path(name: str) -> None:
     if (
         "\x00" in name
         or "\\" in name
@@ -387,12 +389,24 @@ def _check_member(info: zipfile.ZipInfo, seen: set[str]) -> None:
         raise DefinitionError(
             "zip_unsafe_path", None, "The archive holds a path that leaves its folder."
         )
-    if name.endswith("/") or ("/" in name and not name.startswith(f"{DEFINITION_HELPERS_DIR}/")):
+
+
+def _is_junk(name: str) -> bool:
+    """What macOS's Finder adds to a zip: resource-fork entries and ``.DS_Store`` files.
+
+    Only these exact names; any other dot-file stays refused by the helper rules."""
+    parts = name.split("/")
+    return parts[0] == MACOS_ARCHIVE_JUNK_DIR or parts[-1] == MACOS_DS_STORE_FILE
+
+
+def _check_member(info: zipfile.ZipInfo, name: str, seen: set[str]) -> None:
+    """Check one file member under its (possibly re-rooted) ``name``."""
+    if "/" in name and not name.startswith(f"{DEFINITION_HELPERS_DIR}/"):
         raise DefinitionError(
             "zip_directory_entry",
             None,
             "The archive must hold its files at the root (helper files under helpers/), with no "
-            "folder entries.",
+            "other folders.",
         )
     if name in seen:
         raise DefinitionError("zip_duplicate_file", name, f"{name} appears twice in the archive.")
@@ -404,6 +418,42 @@ def _check_member(info: zipfile.ZipInfo, seen: set[str]) -> None:
         raise DefinitionError(
             "zip_symlink", name, f"{name} is a link or special file; only plain files are allowed."
         )
+
+
+def _file_members(members: list[zipfile.ZipInfo]) -> list[tuple[zipfile.ZipInfo, str]]:
+    """The file members with the name each lands under.
+
+    Folder entries and macOS junk are dropped (their paths are still checked). When every
+    file sits under one common top folder (and none at the root) that folder is stripped, as
+    when a folder is compressed rather than its contents; a folder named ``helpers`` never is."""
+    kept: list[zipfile.ZipInfo] = []
+    for info in members:
+        _check_path(info.filename)
+        if _is_junk(info.filename):
+            continue
+        if info.filename.endswith("/"):
+            if info.file_size:
+                raise DefinitionError(
+                    "zip_directory_entry", None, "The archive holds a folder entry with content."
+                )
+            continue
+        kept.append(info)
+    if len(kept) > DEFINITION_ZIP_MAX_FILES:
+        raise DefinitionError(
+            "zip_too_many_files",
+            None,
+            f"The archive holds {len(kept)} files; at most {DEFINITION_ZIP_MAX_FILES}.",
+        )
+    tops = {i.filename.split("/", 1)[0] for i in kept if "/" in i.filename}
+    wrapped = (
+        bool(kept)
+        and all("/" in i.filename for i in kept)
+        and len(tops) == 1
+        and tops != {DEFINITION_HELPERS_DIR}
+    )
+    if not wrapped:
+        return [(i, i.filename) for i in kept]
+    return [(i, i.filename.split("/", 1)[1]) for i in kept]
 
 
 def _cap_for(name: str) -> int:
@@ -422,30 +472,29 @@ def _read_zip(data: bytes) -> dict[str, bytes]:
     except zipfile.BadZipFile as exc:
         raise DefinitionError("not_a_zip", None, "The file is not a readable zip archive.") from exc
     members = archive.infolist()
-    if len(members) > DEFINITION_ZIP_MAX_FILES:
+    if len(members) > DEFINITION_ZIP_MAX_ENTRIES:
         raise DefinitionError(
             "zip_too_many_files",
             None,
-            f"The archive holds {len(members)} entries; at most {DEFINITION_ZIP_MAX_FILES}.",
+            f"The archive holds {len(members)} entries; at most {DEFINITION_ZIP_MAX_ENTRIES}.",
         )
+    named = _file_members(members)
     seen: set[str] = set()
-    for info in members:
-        _check_member(info, seen)
+    for info, name in named:
+        _check_member(info, name, seen)
     files: dict[str, bytes] = {}
     total = 0
-    for info in members:
-        cap = _cap_for(info.filename)
+    for info, name in named:
+        cap = _cap_for(name)
         try:
             with archive.open(info) as handle:
                 content = handle.read(cap + 1)
         except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError, RuntimeError) as exc:
             raise DefinitionError(
-                "not_a_zip", info.filename, f"{info.filename} could not be read from the archive."
+                "not_a_zip", name, f"{name} could not be read from the archive."
             ) from exc
         if len(content) > cap:
-            raise DefinitionError(
-                "zip_too_large", info.filename, f"{info.filename} is larger than {cap} bytes."
-            )
+            raise DefinitionError("zip_too_large", name, f"{name} is larger than {cap} bytes.")
         total += len(content)
         if total > DEFINITION_UNPACKED_MAX_BYTES:
             raise DefinitionError(
@@ -453,7 +502,7 @@ def _read_zip(data: bytes) -> dict[str, bytes]:
                 None,
                 f"The archive unpacks to more than {DEFINITION_UNPACKED_MAX_BYTES} bytes.",
             )
-        files[info.filename] = content
+        files[name] = content
     if (
         total > DEFINITION_ZIP_RATIO_FLOOR_BYTES
         and total / max(len(data), 1) > DEFINITION_ZIP_MAX_RATIO

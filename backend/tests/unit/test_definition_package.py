@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import random
+import shutil
 import string
 import zipfile
 
@@ -15,13 +16,14 @@ from backend.constants import (
     DEFINITION_README_MAX_BYTES,
     DEFINITION_UNPACKED_MAX_BYTES,
     DEFINITION_YAML_MAX_BYTES,
+    DEFINITION_ZIP_MAX_ENTRIES,
     DEFINITION_ZIP_MAX_FILES,
     HELPER_FILE_MAX_BYTES,
     SERVICE_CONTEXT_API_VERSION,
     SERVICE_SOURCE_MAX_BYTES,
 )
 from backend.definitions.errors import DefinitionError
-from backend.definitions.package import parse_definition_upload
+from backend.definitions.package import _read_zip, parse_definition_upload
 from backend.schemas.definitions import ServiceDefinition, WorkspaceDefinition
 
 WORKSPACE_YAML = """\
@@ -128,9 +130,8 @@ def test_a_path_that_escapes_is_refused(name):
     assert error.code == "zip_unsafe_path"
 
 
-@pytest.mark.parametrize("name", ["sub/service.py", "sub/"])
-def test_a_directory_or_nested_file_is_refused(name):
-    error = refused(make_zip({"definition.yaml": SERVICE_YAML, name: ""}))
+def test_a_nested_file_outside_helpers_is_refused():
+    error = refused(make_zip({"definition.yaml": SERVICE_YAML, "sub/service.py": ""}))
     assert error.code == "zip_directory_entry"
 
 
@@ -374,3 +375,116 @@ def test_a_service_without_storage_may_still_require_context_api_1():
         make_zip({"definition.yaml": SERVICE_YAML, "service.py": SERVICE_CODE})
     )
     assert parsed.compatible and parsed.definition.storage is None
+
+
+# --- folder entries, macOS junk and a wrapping folder ------------------------------------
+
+
+def make_zip_with_dirs(files: dict[str, bytes | str], dirs: tuple[str, ...] = ()) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in dirs:
+            archive.writestr(zipfile.ZipInfo(name), b"")
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def test_helper_folder_entries_are_accepted():
+    data = make_zip_with_dirs(
+        {"definition.yaml": "a", "helpers/lib/a.py": "x"}, dirs=("helpers/", "helpers/lib/")
+    )
+    assert set(_read_zip(data)) == {"definition.yaml", "helpers/lib/a.py"}
+
+
+def test_a_folder_entry_outside_helpers_is_ignored():
+    data = make_zip_with_dirs({"definition.yaml": "a"}, dirs=("sub/", "other/deep/"))
+    assert set(_read_zip(data)) == {"definition.yaml"}
+
+
+def test_macos_junk_is_ignored():
+    data = make_zip_with_dirs(
+        {
+            "definition.yaml": "a",
+            "helpers/a.py": "x",
+            "__MACOSX/._definition.yaml": "j",
+            ".DS_Store": "j",
+            "helpers/.DS_Store": "j",
+        },
+        dirs=("__MACOSX/", "helpers/"),
+    )
+    assert set(_read_zip(data)) == {"definition.yaml", "helpers/a.py"}
+
+
+def test_another_dot_file_is_still_refused():
+    data = make_zip_with_dirs({"definition.yaml": "a", "helpers/.env": "x"})
+    with pytest.raises(DefinitionError):
+        parse_definition_upload(data)  # the dot-file rule is the helpers' own
+    assert "helpers/.env" in _read_zip(data)
+
+
+def test_a_wrapped_zip_equals_the_unwrapped_one():
+    plain = {"definition.yaml": WORKSPACE_YAML, "README.md": "hi"}
+    wrapped = {f"web-1.0.0/{k}": v for k, v in plain.items()}
+    data = make_zip_with_dirs(wrapped, dirs=("web-1.0.0/",)) + b""
+    junk = make_zip_with_dirs({**wrapped, "__MACOSX/web-1.0.0/._x": "j"}, dirs=("web-1.0.0/",))
+    for archive in (data, junk):
+        assert _read_zip(archive) == _read_zip(make_zip(plain))
+        assert parse_definition_upload(archive).definition == (
+            parse_definition_upload(make_zip(plain)).definition
+        )
+
+
+def test_a_wrapped_helper_is_re_rooted():
+    data = make_zip({"v/definition.yaml": "a", "v/helpers/lib/a.py": "x"})
+    assert set(_read_zip(data)) == {"definition.yaml", "helpers/lib/a.py"}
+
+
+def test_a_wrapped_zip_with_a_root_file_is_not_stripped():
+    error = refused(make_zip({"definition.yaml": WORKSPACE_YAML, "v/README.md": "x"}))
+    assert error.code == "zip_directory_entry"
+
+
+def test_a_top_folder_named_helpers_is_not_stripped():
+    error = refused(make_zip({"helpers/a.py": "x"}))
+    assert error.code == "definition_file_missing"
+
+
+def test_a_folder_entry_with_dots_is_refused():
+    data = make_zip_with_dirs({"definition.yaml": "a"}, dirs=("a/../b/",))
+    assert refused(data).code == "zip_unsafe_path"
+
+
+def test_the_file_cap_counts_files_only():
+    files = {f"helpers/f{i}.txt": "x" for i in range(DEFINITION_ZIP_MAX_FILES - 1)}
+    dirs = tuple(f"d{i}/" for i in range(50))
+    data = make_zip_with_dirs({"definition.yaml": "a", **files}, dirs=dirs)
+    assert len(_read_zip(data)) == DEFINITION_ZIP_MAX_FILES
+    over = make_zip_with_dirs({"definition.yaml": "a", **files, "helpers/z": "x"}, dirs=dirs)
+    assert refused(over).code == "zip_too_many_files"
+
+
+def test_many_folder_entries_hit_the_entry_cap():
+    dirs = tuple(f"d{i}/" for i in range(DEFINITION_ZIP_MAX_ENTRIES + 1))
+    assert refused(make_zip_with_dirs({"definition.yaml": "a"}, dirs=dirs)).code == (
+        "zip_too_many_files"
+    )
+
+
+def test_a_folder_zipped_with_make_archive_is_accepted(tmp_path):
+    helper = "print('x')\n"
+    digest = hashlib.sha256(helper.encode()).hexdigest()
+    folder = tmp_path / "src" / "1.0.0"
+    (folder / "helpers" / "lib").mkdir(parents=True)
+    (folder / "helpers" / "lib" / "a.py").write_text(helper)
+    definition = WORKSPACE_YAML + (
+        f"helpers:\n  - path: lib/a.py\n    sha256: {digest}\n    size: {len(helper)}\n"
+    )
+    (folder / "definition.yaml").write_text(definition)
+    inside = shutil.make_archive(str(tmp_path / "inside"), "zip", root_dir=folder)
+    wrapped = shutil.make_archive(
+        str(tmp_path / "wrapped"), "zip", root_dir=tmp_path / "src", base_dir="1.0.0"
+    )
+    for archive in (inside, wrapped):
+        with open(archive, "rb") as handle:
+            assert set(_read_zip(handle.read())) == {"definition.yaml", "helpers/lib/a.py"}
