@@ -3135,9 +3135,16 @@ DEFINITION_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 DEFINITION_UNPACKED_MAX_BYTES = 400 * 1024 + 1024 * 1024
 DEFINITION_YAML_MAX_BYTES = 128 * 1024
 DEFINITION_README_MAX_BYTES = 128 * 1024
-# The most entries an archive may hold (the definition, the entry file and the README
+# The most files an archive may hold (the definition, the entry file and the README
 # are the only valid ones; the margin makes a stray file a named refusal, not a count).
 DEFINITION_ZIP_MAX_FILES = 8 + 32
+# The most entries of any kind (folder entries and macOS junk included) an archive may
+# hold: folder entries do not count towards the files above, so this bound keeps a zip of
+# a million empty folders a cheap refusal.
+DEFINITION_ZIP_MAX_ENTRIES = 1000
+# What Finder adds to a zip; ignored on upload.
+MACOS_ARCHIVE_JUNK_DIR = "__MACOSX"
+MACOS_DS_STORE_FILE = ".DS_Store"
 # Unpacked bytes over the upload's own size: above it the archive is a bomb. Only
 # checked once the unpacked bytes pass the floor, so a small repetitive file is fine.
 DEFINITION_ZIP_MAX_RATIO = 100
