@@ -37,6 +37,9 @@ from backend.admin_agent.tools import (
 from backend.admin_agent.tools import definitions as definitions  # noqa: F401
 from backend.admin_agent.tools import definitions_write as definitions_write  # noqa: F401
 from backend.admin_agent.tools import (
+    environment_daemons as environment_daemons,  # noqa: F401
+)
+from backend.admin_agent.tools import (
     environment_helpers as environment_helpers,  # noqa: F401
 )
 from backend.admin_agent.tools import (

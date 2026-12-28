@@ -46,6 +46,31 @@ def _set(conn, server, daemons) -> None:
     )
 
 
+def _action_check(engine) -> str:
+    with engine.connect() as conn:
+        return conn.execute(
+            T(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conname = 'ck_audit_admin_actions_action_type'"
+            )
+        ).scalar_one()
+
+
+def test_the_audit_type_of_an_admins_restart_comes_and_goes_with_the_migration(migrated_db):
+    db = migrated_db("0216")
+    engine = sqlalchemy.create_engine(db.sync_url)
+    try:
+        assert "environment_session_daemons_restarted" not in _action_check(engine)
+        command.upgrade(db.cfg, "0217")
+        assert "'environment_session_daemons_restarted'" in _action_check(engine)
+        assert "'service_daemons_restarted'" in _action_check(engine)
+        command.downgrade(db.cfg, "0216")
+        assert "environment_session_daemons_restarted" not in _action_check(engine)
+        assert "'service_daemons_restarted'" in _action_check(engine)
+    finally:
+        engine.dispose()
+
+
 def test_up_down_up_adds_a_nullable_column_and_the_check(migrated_db):
     db = migrated_db("0216")
     engine = sqlalchemy.create_engine(db.sync_url)

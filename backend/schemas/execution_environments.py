@@ -481,6 +481,9 @@ class EnvironmentSessionSummary(BaseModel):
     max_lifetime_seconds: int
     idle_expires_at: datetime
     lifetime_expires_at: datetime
+    # Whether the sandbox has background processes (its image declares daemons), so the list can
+    # offer "Restart background processes".
+    has_daemons: bool = False
 
 
 class EnvironmentSessionStopResponse(BaseModel):
@@ -598,6 +601,27 @@ class SandboxSettings(BaseModel):
     internet_access: bool
 
 
+class EnvironmentSessionDaemon(BaseModel):
+    """One background process of a running sandbox, as the runner reports it: its state, how often
+    it was started (``generation``) and restarted, the exit code of its last run, and the end of
+    its output (control characters removed; the runner keeps the last 64 KiB in memory only)."""
+
+    name: str
+    state: str
+    generation: int | None = None
+    restart_count: int
+    last_exit_code: int | None = None
+    log_tail: str
+
+
+class EnvironmentSessionDaemonsRestarted(BaseModel):
+    """``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox
+    and its /work stay)."""
+
+    id: UUID
+    daemons: list[EnvironmentSessionDaemon]
+
+
 class EnvironmentSessionLive(BaseModel):
     """The live parts of a running sandbox's View page, read from the runner.
     ``state`` says why they may be missing: ``starting`` (no sandbox yet),
@@ -610,6 +634,9 @@ class EnvironmentSessionLive(BaseModel):
     resources: SandboxResources | None = None
     processes: list[SandboxProcessRow] | None = None
     processes_truncated: bool = False
+    # The background processes (daemons) of the sandbox; None when it has none or the runner
+    # could not say.
+    daemons: list[EnvironmentSessionDaemon] | None = None
     # The sandbox's own settings; None when the runner could not say (the
     # page then shows the environment's current settings, labelled as such).
     settings: SandboxSettings | None = None

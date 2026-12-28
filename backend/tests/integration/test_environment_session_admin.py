@@ -164,6 +164,7 @@ async def test_the_list_has_only_live_rows_and_no_conversation_content(db):  # n
         "idle_timeout_seconds",
         "max_lifetime_seconds",
         "idle_expires_at",
+        "has_daemons",
         "lifetime_expires_at",
     }
     assert row["environment"] == {"id": str(w.env.id), "display_name": w.env.display_name}

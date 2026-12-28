@@ -7484,6 +7484,104 @@
         }
       }
     },
+    "/api/admin/tools/environments/sessions/{session_id}/daemons": {
+      "get": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Get Environment Session Daemons",
+        "description": "A running sandbox's background processes, read from its runner now.",
+        "operationId": "get_environment_session_daemons_api_admin_tools_environments_sessions__session_id__daemons_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemonsRestarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/environments/sessions/{session_id}/daemons/restart": {
+      "post": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Restart Environment Session Daemons",
+        "description": "Restart a running sandbox's background processes: the sandbox and its /work stay.",
+        "operationId": "restart_environment_session_daemons_api_admin_tools_environments_sessions__session_id__daemons_restart_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemonsRestarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/environments/sessions/{session_id}/stop": {
       "post": {
         "tags": [
@@ -25792,6 +25890,80 @@
         "title": "EnvironmentSessionCall",
         "description": "One tool call made in a session, from the audit rows: when, which tool,\nhow long and whether it succeeded. No arguments and no result (they can\ncarry employee data)."
       },
+      "EnvironmentSessionDaemon": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "restart_count": {
+            "type": "integer",
+            "title": "Restart Count"
+          },
+          "last_exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Exit Code"
+          },
+          "log_tail": {
+            "type": "string",
+            "title": "Log Tail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "state",
+          "restart_count",
+          "log_tail"
+        ],
+        "title": "EnvironmentSessionDaemon",
+        "description": "One background process of a running sandbox, as the runner reports it: its state, how often\nit was started (``generation``) and restarted, the exit code of its last run, and the end of\nits output (control characters removed; the runner keeps the last 64 KiB in memory only)."
+      },
+      "EnvironmentSessionDaemonsRestarted": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+            },
+            "type": "array",
+            "title": "Daemons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "daemons"
+        ],
+        "title": "EnvironmentSessionDaemonsRestarted",
+        "description": "``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox\nand its /work stay)."
+      },
       "EnvironmentSessionDetail": {
         "properties": {
           "id": {
@@ -26109,6 +26281,20 @@
             "title": "Processes Truncated",
             "default": false
           },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
+          },
           "settings": {
             "anyOf": [
               {
@@ -26247,6 +26433,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Lifetime Expires At"
+          },
+          "has_daemons": {
+            "type": "boolean",
+            "title": "Has Daemons",
+            "default": false
           }
         },
         "type": "object",

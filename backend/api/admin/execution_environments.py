@@ -64,6 +64,7 @@ from backend.schemas.execution_environments import (
     EnvironmentEndedSessionPage,
     EnvironmentHelperDetail,
     EnvironmentHelperSummary,
+    EnvironmentSessionDaemonsRestarted,
     EnvironmentSessionDetail,
     EnvironmentSessionStopResponse,
     EnvironmentSessionSummary,
@@ -97,9 +98,15 @@ from backend.services.environment_builds import request_build as _request_build_
 from backend.services.environment_helpers import admin_delete_helper as _delete_helper_service
 from backend.services.environment_helpers import get_helper_for_admin as _get_helper_service
 from backend.services.environment_helpers import list_for_environment as _list_helpers_service
+from backend.services.environment_session_admin import (
+    get_session_daemons as _session_daemons_service,
+)
 from backend.services.environment_session_admin import get_session_detail as _session_detail_service
 from backend.services.environment_session_admin import list_ended_sessions as _list_ended_service
 from backend.services.environment_session_admin import list_live_sessions as _list_sessions_service
+from backend.services.environment_session_admin import (
+    restart_session_daemons as _restart_session_daemons_service,
+)
 from backend.services.environment_session_admin import stop_session as _stop_session_service
 from backend.services.environment_tests import get_test as _get_test_service
 from backend.services.environment_tests import list_tests as _list_tests_service
@@ -156,6 +163,34 @@ async def get_environment_session(session_id: UUID, admin: AdminActor) -> Enviro
         return await _session_detail_service(session_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/sessions/{session_id}/daemons", response_model=EnvironmentSessionDaemonsRestarted)
+async def get_environment_session_daemons(
+    session_id: UUID, admin: AdminActor
+) -> EnvironmentSessionDaemonsRestarted:
+    """A running sandbox's background processes, read from its runner now."""
+    try:
+        return await _session_daemons_service(session_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/daemons/restart", response_model=EnvironmentSessionDaemonsRestarted
+)
+async def restart_environment_session_daemons(
+    session_id: UUID, admin: AdminActor
+) -> EnvironmentSessionDaemonsRestarted:
+    """Restart a running sandbox's background processes: the sandbox and its /work stay."""
+    try:
+        return await _restart_session_daemons_service(admin, session_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/stop", response_model=EnvironmentSessionStopResponse)
