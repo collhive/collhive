@@ -197,6 +197,7 @@ from backend.environments.context import (
     turn_daemons_restarted,
     turn_output_collector,
     turn_session_owner,
+    turn_stop_requested,
 )
 from backend.identity.tokens import OAuthTransientError
 from backend.mcp_client.client import McpCallError
@@ -1777,6 +1778,7 @@ async def _process_turn_once(
                 collector.carried = [(i, 0) for i in resume_seed.delivered_files]
         status_cb_token = environment_status_cb.set(partial(_turn_send, websocket))
         daemons_token = turn_daemons_restarted.set(daemons_restarted)
+        stop_token = turn_stop_requested.set(lambda: ctx.stop_requested)
 
         # The turn's heartbeat on its prompt, from a task of its
         # own (own short session per beat, never this turn's `db`), so a ↻
@@ -2532,6 +2534,7 @@ async def _process_turn_once(
             turn_output_collector.reset(collector_token)
             environment_status_cb.reset(status_cb_token)
             turn_daemons_restarted.reset(daemons_token)
+            turn_stop_requested.reset(stop_token)
             turn_dispatched_writes.reset(writes_token)
             turn_gathered.reset(gathered_token)
             turn_models.reset(models_token)

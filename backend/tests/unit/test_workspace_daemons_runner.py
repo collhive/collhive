@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass, field
 
 import httpx
@@ -27,6 +30,7 @@ from backend.constants import (
     ENVIRONMENT_LABEL_DAEMONS,
     SERVICE_DAEMON_UID_MAX,
     SERVICE_DAEMON_UID_MIN,
+    WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE,
     WORKSPACE_DAEMON_WORK_GID,
 )
 from backend.sandbox_runner.app import cancel_when_disconnected, create_runner_app
@@ -160,7 +164,9 @@ async def test_the_reaper_of_a_sandbox_without_daemons_is_told_to_skip_nothing()
 
 
 def test_the_wrapper_sets_the_shells_own_limits_a_group_umask_and_a_private_tmpdir():
-    argv = build_workspace_daemon_argv(["chromium", "--x"], max_processes=70, memory_mib=300)
+    argv = build_workspace_daemon_argv(
+        ["chromium", "--x"], max_processes=70, memory_mib=300, uid=201000
+    )
     assert argv[:2] == ["/bin/sh", "-c"] and argv[3] == "sh" and argv[4:] == ["chromium", "--x"]
     script = argv[2]
     assert script.startswith("{ ulimit -u 70 2>/dev/null || ulimit -p 70; } && ")
@@ -179,16 +185,48 @@ def test_the_wrapper_really_applies_the_limits_and_runs_the_command():
         ],
         max_processes=4096,
         memory_mib=512,
+        uid=_TEST_UID,
     )
-    done = subprocess.run(
-        argv, capture_output=True, text=True, env={"TMPDIR": "/tmp/workspace-daemon-test"}
-    )
+    done = subprocess.run(argv, capture_output=True, text=True, env={})
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
     assert lines[0].split()[2:4] == ["4096", "4096"]  # soft and hard
     assert lines[1] == str(512 * 1024)
-    assert lines[2] in ("0002", "002") and lines[3] == "/tmp/workspace-daemon-test"
-    subprocess.run(["rmdir", "/tmp/workspace-daemon-test"], check=False)
+    assert lines[2] in ("0002", "002") and lines[3].startswith(f"/tmp/daemon-{_TEST_UID}-")
+    shutil.rmtree(lines[3], ignore_errors=True)
+
+
+_TEST_UID = 987654
+
+
+def _tmpdir_of_a_start() -> str:
+    argv = build_workspace_daemon_argv(
+        ["/bin/sh", "-c", 'echo "$TMPDIR"; echo "$HOME"; test -d "$TMPDIR"'],
+        max_processes=4096,
+        memory_mib=512,
+        uid=_TEST_UID,
+    )
+    done = subprocess.run(argv, capture_output=True, text=True, env={})
+    assert done.returncode == 0, done.stderr
+    tmpdir, home = done.stdout.splitlines()
+    assert home == tmpdir
+    return tmpdir
+
+
+def test_a_daemons_tmpdir_is_new_at_every_start_and_a_squatted_name_cannot_block_it():
+    """The model shares `/tmp` with the daemon: a directory or link it makes there, under the
+    name an older start used (or any it can guess), must not stop the daemon from starting."""
+    squat = f"/tmp/daemon-{_TEST_UID}-squatted"
+    os.makedirs(squat, exist_ok=True)
+    try:
+        first, second = _tmpdir_of_a_start(), _tmpdir_of_a_start()
+        assert first != second and first != squat and second != squat
+        # The earlier starts' directories are the daemon's own and went at the next start.
+        assert not os.path.exists(first) and not os.path.exists(squat)
+        assert os.path.isdir(second)
+    finally:
+        shutil.rmtree(second, ignore_errors=True)
+        shutil.rmtree(squat, ignore_errors=True)
 
 
 def test_the_ready_check_is_the_port_script_or_a_command_under_the_daemons_limit():
@@ -620,12 +658,29 @@ async def test_the_first_command_waits_for_the_daemon_and_a_late_one_is_a_409_na
 
 
 @pytest.mark.asyncio
+async def test_the_first_command_keeps_its_whole_time_after_waiting_for_the_daemon(world):
+    """The first command's wait is the session's start: it is not taken from the command's own
+    time. (A later command waiting for a restart does spend its own time on it.)"""
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = False
+    sandbox_id = await world.create(
+        [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 600}}]
+    )
+    first = asyncio.ensure_future(world.run(sandbox_id, "sleep 1.4; echo done", timeout=2))
+    await asyncio.sleep(1.6)  # longer than the command's whole time: it is still waiting
+    assert not first.done()
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = True
+    answer = (await first).json()
+    assert (answer["outcome"], answer["stdout"]) == ("completed", "done\n")
+
+
+@pytest.mark.asyncio
 async def test_a_timeout_leaves_the_daemons_running_with_the_same_generation(world):
     sandbox_id = await world.create(_daemons("browser"))
     await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 1)})
     timed_out = await world.run(sandbox_id, "sleep 30", timeout=0.3)
     assert timed_out.json()["outcome"] == "timeout"
     assert timed_out.json()["daemons_restarted"] is None
+    await world.service.settle()
     assert world.script.stops == [] and world.script.starts == [SERVICE_DAEMON_UID_MIN]
     assert _states(world, sandbox_id) == {"browser": ("ready", 1)}
     # The reaper ran for the command and was told what to spare: the daemons' uids by range.
@@ -638,43 +693,151 @@ async def test_an_output_overrun_leaves_the_daemons_running_too(world):
     await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 1)})
     flood = await world.run(sandbox_id, "yes | head -c 5000000", timeout=10)
     assert flood.json()["outcome"] == "output_limit"
+    await world.service.settle()
     assert world.script.stops == []
     assert _states(world, sandbox_id) == {"browser": ("ready", 1)}
 
 
+def _call_id() -> str:
+    return uuid.uuid4().hex
+
+
+async def _running(world, sandbox_id, call_id=None, command="sleep 30"):
+    task = asyncio.ensure_future(
+        world.service.exec(sandbox_id, ["/bin/sh", "-c", command], 60, call_id=call_id)
+    )
+    await asyncio.sleep(0.2)
+    return task
+
+
 @pytest.mark.asyncio
-async def test_a_cancelled_command_restarts_the_daemons_and_the_next_one_is_told(world):
+async def test_a_command_that_is_only_cancelled_is_reaped_but_restarts_no_daemon(world):
+    """A disconnect (a crash, a drain, a proxy's timeout) stops the command; only the explicit
+    stop restarts the daemons."""
     sandbox_id = await world.create(_daemons("browser", "sidecar"))
     await _until(lambda: all(s == ("ready", 1) for s in _states(world, sandbox_id).values()))
-    running = asyncio.ensure_future(
-        world.service.exec(sandbox_id, ["/bin/sh", "-c", "sleep 30"], 60)
-    )
-    await asyncio.sleep(0.2)
-    running.cancel()  # the employee pressed Stop
-    with pytest.raises(asyncio.CancelledError):
-        await running
-    await world.service.settle()
-    await _until(lambda: all(s == ("ready", 2) for s in _states(world, sandbox_id).values()))
-    assert sorted(world.script.stops) == [SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1]
-    answer = await world.run(sandbox_id, 'printf "%s" "$COLLHIVE_DAEMONS"')
-    assert answer.json()["daemons_restarted"] == ["browser", "sidecar"]
-    assert json.loads(answer.json()["stdout"])["browser"]["generation"] == 2
-    again = await world.run(sandbox_id, "true")
-    assert again.json()["daemons_restarted"] is None
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_command_in_a_sandbox_without_daemons_restarts_nothing(world):
-    sandbox_id = await world.create(None)
-    running = asyncio.ensure_future(
-        world.service.exec(sandbox_id, ["/bin/sh", "-c", "sleep 30"], 60)
-    )
-    await asyncio.sleep(0.2)
+    running = await _running(world, sandbox_id, _call_id())
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
     await world.service.settle()
-    assert world.script.stops == [] and not world.service.daemons.has(sandbox_id)
+    assert world.script.stops == []
+    assert all(s == ("ready", 1) for s in _states(world, sandbox_id).values())
+    assert world.docker.by_id[sandbox_id].reaps
+    assert (await world.run(sandbox_id, "true")).json()["daemons_restarted"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_explicit_stop_stops_the_command_and_restarts_the_daemons(world):
+    sandbox_id = await world.create(_daemons("browser", "sidecar"))
+    await _until(lambda: all(s == ("ready", 1) for s in _states(world, sandbox_id).values()))
+    call_id = _call_id()
+    running = await _running(world, sandbox_id, call_id)
+    answer = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+    assert answer.json() == {"stopped": True, "daemons_restarted": True}
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await _until(lambda: all(s == ("ready", 2) for s in _states(world, sandbox_id).values()))
+    assert sorted(world.script.stops) == [SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1]
+    told = await world.run(sandbox_id, 'printf "%s" "$COLLHIVE_DAEMONS"')
+    assert told.json()["daemons_restarted"] == ["browser", "sidecar"]
+    assert json.loads(told.json()["stdout"])["browser"]["generation"] == 2
+    assert (await world.run(sandbox_id, "true")).json()["daemons_restarted"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_explicit_stop_of_a_command_waiting_for_a_daemon_restarts_them_and_says_so(world):
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = False
+    sandbox_id = await world.create(
+        [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 600}}]
+    )
+    call_id = _call_id()
+    waiting = await _running(world, sandbox_id, call_id, "echo never")
+    assert not waiting.done()  # still in the daemon gate
+    answer = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+    assert answer.json() == {"stopped": True, "daemons_restarted": True}
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+
+@pytest.mark.asyncio
+async def test_the_explicit_stop_of_a_command_that_is_over_restarts_nothing(world):
+    sandbox_id = await world.create(_daemons("browser"))
+    await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 1)})
+    call_id = _call_id()
+    done = await world.service.exec(sandbox_id, ["/bin/sh", "-c", "true"], 10, call_id=call_id)
+    assert done.outcome == "completed"
+    answer = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+    assert answer.json() == {"stopped": False, "daemons_restarted": False}
+    assert world.script.stops == []
+
+
+@pytest.mark.asyncio
+async def test_the_explicit_stop_in_a_sandbox_without_daemons_stops_but_restarts_nothing(world):
+    sandbox_id = await world.create(None)
+    call_id = _call_id()
+    running = await _running(world, sandbox_id, call_id)
+    answer = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+    assert answer.json() == {"stopped": True, "daemons_restarted": False}
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert world.script.stops == []
+
+
+@pytest.fixture
+def served(world):
+    """The runner app over a real socket, so that a client can really go away."""
+    import uvicorn
+
+    app = create_runner_app(token=TOKEN, service=world.service)
+    return app, uvicorn
+
+
+@pytest.mark.asyncio
+async def test_over_a_real_connection_a_disconnect_cancels_and_the_explicit_stop_restarts(
+    world, served
+):
+    """Through the runner's own routes: dropping the connection reaps the command and leaves the
+    daemons alone; the explicit stop restarts them. (Without the disconnect watcher the first
+    command would run on to its timeout.)"""
+    app, uvicorn = served
+    sandbox_id = await world.create(_daemons("browser"))
+    await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 1)})
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="critical"))
+    serving = asyncio.ensure_future(server.serve())
+    await _until(lambda: server.started)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    body = {"argv": ["/bin/sh", "-c", "sleep 30"], "timeout": 60}
+    try:
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", headers=headers, timeout=30
+        ) as client:
+            gone = _call_id()
+            leaving = asyncio.ensure_future(
+                client.post(f"/sandboxes/{sandbox_id}/exec", json={**body, "call_id": gone})
+            )
+            await _until(lambda: (sandbox_id, gone) in world.service._execs)
+            leaving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await leaving
+            await _until(lambda: (sandbox_id, gone) not in world.service._execs)
+            await world.service.settle()
+            assert world.script.stops == []
+            assert world.docker.by_id[sandbox_id].reaps
+
+            stopped = _call_id()
+            running = asyncio.ensure_future(
+                client.post(f"/sandboxes/{sandbox_id}/exec", json={**body, "call_id": stopped})
+            )
+            await _until(lambda: (sandbox_id, stopped) in world.service._execs)
+            answer = await client.post(f"/sandboxes/{sandbox_id}/exec/{stopped}/cancel")
+            assert answer.json() == {"stopped": True, "daemons_restarted": True}
+            assert (await running).status_code == 499
+            await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 2)})
+    finally:
+        server.should_exit = True
+        await serving
 
 
 @pytest.mark.asyncio
@@ -727,8 +890,11 @@ async def test_a_runner_restart_adopts_the_sandbox_kills_the_leftovers_and_tells
     assert sorted(world.script.kills) == [SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1]
     assert fresh._adopted is True  # noqa: SLF001
     await _until(lambda: all(s.state == READY for s in fresh.daemons.status(sandbox_id)))
-    # The generations only grow, whatever the old runner counted.
-    assert all(s.generation > 1_000_000 for s in fresh.daemons.status(sandbox_id))
+    # A new count, far above what a session's daemons reach, with no clock in it.
+    assert all(
+        s.generation == WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE + 1
+        for s in fresh.daemons.status(sandbox_id)
+    )
     first = await fresh.exec(sandbox_id, ["/bin/sh", "-c", "cat kept.txt"], 10)
     assert first.stdout == "kept\n"
     assert first.daemons_restarted == ["browser", "sidecar"]

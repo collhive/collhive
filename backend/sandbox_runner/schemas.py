@@ -446,6 +446,9 @@ class ExecRequest(_Request):
     # `exhausted` or will not run again; `exec` and the file tools still run then, so the model
     # can look at what is wrong. Sent only when true.
     declared: bool = False
+    # The caller's name for this command, so it can be stopped on purpose (`POST
+    # /sandboxes/{id}/exec/{call_id}/cancel`). Sent only for a sandbox with daemons.
+    call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
 
     @model_validator(mode="after")
     def _items_bounded(self) -> ExecRequest:
@@ -454,6 +457,13 @@ class ExecRequest(_Request):
         if not self.argv[0] or self.argv[0].startswith("-"):
             raise ValueError("argv[0] is the program: it must be non-empty and not start with '-'")
         return self
+
+
+class ExecCancelResponse(BaseModel):
+    # stopped: the command was still running (or waiting for the daemons) and was stopped.
+    # daemons_restarted: the sandbox's daemons were restarted because of it.
+    stopped: bool
+    daemons_restarted: bool
 
 
 class ExecResponse(BaseModel):

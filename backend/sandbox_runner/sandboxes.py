@@ -82,18 +82,21 @@ from backend.constants import (
     SANDBOX_CREATE_GRACE_SECONDS,
     SANDBOX_FILE_LIST_MAX_ENTRIES,
     SANDBOX_PROCESS_LIST_MAX_ENTRIES,
+    SANDBOX_RUNNER_EXEC_CANCEL_WAIT_SECONDS,
     SANDBOX_RUNNER_FOREIGN_WARN_INTERVAL_SECONDS,
     SANDBOX_STATS_TIMEOUT_SECONDS,
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
     SERVICE_CALL_OUTPUT_MAX_BYTES,
     SERVICE_CALL_STDERR_MAX_BYTES,
     SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
+    SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
     SERVICE_DAEMON_UID_MAX,
     SERVICE_DAEMON_UID_MIN,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_PROXYCHAINS_CONF_PATH,
     SERVICE_RUN_COMMANDS,
     SERVICE_SESSION_COMMANDS,
+    WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE,
     WORKSPACE_DAEMON_FILE_WAIT_SECONDS,
     EnvironmentGpu,
     service_call_memory_bytes,
@@ -152,6 +155,7 @@ from backend.sandbox_runner.schemas import (
     DaemonInfo,
     DaemonList,
     EnvironmentImagesRemoved,
+    ExecCancelResponse,
     ExecResponse,
     FileListEntry,
     FileListResponse,
@@ -326,6 +330,14 @@ def _memory(sample: Mapping[str, Any], configured: int) -> tuple[int, int]:
     return used, limit
 
 
+@dataclasses.dataclass
+class _ExecEntry:
+    """A command a caller named (`call_id`), so that it can be stopped on purpose."""
+
+    task: asyncio.Task | None
+    finished: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+
+
 class SandboxService:
     def __init__(
         self,
@@ -389,6 +401,8 @@ class SandboxService:
             clock=clock,
         )
         self._call_tasks: set[asyncio.Task] = set()
+        # Commands with a name, in flight: (sandbox id, call id) -> entry.
+        self._execs: dict[tuple[str, str], _ExecEntry] = {}
         # What the sweep last measured of the service-data volumes (`service_data`).
         self.data_usage = ServiceDataUsage(clock)
         # One lock per service id around (ensure volume + init + sandbox create) and the
@@ -986,13 +1000,50 @@ class SandboxService:
         stream: StreamSpec | None = None,
         *,
         declared: bool = False,
+        call_id: str | None = None,
     ) -> ExecResponse:
         """Run *argv* in the sandbox. A sandbox with daemons first waits for them (see
         `_daemon_gate`; *declared*: the command is a declared tool, which a daemon that will not
         run again refuses). With a *stream* spec the command may stream a live view:
         the runner starts the channel's relay first (as the sandbox user), the command finds
         `COLLHIVE_STREAM` and `collhive-stream`, and the response says what it streamed. A
-        channel that cannot start never stops the command: it runs with none."""
+        channel that cannot start never stops the command: it runs with none. With a *call_id*
+        the command can be stopped on purpose (`cancel_exec`)."""
+        if call_id is None:
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared)
+        entry = _ExecEntry(task=asyncio.current_task())
+        key = (sandbox_id, call_id)
+        self._execs[key] = entry
+        try:
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared)
+        finally:
+            entry.finished.set()
+            if self._execs.get(key) is entry:
+                del self._execs[key]
+
+    async def cancel_exec(self, sandbox_id: str, call_id: str) -> ExecCancelResponse:
+        """The caller stopped a command on purpose (the employee's Stop): stop it, reap what it
+        left and, in a sandbox with daemons, restart them (what the command did to their state
+        is unknown). A command that is already over answers `stopped: false`. A caller that
+        merely went away (a crash, a drain, a timeout, a proxy) stops the command the same way
+        but never restarts anything: only this route does."""
+        entry = self._execs.get((sandbox_id, call_id))
+        if entry is None or entry.task is None or entry.finished.is_set():
+            return ExecCancelResponse(stopped=False, daemons_restarted=False)
+        entry.task.cancel()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(entry.finished.wait(), SANDBOX_RUNNER_EXEC_CANCEL_WAIT_SECONDS)
+        restarted = await self._reap_then_restart_daemons(sandbox_id)
+        return ExecCancelResponse(stopped=True, daemons_restarted=restarted)
+
+    async def _exec_stream(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        stream: StreamSpec | None,
+        declared: bool,
+    ) -> ExecResponse:
         if stream is None:
             return await self._exec_command(sandbox_id, argv, timeout, declared=declared)
         await self._live(sandbox_id)
@@ -1069,10 +1120,9 @@ class SandboxService:
                 daemons_restarted=restarted,
             )
         except asyncio.CancelledError:
-            # The caller went away: the employee stopped the turn. The command was force-stopped
-            # (the backend reaps it); what it may have done to the daemons' state is unknown, so
-            # they restart too.
-            self._restart_daemons_after_stop(sandbox_id)
+            # The caller went away or stopped the command: it was force-stopped (the backend
+            # reaps it). Whether the daemons restart too is the explicit stop's business
+            # (`cancel_exec`), never a disconnect's.
             raise
         except SandboxDestroyedError as exc:
             # The stop could not be cleaned up: the sandbox is gone now, and
@@ -1123,10 +1173,17 @@ class SandboxService:
             raise SandboxGoneError(sandbox_id)
         # The wait is the command's own activity: the sandbox is busy while it lasts.
         self.book.renew(sandbox_id)
+        # The first command of a session waits for the daemons as part of the session's start:
+        # each is bounded by its own ready timeout, and the command then has its full time. A
+        # later one waiting for a restart spends its own time on it.
+        first = claim and self.daemons.claim_first_command(sandbox_id)
         self.calls.wait_begin(sandbox_id)
         try:
             waited = await self.daemons.wait_ready(
-                sandbox_id, budget, strict=strict, lenient=lenient
+                sandbox_id,
+                SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS if first else budget,
+                strict=strict,
+                lenient=lenient,
             )
         except DaemonNotReadyError as exc:
             raise SandboxRequestError(
@@ -1147,32 +1204,29 @@ class SandboxService:
         self.book.renew(sandbox_id)
         # A file tool leaves the news for the next command: its result has no room for a note.
         restarted = self.daemons.claim_restarted(sandbox_id) if claim else []
-        return max(budget - waited, 1.0), restarted or None
+        return (budget if first else max(budget - waited, 1.0)), restarted or None
 
-    def _restart_daemons_after_stop(self, sandbox_id: str) -> None:
-        """A command was force-stopped by its caller: as its own task (we are being cancelled),
-        reap what it left, then restart the sandbox's daemons. Nothing for a sandbox without."""
+    async def _reap_then_restart_daemons(self, sandbox_id: str) -> bool:
+        """Reap what a stopped command left, then restart the sandbox's daemons. True when they
+        were restarted; False for a sandbox without daemons or one that could not be kept."""
         if not self.daemons.has(sandbox_id):
-            return
-        task = asyncio.ensure_future(self._reap_then_restart_daemons(sandbox_id))
-        self._call_tasks.add(task)
-        task.add_done_callback(self._call_tasks.discard)
-
-    async def _reap_then_restart_daemons(self, sandbox_id: str) -> None:
+            return False
         try:
             if not await self._backend(sandbox_id).reap_after_stop():
                 # The reaper left survivors: the sandbox was destroyed, and with it the daemons.
                 await self.remove(sandbox_id)
-                return
+                return False
             await self.daemons.restart_all(sandbox_id)
+            return True
         except WorkspaceUnavailableError:
             await self.remove(sandbox_id)
-        except Exception:  # noqa: BLE001 - a background safety net must not crash silently
+        except Exception:  # noqa: BLE001 - the stop itself has succeeded
             logger.warning(
                 "could not restart the daemons of sandbox %s after a stop",
                 sandbox_id[:12],
                 exc_info=True,
             )
+        return False
 
     async def restart_daemons(self, sandbox_id: str) -> DaemonList:
         """Restart the sandbox's daemons on purpose (an administrator's action): the sandbox and
@@ -1221,7 +1275,12 @@ class SandboxService:
             self.daemons.unreserve(taken)
             return False
         self.daemons.start_workspace(
-            sandbox_id, definitions, uids, backend, generation_base=int(time.time()), told=False
+            sandbox_id,
+            definitions,
+            uids,
+            backend,
+            generation_base=WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE,
+            told=False,
         )
         logger.info("sandbox %s adopted with %d daemon(s) restarted", sandbox_id[:12], count)
         return True

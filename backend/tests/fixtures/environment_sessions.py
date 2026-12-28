@@ -61,6 +61,10 @@ class SessionRunner:
         self.installed: dict[str, list[list[str]]] = {}
         self.protected: list[str] = []
         self.created: list[CreateSandboxRequest] = []
+        # The explicit stops sent for a cancelled command, and what the runner answers to them
+        # (whether it restarted the daemons).
+        self.stops_sent: list[str] = []
+        self.restart_on_stop = True
         self.execs: list[tuple[str, list[str], float]] = []
         self.removed: list[str] = []
         self.heartbeats: list[str] = []
@@ -234,6 +238,27 @@ class SessionRunner:
             raise SandboxGoneClientError("sandbox gone")
 
     async def exec(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        *,
+        declared: bool = False,
+        stream=None,
+        stop=None,
+        daemons: bool = False,
+    ) -> ExecResponse:
+        """What the real client does with a `stop`: when the call is cancelled and the caller
+        says it is the employee's Stop, the runner is told, and its answer is recorded."""
+        try:
+            return await self._exec(sandbox_id, argv, timeout, declared=declared)
+        except asyncio.CancelledError:
+            if stop is not None and stop.wanted():
+                self.stops_sent.append(stop.call_id)
+                stop.daemons_restarted = self.restart_on_stop
+            raise
+
+    async def _exec(
         self, sandbox_id: str, argv: list[str], timeout: float, *, declared: bool = False
     ) -> ExecResponse:
         await self._seen("exec")

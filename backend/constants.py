@@ -3005,6 +3005,8 @@ SERVICE_CALL_FSIZE_BYTES = 32 * 1024 * 1024
 SERVICE_TMP_TMPFS_BYTES = 128 * 1024 * 1024
 SERVICE_SHM_BYTES = 32 * 1024 * 1024
 SERVICE_CALL_TMPDIR_PREFIX = "/tmp/call-"
+# A workspace daemon's private temporary directory is `<prefix><uid>-<random>`, new at each start.
+WORKSPACE_DAEMON_TMP_PREFIX = "/tmp/daemon-"
 
 
 DEFAULT_SERVICE_MEMORY_MIB = 2048
@@ -3538,12 +3540,22 @@ WORKSPACE_DAEMONS_RESTARTED_NOTE = (
     "The workspace's background processes ({names}) were restarted, so their state "
     "(sign-ins, open pages) was lost."
 )
-WORKSPACE_DAEMONS_RESTARTED_LINE = "Workspace background processes were restarted."
+# After a runner restart adopts a sandbox, its daemons' generation counts from here: far above the
+# few a session's daemons normally reach, so a tool never mistakes a new process for an old one,
+# and a small number (no clock in it).
+WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE = 1000
 # How long a file tool (read, write, list) waits for the daemons that are starting or restarting
 # before it fails naming the daemon (an exec waits within its own timeout instead).
 WORKSPACE_DAEMON_FILE_WAIT_SECONDS = 120.0
 # How often the exec route of the runner looks at whether the caller is still there.
 SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS = 0.2
+# How long the explicit stop of a command waits for it to unwind before reaping.
+SANDBOX_RUNNER_EXEC_CANCEL_WAIT_SECONDS = 10.0
+# The explicit stop of a command is short: it is sent while the turn is being stopped.
+SANDBOX_RUNNER_EXEC_CANCEL_REQUEST_SECONDS = 30.0
+# What a file tool's request may take: the runner can first wait for the daemons
+# (`WORKSPACE_DAEMON_FILE_WAIT_SECONDS`), and then does the operation.
+SANDBOX_RUNNER_FILE_REQUEST_EXTRA_SECONDS = 30.0
 
 # Where the folder is mounted, and the env var that tells the service's code.
 SERVICE_DATA_DIR = "/data"

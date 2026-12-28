@@ -113,6 +113,7 @@ from backend.environments.context import (
     turn_daemons_restarted,
     turn_output_collector,
     turn_session_owner,
+    turn_stop_requested,
 )
 from backend.environments.files import human_size, sanitize_filename
 from backend.environments.helper_sync import HelperSyncError, sync_helpers
@@ -121,6 +122,7 @@ from backend.environments.render import ArgvRenderError, render_argv
 from backend.environments.sandbox_size import SandboxSize
 from backend.environments.sniff import sniff_media_type
 from backend.sandbox_runner.client import (
+    ExecStop,
     SandboxDaemonNotReadyClientError,
     SandboxGoneClientError,
     SandboxGpuBusyClientError,
@@ -729,30 +731,43 @@ async def _run(
     client = await runners.client_for_recorded(row.runner_id, allow_disabled=False)
     if tool != EnvironmentBuiltinTool.READ_FILE:
         await client.heartbeat(sandbox_id)  # a 410 here: gone before the call
+        has_daemons = await _has_daemons(row)
+        wanted = turn_stop_requested.get()
+        # Only a command of a chat turn in a sandbox with daemons can be stopped on purpose.
+        stop = ExecStop(wanted=wanted) if has_daemons and wanted is not None else None
         try:
-            return await _run_call(client, env, tool, args, sandbox_id, live, row.runner_id)
+            return await _run_call(
+                client,
+                env,
+                tool,
+                args,
+                sandbox_id,
+                live,
+                row.runner_id,
+                stop=stop,
+                daemons=has_daemons,
+            )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
         except asyncio.CancelledError:
-            # A Stop of the turn reaches the runner as a closed request: it reaps the command and
-            # restarts the sandbox's background processes. Remember it for the turn's closing
-            # frames (the bubble's quiet line), only when the sandbox has any.
-            await _note_stop_restarted_daemons(row)
+            # The employee's Stop was told to the runner (see `ExecStop`), which restarts
+            # the sandbox's background processes and says so: only then does the turn's
+            # closing line (the bubble's quiet note) claim it.
+            if stop is not None and stop.daemons_restarted:
+                cell = turn_daemons_restarted.get()
+                if cell is not None:
+                    cell[0] = True
             raise
     return await _run_call(client, env, tool, args, sandbox_id)
 
 
-async def _note_stop_restarted_daemons(row: SessionRow) -> None:
-    cell = turn_daemons_restarted.get()
-    if cell is None:
-        return
+async def _has_daemons(row: SessionRow) -> bool:
+    """Whether the session's sandbox was started with daemons (its image's)."""
     try:
-        if await sessions.session_has_daemons(row.environment_id, row.definition_hash):
-            cell[0] = True
-    except Exception:  # noqa: BLE001 - a line under a stopped answer never costs the Stop
-        logger.warning(
-            "could not tell whether the stopped call's sandbox has daemons", exc_info=True
-        )
+        return await sessions.session_has_daemons(row.environment_id, row.definition_hash)
+    except Exception:  # noqa: BLE001 - never costs the call
+        logger.warning("could not tell whether the call's sandbox has daemons", exc_info=True)
+        return False
 
 
 async def _run_call(
@@ -763,6 +778,9 @@ async def _run_call(
     sandbox_id: str,
     live: live_view.LiveCall | None = None,
     runner_id: Any = None,
+    *,
+    stop: ExecStop | None = None,
+    daemons: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -808,6 +826,12 @@ async def _run_call(
     # Only a DECLARED tool with its live view on streams: the exec tool (and so a helper run
     # through it) never carries a spec, so it never gets a channel.
     spec = live.spec if live is not None and tool != EnvironmentBuiltinTool.EXEC else None
+    # What only a sandbox with daemons needs, so any other call is the request it always was.
+    daemon_options: dict[str, Any] = {}
+    if stop is not None:
+        daemon_options["stop"] = stop
+    if daemons:
+        daemon_options["daemons"] = True
     try:
         if spec is not None:
             await live_view.announce(
@@ -820,11 +844,17 @@ async def _run_call(
                 sandbox_id=sandbox_id,
                 timeout_seconds=timeout,
             )
-            response = await client.exec(sandbox_id, argv, timeout, stream=spec, declared=True)
+            response = await client.exec(
+                sandbox_id, argv, timeout, stream=spec, declared=True, **daemon_options
+            )
             live.summary = response.stream  # type: ignore[union-attr]
         else:
             response = await client.exec(
-                sandbox_id, argv, timeout, declared=tool != EnvironmentBuiltinTool.EXEC
+                sandbox_id,
+                argv,
+                timeout,
+                declared=tool != EnvironmentBuiltinTool.EXEC,
+                **daemon_options,
             )
     except SandboxRunnerRequestError as exc:
         raise ModelRetry(_request_refusal(env, exc, "")) from exc

@@ -92,6 +92,7 @@ from backend.sandbox_runner.schemas import (
     CreateSandboxRequest,
     DaemonList,
     EnvironmentImagesRemoved,
+    ExecCancelResponse,
     ExecRequest,
     ExecResponse,
     FileListResponse,
@@ -165,6 +166,10 @@ async def cancel_when_disconnected[T](request: Request, work: Awaitable[T]) -> T
                 {task}, timeout=SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS
             )
             if done:
+                if task.cancelled():
+                    # Stopped on purpose by the explicit cancel route: whoever sent the command
+                    # is told it did not finish.
+                    raise HTTPException(CLIENT_CLOSED_REQUEST, "the command was stopped")
                 return task.result()
             if await request.is_disconnected():
                 task.cancel()
@@ -402,8 +407,8 @@ def create_runner_app(
     ) -> ExecResponse:
         # A caller that goes away mid-command (the employee stopped the turn) is a force-stop:
         # the server does not cancel a handler when the client leaves, so the exec is cancelled
-        # here, which stops the command and (in a sandbox with daemons) restarts them. A
-        # timeout or the output cap never comes through here: they end the command themselves.
+        # here, which stops the command (reaped; the daemons are left alone: only the explicit
+        # cancel route restarts them). A timeout or the output cap end the command themselves.
         return await cancel_when_disconnected(
             http,
             service.exec(
@@ -412,8 +417,18 @@ def create_runner_app(
                 body.timeout,
                 **({"stream": body.stream} if body.stream is not None else {}),
                 **({"declared": True} if body.declared else {}),
+                **({"call_id": body.call_id} if body.call_id is not None else {}),
             ),
         )
+
+    @app.post("/sandboxes/{sandbox_id}/exec/{call_id}/cancel", response_model=ExecCancelResponse)
+    async def cancel_exec_in_sandbox(
+        sandbox_id: str = Path(pattern=_SANDBOX_ID),
+        call_id: str = Path(pattern=STREAM_CALL_ID_PATTERN),
+    ) -> ExecCancelResponse:
+        # The employee's Stop: the command is stopped, the sandbox's daemons restart, and the
+        # answer says whether they did. A caller that only disconnects never restarts them.
+        return await service.cancel_exec(sandbox_id, call_id)
 
     @app.post("/sandboxes/{sandbox_id}/calls", response_model=CallResponse)
     async def call_in_sandbox(

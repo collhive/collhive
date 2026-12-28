@@ -68,6 +68,14 @@ turn_daemons_restarted: ContextVar[list[bool] | None] = ContextVar(
     "turn_daemons_restarted", default=None
 )
 
+#: Set by a chat turn to a function that says whether the turn was stopped by the employee (its
+#: `stop_requested`). A cancellation is only the employee's Stop when it says so: a shutdown's
+#: drain, or an automation's end, never is, and the runner is then never asked to restart the
+#: sandbox's background processes. ``None`` outside a chat turn.
+turn_stop_requested: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "turn_stop_requested", default=None
+)
+
 #: The session the environment tool call in progress ran in: set
 #: by the dispatch once it has the session, read by the chokepoint when it
 #: writes the call's ``audit_tool_call_steps`` row. Reset to None by the
