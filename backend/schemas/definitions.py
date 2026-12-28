@@ -53,6 +53,8 @@ from backend.constants import (
     DEFINITION_README_FILE,
     DEFINITION_YAML_FILE,
     ENVIRONMENT_MAX_FILES,
+    HELPER_FILE_MAX_BYTES,
+    HELPER_FILES_MAX_COUNT,
     SERVICE_SECRET_NAME_PATTERN,
     SERVICE_SECRETS_MAX,
     SERVICE_STORAGE_MB_MAX,
@@ -65,6 +67,7 @@ from backend.constants import (
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER
 from backend.definitions.errors import DefinitionRefusalCode
+from backend.environments import helper_files as helper_rules
 from backend.environments.service_validation import ServiceRefusalCode
 from backend.environments.validation import EnvironmentRefusalCode
 from backend.schemas.definition_provenance import DefinitionFileInfo, DefinitionKindName
@@ -103,8 +106,8 @@ class DefinitionRequires(BaseModel):
     definition_schema: int = Field(
         ge=1,
         description=(
-            "The definition format version. A service reads 1; a workspace reads 1, and 2 when "
-            "a tool has a live view."
+            "The definition format version. A service reads 1; a workspace reads 1, 2 when "
+            "a tool has a live view, and 3 when it has helper files."
         ),
     )
     context_api: int | None = Field(
@@ -132,6 +135,51 @@ class _DefinitionBase(BaseModel):
     description: str = Field(default="", max_length=2000)
     version: DefinitionVersion = Field(description="Semantic version, e.g. 1.2.0.")
     requires: DefinitionRequires
+
+
+class DefinitionHelper(BaseModel):
+    """A helper file of a workspace or a service, listed in ``definition.yaml``: its bytes are
+    the file ``helpers/<path>`` of the version folder (and of the zip), pinned by ``sha256`` and
+    ``size``. Text only (UTF-8, no NUL byte)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(
+        description=(
+            "Relative, '/'-separated, up to 4 names of letters, digits, '.', '_' and '-' (none "
+            "starting with '.'), at most 200 characters, unique ignoring case; never a "
+            "definition file name or a service's entry file."
+        )
+    )
+    sha256: str = Field(
+        pattern=r"^[0-9a-f]{64}$", description="The SHA-256 of the file's bytes (lower-case hex)."
+    )
+    size: int = Field(ge=0, le=HELPER_FILE_MAX_BYTES, description="The file's size in bytes.")
+    executable: bool = Field(
+        default=False,
+        description="Placed executable (0555) instead of read-only (0444). Absent: false.",
+    )
+
+
+def _check_listed_helpers(
+    helpers: list[DefinitionHelper], *, reserved: tuple[str, ...], stdio: bool = False
+) -> None:
+    """The rules of the LIST (the bytes are checked when the files are read): valid, unique
+    and non-nested paths, no reserved name, the total size, and no helper for a stdio MCP
+    service."""
+    if not helpers:
+        return
+    if stdio:
+        raise ValueError(
+            "a stdio_mcp service has no helper files (it runs the program its launch spec names)"
+        )
+    try:
+        helper_rules.check_path_set([h.path for h in helpers], reserved=reserved)
+        total = sum(h.size for h in helpers)
+        if total > helper_rules.HELPER_FILES_MAX_TOTAL_BYTES:
+            raise helper_rules.too_large_in_all(total)
+    except helper_rules.HelperFileError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 class DefinitionTool(EnvironmentToolSpec):
@@ -180,6 +228,16 @@ class WorkspaceDefinition(_DefinitionBase):
             "by its sha256, placed read-only at path, or unpacked into the folder path with "
             "unpack (.zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2). Nothing from them "
             "runs at build time. Absent: none."
+        ),
+    )
+    helpers: list[DefinitionHelper] = Field(
+        default=[],
+        max_length=HELPER_FILES_MAX_COUNT,
+        description=(
+            "Helper files placed in the image under /opt/collhive/definition (read-only, "
+            "executable when declared): small text files, each the file helpers/<path> beside "
+            "this one, pinned by sha256 and size. Needs requires.definition_schema 3. Absent: "
+            "none; when a record is updated from a newer version, absent removes them."
         ),
     )
     internet_access: bool = False
@@ -231,6 +289,11 @@ class WorkspaceDefinition(_DefinitionBase):
             raise ValueError("requires.context_api belongs to a service, not a workspace")
         return self
 
+    @model_validator(mode="after")
+    def _helpers_listed_well(self) -> WorkspaceDefinition:
+        _check_listed_helpers(self.helpers, reserved=())
+        return self
+
 
 class ServiceStorageDefinition(BaseModel):
     """A service's optional persistent data folder. Absent from a definition means no folder
@@ -274,6 +337,18 @@ class ServiceDefinition(_DefinitionBase):
             "sha256, placed read-only at path, or unpacked into the folder path with unpack "
             "(.zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2). Nothing from them runs at "
             "build time. Needs requires.context_api 3. Absent: none."
+        ),
+    )
+    helpers: list[DefinitionHelper] = Field(
+        default=[],
+        max_length=HELPER_FILES_MAX_COUNT,
+        description=(
+            "Helper files written beside the entry file when the service runs (read-only, "
+            "executable when declared): small text files, each the file helpers/<path> beside "
+            "this one, pinned by sha256 and size. A Python service imports them, a Node service "
+            "imports them with a relative path. Needs requires.context_api 6; not for a "
+            "stdio_mcp service. Absent: none; when a record is updated from a newer version, "
+            "absent removes them."
         ),
     )
     allow_install_scripts: bool = False
@@ -377,6 +452,15 @@ class ServiceDefinition(_DefinitionBase):
         return self
 
     @model_validator(mode="after")
+    def _helpers_listed_well(self) -> ServiceDefinition:
+        _check_listed_helpers(
+            self.helpers,
+            reserved=(self.entry, *helper_rules.reserved_for_runtime(self.runtime)),
+            stdio=self.runtime == "stdio_mcp",
+        )
+        return self
+
+    @model_validator(mode="after")
     def _stdio_package_is_in_the_launch_spec(self) -> ServiceDefinition:
         # A service that runs an existing stdio MCP server: its entry
         # file is the launch spec, which names the one pinned package, so the pip / npm
@@ -429,6 +513,8 @@ class DefinitionNeeds(BaseModel):
     allow_install_scripts: bool = False
     # A workspace's pinned build-time files, downloaded when its image is built.
     files: list[EnvironmentFile] = []
+    # The helper files the definition carries (path, size, executable flag).
+    helpers: list[DefinitionHelper] = []
     # A service: the hosts it may reach, and whether it may reach any public website
     # (none | allowlist | public_web). A workspace: whether it has the internet.
     network_allowlist: list[str] = []
@@ -532,6 +618,13 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
         if not tool.get("live_view"):
             # Absent means no live view: older CollHives read the tool unchanged.
             tool.pop("live_view", None)
+    if not body.get("helpers"):
+        # Absent means no helper files: the key stays out unless there are some, so an older
+        # CollHive still reads an ordinary definition.
+        body.pop("helpers", None)
+    for helper in body.get("helpers") or []:
+        if not helper.get("executable"):
+            helper.pop("executable", None)
     if not body.get("files"):
         # Absent means no files: the key stays out unless there are some, so an
         # older CollHive still reads an ordinary workspace.

@@ -38,6 +38,7 @@ from backend.admin_agent.tools._runner_choice import (
 from backend.admin_agent.tools.navigation import ADMIN_PAGE_ROUTES, AdminPage
 from backend.admin_agent.tools.registry import Ref, UiEffect, admin_tool
 from backend.constants import EnvironmentGpu
+from backend.environments import helper_files as helper_rules
 from backend.environments.build_files import file_host, file_name
 from backend.schemas.execution_environments import (
     EnvironmentBuildResponse,
@@ -196,6 +197,11 @@ async def _create_confirm_details(
             *[[_SIZE_LABELS[f], _size_show(sizes.get(f))] for f in _SIZE_FIELDS if f in sizes],
             *([["GPU", str(args.gpu)]] if args.gpu != EnvironmentGpu.NONE else []),
             ["Tools", str(len(args.tools))],
+            *(
+                [["Helper files", helper_rules.card_text(args.helper_files)]]
+                if args.helper_files
+                else []
+            ),
             *([["Files", _files_text(args.files)]] if args.files else []),
             ["Internet access", "on" if args.internet_access else "off"],
         ],
@@ -233,7 +239,12 @@ async def _update_confirm_details(
         new_files = _files_text(args.files)
         if old_files != new_files or current.files != args.files:
             rows.append(["files", old_files, new_files])
-    skip = {"environment_id", "runner_id", "tools", "files", *_SIZE_FIELDS}
+    if "helper_files" in args.model_fields_set and args.helper_files is not None:
+        old_helpers = helper_rules.card_text(current.helper_files)
+        new_helpers = helper_rules.card_text(args.helper_files)
+        if old_helpers != new_helpers:
+            rows.append(["Helper files", old_helpers, new_helpers])
+    skip = {"environment_id", "runner_id", "tools", "files", "helper_files", *_SIZE_FIELDS}
     for field_name in sorted(args.model_fields_set - skip):
         new = getattr(args, field_name)
         if new is None:
@@ -263,6 +274,7 @@ async def _update_confirm_details(
 @admin_tool(
     name="create_environment",
     mutating=True,
+    redact_args=("helper_files",),
     input_model=CreateExecutionEnvironmentInput,
     confirm_details=_create_confirm_details,
     on_success_ui=UiEffect(navigate=_LIST_ROUTE, focus=Ref("result.id")),
@@ -296,6 +308,7 @@ async def create_environment(
 @admin_tool(
     name="update_environment",
     mutating=True,
+    redact_args=("helper_files",),
     input_model=UpdateExecutionEnvironmentInput,
     confirm_details=_update_confirm_details,
     on_success_ui=_EDIT_PAGE_BY_ID,

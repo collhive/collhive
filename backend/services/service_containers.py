@@ -257,6 +257,8 @@ class ServiceImageDefinition:
     requested_by: UUID | None = None
     # The pinned build-time files (part of the image hash), in their order.
     files: tuple[dict[str, Any], ...] = ()
+    # A service image never holds helper files (they travel with the code): always empty.
+    helper_files: tuple[dict[str, Any], ...] = ()
     # A stdio MCP service's program (None for a code service).
     mcp_program: str | None = None
 
@@ -608,6 +610,19 @@ async def revision_source(revision_id: UUID) -> str | None:
                 select(ServiceRevision.source).where(ServiceRevision.id == revision_id)
             )
         ).scalar_one_or_none()
+
+
+async def revision_helpers(revision_id: UUID) -> list[dict[str, Any]]:
+    """The helper files a revision froze (empty: none, or it was pruned)."""
+    async with session() as db:
+        return list(
+            (
+                await db.execute(
+                    select(ServiceRevision.helper_files).where(ServiceRevision.id == revision_id)
+                )
+            ).scalar_one_or_none()
+            or []
+        )
 
 
 async def image_definition(service_id: UUID, image_hash: str) -> ServiceImageDefinition | None:

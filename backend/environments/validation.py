@@ -80,6 +80,12 @@ from backend.constants import (
     STREAM_MAX_FRAME_BYTES_MIN,
 )
 from backend.environments.build_files import FileError, check_files
+from backend.environments.helper_files import (
+    HelperFileError,
+    check_helpers,
+    refusal_code,
+    refusal_field,
+)
 from backend.environments.image import (
     IMAGE_REFERENCE_RE,
     PACKAGE_NAME_RE,
@@ -114,6 +120,15 @@ EnvironmentRefusalCode = Literal[
     "file_path_invalid",
     "file_path_duplicate",
     "too_many_files",
+    "helper_path_invalid",
+    "helper_path_reserved",
+    "helper_not_text",
+    "helper_file_too_large",
+    "helper_total_too_large",
+    "helper_too_many",
+    "helper_duplicate",
+    "helper_folder_conflict",
+    "helper_executable_invalid",
     "idle_timeout_out_of_range",
     "max_lifetime_out_of_range",
     "idle_timeout_exceeds_lifetime",
@@ -306,6 +321,19 @@ def _validate_files(files: list[dict[str, Any]]) -> None:
         raise EnvironmentDefinitionError(exc.code, field, str(exc)) from exc  # type: ignore[arg-type]
 
 
+def _validate_helper_files(helpers: list[dict[str, Any]]) -> None:
+    """The helper files, by the one validator (``helper_files.check_helpers``): the refusal
+    names the file and the rule (``helper_files[1]``)."""
+    try:
+        check_helpers(helpers)
+    except HelperFileError as exc:
+        raise EnvironmentDefinitionError(
+            refusal_code(exc),  # type: ignore[arg-type]
+            refusal_field(exc, helpers),
+            str(exc),
+        ) from exc
+
+
 def validate_settings(
     *,
     display_name: str,
@@ -321,6 +349,7 @@ def validate_settings(
     pip_packages: list[str] | None = None,
     npm_packages: list[str] | None = None,
     files: list[dict[str, Any]] | None = None,
+    helper_files: list[dict[str, Any]] | None = None,
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS,
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES,
 ) -> None:
@@ -374,6 +403,7 @@ def validate_settings(
         box="Node.js",
     )
     _validate_files(files or [])
+    _validate_helper_files(helper_files or [])
     _check_range(
         idle_timeout_seconds,
         ENVIRONMENT_IDLE_TIMEOUT_MIN_SECONDS,

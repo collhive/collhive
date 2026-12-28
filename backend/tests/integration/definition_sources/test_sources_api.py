@@ -299,7 +299,7 @@ async def test_a_version_needing_a_newer_definition_schema_is_hidden_too(db, adm
     from backend.tests.fixtures.definitions_source import bump
 
     source_fixture.add_version(
-        bump(fixture_files("text_tools"), "3.0.0"), requires={"definition_schema": 3}
+        bump(fixture_files("text_tools"), "4.0.0"), requires={"definition_schema": 4}
     )
     async with client_for(make_app(admin)) as client:
         await _create(client)
@@ -307,7 +307,7 @@ async def test_a_version_needing_a_newer_definition_schema_is_hidden_too(db, adm
     (entry,) = out["entries"]
     assert entry["latest_version"] == "1.0.0"
     assert entry["unavailable_versions"] == [
-        {"version": "3.0.0", "reason": "definition_schema_unsupported"}
+        {"version": "4.0.0", "reason": "definition_schema_unsupported"}
     ]
 
 

@@ -244,6 +244,8 @@ class ClaimedTest:
     allow_install_scripts: bool = False
     # The pinned build-time files.
     files: tuple[dict[str, Any], ...] = ()
+    # The helper files (part of the image hash).
+    helper_files: tuple[dict[str, Any], ...] = ()
     # The runner the test runs on - the environment's current one (its own choice,
     # else the default), read at the claim. None: the implicit dev runner.
     runner_id: UUID | None = None
@@ -290,6 +292,7 @@ async def claim_next_test() -> ClaimedTest | None:
             npm_packages=tuple(environment.npm_packages or ()),
             allow_install_scripts=environment.allow_install_scripts,
             files=tuple(environment.files or ()),
+            helper_files=tuple(environment.helper_files or ()),
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
             tools=tuple(

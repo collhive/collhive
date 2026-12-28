@@ -58,7 +58,8 @@ def test_image_hash_takes_no_tools():
     import inspect
 
     # The Python / Node.js fields are keyword-only; the service marker is the shim's
-    # version (None for an environment); then come the pinned build-time files; still no tools.
+    # version (None for an environment); then come the pinned build-time files and the helper
+    # files; still no tools.
     assert list(inspect.signature(image_hash).parameters) == [
         "base_image",
         "packages",
@@ -70,6 +71,7 @@ def test_image_hash_takes_no_tools():
         "service_runtime_version",
         "mcp_program",
         "files",
+        "helpers",
     ]
 
 

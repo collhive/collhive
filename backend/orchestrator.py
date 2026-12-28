@@ -119,6 +119,7 @@ from backend.db.constants import (
 )
 from backend.environments.install_output import InstalledPackages
 from backend.environments.sandbox_size import RAISE_MAXIMUM_ADVICE, SandboxSize
+from backend.environments.service_helpers import write_helper_files
 from backend.environments.service_tools import (
     ListedService,
     ToolExtractionError,
@@ -234,22 +235,33 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
     """The runner's refusal as the build records it. A build-time files request the runner
     refuses for its image hash means the runner's CollHive differs from this one's:
     name the runner and say so, instead of a bare validation line."""
-    if (
-        claimed.files
-        and isinstance(exc, SandboxRunnerRequestError)
+    stale_runner = (
+        isinstance(exc, SandboxRunnerRequestError)
         and exc.status_code == 422
-        # An older runner refuses a service image with files before it checks the hash.
-        and ("image_hash" in str(exc) or "a service image has no build-time files" in str(exc))
-    ):
+        # An older runner refuses a service image with files before it checks the hash, and an
+        # older one refuses the helper files it does not know (an unknown field) or their hash.
+        and (
+            (
+                claimed.files
+                and (
+                    "image_hash" in str(exc)
+                    or "a service image has no build-time files" in str(exc)
+                )
+            )
+            or (claimed.helper_files and ("helpers" in str(exc) or "image_hash" in str(exc)))
+        )
+    )
+    if stale_runner:
         name = "?"
         try:
             if claimed.runner_id is not None:
                 name = (await runners.get_runner(claimed.runner_id)).display_name
         except Exception:  # noqa: BLE001 - the name is only for the message
             logger.warning("could not read the runner's name for a build error", exc_info=True)
+        what = "build-time files" if claimed.files else "helper files"
         return (
             f"The sandbox runner \u00ab{name}\u00bb runs a different CollHive version (its "
-            "build-time files code differs); update it."
+            f"{what} code differs); update it."
         )
     return str(exc)
 
@@ -277,6 +289,7 @@ async def run_build(
                     npm_packages=list(claimed.npm_packages),
                     allow_install_scripts=claimed.allow_install_scripts,
                     files=[dict(f) for f in claimed.files],
+                    helpers=[dict(h) for h in claimed.helper_files],
                     service_runtime_version=claimed.service_runtime_version,
                     mcp_program=claimed.mcp_program,
                 )
@@ -362,6 +375,8 @@ class ImageDefinition(Protocol):
     allow_install_scripts: bool
     # The pinned build-time files (part of the image hash).
     files: tuple[dict[str, Any], ...]
+    # The helper files (part of a workspace's image hash).
+    helper_files: tuple[dict[str, Any], ...]
     requested_by: UUID | None
 
 
@@ -729,6 +744,7 @@ async def _list_tools(
         path, argv = _list_command(claimed.runtime)
         try:
             await client.write_file(sandbox_id, path, _list_input(claimed.runtime, claimed.source))
+            await write_helper_files(client, sandbox_id, claimed.helper_files)
             result = await client.exec(sandbox_id, argv, SERVICE_TOOL_EXTRACT_TIMEOUT_SECONDS)
         except SandboxRunnerError as exc:
             raise ToolExtractionError(f"The sandbox could not list the tools: {exc}") from exc

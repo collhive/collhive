@@ -6,14 +6,28 @@ Nothing here imports CollHive's backend: this file runs inside a sandbox.
 from __future__ import annotations
 
 import inspect
+import os
 import re
+import sys
 import types
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Union
 
-CONTEXT_API = 5
+CONTEXT_API = 6
+
+
+def allow_helper_imports(path: str) -> None:
+    """Make the helper files beside the entry file importable: its folder goes at the END of
+    ``sys.path`` (context API 6), so a helper module can never shadow the standard library or
+    the ``collhive`` shim, and ``import helper_module`` finds a file of the service's
+    ``helpers``."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if folder not in sys.path:
+        sys.path.append(folder)
+
+
 _MARK = "__collhive_tool__"
 _HOOK_MARK = "__collhive_hook__"
 #: The hooks a service may declare (CollHive calls them; the model never sees them).

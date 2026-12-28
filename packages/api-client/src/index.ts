@@ -88,6 +88,10 @@ import type {
   ExecutionEnvironmentResponse,
   GraphValidateResponse,
   HealthResponse,
+  HelperFileCreate,
+  HelperFileRead,
+  HelperFilesResponse,
+  HelperFileWrite,
   InstanceUpdateRequest,
   LocalMcpServerCreate,
   LocalMcpServerPatch,
@@ -263,6 +267,11 @@ async function withGraphIssues<T>(call: () => Promise<T>): Promise<T> {
     }
     throw e;
   }
+}
+
+/** A helper file's path for a URL: `/` stays a separator, each segment is encoded. */
+function helperPath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
 }
 
 export function createClient(config: ClientConfig) {
@@ -863,6 +872,70 @@ export function createClient(config: ClientConfig) {
 
       deleteEnvironmentHelper: (environmentId: string, helperId: string): Promise<void> =>
         http("DELETE", `/api/admin/tools/environments/${environmentId}/helpers/${helperId}`),
+
+      // Helper files: the text files a workspace (baked into its image) or a service draft (written
+      // beside its entry file) carries. The path is `/`-separated and goes in the URL as is (each
+      // segment encoded); a write creates or replaces the file and `rename_to` moves it.
+      listEnvironmentHelperFiles: (environmentId: string): Promise<HelperFilesResponse> =>
+        http("GET", `/api/admin/tools/environments/${environmentId}/helper-files`),
+
+      readEnvironmentHelperFile: (environmentId: string, path: string): Promise<HelperFileRead> =>
+        http(
+          "GET",
+          `/api/admin/tools/environments/${environmentId}/helper-files/${helperPath(path)}`
+        ),
+
+      createEnvironmentHelperFile: (
+        environmentId: string,
+        body: HelperFileCreate
+      ): Promise<HelperFilesResponse> =>
+        http("POST", `/api/admin/tools/environments/${environmentId}/helper-files`, { body }),
+
+      writeEnvironmentHelperFile: (
+        environmentId: string,
+        path: string,
+        body: HelperFileWrite
+      ): Promise<HelperFilesResponse> =>
+        http(
+          "PUT",
+          `/api/admin/tools/environments/${environmentId}/helper-files/${helperPath(path)}`,
+          {
+            body,
+          }
+        ),
+
+      deleteEnvironmentHelperFile: (
+        environmentId: string,
+        path: string
+      ): Promise<HelperFilesResponse> =>
+        http(
+          "DELETE",
+          `/api/admin/tools/environments/${environmentId}/helper-files/${helperPath(path)}`
+        ),
+
+      listServiceHelperFiles: (serviceId: string): Promise<HelperFilesResponse> =>
+        http("GET", `/api/admin/tools/services/${serviceId}/helper-files`),
+
+      readServiceHelperFile: (serviceId: string, path: string): Promise<HelperFileRead> =>
+        http("GET", `/api/admin/tools/services/${serviceId}/helper-files/${helperPath(path)}`),
+
+      createServiceHelperFile: (
+        serviceId: string,
+        body: HelperFileCreate
+      ): Promise<HelperFilesResponse> =>
+        http("POST", `/api/admin/tools/services/${serviceId}/helper-files`, { body }),
+
+      writeServiceHelperFile: (
+        serviceId: string,
+        path: string,
+        body: HelperFileWrite
+      ): Promise<HelperFilesResponse> =>
+        http("PUT", `/api/admin/tools/services/${serviceId}/helper-files/${helperPath(path)}`, {
+          body,
+        }),
+
+      deleteServiceHelperFile: (serviceId: string, path: string): Promise<HelperFilesResponse> =>
+        http("DELETE", `/api/admin/tools/services/${serviceId}/helper-files/${helperPath(path)}`),
 
       // Services: admin-written tool functions. A save of the
       // code or packages writes a new unpublished revision; publishing one

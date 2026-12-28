@@ -61,6 +61,14 @@ MAPPED: dict[tuple[str, str], tuple[str, bool]] = {
     ("GET", f"{S}/{{service_id}}/tool-settings"): ("list_service_tool_settings", False),
     ("PUT", f"{S}/{{service_id}}/tool-settings/{{tool_name}}"): ("set_service_tool_setting", True),
     ("POST", f"{S}/{{service_id}}/read-tools"): ("read_service_tools_as_me", True),
+    ("GET", f"{S}/{{service_id}}/helper-files"): ("list_service_helper_files", False),
+    ("POST", f"{S}/{{service_id}}/helper-files"): ("write_service_helper_file", True),
+    ("GET", f"{S}/{{service_id}}/helper-files/{{path:path}}"): ("read_service_helper_file", False),
+    ("PUT", f"{S}/{{service_id}}/helper-files/{{path:path}}"): ("write_service_helper_file", True),
+    ("DELETE", f"{S}/{{service_id}}/helper-files/{{path:path}}"): (
+        "delete_service_helper_file",
+        True,
+    ),
     # definitions
     ("GET", f"{D}/definitions/catalog"): ("list_definition_catalog", False),
     ("POST", f"{D}/definitions/catalog/preview"): ("preview_catalog_definition", False),

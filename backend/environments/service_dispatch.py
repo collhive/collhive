@@ -126,6 +126,7 @@ from backend.db.constants import (
 from backend.environments import live_view, service_files
 from backend.environments.context import DeliveredFile, turn_output_collector
 from backend.environments.dispatch import _check_arguments, _refuse_unknown
+from backend.environments.service_helpers import write_helper_files
 from backend.environments.service_scrub import scrub_forms, scrub_text
 from backend.environments.stdio_mcp_spec import launch_json_bytes
 from backend.mcp_client.client import McpCallError
@@ -884,6 +885,9 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
             await client.write_file(
                 sandbox_id, _source_path(info.runtime), _source_bytes(info.runtime, source)
             )
+            await write_helper_files(
+                client, sandbox_id, await containers.revision_helpers(info.revision_id)
+            )
     except asyncio.CancelledError:
         # The turn was cancelled: never leave the reservation counting against
         # the ceiling. A sandbox the runner made is deleted here; one made too
@@ -1368,6 +1372,9 @@ async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIde
             sandbox_id = sandbox.sandbox_id
             await client.write_file(
                 sandbox_id, _source_path(info.runtime), _source_bytes(info.runtime, source)
+            )
+            await write_helper_files(
+                client, sandbox_id, await containers.revision_helpers(info.revision_id)
             )
         response = await client.call(
             sandbox_id,

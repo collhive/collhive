@@ -367,6 +367,8 @@ _WRITE_SCRIPT = (
     'if test -f "$dest"; then cp "$dest" "$tmp" || fail 113; fi; '
     'cat > "$tmp" || fail 1; '
     f'[ "$(wc -c < "$tmp")" -eq "$size" ] || exit {_EXIT_SHORT_WRITE}; '
+    # An optional fourth argument is the file's mode (444 or 555: a service's helper files).
+    '[ -z "$4" ] || chmod "$4" "$tmp" || exit 1; '
     'mv -f "$tmp" "$dest" || exit 1; trap - EXIT'
 )
 
@@ -2243,7 +2245,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             raise WorkspaceError("could not list the processes")
         return parse_process_list(result.stdout, limit)
 
-    async def write_bytes(self, path: str, data: bytes) -> None:
+    async def write_bytes(self, path: str, data: bytes, *, mode: str | None = None) -> None:
         """Write a file by streaming it to `cat` on stdin — one command,
         instead of pydantic-ai's shell write, which pastes 64 K of base64 into
         argv per command (16 MiB took ~50 s on a real daemon). Same contract:
@@ -2252,7 +2254,16 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         checks the size it received before the final `mv`)."""
         destination = await self._filesystem.realpath(path)
         result = await self._run(
-            ["/bin/sh", "-c", _WRITE_SCRIPT, "sh", destination, str(len(data)), uuid.uuid4().hex],
+            [
+                "/bin/sh",
+                "-c",
+                _WRITE_SCRIPT,
+                "sh",
+                destination,
+                str(len(data)),
+                uuid.uuid4().hex,
+                mode or "",
+            ],
             env=None,
             timeout=ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS,
             max_output=self._max_output_bytes,

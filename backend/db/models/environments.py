@@ -72,6 +72,7 @@ from backend.constants import (
     ENVIRONMENT_MAX_PIP_PACKAGES,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
     ENVIRONMENT_TOOL_TIMEOUT_MIN_SECONDS,
+    HELPER_FILES_MAX_COUNT,
     SANDBOX_CPUS_MAX,
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
@@ -129,6 +130,28 @@ FILES_CHECK = (
     f"jsonb_typeof(files) = 'array' AND jsonb_array_length(files) <= {ENVIRONMENT_MAX_FILES} "
     "AND jsonb_array_length(files) = jsonb_array_length("
     f"jsonb_path_query_array(files, '$[*] ? ({_FILES_ENTRY})'))"
+)
+
+
+# The shape of a workspace's or a service's helper files (migration 0216, which freezes the same
+# text): a list of at most 32 objects with a text path of 1 to 4 plain names (none starting with
+# a dot) of at most 200 characters, a text content and a boolean executable; the JSON text of the
+# list is bounded too. The byte limits, the case-insensitive uniqueness, the folder rule and the
+# reserved names are the service layer's (backend/environments/helper_files.py).
+_HELPER_NAME = "[A-Za-z0-9_-][A-Za-z0-9._-]*"
+_HELPER_ENTRY = (
+    '@.type() == "object" '
+    '&& @.path.type() == "string" && @.content.type() == "string" '
+    '&& @.executable.type() == "boolean" '
+    f'&& @.path like_regex "^{_HELPER_NAME}(/{_HELPER_NAME}){{0,3}}$" '
+    '&& !(@.path like_regex "^.{201}")'
+)
+HELPER_FILES_CHECK = (
+    "jsonb_typeof(helper_files) = 'array' "
+    f"AND jsonb_array_length(helper_files) <= {HELPER_FILES_MAX_COUNT} "
+    "AND jsonb_array_length(helper_files) = jsonb_array_length("
+    f"jsonb_path_query_array(helper_files, '$[*] ? ({_HELPER_ENTRY})')) "
+    "AND octet_length(helper_files::text) <= 8388608"
 )
 
 
@@ -345,6 +368,12 @@ class ExecutionEnvironment(Base):
     # {url, sha256, path, unpack} (see backend/environments/build_files.py). At most
     # ENVIRONMENT_MAX_FILES; the CHECK is the shape, the service and the runner the rest.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    # Migration 0216: the helper files, [{path, content, executable}] (see
+    # backend/environments/helper_files.py): placed under /opt/collhive/definition in the image,
+    # and part of the image hash.
+    helper_files = sa.Column(
+        JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
+    )
     # Egress off by default.
     internet_access = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
@@ -435,6 +464,7 @@ class ExecutionEnvironment(Base):
         ),
         sa.CheckConstraint(sql_in("gpu", EnvironmentGpu), name="ck_execution_environments_gpu"),
         sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
+        sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_execution_environments_helper_files"),
         *sandbox_size_checks("execution_environments", ("cpus", "memory_mib", "work_mib")),
         sa.CheckConstraint(
             f"helper_max_count BETWEEN {ENVIRONMENT_HELPER_MAX_COUNT_MIN} "
@@ -632,6 +662,10 @@ class EnvironmentBuild(Base):
     )
     # Migration 0189: the pinned build-time files this build fetches, frozen.
     files = sa.Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    # Migration 0216: the helper files this build puts in the image, frozen.
+    helper_files = sa.Column(
+        JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
+    )
     installed = sa.Column(JSONB, nullable=True)
     status = sa.Column(
         sa.Text,
@@ -664,6 +698,9 @@ class EnvironmentBuild(Base):
             "image_hash ~ '^[a-f0-9]{64}$'", name="ck_environment_builds_image_hash"
         ),
         sa.CheckConstraint("jsonb_typeof(files) = 'array'", name="ck_environment_builds_files"),
+        sa.CheckConstraint(
+            "jsonb_typeof(helper_files) = 'array'", name="ck_environment_builds_helper_files"
+        ),
         sa.CheckConstraint(
             "(status IN ('queued', 'running')) = (finished_at IS NULL)",
             name="ck_environment_builds_finished",

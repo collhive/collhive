@@ -39,6 +39,14 @@ CASES = {
         {"deleted": True, "helper_id": str(uuid4()), "environment_id": ENV_ID},
         [NavigateTo(route=f"{LIST}/{ENV_ID}")],
     ),
+    "write_environment_helper_file": (
+        {"route": f"{LIST}/{ENV_ID}"},
+        [NavigateTo(route=f"{LIST}/{ENV_ID}")],
+    ),
+    "delete_environment_helper_file": (
+        {"route": f"{LIST}/{ENV_ID}"},
+        [NavigateTo(route=f"{LIST}/{ENV_ID}")],
+    ),
     "stop_environment_session": (
         {"id": SESSION_ID, "environment_id": ENV_ID},
         [NavigateTo(route=f"{LIST}/sandboxes/{SESSION_ID}")],

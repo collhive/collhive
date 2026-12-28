@@ -57,7 +57,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -74,6 +74,7 @@ from backend.db.constants import (
 )
 from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.environments import EnvironmentTool, ExecutionEnvironment
+from backend.environments import helper_files as helper_rules
 from backend.environments.image import definition_image_hash
 from backend.environments.manifest import environment_manifest
 from backend.environments.validation import (
@@ -99,6 +100,7 @@ from backend.schemas.execution_environments import (
     ExecutionEnvironmentResponse,
     argv_template_json,
 )
+from backend.schemas.helper_files import HelperFileSummary
 from backend.services import (
     environment_builds,
     environment_sessions,
@@ -173,6 +175,7 @@ def _validate(
     pip_packages: list[str],
     npm_packages: list[str],
     files: list[dict[str, Any]],
+    helper_files: list[dict[str, Any]],
     idle_timeout_seconds: int,
     max_lifetime_seconds: int,
     max_instances: int,
@@ -197,6 +200,7 @@ def _validate(
             pip_packages=pip_packages,
             npm_packages=npm_packages,
             files=files,
+            helper_files=helper_files,
             stream_max_fps=stream_max_fps,
             stream_max_frame_bytes=stream_max_frame_bytes,
         )
@@ -285,6 +289,9 @@ def _response(
         npm_packages=list(environment.npm_packages or []),
         allow_install_scripts=environment.allow_install_scripts,
         files=[EnvironmentFile(**f) for f in environment.files or []],
+        helper_files=[
+            HelperFileSummary(**h) for h in helper_rules.summary(environment.helper_files or [])
+        ],
         internet_access=environment.internet_access,
         exec_tool_enabled=environment.exec_tool_enabled,
         idle_timeout_seconds=environment.idle_timeout_seconds,
@@ -422,6 +429,7 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         pip_packages=body.pip_packages,
         npm_packages=body.npm_packages,
         files=[f.model_dump() for f in body.files],
+        helper_files=[h.model_dump() for h in body.helper_files],
         idle_timeout_seconds=body.idle_timeout_seconds,
         max_lifetime_seconds=body.max_lifetime_seconds,
         max_instances=body.max_instances,
@@ -492,6 +500,7 @@ async def create_execution_environment(
             npm_packages=list(body.npm_packages),
             allow_install_scripts=body.allow_install_scripts,
             files=[f.model_dump() for f in body.files],
+            helper_files=helper_rules.check_helpers([h.model_dump() for h in body.helper_files]),
             internet_access=body.internet_access,
             exec_tool_enabled=body.exec_tool_enabled,
             idle_timeout_seconds=body.idle_timeout_seconds,
@@ -522,7 +531,12 @@ async def create_execution_environment(
             status=AdminActionStatus.CONFIRMED,
             confirmed_payload={
                 "environment_id": str(server.id),
-                **body.model_dump(exclude={"tools", "runner_id"}),
+                **body.model_dump(exclude={"tools", "runner_id", "helper_files"}),
+                **(
+                    {"helper_files": helper_rules.audit_summary(environment.helper_files)}
+                    if environment.helper_files
+                    else {}
+                ),
                 "runner": await sandbox_runners.runner_label(db, body.runner_id),
                 "tool_names": [t.name for t in tools],
                 **_live_view_audit(tools),
@@ -539,9 +553,14 @@ async def update_execution_environment(
     body: ExecutionEnvironmentPatch,
     *,
     provenance: ImportRecord | None = None,
+    helper_edit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
 ) -> ExecutionEnvironmentResponse:
     """Apply the fields *body* carries (``tools`` replaces the whole list),
     after validating the merged definition, and write the audit row.
+
+    *helper_edit*: a change to the helper files made on the list as it is when this update
+    reads the record (so two edits of different files never overwrite each other); it takes the
+    stored list and returns the new one. It replaces ``body.helper_files``.
 
     *provenance*: an update from a newer version of the record's
     definition - its ``definition_imports`` row (``action='update'``) is written in
@@ -551,12 +570,17 @@ async def update_execution_environment(
     with nothing written."""
     async with session() as db:
         server, environment = await _load_or_404(db, environment_id)
+        if helper_edit is not None:
+            # Read under a row lock: the edit applies to the list as it is now.
+            await db.refresh(environment, with_for_update=True)
         sent = body.model_dump(exclude_unset=True)
         # A field sent as null means "unchanged" (every field is optional) - except the runner
         # where null is "follow the default runner".
         changes: dict[str, Any] = {
             k: v for k, v in sent.items() if v is not None and k not in _NULLABLE_FIELDS
         }
+        if helper_edit is not None:
+            changes["helper_files"] = helper_edit([dict(h) for h in environment.helper_files or []])
         runner_sent = "runner_id" in sent
         # The size too: an explicit null clears it (the runner's default).
         size_sent = {k: sent[k] for k in _SIZE_FIELDS if k in sent}
@@ -573,6 +597,7 @@ async def update_execution_environment(
             pip_packages=effective("pip_packages", list(environment.pip_packages or [])),
             npm_packages=effective("npm_packages", list(environment.npm_packages or [])),
             files=effective("files", list(environment.files or [])),
+            helper_files=effective("helper_files", list(environment.helper_files or [])),
             idle_timeout_seconds=effective(
                 "idle_timeout_seconds", environment.idle_timeout_seconds
             ),
@@ -590,6 +615,10 @@ async def update_execution_environment(
         )
 
         hash_before = definition_image_hash(environment)
+        helper_files_before = helper_rules.audit_summary(environment.helper_files or [])
+        if "helper_files" in changes:
+            # Stored in its normal form (sorted by path).
+            changes["helper_files"] = helper_rules.check_helpers(changes["helper_files"])
         now = datetime.now(UTC)
         # The runner: the choice changing is audited; the runner it resolves to
         # changing ends the live sessions on the old one and builds the image on the new one.
@@ -659,6 +688,7 @@ async def update_execution_environment(
             "npm_packages",
             "allow_install_scripts",
             "files",
+            "helper_files",
             "internet_access",
             "exec_tool_enabled",
             "idle_timeout_seconds",
@@ -713,9 +743,14 @@ async def update_execution_environment(
 
         payload: dict[str, Any] = {
             "environment_id": str(environment_id),
-            **{k: v for k, v in changes.items() if k != "tools"},
+            **{k: v for k, v in changes.items() if k not in ("tools", "helper_files")},
             **size_sent,
         }
+        if "helper_files" in changes:
+            # Never the content: each file's path, size, sha256 and executable flag, before and
+            # after.
+            payload["helper_files"] = helper_rules.audit_summary(environment.helper_files)
+            payload["previous_helper_files"] = helper_files_before
         if body.tools is not None:
             payload["tool_names"] = [t.name for t in tools]
             live_after = [t.name for t in tools if t.live_view]

@@ -461,10 +461,13 @@ def create_runner_app(
 
     @app.put("/sandboxes/{sandbox_id}/files", status_code=204)
     async def write_file(
-        request: Request, sandbox_id: str = Path(pattern=_SANDBOX_ID), path: str = Query()
+        request: Request,
+        sandbox_id: str = Path(pattern=_SANDBOX_ID),
+        path: str = Query(),
+        mode: str | None = Query(default=None, pattern=r"^(444|555)$"),
     ) -> Response:
         # The body was already capped while it streamed (GuardMiddleware).
-        await service.write_file(sandbox_id, path, await request.body())
+        await service.write_file(sandbox_id, path, await request.body(), mode=mode)
         return Response(status_code=204)
 
     @app.post("/sandboxes/{sandbox_id}/heartbeat", response_model=HeartbeatResponse)

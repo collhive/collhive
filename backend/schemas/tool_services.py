@@ -50,6 +50,7 @@ from backend.schemas.execution_environments import (
     ImageStatus,
     InstalledPackagesResponse,
 )
+from backend.schemas.helper_files import HelperFileBody, HelperFileSummary
 from backend.schemas.mcp_servers import _validate_credential_header
 from backend.schemas.sandbox_runners import SandboxRunnerRef
 from backend.schemas.service_daemons import DaemonList, ServiceDaemonDefinition
@@ -89,6 +90,14 @@ class ServiceCreate(RefusesNameField):
             "Pinned build-time files, as an execution environment's: each an https:// url "
             "pinned by sha256, placed or unpacked under /opt/ or /usr/local/share/ when the "
             "image is built (needs context API 3). Nothing from them runs at build time."
+        ),
+    )
+    helper_files: list[HelperFileBody] = Field(
+        default=[],
+        description=(
+            "Helper files: small text files written beside the entry file, versioned with the "
+            "code (a Python service imports them, a Node service imports them with a relative "
+            "path). Not for a stdio MCP service. Needs context API 6."
         ),
     )
     allow_install_scripts: bool = False
@@ -181,6 +190,8 @@ class ServicePatch(BaseModel):
     pip_packages: list[str] | None = None
     npm_packages: list[str] | None = None
     files: list[EnvironmentFile] | None = None
+    # Replaces the whole list when sent ([] clears it); null is "unchanged".
+    helper_files: list[HelperFileBody] | None = None
     allow_install_scripts: bool | None = None
     network_allowlist: list[str] | None = None
     network_access: ServiceNetworkAccessName | None = None
@@ -404,6 +415,8 @@ class ServiceResponse(BaseModel):
     pip_packages: list[str]
     npm_packages: list[str]
     files: list[EnvironmentFile]
+    # The draft's helper files (paths, sizes, executable flags; the content is read file by file).
+    helper_files: list[HelperFileSummary] = []
     allow_install_scripts: bool
     network_allowlist: list[str]
     network_access: ServiceNetworkAccessName

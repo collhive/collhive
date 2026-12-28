@@ -165,3 +165,48 @@ describe("helper library wrappers", () => {
     expect(del.call()).toEqual({ url: `${BASE}/e1/helpers/h1`, method: "DELETE", body: undefined });
   });
 });
+
+describe("helper file wrappers", () => {
+  it("uses the helper-files routes with each path segment encoded", async () => {
+    const list = setup(200, {});
+    await list.client.admin.listEnvironmentHelperFiles("e1");
+    expect(list.call()).toEqual({ url: `${BASE}/e1/helper-files`, method: "GET", body: undefined });
+
+    const put = setup(200, {});
+    await put.client.admin.writeEnvironmentHelperFile("e1", "lib/a b.py", {
+      content: "x",
+      executable: false,
+      rename_to: null,
+    });
+    expect(put.call()).toEqual({
+      url: `${BASE}/e1/helper-files/lib/a%20b.py`,
+      method: "PUT",
+      body: { content: "x", executable: false, rename_to: null },
+    });
+
+    const del = setup(200, {});
+    await del.client.admin.deleteServiceHelperFile("s1", "a.py");
+    expect(del.call().url).toBe(
+      "http://localhost:8000/api/admin/tools/services/s1/helper-files/a.py"
+    );
+    expect(del.call().method).toBe("DELETE");
+  });
+
+  it("creates a helper file with a POST on the collection route", async () => {
+    const post = setup(201, {});
+    await post.client.admin.createEnvironmentHelperFile("e1", {
+      path: "a b.py",
+      content: "x",
+      executable: false,
+    });
+    expect(post.call()).toEqual({
+      url: `${BASE}/e1/helper-files`,
+      method: "POST",
+      body: { path: "a b.py", content: "x", executable: false },
+    });
+    const svc = setup(201, {});
+    await svc.client.admin.createServiceHelperFile("s1", { path: "a.py", content: "" });
+    expect(svc.call().url).toBe("http://localhost:8000/api/admin/tools/services/s1/helper-files");
+    expect(svc.call().method).toBe("POST");
+  });
+});

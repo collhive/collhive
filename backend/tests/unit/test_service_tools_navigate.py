@@ -28,6 +28,14 @@ CASES = {
     "update_service": ({"id": SID}, [NavigateTo(route=PAGE)]),
     "build_service": ({"route": f"{PAGE}?tab=status"}, [NavigateTo(route=f"{PAGE}?tab=status")]),
     "delete_service": ({"deleted": True, "service_id": SID}, [NavigateTo(route=LIST)]),
+    "write_service_helper_file": (
+        {"route": f"{PAGE}?tab=code"},
+        [NavigateTo(route=f"{PAGE}?tab=code")],
+    ),
+    "delete_service_helper_file": (
+        {"route": f"{PAGE}?tab=code"},
+        [NavigateTo(route=f"{PAGE}?tab=code")],
+    ),
     "enable_service": (
         {"route": f"{PAGE}?tab=settings"},
         [NavigateTo(route=f"{PAGE}?tab=settings")],

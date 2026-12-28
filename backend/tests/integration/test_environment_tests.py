@@ -142,7 +142,9 @@ class SandboxRunner(FakeRunner):
             return ExecResponse(outcome="completed", exit_code=0, stdout="", stderr="")
         raise AssertionError(f"unexpected exec {argv}")
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, mode: int | None = None
+    ) -> None:
         self.files[path] = data
 
     async def read_file(self, sandbox_id: str, path: str) -> bytes:

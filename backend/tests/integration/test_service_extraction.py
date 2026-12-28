@@ -124,6 +124,7 @@ class ExtractionRunner(FakeRunner):
         self.created: list[CreateSandboxRequest] = []
         self.execs: list[tuple[list[str], float]] = []
         self.files: dict[str, bytes] = {}
+        self.modes: dict[str, int | None] = {}
         self.deleted: list[str] = []
         self.create_error: Exception | None = None
         self.write_error: Exception | None = None
@@ -147,10 +148,13 @@ class ExtractionRunner(FakeRunner):
             deadline=1,
         )
 
-    async def write_file(self, sandbox_id: str, path: str, data: bytes) -> None:
+    async def write_file(
+        self, sandbox_id: str, path: str, data: bytes, mode: int | None = None
+    ) -> None:
         if self.write_error is not None:
             raise self.write_error
         self.files[path] = data
+        self.modes[path] = mode
 
     async def exec(self, sandbox_id: str, argv: list[str], timeout: float) -> ExecResponse:
         self.execs.append((argv, timeout))
@@ -1025,3 +1029,29 @@ async def test_a_stale_build_does_not_fail_the_waiting_revision(db):
     await _drain(runner)
     [revision] = await _revisions(db, created.id)
     assert revision.status == "succeeded", revision.error
+
+
+@pytest.mark.asyncio
+async def test_extraction_writes_the_frozen_helper_files_with_their_modes(db):
+    admin = await _admin(db)
+    created = await svc.create_service(
+        admin,
+        _create(
+            helper_files=[
+                {"path": "lib/util.py", "content": "X = 1\n", "executable": False},
+                {"path": "bin/run.sh", "content": "echo hi\n", "executable": True},
+            ]
+        ),
+    )
+    runner = ExtractionRunner()
+    await _drain(runner)
+
+    [revision] = await _revisions(db, created.id)
+    assert revision.status == "succeeded"
+    assert runner.files["/work/lib/util.py"] == b"X = 1\n"
+    assert runner.files["/work/bin/run.sh"] == b"echo hi\n"
+    # Read-only for the code that lists the tools: 0o444, or 0o555 when executable.
+    assert runner.modes["/work/lib/util.py"] == 0o444
+    assert runner.modes["/work/bin/run.sh"] == 0o555
+    # After the entry file, never before it.
+    assert list(runner.files)[0] == "/work/service.py"

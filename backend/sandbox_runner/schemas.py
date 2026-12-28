@@ -37,6 +37,9 @@ from backend.constants import (
     ENVIRONMENT_MAX_PACKAGES,
     ENVIRONMENT_MAX_PIP_PACKAGES,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
+    HELPER_FILE_MAX_BYTES,
+    HELPER_FILES_MAX_COUNT,
+    HELPER_PATH_MAX_LENGTH,
     SANDBOX_CPUS_MAX,
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
@@ -86,6 +89,7 @@ from backend.egress_proxy.sandbox_rules import (
     public_web_rule,
 )
 from backend.environments.build_files import FileError, check_files
+from backend.environments.helper_files import HelperFileError, check_helpers
 from backend.environments.image import (
     IMAGE_REFERENCE_RE,
     PACKAGE_NAME_RE,
@@ -591,6 +595,15 @@ class BuildFile(_Request):
     strip_components: int = 0
 
 
+class BuildHelper(_Request):
+    """One helper file of a workspace (``backend/environments/helper_files.py``). The rules are
+    re-checked by ``BuildImageRequest``; the runner trusts nothing from its caller."""
+
+    path: str = Field(max_length=HELPER_PATH_MAX_LENGTH)
+    content: str = Field(max_length=HELPER_FILE_MAX_BYTES)
+    executable: bool = False
+
+
 class BuildImageRequest(_Request):
     """`POST /images/build`: an environment's image, by its
     definition. Every value is re-checked here — the runner never trusts
@@ -620,6 +633,8 @@ class BuildImageRequest(_Request):
     # Pinned build-time files. Re-checked here (the runner trusts nothing from its
     # caller), part of the hash, and never on a stdio MCP service image.
     files: list[BuildFile] = Field(default=[], max_length=ENVIRONMENT_MAX_FILES)
+    # A workspace's helper files (never on a service image). Re-checked here, part of the hash.
+    helpers: list[BuildHelper] = Field(default=[], max_length=HELPER_FILES_MAX_COUNT)
 
     @model_validator(mode="after")
     def _definition_valid(self) -> BuildImageRequest:
@@ -656,6 +671,12 @@ class BuildImageRequest(_Request):
             check_files([f.model_dump() for f in self.files], max_files=ENVIRONMENT_MAX_FILES)
         except FileError as exc:
             raise ValueError(f"files[{exc.index}]: {exc}") from exc
+        if self.helpers and self.service_runtime_version is not None:
+            raise ValueError("a service image has no helper files")
+        try:
+            check_helpers([h.model_dump() for h in self.helpers])
+        except HelperFileError as exc:
+            raise ValueError(str(exc)) from exc
         expected = image_hash(
             self.base_image,
             self.packages,
@@ -667,6 +688,7 @@ class BuildImageRequest(_Request):
             service_runtime_version=self.service_runtime_version,
             mcp_program=self.mcp_program,
             files=[f.model_dump() for f in self.files],
+            helpers=[h.model_dump() for h in self.helpers],
         )
         if expected != self.image_hash:
             raise ValueError("image_hash is not the hash of this definition")

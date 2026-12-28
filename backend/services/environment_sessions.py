@@ -122,6 +122,8 @@ class EnvironmentRuntime:
     allow_install_scripts: bool = False
     # The pinned build-time files of the image the session starts on.
     files: tuple[dict[str, Any], ...] = ()
+    # The helper files of the image the session starts on.
+    helper_files: tuple[dict[str, Any], ...] = ()
     # True while this is an earlier build's image, because the environment's
     # current definition has no usable build yet.
     using_previous_build: bool = False
@@ -303,6 +305,7 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             npm_packages=image.npm_packages,
             allow_install_scripts=image.allow_install_scripts,
             files=image.files,
+            helper_files=image.helper_files,
             using_previous_build=image.using_previous_build,
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
