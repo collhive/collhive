@@ -548,6 +548,31 @@ class OpenedStream:
             await self._http.aclose()
 
 
+def _daemon_not_ready(exc: SandboxRunnerRequestError) -> SandboxDaemonNotReadyClientError | None:
+    """The 409 `daemon_not_ready` a runner answers when a call cannot run because a daemon is not
+    ready (or will not run again), else None."""
+    detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+    if not (
+        exc.status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("code") == DAEMON_NOT_READY_CODE
+    ):
+        return None
+    listed = detail.get("daemons")
+    return SandboxDaemonNotReadyClientError(
+        str(detail.get("message", "")),
+        daemon=str(detail.get("daemon", "")),
+        state=str(detail.get("state", "")),
+        log_tail=str(detail.get("log_tail", "")),
+        states={
+            str(d.get("name")): str(d.get("state"))
+            for d in (listed if isinstance(listed, list) else [])
+            if isinstance(d, dict)
+        },
+        body=exc.body,
+    )
+
+
 class SandboxRunnerClient:
     """A thin client over the runner's API. One short-lived connection per call."""
 
@@ -805,17 +830,33 @@ class SandboxRunnerClient:
         argv: list[str],
         timeout: float,
         stream: StreamSpec | None = None,
+        *,
+        declared: bool = False,
     ) -> ExecResponse:
         """Run a command. With *stream* it may stream a live view (the response's `stream` says
-        what it did); without, the request is what it always was, byte for byte."""
-        request = ExecRequest(argv=argv, timeout=timeout, stream=stream)
-        return await self._model(
-            ExecResponse,
-            "POST",
-            f"/sandboxes/{sandbox_id}/exec",
-            json=request.model_dump(exclude=None if stream is not None else {"stream"}),
-            timeout=timeout + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
-        )
+        what it did); without, the request is what it always was, byte for byte. *declared*: a
+        declared tool's call, which a daemon that will not run again refuses
+        (`SandboxDaemonNotReadyClientError`); `exec` and the file tools pass False. A
+        sandbox with daemons answers 409 `daemon_not_ready` too when one is not ready in time.
+        Cancelling this call is a force-stop to the runner: the connection closes, the runner
+        stops the command and restarts the sandbox's daemons."""
+        request = ExecRequest(argv=argv, timeout=timeout, stream=stream, declared=declared)
+        excluded = {"stream"} if stream is None else set()
+        if not declared:
+            excluded.add("declared")
+        try:
+            return await self._model(
+                ExecResponse,
+                "POST",
+                f"/sandboxes/{sandbox_id}/exec",
+                json=request.model_dump(exclude=excluded or None),
+                timeout=timeout + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
+            )
+        except SandboxRunnerRequestError as exc:
+            not_ready = _daemon_not_ready(exc)
+            if not_ready is not None:
+                raise not_ready from exc
+            raise
 
     async def open_stream(self, sandbox_id: str, call_id: str) -> OpenedStream:
         """Open the live view of a call in flight (``GET /sandboxes/{id}/calls/{call_id}/stream``):
@@ -887,24 +928,9 @@ class SandboxRunnerClient:
                 raise SandboxSessionBusyClientError(
                     str(detail.get("message", "")), exc.body
                 ) from exc
-            if (
-                exc.status_code == 409
-                and isinstance(detail, dict)
-                and detail.get("code") == DAEMON_NOT_READY_CODE
-            ):
-                listed = detail.get("daemons")
-                raise SandboxDaemonNotReadyClientError(
-                    str(detail.get("message", "")),
-                    daemon=str(detail.get("daemon", "")),
-                    state=str(detail.get("state", "")),
-                    log_tail=str(detail.get("log_tail", "")),
-                    states={
-                        str(d.get("name")): str(d.get("state"))
-                        for d in (listed if isinstance(listed, list) else [])
-                        if isinstance(d, dict)
-                    },
-                    body=exc.body,
-                ) from exc
+            not_ready = _daemon_not_ready(exc)
+            if not_ready is not None:
+                raise not_ready from exc
             if (
                 exc.status_code == 409
                 and isinstance(detail, dict)
@@ -912,6 +938,19 @@ class SandboxRunnerClient:
             ):
                 raise SandboxBusyClientError(str(detail.get("message", "")), exc.body) from exc
             raise
+
+    async def restart_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        """Restart a sandbox's daemons only (the sandbox and its `/work` stay): the admin's
+        "Restart background processes". Returns them as they are right after the restart, not yet
+        ready. `SandboxGoneClientError` when the sandbox is gone; a 409 `no_daemons`
+        (`SandboxRunnerRequestError`) when it has none."""
+        body = await self._model(
+            DaemonList,
+            "POST",
+            f"/sandboxes/{sandbox_id}/daemons/restart",
+            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
+        )
+        return body.daemons
 
     async def list_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
         """A service sandbox's daemons: state, restart count, last exit code and the tail of the

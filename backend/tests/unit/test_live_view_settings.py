@@ -75,7 +75,7 @@ def _refused(document: dict) -> DefinitionError:
 
 def test_the_provided_context_api_covers_the_live_view():
     assert SERVICE_CONTEXT_API_VERSION >= SERVICE_STREAM_MIN_CONTEXT_API == 4
-    assert DEFINITION_SCHEMA_VERSIONS == (1, 2, 3)
+    assert DEFINITION_SCHEMA_VERSIONS == (1, 2, 3, 4)
 
 
 # --- the service's stream block ------------------------------------------------------------------

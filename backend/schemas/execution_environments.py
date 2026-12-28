@@ -35,6 +35,7 @@ from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
 from backend.schemas.helper_files import HelperFileBody, HelperFileSummary
 from backend.schemas.sandbox_runners import SandboxRunnerRef
+from backend.schemas.workspace_daemons import WorkspaceDaemonDefinition, WorkspaceDaemonsBody
 
 
 def _empty_object_schema() -> dict[str, Any]:
@@ -180,6 +181,10 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     # Helper files: small text files placed under /opt/collhive/definition in the image (at most
     # 32, 256 KiB each, 1 MiB in all); changing one rebuilds the image.
     helper_files: list[HelperFileBody] = []
+    # Daemons: long-running processes (at most 4) started with every session's sandbox and kept up
+    # between calls (their memory and processes are counted inside the sandbox's own); changing
+    # them rebuilds the image.
+    daemons: WorkspaceDaemonsBody = []
     internet_access: bool = False
     exec_tool_enabled: bool = False
     idle_timeout_seconds: int = DEFAULT_ENVIRONMENT_IDLE_TIMEOUT_SECONDS
@@ -225,6 +230,8 @@ class ExecutionEnvironmentPatch(BaseModel):
     files: list[EnvironmentFile] | None = None
     # Replaces the whole list when sent ([] clears it); null is "unchanged".
     helper_files: list[HelperFileBody] | None = None
+    # Replaces the whole list when sent ([] clears it); null is "unchanged".
+    daemons: WorkspaceDaemonsBody | None = None
     internet_access: bool | None = None
     exec_tool_enabled: bool | None = None
     idle_timeout_seconds: int | None = None
@@ -367,6 +374,8 @@ class ExecutionEnvironmentResponse(BaseModel):
     files: list[EnvironmentFile] = []
     # The helper files' paths, sizes and executable flags (the content is read file by file).
     helper_files: list[HelperFileSummary] = []
+    # The daemons the workspace declares (what a new session's sandbox starts).
+    daemons: list[WorkspaceDaemonDefinition] = []
     internet_access: bool
     exec_tool_enabled: bool
     idle_timeout_seconds: int

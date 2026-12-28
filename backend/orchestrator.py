@@ -249,6 +249,7 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
                 )
             )
             or (claimed.helper_files and ("helpers" in str(exc) or "image_hash" in str(exc)))
+            or (claimed.daemons and ("daemons" in str(exc) or "image_hash" in str(exc)))
         )
     )
     if stale_runner:
@@ -258,7 +259,13 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
                 name = (await runners.get_runner(claimed.runner_id)).display_name
         except Exception:  # noqa: BLE001 - the name is only for the message
             logger.warning("could not read the runner's name for a build error", exc_info=True)
-        what = "build-time files" if claimed.files else "helper files"
+        what = (
+            "build-time files"
+            if claimed.files
+            else "helper files"
+            if claimed.helper_files
+            else "daemons"
+        )
         return (
             f"The sandbox runner \u00ab{name}\u00bb runs a different CollHive version (its "
             f"{what} code differs); update it."
@@ -290,6 +297,7 @@ async def run_build(
                     allow_install_scripts=claimed.allow_install_scripts,
                     files=[dict(f) for f in claimed.files],
                     helpers=[dict(h) for h in claimed.helper_files],
+                    daemons=[dict(d) for d in claimed.daemons],
                     service_runtime_version=claimed.service_runtime_version,
                     mcp_program=claimed.mcp_program,
                 )
@@ -377,6 +385,8 @@ class ImageDefinition(Protocol):
     files: tuple[dict[str, Any], ...]
     # The helper files (part of a workspace's image hash).
     helper_files: tuple[dict[str, Any], ...]
+    # The daemons (part of a workspace's image hash).
+    daemons: tuple[dict[str, Any], ...]
     requested_by: UUID | None
 
 
@@ -521,6 +531,13 @@ async def start_sandbox(
                     # The GPU an environment sandbox asks for: none, any or a vendor.
                     # The runner picks a free one, or refuses the start as busy.
                     gpu=gpu,
+                    # An environment's daemons, started with its sandbox; a service's are in
+                    # `service`. Sent only when there are some.
+                    daemons=(
+                        [dict(d) for d in (getattr(definition, "daemons", None) or ())] or None
+                        if service is None
+                        else None
+                    ),
                 )
             )
         except SandboxImageMissingClientError as exc:

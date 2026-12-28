@@ -124,6 +124,8 @@ class EnvironmentRuntime:
     files: tuple[dict[str, Any], ...] = ()
     # The helper files of the image the session starts on.
     helper_files: tuple[dict[str, Any], ...] = ()
+    # The daemons of the image the session starts on: its sandbox starts them.
+    daemons: tuple[dict[str, Any], ...] = ()
     # True while this is an earlier build's image, because the environment's
     # current definition has no usable build yet.
     using_previous_build: bool = False
@@ -306,6 +308,7 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             allow_install_scripts=image.allow_install_scripts,
             files=image.files,
             helper_files=image.helper_files,
+            daemons=image.daemons,
             using_previous_build=image.using_previous_build,
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
@@ -528,7 +531,10 @@ async def start_size(
             name=server.display_name,
             runner_id=runner_id,
             asked=sandbox_sizes.Asked(
-                environment.cpus, environment.memory_mib, environment.work_mib
+                environment.cpus,
+                environment.memory_mib,
+                environment.work_mib,
+                tuple(environment.daemons or ()),
             ),
         )
 
@@ -656,7 +662,10 @@ async def reserve(
             name=(await db.get(McpServer, environment_id)).display_name,
             runner_id=start_runner_id,
             asked=sandbox_sizes.Asked(
-                environment.cpus, environment.memory_mib, environment.work_mib
+                environment.cpus,
+                environment.memory_mib,
+                environment.work_mib,
+                tuple(environment.daemons or ()),
             ),
         )
         if too_small is not None:

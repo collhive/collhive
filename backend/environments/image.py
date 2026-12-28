@@ -246,6 +246,7 @@ def image_hash(
     mcp_program: str | None = None,
     files: Iterable[Mapping[str, Any]] = (),
     helpers: Iterable[Mapping[str, Any]] = (),
+    daemons: Iterable[Mapping[str, Any]] | None = None,
 ) -> str:
     """The image's hash: the base image, the sorted packages and the
     Python / Node.js switches, the sorted pip / npm lists and the
@@ -303,6 +304,17 @@ def image_hash(
         # to how they are placed rebuild them.
         payload["helpers"] = helper_files.helpers_payload(placed)
         payload["helpers_stage"] = helpers_stage_digest()
+    started = list(daemons or ())
+    if started:
+        if service_runtime_version is not None:
+            raise ValueError("a service's daemons are part of its revision, not its image")
+        # A workspace's daemons are not IN the image, but a session starts the daemons of the
+        # image it starts on, so a change is a new image (the same build, no new layer). Joined
+        # only when there are some, so every image built before them keeps its hash; sorted by
+        # name, so listing them in another order is no change.
+        payload["daemons"] = sorted(
+            (json.loads(json.dumps(d, sort_keys=True)) for d in started), key=lambda d: d["name"]
+        )
     return _digest(payload)
 
 
@@ -328,6 +340,11 @@ def definition_image_hash(definition: Any) -> str:
             ()
             if getattr(definition, "service_runtime_version", None) is not None
             else getattr(definition, "helper_files", None) or ()
+        ),
+        daemons=(
+            None
+            if getattr(definition, "service_runtime_version", None) is not None
+            else getattr(definition, "daemons", None)
         ),
     )
 

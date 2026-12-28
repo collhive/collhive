@@ -4321,7 +4321,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files.
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons.
      */
     definition_schema: number;
     /**
@@ -6231,6 +6231,10 @@ export type ExecutionEnvironmentCreate = {
      */
     helper_files?: Array<HelperFileBody>;
     /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition>;
+    /**
      * Internet Access
      */
     internet_access?: boolean;
@@ -6340,6 +6344,10 @@ export type ExecutionEnvironmentPatch = {
      * Helper Files
      */
     helper_files?: Array<HelperFileBody> | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition> | null;
     /**
      * Internet Access
      */
@@ -6484,6 +6492,10 @@ export type ExecutionEnvironmentResponse = {
      * Helper Files
      */
     helper_files?: Array<HelperFileSummary>;
+    /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition>;
     /**
      * Internet Access
      */
@@ -15370,6 +15382,56 @@ export type WebhookCredentialOut = {
      * The plaintext secret, returned EXACTLY ONCE — only on the response from the call that minted or rotated THIS row (e.g. enable/create mints every new webhook-trigger step's row at once, so more than one entry may carry a secret in that one response; a rotate mints exactly one). NULL on every other entry, and on every field of every entry on a plain get/list.
      */
     secret?: string | null;
+};
+
+/**
+ * WorkspaceDaemonDefinition
+ *
+ * One daemon of a workspace: started with the session's sandbox as its own user (never the
+ * sandbox user), supervised, restarted when it exits, and restarted on purpose when the
+ * employee stops a running command.
+ */
+export type WorkspaceDaemonDefinition = {
+    /**
+     * Name
+     *
+     * Unique within the workspace.
+     */
+    name: string;
+    /**
+     * Command
+     *
+     * The command to run, as an argv list.
+     */
+    command: Array<string>;
+    /**
+     * Absent: the daemon counts as ready once started.
+     */
+    ready?: ServiceDaemonReady | null;
+    /**
+     * Restart
+     */
+    restart?: 'on_failure' | 'never';
+    /**
+     * Memory Mib
+     *
+     * Counted inside the sandbox's memory.
+     */
+    memory_mib?: number;
+    /**
+     * Max Processes
+     *
+     * Counted inside the sandbox's process limit.
+     */
+    max_processes?: number;
+    /**
+     * Env
+     *
+     * Environment variables: plain values, never a secret.
+     */
+    env?: {
+        [key: string]: string;
+    } | null;
 };
 
 /**

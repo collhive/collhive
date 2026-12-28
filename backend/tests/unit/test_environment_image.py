@@ -72,6 +72,7 @@ def test_image_hash_takes_no_tools():
         "mcp_program",
         "files",
         "helpers",
+        "daemons",
     ]
 
 

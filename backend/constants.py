@@ -3117,7 +3117,8 @@ DEFINITION_HELPERS_DIR = "helpers"
 # 2 is a workspace that declares a tool with a live view; a service's definition stays at 1 (it
 # declares its live view through `requires.context_api`).
 # 3 is a workspace with helper files (see DEFINITION_HELPERS_DIR).
-DEFINITION_SCHEMA_VERSIONS = (1, 2, 3)
+# 4 is a workspace with daemons (see "workspace daemons" below).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
@@ -3125,6 +3126,10 @@ WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA = 2
 # The first definition format with helper files: a workspace definition with `helpers` declares at
 # least this, and one that requires less is refused at import.
 WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA = 3
+# The first definition format with daemons: a workspace definition with `daemons` declares at
+# least this, so an older CollHive lists it as needing an update; one that requires less is
+# refused at import.
+WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA = 4
 # The definition format versions a SERVICE may declare.
 SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
@@ -3500,6 +3505,43 @@ SERVICE_DAEMON_FAILED_COOLDOWN_SECONDS = 30 * 60
 SERVICE_DAEMON_STATE_KEEP_SECONDS = 24 * 3600
 # How much of a daemon's output the admin's status page shows (the end of it).
 SERVICE_DAEMON_STATUS_LOG_CHARS = 8000
+# --- workspace daemons ------------------------------------------------------------------------
+# A workspace (execution environment) may declare up to `SERVICE_DAEMONS_MAX` daemons: the same
+# fields, the same supervision, the same runner-wide uid pool as a service's. What differs: the
+# daemons live inside the sandbox of ONE session, so their memory and processes are counted
+# INSIDE the sandbox's own limits, and a force-stop restarts them (see ARCHITECTURE.md).
+# A workspace with daemons must leave at least this much memory (MiB) and this many processes
+# of the sandbox's own for its commands; checked when it is saved and whenever the size changes.
+WORKSPACE_DAEMONS_MIN_FREE_MEMORY_MIB = 256
+WORKSPACE_DAEMONS_MIN_FREE_PROCESSES = 64
+# The sandbox keeps each daemon's definition in a container label so a restarted runner can start
+# them again (the runner has no database). Docker and containerd cap a label's size, so one
+# daemon's compact JSON is at most this many bytes.
+WORKSPACE_DAEMON_MAX_JSON_BYTES = 3000
+# Set on a sandbox that has daemons (its value: how many) and read back on adoption; a sandbox
+# without it is built and behaves exactly as before. `..._UIDS` lists the daemon uids in order,
+# `..._PREFIX` + index holds each daemon's definition as compact JSON.
+ENVIRONMENT_LABEL_DAEMONS = "collhive.daemons"
+ENVIRONMENT_LABEL_DAEMON_UIDS = "collhive.daemon_uids"
+ENVIRONMENT_LABEL_DAEMON_PREFIX = "collhive.daemon."
+# The group the daemons share with the sandbox user: `/work` of a sandbox with daemons belongs to
+# it, is group-writable and setgid, and both the commands and the daemons hold it (`GroupAdd`),
+# so what a daemon writes there is readable (and, with the daemon's umask, writable) by the
+# tools. Outside the call and daemon uid pools and the data folder's own group.
+WORKSPACE_DAEMON_WORK_GID = 199100
+# Every command of a sandbox with daemons gets this variable: compact JSON
+# `{"<name>": {"generation": N, "state": "ready" | "restarting" | "exhausted" | "stopped"}}`.
+ENVIRONMENT_DAEMONS_ENV = "COLLHIVE_DAEMONS"
+# The note that starts the next call's result after the daemons were restarted (a force-stop, a
+# crash, an admin's restart or a runner restart), and the quiet line under a stopped turn.
+WORKSPACE_DAEMONS_RESTARTED_NOTE = (
+    "The workspace's background processes ({names}) were restarted, so their state "
+    "(sign-ins, open pages) was lost."
+)
+WORKSPACE_DAEMONS_RESTARTED_LINE = "Workspace background processes were restarted."
+# How often the exec route of the runner looks at whether the caller is still there.
+SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS = 0.2
+
 # Where the folder is mounted, and the env var that tells the service's code.
 SERVICE_DATA_DIR = "/data"
 SERVICE_DATA_ENV = "COLLHIVE_DATA_DIR"

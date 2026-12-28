@@ -241,7 +241,7 @@ def test_python_object_tags_are_not_constructed():
 
 
 def test_an_unknown_definition_schema_is_refused():
-    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 4")
+    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 5")
     error = refused(text.encode())
     assert (error.code, error.field) == (
         "definition_schema_unsupported",
