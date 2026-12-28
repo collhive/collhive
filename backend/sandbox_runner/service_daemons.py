@@ -279,6 +279,9 @@ class DaemonRunner:
         the supervision, SIGTERM what the uid runs, a short grace, SIGKILL, then start again
         with a new generation. It starts over from nothing: the failures in a row are forgotten
         (an `exhausted` daemon runs again) and this restart counts as none of them."""
+        # A call arriving meanwhile waits for the new run: its window starts after the stop (the
+        # old run's deadline may long be past, and would refuse the call at once).
+        self._ready_deadline = self._clock() + self._timing.stop_grace + self._ready_window
         for task in (self._task, self._probe):
             if task is not None and not task.done():
                 task.cancel()
@@ -454,6 +457,8 @@ class DaemonManager:
         self._pending: dict[str, list[int]] = {}
         # A workspace's generations the commands were last told about (see `claim_restarted`).
         self._told: dict[str, dict[str, int]] = {}
+        # One restart of a sandbox's daemons at a time (see `restart_all`).
+        self._restart_locks: dict[str, asyncio.Lock] = {}
 
     def has(self, sandbox_id: str) -> bool:
         return sandbox_id in self._by_sandbox
@@ -535,7 +540,15 @@ class DaemonManager:
         """Restart every daemon of the sandbox on purpose (all at once, each with its own
         grace); the names. The next call waits for them to be ready again."""
         runners = list(self._by_sandbox.get(sandbox_id, []))
-        await asyncio.gather(*(r.force_restart() for r in runners), return_exceptions=True)
+        lock = self._restart_locks.setdefault(sandbox_id, asyncio.Lock())
+        if lock.locked():
+            # A restart is under way (a Stop and an administrator's action together): one
+            # restart serves both. A second would kill the daemon just started and count it
+            # as a crash.
+            async with lock:
+                return [r.name for r in runners]
+        async with lock:
+            await asyncio.gather(*(r.force_restart() for r in runners), return_exceptions=True)
         return [r.name for r in runners]
 
     def environment_json(self, sandbox_id: str) -> str:
@@ -666,6 +679,7 @@ class DaemonManager:
         only now hand its daemons' uids back - no process of them can be left."""
         self._hosts.pop(sandbox_id, None)
         self._told.pop(sandbox_id, None)
+        self._restart_locks.pop(sandbox_id, None)
         for runner in self._by_sandbox.pop(sandbox_id, []):
             runner.cancel()
             self.uids.release(runner.uid)

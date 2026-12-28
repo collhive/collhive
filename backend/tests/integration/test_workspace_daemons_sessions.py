@@ -19,7 +19,7 @@ from backend.auth.jwt import get_current_user
 from backend.constants import WORKSPACE_DAEMONS_RESTARTED_NOTE
 from backend.db.constants import AdminActionType
 from backend.main import create_app
-from backend.sandbox_runner.client import SandboxDaemonNotReadyClientError
+from backend.sandbox_runner.client import SandboxDaemonNotReadyClientError, _create_body
 from backend.sandbox_runner.schemas import DaemonInfo, ExecResponse
 from backend.tests.fixtures.environment_sessions import (
     make_environment,
@@ -114,6 +114,8 @@ async def test_a_workspace_without_daemons_sends_no_daemons_field(db):  # noqa: 
     await w.call("exec", {"command": "true"})
     [request] = w.runner.created
     assert request.daemons is None
+    # What goes over the wire: no `daemons` key at all (a runner that predates them refuses it).
+    assert "daemons" not in _create_body(request)
 
 
 @pytest.mark.asyncio

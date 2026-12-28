@@ -760,3 +760,48 @@ async def test_removing_the_sandbox_stops_its_daemons_and_hands_the_uids_back(wo
     again = await world.create(_daemons("browser"))
     await _until(lambda: len(world.script.starts) == 2)
     assert again != sandbox_id and world.service.daemons.has(again)
+
+
+# --- a call during a restart waits; restarts do not pile up ------------------------------------
+
+
+@dataclass
+class SlowStopHost(FakeHost):
+    async def stop_daemon_uid(self, uid, grace):
+        await asyncio.sleep(0.3)
+        await super().stop_daemon_uid(uid, grace)
+
+
+@pytest.mark.asyncio
+async def test_a_call_arriving_during_a_restart_waits_for_the_new_run_instead_of_failing():
+    """The old run's ready window was long past: it must not refuse the call at once."""
+    host = SlowStopHost()
+    manager = _manager()
+    _started(manager, host, _daemon(ready={"port": 9222, "timeout_seconds": 1}))
+    await _until(lambda: manager.status("sb")[0].state == READY)
+    await asyncio.sleep(1.2)  # up longer than its ready window
+    restart = asyncio.ensure_future(manager.restart_all("sb"))
+    await asyncio.sleep(0.05)
+    assert manager.status("sb")[0].state != READY
+    waited = await manager.wait_ready("sb", 10.0, lenient=True)
+    assert waited > 0.1
+    await restart
+    assert manager.status("sb")[0].state == READY
+    await manager.stop("sb")
+
+
+@pytest.mark.asyncio
+async def test_two_restarts_at_once_are_one_restart():
+    host = SlowStopHost()
+    manager = _manager()
+    _started(manager, host, _daemon())
+    await _until(lambda: manager.status("sb")[0].state == READY)
+    first = asyncio.ensure_future(manager.restart_all("sb"))
+    await asyncio.sleep(0.05)
+    second = asyncio.ensure_future(manager.restart_all("sb"))
+    assert await asyncio.gather(first, second) == [["browser"], ["browser"]]
+    await _until(lambda: manager.status("sb")[0].state == READY)
+    status = manager.status("sb")[0]
+    assert (status.generation, status.restart_count) == (2, 1)
+    assert len(host.starts) == 2
+    await manager.stop("sb")

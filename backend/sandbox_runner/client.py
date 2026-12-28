@@ -514,6 +514,9 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # runner that predates sizes still serves every record that leaves them unset.
     if service is not None and service.get("cpus") == DEFAULT_SANDBOX_CPUS:
         del service["cpus"]
+    # The workspace's daemons likewise: absent, never null, when it has none.
+    if not body.get("daemons"):
+        body.pop("daemons", None)
     # The GPU is sent only when an environment asks for one.
     if body.get("gpu") == EnvironmentGpu.NONE:
         del body["gpu"]
@@ -700,7 +703,7 @@ class SandboxRunnerClient:
             BuildImageResponse,
             "POST",
             "/images/build",
-            json=request.model_dump(),
+            json=request.model_dump(exclude=None if request.daemons else {"daemons"}),
             timeout=ENVIRONMENT_BUILD_TIMEOUT_SECONDS + SANDBOX_RUNNER_BUILD_TIMEOUT_MARGIN_SECONDS,
         )
 
