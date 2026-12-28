@@ -78,6 +78,7 @@ import type {
   EnvironmentEndedSessionPage,
   EnvironmentHelperDetail,
   EnvironmentHelperSummary,
+  EnvironmentSessionDaemonsRestarted,
   EnvironmentSessionDetail,
   EnvironmentSessionStopResponse,
   EnvironmentSessionSummary,
@@ -857,6 +858,18 @@ export function createClient(config: ClientConfig) {
 
       stopEnvironmentSession: (sessionId: string): Promise<EnvironmentSessionStopResponse> =>
         http("POST", `/api/admin/tools/environments/sessions/${sessionId}/stop`),
+
+      // A running sandbox's background processes (daemons), read from its runner now.
+      getEnvironmentSessionDaemons: (
+        sessionId: string
+      ): Promise<EnvironmentSessionDaemonsRestarted> =>
+        http("GET", `/api/admin/tools/environments/sessions/${sessionId}/daemons`),
+
+      // Restart them: the sandbox, its /work and the commands running stay.
+      restartEnvironmentSessionDaemons: (
+        sessionId: string
+      ): Promise<EnvironmentSessionDaemonsRestarted> =>
+        http("POST", `/api/admin/tools/environments/sessions/${sessionId}/daemons/restart`),
 
       // The helper library: every user's saved helpers of an
       // environment (no code), one with its code, and delete (204; 404 when

@@ -7,6 +7,13 @@ import type {
   ExecutionEnvironmentRefusal,
   ExecutionEnvironmentResponse,
 } from "@collhive/types";
+import {
+  type DaemonDraft,
+  daemonBodyOf,
+  daemonDraftOf,
+  daemonFormPathOf,
+  validateDaemons,
+} from "@/lib/environmentDaemons";
 import { type FileDraft, fileBodyOf, fileDraftOf, validateFiles } from "@/lib/environmentFiles";
 import { GPU_REFUSAL_CODES, gpuKindOf } from "@/lib/sandboxGpus";
 import {
@@ -251,6 +258,8 @@ export interface EnvironmentDraft {
   allowInstallScripts: boolean;
   // Files fetched when the image is built, each pinned by its SHA-256.
   files: FileDraft[];
+  // Background processes started with every session's sandbox.
+  daemons: DaemonDraft[];
   internetAccess: boolean;
   execToolEnabled: boolean;
   idleTimeout: string;
@@ -388,6 +397,7 @@ export const EMPTY_ENVIRONMENT_DRAFT: () => EnvironmentDraft = () => ({
   npmPackages: [],
   allowInstallScripts: false,
   files: [],
+  daemons: [],
   internetAccess: false,
   execToolEnabled: false,
   idleTimeout: String(DEFAULT_ENVIRONMENT_IDLE_TIMEOUT_SECONDS),
@@ -499,6 +509,7 @@ export function environmentDraftOf(env: ExecutionEnvironmentResponse): Environme
     npmPackages: env.npm_packages.map((p) => newPackage(p)),
     allowInstallScripts: env.allow_install_scripts,
     files: (env.files ?? []).map(fileDraftOf),
+    daemons: (env.daemons ?? []).map(daemonDraftOf),
     internetAccess: env.internet_access,
     execToolEnabled: env.exec_tool_enabled,
     idleTimeout: String(env.idle_timeout_seconds),
@@ -758,6 +769,7 @@ export function carryDraftKeys(next: EnvironmentDraft, prev: EnvironmentDraft): 
     pipPackages: keep(next.pipPackages, prev.pipPackages),
     npmPackages: keep(next.npmPackages, prev.npmPackages),
     files: keep(next.files, prev.files),
+    daemons: keep(next.daemons, prev.daemons),
     tools: keep(next.tools, prev.tools).map((t, i) => {
       const before = prev.tools[i];
       if (!before) return t;
@@ -1070,6 +1082,7 @@ export function validateEnvironmentDraft(
     hint: "Write a lower-case name, optionally scoped, optionally with a version or range: lodash, lodash@4.17.21, @types/node@^20. No URLs, git, file or path specs, no spaces.",
   });
   Object.assign(errors, validateFiles(draft.files));
+  Object.assign(errors, validateDaemons(draft.daemons));
   const idle = rangeError(
     draft.idleTimeout,
     ENVIRONMENT_IDLE_TIMEOUT_MIN_SECONDS,
@@ -1192,6 +1205,7 @@ export function environmentBodyOf(
     npm_packages: draft.npmPackages.map((p) => p.value),
     allow_install_scripts: draft.allowInstallScripts,
     files: draft.files.map(fileBodyOf),
+    daemons: draft.daemons.map(daemonBodyOf),
     internet_access: draft.internetAccess,
     exec_tool_enabled: draft.execToolEnabled,
     idle_timeout_seconds: Number(draft.idleTimeout),
@@ -1315,6 +1329,9 @@ export function formPathOf(field: string, draft: EnvironmentDraft): string | nul
   if (npm) return Number(npm[1]) < draft.npmPackages.length ? field : null;
   const file = /^files\[(\d+)\]\.(url|sha256|path|unpack|strip_components)$/.exec(field);
   if (file) return Number(file[1]) < draft.files.length ? field : null;
+  if (field === "daemons" || field.startsWith("daemons[") || field.startsWith("daemons.")) {
+    return daemonFormPathOf(field, draft.daemons);
+  }
   const tool = /^tools\[(\d+)\]\.(.+)$/.exec(field);
   if (!tool) return null;
   const i = Number(tool[1]);

@@ -355,6 +355,7 @@ describe("EnvironmentEditPageInner", () => {
       npm_packages: [],
       allow_install_scripts: false,
       files: [],
+      daemons: [],
       internet_access: false,
       exec_tool_enabled: true,
       idle_timeout_seconds: 900,
