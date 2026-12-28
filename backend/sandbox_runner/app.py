@@ -57,7 +57,7 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from uuid import UUID
 
@@ -67,6 +67,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.constants import (
     SANDBOX_LEASE_SWEEP_INTERVAL_SECONDS,
+    SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS,
     SANDBOX_RUNNER_MAX_CALL_BYTES,
     SANDBOX_RUNNER_MAX_JSON_BYTES,
     SANDBOX_RUNNER_MAX_UPLOAD_BYTES,
@@ -149,6 +150,34 @@ def _token_dependency(expected_token: str):
 
 _FILES_PATH = re.compile(r"^/sandboxes/[^/]+/files$")
 _CALLS_PATH = re.compile(r"^/sandboxes/[^/]+/calls$")
+
+
+CLIENT_CLOSED_REQUEST = 499
+
+
+async def cancel_when_disconnected[T](request: Request, work: Awaitable[T]) -> T:
+    """Await *work*, but cancel it (answering 499 into the void) when the caller disconnects. The
+    server keeps running a handler whose client has left, so the exec route watches for it."""
+    task = asyncio.ensure_future(work)
+    try:
+        while True:
+            done, _pending = await asyncio.wait(
+                {task}, timeout=SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS
+            )
+            if done:
+                return task.result()
+            if await request.is_disconnected():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+                # Nobody is listening: a status for the access log, never delivered.
+                raise HTTPException(CLIENT_CLOSED_REQUEST, "the caller went away")
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        raise
 
 
 class GuardMiddleware:
@@ -369,13 +398,22 @@ def create_runner_app(
 
     @app.post("/sandboxes/{sandbox_id}/exec", response_model=ExecResponse)
     async def exec_in_sandbox(
-        request: ExecRequest, sandbox_id: str = Path(pattern=_SANDBOX_ID)
+        body: ExecRequest, http: Request, sandbox_id: str = Path(pattern=_SANDBOX_ID)
     ) -> ExecResponse:
-        if request.stream is not None:
-            return await service.exec(
-                sandbox_id, request.argv, request.timeout, stream=request.stream
-            )
-        return await service.exec(sandbox_id, request.argv, request.timeout)
+        # A caller that goes away mid-command (the employee stopped the turn) is a force-stop:
+        # the server does not cancel a handler when the client leaves, so the exec is cancelled
+        # here, which stops the command and (in a sandbox with daemons) restarts them. A
+        # timeout or the output cap never comes through here: they end the command themselves.
+        return await cancel_when_disconnected(
+            http,
+            service.exec(
+                sandbox_id,
+                body.argv,
+                body.timeout,
+                **({"stream": body.stream} if body.stream is not None else {}),
+                **({"declared": True} if body.declared else {}),
+            ),
+        )
 
     @app.post("/sandboxes/{sandbox_id}/calls", response_model=CallResponse)
     async def call_in_sandbox(
@@ -417,6 +455,12 @@ def create_runner_app(
             media_type=MULTIPART_TYPE,
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.post("/sandboxes/{sandbox_id}/daemons/restart", response_model=DaemonList)
+    async def restart_daemons(sandbox_id: str = Path(pattern=_SANDBOX_ID)) -> DaemonList:
+        # A workspace's daemons restarted on purpose (an administrator's action): the sandbox and
+        # its `/work` stay.
+        return await service.restart_daemons(sandbox_id)
 
     @app.get("/sandboxes/{sandbox_id}/daemons", response_model=DaemonList)
     async def list_daemons(sandbox_id: str = Path(pattern=_SANDBOX_ID)) -> DaemonList:

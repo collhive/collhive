@@ -287,7 +287,7 @@ async def test_a_call_waits_until_the_daemon_is_ready_and_then_runs_with_the_tim
     assert response.status_code == 200
     (call,) = world.script.calls
     assert 0 < call["timeout"] < 20
-    assert response.json()["daemons"] == [{"name": "web", "state": "ready"}]
+    assert response.json()["daemons"] == [{"name": "web", "state": "ready", "generation": None}]
     assert world.script.checks[0]["argv"][-3:] == ["sh", "8888", str(SERVICE_DAEMON_UID_MIN)]
 
 
@@ -331,7 +331,7 @@ async def test_an_exhausted_daemon_refuses_the_call_until_it_is_skipped(world):
     served = await world.call(sandbox_id, skip_daemons=["web"])
     assert served.status_code == 200
     # The answer says it, so CollHive can replace the container.
-    assert served.json()["daemons"] == [{"name": "web", "state": "exhausted"}]
+    assert served.json()["daemons"] == [{"name": "web", "state": "exhausted", "generation": None}]
 
 
 def _state(world, sandbox_id: str) -> str:
@@ -373,7 +373,14 @@ async def test_the_status_endpoint_reports_state_restarts_exit_code_and_the_log_
     await _until(lambda: world.service.daemons.status(sandbox_id)[0].restart_count == 1)
     body = (await world.http.get(f"/sandboxes/{sandbox_id}/daemons")).json()
     web, idx = body["daemons"]
-    assert set(web) == {"name", "state", "restart_count", "last_exit_code", "log_tail"}
+    assert set(web) == {
+        "name",
+        "state",
+        "restart_count",
+        "last_exit_code",
+        "log_tail",
+        "generation",
+    }
     assert (web["name"], web["restart_count"], web["last_exit_code"]) == ("web", 1, 9)
     assert web["state"] == "ready"
     assert "hello from the daemon" in web["log_tail"]

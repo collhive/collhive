@@ -3539,6 +3539,9 @@ WORKSPACE_DAEMONS_RESTARTED_NOTE = (
     "(sign-ins, open pages) was lost."
 )
 WORKSPACE_DAEMONS_RESTARTED_LINE = "Workspace background processes were restarted."
+# How long a file tool (read, write, list) waits for the daemons that are starting or restarting
+# before it fails naming the daemon (an exec waits within its own timeout instead).
+WORKSPACE_DAEMON_FILE_WAIT_SECONDS = 120.0
 # How often the exec route of the runner looks at whether the caller is still there.
 SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS = 0.2
 

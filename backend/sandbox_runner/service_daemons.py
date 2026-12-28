@@ -20,6 +20,7 @@ A daemon never renews its sandbox's lease: its output and its restarts are not u
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -53,6 +54,8 @@ from backend.sandbox_runner.service_calls import (
     CallUidPool,
     build_daemon_argv,
     build_ready_argv,
+    build_workspace_daemon_argv,
+    build_workspace_ready_argv,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,6 +125,9 @@ class DaemonStatus:
     restart_count: int
     last_exit_code: int | None
     log_tail: str
+    # How many times the daemon was started (the first start is 1). A workspace's commands read
+    # it in `COLLHIVE_DAEMONS`: a changed number is a daemon whose state was lost.
+    generation: int = 0
 
 
 class LogBuffer:
@@ -192,9 +198,11 @@ class DaemonRunner:
         timing: DaemonTiming | None = None,
         clock: Clock = time.monotonic,
         sleep: Callable[[float], object] = asyncio.sleep,
+        generation_base: int = 0,
     ) -> None:
         self.definition = definition
         self.uid = uid
+        self.generation = generation_base
         self._host = host
         self._argv = argv
         self._ready_argv = ready_argv
@@ -241,6 +249,7 @@ class DaemonRunner:
             restart_count=self.restart_count,
             last_exit_code=self.last_exit_code,
             log_tail=self._log.tail(),
+            generation=self.generation,
         )
 
     def log_tail(self, max_chars: int = SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS) -> str:
@@ -265,11 +274,38 @@ class DaemonRunner:
         tasks = [t for t in (self._task, self._probe) if t is not None]
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def force_restart(self) -> None:
+        """Restart the daemon on purpose (a force-stop of a command, an admin's action): end
+        the supervision, SIGTERM what the uid runs, a short grace, SIGKILL, then start again
+        with a new generation. It starts over from nothing: the failures in a row are forgotten
+        (an `exhausted` daemon runs again) and this restart counts as none of them."""
+        for task in (self._task, self._probe):
+            if task is not None and not task.done():
+                task.cancel()
+        await self.join()
+        self._task = self._probe = None
+        # Visible at once: the next call waits for the new run instead of seeing the old state.
+        self._set(RESTARTING)
+        try:
+            await self._host.stop_daemon_uid(self.uid, self._timing.stop_grace)
+        except asyncio.CancelledError:
+            raise
+        except WorkspaceUnavailableError:
+            self.cancel()  # the sandbox is gone: nothing to restart
+            return
+        except Exception as exc:  # noqa: BLE001 - the next run clears the uid again
+            logger.info("could not stop daemon %s before its restart: %r", self.name, exc)
+        self._log.mark("restarted on purpose")
+        self._was_ready = False
+        self.restart_count += 1
+        self.start()
+
     async def _supervise(self) -> None:
         failures = 0
         timing = self._timing
         while True:
             started = self._clock()
+            self.generation += 1
             self._ready_deadline = started + self._ready_window
             self._set(STARTING)
             if self._ready_argv is not None:
@@ -416,9 +452,118 @@ class DaemonManager:
         # The uids of daemons that were stopped but whose container is not known to be gone:
         # they stay taken (a process of one may still run) until `drop`.
         self._pending: dict[str, list[int]] = {}
+        # A workspace's generations the commands were last told about (see `claim_restarted`).
+        self._told: dict[str, dict[str, int]] = {}
 
     def has(self, sandbox_id: str) -> bool:
         return sandbox_id in self._by_sandbox
+
+    # -- a workspace's daemons --
+
+    def reserve(self, count: int) -> list[int]:
+        """*count* free daemon uids, taken (before the sandbox exists: its labels name them).
+        `DaemonUidsExhaustedError`, with none taken, when the pool has too few."""
+        uids: list[int] = []
+        for _ in range(count):
+            uid = self.uids.acquire()
+            if uid is None:
+                self.unreserve(uids)
+                raise DaemonUidsExhaustedError(f"the runner has no free uid for {count} daemon(s)")
+            uids.append(uid)
+        return uids
+
+    def owns(self, uids: Sequence[int]) -> bool:
+        """Whether a started sandbox's daemons run as any of *uids*."""
+        wanted = set(uids)
+        return any(r.uid in wanted for runners in self._by_sandbox.values() for r in runners)
+
+    def unreserve(self, uids: Sequence[int]) -> None:
+        for uid in uids:
+            self.uids.release(uid)
+
+    def start_workspace(
+        self,
+        sandbox_id: str,
+        daemons: Sequence[ServiceDaemon],
+        uids: Sequence[int],
+        host: DaemonHost,
+        *,
+        generation_base: int = 0,
+        told: bool = True,
+    ) -> None:
+        """Start the daemons of a workspace's sandbox, each as the (already taken) uid in
+        *uids*. Wrapped by the shell (`build_workspace_daemon_argv`); the sandbox's own network
+        is theirs. *generation_base*: the number their first start counts from (a runner that
+        adopted the sandbox starts above any it could have had). *told*: whether the commands
+        count the first start as known (a fresh sandbox) or must be told (an adopted one)."""
+        runners = []
+        for daemon, uid in zip(daemons, uids, strict=True):
+            ready = daemon.ready
+            runners.append(
+                DaemonRunner(
+                    daemon,
+                    uid,
+                    host,
+                    argv=build_workspace_daemon_argv(
+                        daemon.command,
+                        max_processes=daemon.max_processes,
+                        memory_mib=daemon.memory_mib,
+                    ),
+                    ready_argv=(
+                        None
+                        if ready is None
+                        else build_workspace_ready_argv(
+                            ready.command, ready.port, daemon.max_processes, uid=uid
+                        )
+                    ),
+                    environment=daemon_environment(uid, daemon.env, data_dir=False),
+                    timing=self._timing,
+                    clock=self._clock,
+                    sleep=self._sleep,
+                    generation_base=generation_base,
+                )
+            )
+        self._by_sandbox[sandbox_id] = runners
+        self._hosts[sandbox_id] = host
+        # What the commands were last told: the first start for a fresh sandbox (no news), 0
+        # (every start is news) for an adopted one.
+        self._told[sandbox_id] = {r.name: (generation_base + 1 if told else 0) for r in runners}
+        for runner in runners:
+            runner.start()
+
+    async def restart_all(self, sandbox_id: str) -> list[str]:
+        """Restart every daemon of the sandbox on purpose (all at once, each with its own
+        grace); the names. The next call waits for them to be ready again."""
+        runners = list(self._by_sandbox.get(sandbox_id, []))
+        await asyncio.gather(*(r.force_restart() for r in runners), return_exceptions=True)
+        return [r.name for r in runners]
+
+    def environment_json(self, sandbox_id: str) -> str:
+        """The `COLLHIVE_DAEMONS` value: compact JSON of each daemon's generation and state
+        (a daemon that is starting is `restarting` to a command: it was ready before, or it is
+        about to be)."""
+        return json.dumps(
+            {
+                r.name: {
+                    "generation": r.generation,
+                    "state": "restarting" if r.state == STARTING else r.state,
+                }
+                for r in self._by_sandbox.get(sandbox_id, [])
+            },
+            separators=(",", ":"),
+        )
+
+    def claim_restarted(self, sandbox_id: str) -> list[str]:
+        """The names of the daemons whose generation changed since a command was last told, and
+        mark them told (so each restart is reported once). A daemon's first start is no news."""
+        told = self._told.setdefault(sandbox_id, {})
+        restarted = []
+        for runner in self._by_sandbox.get(sandbox_id, []):
+            known = told.get(runner.name)
+            if known is not None and known != runner.generation:
+                restarted.append(runner.name)
+            told[runner.name] = runner.generation
+        return restarted
 
     def start(
         self,
@@ -485,22 +630,42 @@ class DaemonManager:
         return [r.status() for r in self._by_sandbox.get(sandbox_id, [])]
 
     async def wait_ready(
-        self, sandbox_id: str, budget: float, *, skip: Sequence[str] = ()
+        self,
+        sandbox_id: str,
+        budget: float,
+        *,
+        skip: Sequence[str] = (),
+        strict: bool = False,
+        lenient: bool = False,
     ) -> float:
         """Wait until every daemon of the sandbox (but those named in *skip*, which the caller
         has given up on) lets a call run, each bounded by its own ready timeout and all of
-        them by *budget* seconds. Returns the seconds it waited."""
+        them by *budget* seconds. Returns the seconds it waited.
+
+        A workspace's tools differ: *strict* (a declared tool) refuses while a daemon will not
+        run again - `exhausted`, or `stopped` (its `restart` is `never` and it exited); *lenient*
+        (`exec`, the file tools) runs anyway when one will not, since they are how an
+        administrator or the model repairs it. Both still wait for a daemon that is starting or
+        restarting."""
         started = self._clock()
         for runner in self._by_sandbox.get(sandbox_id, []):
             if runner.name in skip:
                 continue
-            await runner.wait_ready(max(budget - (self._clock() - started), 0.0))
+            if strict and runner.state == STOPPED:
+                raise runner._not_ready("it exited and is not restarted")
+            try:
+                await runner.wait_ready(max(budget - (self._clock() - started), 0.0))
+            except DaemonNotReadyError:
+                if lenient and runner.state in (EXHAUSTED, STOPPED):
+                    continue
+                raise
         return self._clock() - started
 
     def drop(self, sandbox_id: str) -> None:
         """The sandbox is gone (its container removed): end the supervision, signal nothing, and
         only now hand its daemons' uids back - no process of them can be left."""
         self._hosts.pop(sandbox_id, None)
+        self._told.pop(sandbox_id, None)
         for runner in self._by_sandbox.pop(sandbox_id, []):
             runner.cancel()
             self.uids.release(runner.uid)

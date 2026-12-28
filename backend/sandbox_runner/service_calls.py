@@ -186,6 +186,45 @@ def build_daemon_argv(
     return [*argv, *command]
 
 
+# A WORKSPACE daemon's wrapper. An environment's image is any image, so it cannot rely on
+# `prlimit` (a service's image is built with it): the limits are the shell's own (`ulimit`, set
+# before the daemon execs, outside its reach to raise). The umask lets the commands write what the
+# daemon wrote in `/work` (the group's), and its private `$TMPDIR` is made fresh at every start
+# like a service daemon's. The network is the sandbox's own: the egress proxy variables are in the
+# container's environment, and a sandbox without internet has only loopback.
+#
+# The process limit is `ulimit -u` in every shell but dash's, whose `-p` is the same limit (and
+# whose `-u` is an illegal option), so it tries the one and then the other.
+_NPROC_LIMIT = "{{ ulimit -u {processes} 2>/dev/null || ulimit -p {processes}; }}"
+_WORKSPACE_DAEMON_SCRIPT = (
+    _NPROC_LIMIT + " && ulimit -d {data_kib} && umask 002 && "
+    '{{ rm -rf -- "$TMPDIR" 2>/dev/null; mkdir -m 0700 -- "$TMPDIR" && exec "$@"; }}'
+)
+
+
+def build_workspace_daemon_argv(
+    command: list[str], *, max_processes: int, memory_mib: int
+) -> list[str]:
+    """What a workspace daemon runs: the shell wrapper above, then its command."""
+    script = _WORKSPACE_DAEMON_SCRIPT.format(
+        processes=int(max_processes), data_kib=int(memory_mib) * 1024
+    )
+    return [SH, "-c", script, "sh", *command]
+
+
+def build_workspace_ready_argv(
+    command: list[str] | None, port: int | None, max_processes: int, *, uid: int
+) -> list[str]:
+    """A workspace daemon's ready check, as `build_ready_argv` with the shell's process limit."""
+    if (command is None) == (port is None):
+        raise ValueError("a ready check is exactly one of a command or a port")
+    if port is not None:
+        return [SH, "-c", PORT_READY_SCRIPT, "sh", str(port), str(uid)]
+    assert command is not None
+    script = _NPROC_LIMIT.format(processes=int(max_processes)) + ' && exec "$@"'
+    return [SH, "-c", script, "sh", *command]
+
+
 def build_ready_argv(
     command: list[str] | None, port: int | None, max_processes: int, *, uid: int
 ) -> list[str]:

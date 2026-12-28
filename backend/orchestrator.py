@@ -249,7 +249,10 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
                 )
             )
             or (claimed.helper_files and ("helpers" in str(exc) or "image_hash" in str(exc)))
-            or (claimed.daemons and ("daemons" in str(exc) or "image_hash" in str(exc)))
+            or (
+                getattr(claimed, "daemons", None)
+                and ("daemons" in str(exc) or "image_hash" in str(exc))
+            )
         )
     )
     if stale_runner:

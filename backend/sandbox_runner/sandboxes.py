@@ -54,10 +54,14 @@ from backend.constants import (
     ENVIRONMENT_BUILD_FILES_STAGE_MAX_AGE_SECONDS,
     ENVIRONMENT_CONTAINER_MEMORY_BYTES,
     ENVIRONMENT_CONTAINER_NANO_CPUS,
+    ENVIRONMENT_DAEMONS_ENV,
     ENVIRONMENT_FILE_MAX_BYTES,
     ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS,
     ENVIRONMENT_IMAGE_PRUNE_AFTER_DAYS,
     ENVIRONMENT_IMAGE_REPOSITORY,
+    ENVIRONMENT_LABEL_DAEMON_PREFIX,
+    ENVIRONMENT_LABEL_DAEMON_UIDS,
+    ENVIRONMENT_LABEL_DAEMONS,
     ENVIRONMENT_LABEL_DEFINITION_HASH,
     ENVIRONMENT_LABEL_ENVIRONMENT_ID,
     ENVIRONMENT_LABEL_FILES_STAGE,
@@ -84,10 +88,13 @@ from backend.constants import (
     SERVICE_CALL_OUTPUT_MAX_BYTES,
     SERVICE_CALL_STDERR_MAX_BYTES,
     SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
+    SERVICE_DAEMON_UID_MAX,
+    SERVICE_DAEMON_UID_MIN,
     SERVICE_DATA_LABEL_SERVICE_ID,
     SERVICE_PROXYCHAINS_CONF_PATH,
     SERVICE_RUN_COMMANDS,
     SERVICE_SESSION_COMMANDS,
+    WORKSPACE_DAEMON_FILE_WAIT_SECONDS,
     EnvironmentGpu,
     service_call_memory_bytes,
     service_max_concurrent_calls_allowed,
@@ -156,6 +163,7 @@ from backend.sandbox_runner.schemas import (
     ProcessList,
     SandboxInfo,
     SandboxStats,
+    ServiceDaemon,
     ServiceDataList,
     ServiceDataRemoved,
     SessionList,
@@ -703,7 +711,10 @@ class SandboxService:
         gpu: GpuDevice | None = None,
     ) -> SandboxInfo:
         daemons = (request.service.daemons or []) if request.service is not None else []
-        if daemons and not self._adopted:
+        # A workspace's own daemons (a service's are in `service`).
+        workspace_daemons = (request.daemons or []) if request.service is None else []
+        daemon_uids: list[int] = []
+        if (daemons or workspace_daemons) and not self._adopted:
             # Daemon uids come from a pool that knows nothing of an older runner's sandboxes
             # until the adoption has removed them: run it now, and refuse while it cannot.
             await self.adopt_service_sandboxes()
@@ -716,6 +727,33 @@ class SandboxService:
                         "previous run left with daemons; try again shortly",
                     },
                 )
+        if workspace_daemons:
+            try:
+                daemon_uids = self.daemons.reserve(len(workspace_daemons))
+            except DaemonUidsExhaustedError as exc:
+                raise SandboxRequestError(
+                    409, {"code": DAEMON_UIDS_EXHAUSTED_CODE, "message": str(exc)}
+                ) from exc
+        try:
+            return await self._create_with_daemons(
+                request, egress, gpu, daemons, workspace_daemons, daemon_uids
+            )
+        except BaseException:
+            # Nothing supervises them yet: the uids go back (a started sandbox that fails later
+            # is removed through `_remove`, which hands them back with the supervision).
+            if daemon_uids and not self.daemons.owns(daemon_uids):
+                self.daemons.unreserve(daemon_uids)
+            raise
+
+    async def _create_with_daemons(
+        self,
+        request: CreateSandboxRequest,
+        egress: SandboxEgress | None,
+        gpu: GpuDevice | None,
+        daemons: list,
+        workspace_daemons: list,
+        daemon_uids: list[int],
+    ) -> SandboxInfo:
         spec = ContainerSpec(
             image=sandbox_image_tag(request.environment_id, request.definition_hash),
             environment_id=request.environment_id,
@@ -757,6 +795,10 @@ class SandboxService:
             ),
             service_daemon_memory_mib=sum(d.memory_mib for d in daemons),
             service_daemon_processes=sum(d.max_processes for d in daemons),
+            daemon_defs=tuple(
+                d.model_dump_json(exclude_none=True, by_alias=False) for d in workspace_daemons
+            ),
+            daemon_uids=tuple(daemon_uids),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -822,6 +864,10 @@ class SandboxService:
                 ) from exc
         self.book.renew(sandbox_id)
         summary, lease = await self._live(sandbox_id)
+        if workspace_daemons:
+            self.daemons.start_workspace(
+                sandbox_id, workspace_daemons, daemon_uids, self._backend(sandbox_id)
+            )
         if daemons:
             # After the sandbox (and its proxychains config) exist: a detached exec per daemon,
             # as its own uid. They never renew the lease.
@@ -938,13 +984,17 @@ class SandboxService:
         argv: list[str],
         timeout: float,
         stream: StreamSpec | None = None,
+        *,
+        declared: bool = False,
     ) -> ExecResponse:
-        """Run *argv* in the sandbox. With a *stream* spec the command may stream a live view:
+        """Run *argv* in the sandbox. A sandbox with daemons first waits for them (see
+        `_daemon_gate`; *declared*: the command is a declared tool, which a daemon that will not
+        run again refuses). With a *stream* spec the command may stream a live view:
         the runner starts the channel's relay first (as the sandbox user), the command finds
         `COLLHIVE_STREAM` and `collhive-stream`, and the response says what it streamed. A
         channel that cannot start never stops the command: it runs with none."""
         if stream is None:
-            return await self._exec_command(sandbox_id, argv, timeout)
+            return await self._exec_command(sandbox_id, argv, timeout, declared=declared)
         await self._live(sandbox_id)
         backend = self._backend(sandbox_id)
         directory = stream_directory(stream.call_id)
@@ -957,6 +1007,7 @@ class SandboxService:
                 argv,
                 timeout,
                 env=stream_env(stream, directory) if call_stream is not None else None,
+                declared=declared,
             )
             response.stream = await self._close_stream(pump, call_stream, stop=True)
             return response
@@ -978,23 +1029,51 @@ class SandboxService:
         argv: list[str],
         timeout: float,
         env: Mapping[str, str] | None = None,
+        *,
+        declared: bool = False,
     ) -> ExecResponse:
         summary, _lease = await self._live(sandbox_id)
         self.book.renew(sandbox_id)
+        timeout, restarted = await self._daemon_gate(
+            sandbox_id, summary, timeout, strict=declared, lenient=not declared
+        )
+        # Every command of a sandbox with daemons knows what they are doing.
+        daemons_env = (
+            {ENVIRONMENT_DAEMONS_ENV: self.daemons.environment_json(sandbox_id)}
+            if ENVIRONMENT_LABEL_DAEMONS in _labels(summary)
+            else None
+        )
         try:
             backend = self._backend(sandbox_id)
             if env is None:
-                result = await backend.run(argv, timeout=timeout)
+                result = await backend.run(argv, timeout=timeout, env=daemons_env)
             else:
-                result = await backend.run_streaming(argv, timeout=timeout, env=env)
+                result = await backend.run_streaming(
+                    argv, timeout=timeout, env={**env, **(daemons_env or {})}
+                )
         except WorkspaceTimeoutError as exc:
+            # A timeout leaves the daemons exactly as they are: only the command was stopped.
             return ExecResponse(
-                outcome="timeout", exit_code=None, stdout=exc.stdout, stderr=exc.stderr
+                outcome="timeout",
+                exit_code=None,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
+                daemons_restarted=restarted,
             )
         except WorkspaceOutputLimitError as exc:
             return ExecResponse(
-                outcome="output_limit", exit_code=None, stdout=exc.stdout, stderr=exc.stderr
+                outcome="output_limit",
+                exit_code=None,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
+                daemons_restarted=restarted,
             )
+        except asyncio.CancelledError:
+            # The caller went away: the employee stopped the turn. The command was force-stopped
+            # (the backend reaps it); what it may have done to the daemons' state is unknown, so
+            # they restart too.
+            self._restart_daemons_after_stop(sandbox_id)
+            raise
         except SandboxDestroyedError as exc:
             # The stop could not be cleaned up: the sandbox is gone now, and
             # the next call on it answers "sandbox gone". Its network goes too.
@@ -1013,7 +1092,139 @@ class SandboxService:
             exit_code=result.exit_code,
             stdout=result.stdout,
             stderr=result.stderr,
+            daemons_restarted=restarted,
         )
+
+    # -- a workspace's daemons --
+
+    async def _daemon_gate(
+        self,
+        sandbox_id: str,
+        summary: Mapping[str, Any],
+        budget: float,
+        *,
+        strict: bool,
+        lenient: bool,
+        claim: bool = True,
+    ) -> tuple[float, list[str] | None]:
+        """Before a command, an `exec` or a file tool of a sandbox WITH daemons: wait (within
+        *budget* seconds) for the daemons that are starting or restarting, 409
+        `daemon_not_ready` naming the one that is not ready, with the end of its log. *strict*
+        (a declared tool) also refuses a daemon that will not run again; *lenient* runs
+        anyway when one will not. Returns the time left and the names of the daemons restarted
+        since a command was last told (None: none). A sandbox without daemons: nothing, at no
+        cost."""
+        if ENVIRONMENT_LABEL_DAEMONS not in _labels(summary):
+            return budget, None
+        if not self.daemons.has(sandbox_id):
+            # Nothing supervises its daemons (an adoption that could not): it goes, and the
+            # caller's next call starts a fresh one.
+            await self._remove(sandbox_id, reason="its daemons were lost", summary=summary)
+            raise SandboxGoneError(sandbox_id)
+        # The wait is the command's own activity: the sandbox is busy while it lasts.
+        self.book.renew(sandbox_id)
+        self.calls.wait_begin(sandbox_id)
+        try:
+            waited = await self.daemons.wait_ready(
+                sandbox_id, budget, strict=strict, lenient=lenient
+            )
+        except DaemonNotReadyError as exc:
+            raise SandboxRequestError(
+                409,
+                {
+                    "code": DAEMON_NOT_READY_CODE,
+                    "message": str(exc),
+                    "daemon": exc.name,
+                    "state": exc.state,
+                    "log_tail": exc.log_tail[-SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS:],
+                    "daemons": [
+                        {"name": d.name, "state": d.state} for d in self.daemons.status(sandbox_id)
+                    ],
+                },
+            ) from exc
+        finally:
+            self.calls.wait_end(sandbox_id)
+        self.book.renew(sandbox_id)
+        # A file tool leaves the news for the next command: its result has no room for a note.
+        restarted = self.daemons.claim_restarted(sandbox_id) if claim else []
+        return max(budget - waited, 1.0), restarted or None
+
+    def _restart_daemons_after_stop(self, sandbox_id: str) -> None:
+        """A command was force-stopped by its caller: as its own task (we are being cancelled),
+        reap what it left, then restart the sandbox's daemons. Nothing for a sandbox without."""
+        if not self.daemons.has(sandbox_id):
+            return
+        task = asyncio.ensure_future(self._reap_then_restart_daemons(sandbox_id))
+        self._call_tasks.add(task)
+        task.add_done_callback(self._call_tasks.discard)
+
+    async def _reap_then_restart_daemons(self, sandbox_id: str) -> None:
+        try:
+            if not await self._backend(sandbox_id).reap_after_stop():
+                # The reaper left survivors: the sandbox was destroyed, and with it the daemons.
+                await self.remove(sandbox_id)
+                return
+            await self.daemons.restart_all(sandbox_id)
+        except WorkspaceUnavailableError:
+            await self.remove(sandbox_id)
+        except Exception:  # noqa: BLE001 - a background safety net must not crash silently
+            logger.warning(
+                "could not restart the daemons of sandbox %s after a stop",
+                sandbox_id[:12],
+                exc_info=True,
+            )
+
+    async def restart_daemons(self, sandbox_id: str) -> DaemonList:
+        """Restart the sandbox's daemons on purpose (an administrator's action): the sandbox and
+        its `/work` stay, the commands in flight keep running, and the next command waits for
+        the daemons to be ready again. 409 for a sandbox without daemons."""
+        summary, _lease = await self._live(sandbox_id)
+        if ENVIRONMENT_LABEL_DAEMONS not in _labels(summary) or not self.daemons.has(sandbox_id):
+            raise SandboxRequestError(409, "the sandbox has no daemons")
+        await self.daemons.restart_all(sandbox_id)
+        return await self.list_daemons(sandbox_id)
+
+    async def _adopt_workspace_daemons(self, sandbox_id: str, summary: Mapping[str, Any]) -> bool:
+        """A workspace sandbox with daemons that a previous runner started: its `/work` is the
+        session, so it is kept. What is left of its daemons goes (their uids are in its labels),
+        and they start again with a generation above any they could have had, so the next
+        command is told. False when any of that cannot be done (the caller removes the
+        sandbox)."""
+        labels = _labels(summary)
+        try:
+            count = int(labels[ENVIRONMENT_LABEL_DAEMONS])
+            uids = [int(u) for u in labels[ENVIRONMENT_LABEL_DAEMON_UIDS].split(",")]
+            definitions = [
+                ServiceDaemon.model_validate_json(labels[f"{ENVIRONMENT_LABEL_DAEMON_PREFIX}{i}"])
+                for i in range(count)
+            ]
+        except (KeyError, ValueError):
+            return False
+        if len(uids) != count or any(
+            not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX for uid in uids
+        ):
+            return False
+        taken: list[int] = []
+        for uid in uids:
+            if not self.daemons.uids.take(uid):
+                self.daemons.unreserve(taken)
+                return False
+            taken.append(uid)
+        backend = self._backend(sandbox_id)
+        try:
+            for uid in uids:
+                await backend.kill_daemon_uid(uid)
+        except Exception:  # noqa: BLE001 - a sandbox whose leftovers cannot be cleared goes
+            logger.warning(
+                "could not clear the daemons of sandbox %s", sandbox_id[:12], exc_info=True
+            )
+            self.daemons.unreserve(taken)
+            return False
+        self.daemons.start_workspace(
+            sandbox_id, definitions, uids, backend, generation_base=int(time.time()), told=False
+        )
+        logger.info("sandbox %s adopted with %d daemon(s) restarted", sandbox_id[:12], count)
+        return True
 
     # -- live views --
 
@@ -1224,6 +1435,7 @@ class SandboxService:
                     restart_count=d.restart_count,
                     last_exit_code=d.last_exit_code,
                     log_tail=d.log_tail,
+                    generation=d.generation,
                 )
                 for d in self.daemons.status(sandbox_id)
             ]
@@ -1486,6 +1698,27 @@ class SandboxService:
             summary = container_data(container)
             sandbox_id = container.id
             if (
+                self._owns(summary)
+                and ENVIRONMENT_LABEL_DAEMONS in _labels(summary)
+                and ENVIRONMENT_LABEL_SERVICE_MAX_CALLS not in _labels(summary)
+                and _running(summary)
+                and not self.daemons.has(sandbox_id)
+            ):
+                # A workspace with daemons: its `/work` is the session, so it is kept.
+                if not await self._adopt_workspace_daemons(sandbox_id, summary):
+                    try:
+                        await self._remove(
+                            sandbox_id, reason="its daemons were lost", summary=summary
+                        )
+                    except Exception:  # noqa: BLE001 - the sweep and the next call retry
+                        lost_daemons_left = True
+                        logger.warning(
+                            "could not remove sandbox %s with lost daemons",
+                            sandbox_id[:12],
+                            exc_info=True,
+                        )
+                continue
+            if (
                 not self._owns(summary)
                 or ENVIRONMENT_LABEL_SERVICE_MAX_CALLS not in _labels(summary)
                 or not _running(summary)
@@ -1550,8 +1783,16 @@ class SandboxService:
         return real
 
     async def _file_op(self, sandbox_id: str, operation) -> Any:
-        await self._live(sandbox_id)
+        summary, _lease = await self._live(sandbox_id)
         self.book.renew(sandbox_id)
+        await self._daemon_gate(
+            sandbox_id,
+            summary,
+            WORKSPACE_DAEMON_FILE_WAIT_SECONDS,
+            strict=False,
+            lenient=True,
+            claim=False,
+        )
         backend = self._backend(sandbox_id)
         try:
             async with asyncio.timeout(ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS):

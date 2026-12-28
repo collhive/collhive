@@ -124,7 +124,7 @@ class _Client:
     def __init__(self):
         self.stream = "unset"
 
-    async def exec(self, sandbox_id, argv, timeout, stream=None):
+    async def exec(self, sandbox_id, argv, timeout, stream=None, declared=False):
         self.stream = stream
         return ExecResponse(
             outcome="completed",
