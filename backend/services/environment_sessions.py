@@ -546,6 +546,9 @@ async def start_size(
         server = await db.get(McpServer, environment_id)
         if environment is None or server is None:
             return None, None
+        # The daemons the session would start with are those of the image it starts on (a
+        # newer definition's may not be built yet), never the environment's current ones.
+        image = await session_image(db, environment)
         return await sandbox_sizes.environment_start_size(
             db,
             name=server.display_name,
@@ -554,7 +557,7 @@ async def start_size(
                 environment.cpus,
                 environment.memory_mib,
                 environment.work_mib,
-                tuple(environment.daemons or ()),
+                tuple(image.daemons),
             ),
         )
 
@@ -677,6 +680,7 @@ async def reserve(
         # The size this session starts with, resolved on the runner it starts on and kept in its
         # row. Refused, never started smaller than configured.
         start_runner_id = await sandbox_runners.effective_runner_id(db, environment.runner_id)
+        image = await session_image(db, environment)  # its daemons, not the environment's now
         size, too_small = await sandbox_sizes.environment_start_size(
             db,
             name=(await db.get(McpServer, environment_id)).display_name,
@@ -685,7 +689,7 @@ async def reserve(
                 environment.cpus,
                 environment.memory_mib,
                 environment.work_mib,
-                tuple(environment.daemons or ()),
+                tuple(image.daemons),
             ),
         )
         if too_small is not None:

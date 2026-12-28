@@ -457,6 +457,9 @@ class DaemonManager:
         self._pending: dict[str, list[int]] = {}
         # A workspace's generations the commands were last told about (see `claim_restarted`).
         self._told: dict[str, dict[str, int]] = {}
+        # The workspaces whose first command has not been through the gate yet (see
+        # `claim_first_command`).
+        self._awaiting_first_command: set[str] = set()
         # One restart of a sandbox's daemons at a time (see `restart_all`).
         self._restart_locks: dict[str, asyncio.Lock] = {}
 
@@ -513,6 +516,7 @@ class DaemonManager:
                         daemon.command,
                         max_processes=daemon.max_processes,
                         memory_mib=daemon.memory_mib,
+                        uid=uid,
                     ),
                     ready_argv=(
                         None
@@ -533,6 +537,7 @@ class DaemonManager:
         # What the commands were last told: the first start for a fresh sandbox (no news), 0
         # (every start is news) for an adopted one.
         self._told[sandbox_id] = {r.name: (generation_base + 1 if told else 0) for r in runners}
+        self._awaiting_first_command.add(sandbox_id)
         for runner in runners:
             runner.start()
 
@@ -565,6 +570,15 @@ class DaemonManager:
             },
             separators=(",", ":"),
         )
+
+    def claim_first_command(self, sandbox_id: str) -> bool:
+        """True once per workspace: for the command that finds the daemons still starting for
+        the first time. Its wait is the session's start (each daemon bounded by its own ready
+        timeout), not part of the command's own time."""
+        if sandbox_id not in self._awaiting_first_command:
+            return False
+        self._awaiting_first_command.discard(sandbox_id)
+        return True
 
     def claim_restarted(self, sandbox_id: str) -> list[str]:
         """The names of the daemons whose generation changed since a command was last told, and
@@ -679,6 +693,7 @@ class DaemonManager:
         only now hand its daemons' uids back - no process of them can be left."""
         self._hosts.pop(sandbox_id, None)
         self._told.pop(sandbox_id, None)
+        self._awaiting_first_command.discard(sandbox_id)
         self._restart_locks.pop(sandbox_id, None)
         for runner in self._by_sandbox.pop(sandbox_id, []):
             runner.cancel()

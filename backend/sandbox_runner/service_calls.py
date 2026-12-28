@@ -36,6 +36,7 @@ from backend.constants import (
     SERVICE_CALL_UID_MIN,
     SERVICE_PROXYCHAINS_CONF_PATH,
     SERVICE_RUN_COMMANDS,
+    WORKSPACE_DAEMON_TMP_PREFIX,
 )
 
 PRLIMIT = "/usr/bin/prlimit"
@@ -189,25 +190,32 @@ def build_daemon_argv(
 # A WORKSPACE daemon's wrapper. An environment's image is any image, so it cannot rely on
 # `prlimit` (a service's image is built with it): the limits are the shell's own (`ulimit`, set
 # before the daemon execs, outside its reach to raise). The umask lets the commands write what the
-# daemon wrote in `/work` (the group's), and its private `$TMPDIR` is made fresh at every start
-# like a service daemon's. The network is the sandbox's own: the egress proxy variables are in the
-# container's environment, and a sandbox without internet has only loopback.
+# daemon wrote in `/work` (the group's), and its private `$TMPDIR` is a new directory at every
+# start, under a name nobody can know beforehand (a random one read from the kernel with the
+# shell's own `read`): the sticky `/tmp` lets the model, in the same sandbox, create a directory
+# or link of a name it can predict, and a predictable name would then stop the daemon from
+# starting. What earlier starts left (the daemon's own, so it can) goes first. The network is the
+# sandbox's own: the egress proxy variables are in the container's environment, and a sandbox
+# without internet has only loopback.
 #
 # The process limit is `ulimit -u` in every shell but dash's, whose `-p` is the same limit (and
 # whose `-u` is an illegal option), so it tries the one and then the other.
 _NPROC_LIMIT = "{{ ulimit -u {processes} 2>/dev/null || ulimit -p {processes}; }}"
 _WORKSPACE_DAEMON_SCRIPT = (
     _NPROC_LIMIT + " && ulimit -d {data_kib} && umask 002 && "
-    '{{ rm -rf -- "$TMPDIR" 2>/dev/null; mkdir -m 0700 -- "$TMPDIR" && exec "$@"; }}'
+    "{{ rm -rf -- " + WORKSPACE_DAEMON_TMP_PREFIX + "{uid}-* 2>/dev/null; "
+    "read -r token < /proc/sys/kernel/random/uuid && "
+    "TMPDIR=" + WORKSPACE_DAEMON_TMP_PREFIX + '{uid}-"$token" && HOME="$TMPDIR" && '
+    'export TMPDIR HOME && mkdir -m 0700 -- "$TMPDIR" && exec "$@"; }}'
 )
 
 
 def build_workspace_daemon_argv(
-    command: list[str], *, max_processes: int, memory_mib: int
+    command: list[str], *, max_processes: int, memory_mib: int, uid: int
 ) -> list[str]:
     """What a workspace daemon runs: the shell wrapper above, then its command."""
     script = _WORKSPACE_DAEMON_SCRIPT.format(
-        processes=int(max_processes), data_kib=int(memory_mib) * 1024
+        processes=int(max_processes), data_kib=int(memory_mib) * 1024, uid=int(uid)
     )
     return [SH, "-c", script, "sh", *command]
 

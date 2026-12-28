@@ -64,6 +64,7 @@ from backend.schemas.execution_environments import (
     EnvironmentEndedSessionPage,
     EnvironmentHelperDetail,
     EnvironmentHelperSummary,
+    EnvironmentSessionDaemonList,
     EnvironmentSessionDaemonsRestarted,
     EnvironmentSessionDetail,
     EnvironmentSessionStopResponse,
@@ -165,10 +166,10 @@ async def get_environment_session(session_id: UUID, admin: AdminActor) -> Enviro
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.get("/sessions/{session_id}/daemons", response_model=EnvironmentSessionDaemonsRestarted)
+@router.get("/sessions/{session_id}/daemons", response_model=EnvironmentSessionDaemonList)
 async def get_environment_session_daemons(
     session_id: UUID, admin: AdminActor
-) -> EnvironmentSessionDaemonsRestarted:
+) -> EnvironmentSessionDaemonList:
     """A running sandbox's background processes, read from its runner now."""
     try:
         return await _session_daemons_service(session_id)

@@ -105,6 +105,7 @@ from backend.schemas.execution_environments import (
     EnvironmentEndedSessionSummary,
     EnvironmentSessionCall,
     EnvironmentSessionDaemon,
+    EnvironmentSessionDaemonList,
     EnvironmentSessionDaemonsRestarted,
     EnvironmentSessionDetail,
     EnvironmentSessionEnvironment,
@@ -525,7 +526,7 @@ async def get_session_detail(session_id: UUID) -> EnvironmentSessionDetail:
     )
 
 
-async def get_session_daemons(session_id: UUID) -> EnvironmentSessionDaemonsRestarted:
+async def get_session_daemons(session_id: UUID) -> EnvironmentSessionDaemonList:
     """The background processes (daemons) of a running sandbox, read from its runner now (state,
     generation, restarts, last exit code, log tail). ``NotFoundError`` for an unknown id,
     ``ConflictError`` for a session that ended or a runner that cannot say."""
@@ -541,7 +542,7 @@ async def get_session_daemons(session_id: UUID) -> EnvironmentSessionDaemonsRest
         raise ConflictError("The sandbox is no longer running on the runner.") from exc
     except SandboxRunnerError as exc:
         raise ConflictError(f"The runner could not be reached: {exc}") from exc
-    return EnvironmentSessionDaemonsRestarted(id=row.id, daemons=_daemon_rows(listed))
+    return EnvironmentSessionDaemonList(id=row.id, daemons=_daemon_rows(listed))
 
 
 async def restart_session_daemons(

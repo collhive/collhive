@@ -7,6 +7,7 @@ are real; the runner is the in-memory fake."""
 from __future__ import annotations
 
 import uuid
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -361,14 +362,28 @@ async def test_the_assistants_restart_waits_for_the_confirm_and_is_audited(db): 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_daemons", [True, False])
-async def test_a_call_cancelled_by_a_stop_notes_it_only_for_a_sandbox_with_daemons(
+@pytest.mark.parametrize(
+    ("with_daemons", "employee_stop", "runner_restarted", "noted"),
+    [
+        (True, True, True, True),
+        # A cancellation that is not the employee's Stop (a shutdown's drain, an automation):
+        # the runner is not told anything, so nothing is claimed.
+        (True, False, True, False),
+        # The runner says it did not restart them: the line is not shown.
+        (True, True, False, False),
+        (False, True, True, False),
+    ],
+)
+async def test_a_stopped_call_notes_the_restart_only_when_the_runner_confirms_it(
     db,  # noqa: F811
     with_daemons,
+    employee_stop,
+    runner_restarted,
+    noted,
 ):
     import asyncio
 
-    from backend.environments.context import turn_daemons_restarted
+    from backend.environments.context import turn_daemons_restarted, turn_stop_requested
 
     w = await _world(db, **({"daemons": DAEMONS} if with_daemons else {}))
     await w.call("exec", {"command": "true"})
@@ -382,6 +397,8 @@ async def test_a_call_cancelled_by_a_stop_notes_it_only_for_a_sandbox_with_daemo
 
     cell = [False]
     token = turn_daemons_restarted.set(cell)
+    stop_token = turn_stop_requested.set(lambda: employee_stop)
+    w.runner.restart_on_stop = runner_restarted
     try:
         w.runner.observe = observe
         task = asyncio.ensure_future(w.call("exec", {"command": "sleep 100"}))
@@ -391,4 +408,36 @@ async def test_a_call_cancelled_by_a_stop_notes_it_only_for_a_sandbox_with_daemo
             await task
     finally:
         turn_daemons_restarted.reset(token)
-    assert cell == [with_daemons]
+        turn_stop_requested.reset(stop_token)
+    assert cell == [noted]
+    assert bool(w.runner.stops_sent) is (with_daemons and employee_stop)
+
+
+@pytest.mark.asyncio
+async def test_the_size_check_counts_the_daemons_of_the_image_the_session_starts_on(db):  # noqa: F811
+    """The environment's daemons may have been edited since its image was built: a session
+    starts on the image, so the check must count the image's daemons, not the current ones."""
+    from sqlalchemy import null, update
+
+    from backend.db.models.environments import ExecutionEnvironment
+    from backend.services import environment_sessions as sessions
+    from backend.services import sandbox_sizes
+
+    w = await _world(db, daemons=DAEMONS)
+    # The saved definition now declares none; the built image still has the two.
+    await db.execute(
+        update(ExecutionEnvironment)
+        .where(ExecutionEnvironment.id == w.env.id)
+        .values(daemons=null())
+    )
+    await db.commit()
+    real = sandbox_sizes.environment_start_size
+
+    async def spy(db, *, name, runner_id, asked: sandbox_sizes.Asked):
+        seen.append([d["name"] for d in asked.daemons])
+        return await real(db, name=name, runner_id=runner_id, asked=asked)
+
+    seen: list[list[str]] = []
+    with patch.object(sandbox_sizes, "environment_start_size", spy):
+        await sessions.start_size(w.env.id, None)
+    assert seen == [["browser", "sidecar"]]

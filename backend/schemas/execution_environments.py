@@ -614,6 +614,13 @@ class EnvironmentSessionDaemon(BaseModel):
     log_tail: str
 
 
+class EnvironmentSessionDaemonList(BaseModel):
+    """``GET /sessions/{id}/daemons``: a running sandbox's daemons, read from its runner now."""
+
+    id: UUID
+    daemons: list[EnvironmentSessionDaemon]
+
+
 class EnvironmentSessionDaemonsRestarted(BaseModel):
     """``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox
     and its /work stay)."""

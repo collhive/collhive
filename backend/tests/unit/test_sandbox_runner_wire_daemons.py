@@ -8,8 +8,16 @@ import json
 import httpx2
 import pytest
 
+from backend.constants import (
+    SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
+    WORKSPACE_DAEMON_FILE_WAIT_SECONDS,
+)
 from backend.environments.image import image_hash
-from backend.sandbox_runner.client import SandboxRunnerClient, _create_body
+from backend.sandbox_runner.client import (
+    SandboxDaemonNotReadyClientError,
+    SandboxRunnerClient,
+    _create_body,
+)
 from backend.sandbox_runner.schemas import BuildImageRequest, CreateSandboxRequest, ServiceDaemon
 
 ENV_ID = "3f0c6a7e-1b2c-4d5e-8f90-123456789abc"
@@ -70,3 +78,40 @@ async def test_a_build_sends_daemons_only_when_there_are_some(with_daemons):
     except Exception:  # noqa: BLE001 - only the request matters here
         pass
     assert ("daemons" in seen[0]) is with_daemons
+
+
+def _not_ready_client(timeouts: list) -> SandboxRunnerClient:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx2.Response(
+            409,
+            json={
+                "detail": {
+                    "code": "daemon_not_ready",
+                    "message": "browser is not ready",
+                    "daemon": "browser",
+                    "state": "starting",
+                    "log_tail": "",
+                    "daemons": [{"name": "browser", "state": "starting"}],
+                }
+            },
+        )
+
+    return SandboxRunnerClient("http://runner", "t", transport=httpx2.MockTransport(handler))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["read", "write", "list"])
+async def test_a_file_tool_the_runner_holds_for_a_daemon_is_given_time_and_refused_by_name(call):
+    timeouts: list = []
+    client = _not_ready_client(timeouts)
+    with pytest.raises(SandboxDaemonNotReadyClientError) as caught:
+        if call == "read":
+            await client.read_file("sb", "a.txt")
+        elif call == "write":
+            await client.write_file("sb", "a.txt", b"x")
+        else:
+            await client.list_files("sb", ".")
+    assert caught.value.daemon == "browser"
+    # The runner may wait up to this long for the daemons before it does the operation.
+    assert timeouts[0] > WORKSPACE_DAEMON_FILE_WAIT_SECONDS + SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS

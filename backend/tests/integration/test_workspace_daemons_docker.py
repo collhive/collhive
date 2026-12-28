@@ -9,9 +9,10 @@ daemon's uid to a tool's) and waits; the commands are `/bin/sh -c` scripts run t
 What it shows: the daemon is up before the first command and survives between commands; a
 daemon's file in `/work` is readable by a command; a crashed daemon is restarted and the next
 command sees the new generation (`COLLHIVE_DAEMONS`) and is told; a timeout and an output overrun
-leave the daemon running with the same pid and generation; a force-stop (the caller cancelling the
-exec) restarts it, with a new pid and generation, and the next result is told; the reaper cannot
-kill it and a command cannot signal it; an administrator's restart keeps `/work`; a restarted
+leave the daemon running with the same pid and generation; the explicit stop of a command (the
+employee's Stop) restarts it, with a new pid and generation, and the next result is told, while a
+caller that merely went away only has its command reaped; the reaper cannot kill it and a
+command cannot signal it; an administrator's restart keeps `/work`; a restarted
 runner adopts the sandbox, restarts the daemons and keeps `/work`; the daemons end with the
 sandbox; a streaming command reads a frame a daemon wrote.
 
@@ -24,7 +25,6 @@ import asyncio
 import contextlib
 import json
 import sys
-import time
 import uuid
 
 import aiodocker
@@ -36,6 +36,7 @@ from backend.constants import (
     DEFAULT_ENVIRONMENT_BASE_IMAGE,
     ENVIRONMENT_DAEMONS_ENV,
     SERVICE_DAEMON_UID_MIN,
+    WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE,
 )
 from backend.sandbox_runner.config import resolve_docker_host
 from backend.sandbox_runner.docker_backend import DockerHandle
@@ -78,7 +79,7 @@ FAST = DaemonTiming(ready_poll=0.1, backoff_base=0.5)
 
 # The daemon: its pid in the shared /work (group-readable: the daemon's umask is 002 and /work is
 # setgid), then it waits. `exec` keeps the pid.
-DAEMON_SH = 'echo "$$" > /work/daemon.pid; echo "daemon up"; exec sleep 600'
+DAEMON_SH = 'rm -f /work/daemon.pid; echo "$$" > /work/daemon.pid; echo "daemon up"; exec sleep 600'
 # A JPEG as far as framing goes (SOI, a segment, a scan, EOI), as in the live view tests.
 JPEG_OCTAL = (
     "\\377\\330\\377\\340\\000\\020JFIF\\000\\001\\001\\000\\000\\001\\000\\001\\000\\000"
@@ -91,7 +92,16 @@ def daemon(name: str = "web", script: str = DAEMON_SH, **fields) -> dict:
     return {
         "name": name,
         "command": ["/bin/sh", "-c", script],
-        "ready": {"command": ["/bin/sh", "-c", "test -s /work/daemon.pid"], "timeout_seconds": 20},
+        # The file of an earlier run is still there when a restart's check first runs: ready is
+        # the pid in it being alive (a dead process's file never passes).
+        "ready": {
+            "command": [
+                "/bin/sh",
+                "-c",
+                'test -s /work/daemon.pid && kill -0 "$(cat /work/daemon.pid)"',
+            ],
+            "timeout_seconds": 20,
+        },
         **fields,
     }
 
@@ -140,9 +150,15 @@ class World:
         declared: bool = False,
         service: SandboxService | None = None,
         stream: StreamSpec | None = None,
+        call_id: str | None = None,
     ):
         return await (service or self.service).exec(
-            sandbox_id, ["/bin/sh", "-c", source, "sh"], timeout, stream, declared=declared
+            sandbox_id,
+            ["/bin/sh", "-c", source, "sh"],
+            timeout,
+            stream,
+            declared=declared,
+            call_id=call_id,
         )
 
     async def pid(self, sandbox_id: str) -> int:
@@ -304,15 +320,18 @@ async def test_a_timeout_and_an_output_overrun_leave_the_daemon_running_untouche
 
 
 @pytest.mark.asyncio
-async def test_a_force_stop_restarts_the_daemons_and_the_next_result_is_told(world):
+async def test_the_explicit_stop_restarts_the_daemons_and_the_next_result_is_told(world):
     sandbox_id = await world.create([daemon()])
     first = await world.pid(sandbox_id)
-    running = asyncio.ensure_future(world.sh(sandbox_id, "sleep 120", timeout=300, declared=True))
+    call_id = uuid.uuid4().hex
+    running = asyncio.ensure_future(
+        world.sh(sandbox_id, "sleep 120", timeout=300, declared=True, call_id=call_id)
+    )
     await asyncio.sleep(2)
-    running.cancel()
+    answer = await world.service.cancel_exec(sandbox_id, call_id)
+    assert (answer.stopped, answer.daemons_restarted) == (True, True)
     with pytest.raises(asyncio.CancelledError):
         await running
-    await world.service.settle()
     found = await world.until(
         sandbox_id, lambda d: d[0].generation == 2 and d[0].state == "ready", seconds=60
     )
@@ -328,6 +347,29 @@ async def test_a_force_stop_restarts_the_daemons_and_the_next_result_is_told(wor
         "| grep -c '[s]leep 120' || true",
     )
     assert left.stdout.strip() == "0"
+
+
+@pytest.mark.asyncio
+async def test_a_command_whose_caller_merely_went_away_is_reaped_and_the_daemons_stay(world):
+    sandbox_id = await world.create([daemon()])
+    first = await world.pid(sandbox_id)
+    running = asyncio.ensure_future(
+        world.sh(sandbox_id, "sleep 121", timeout=300, call_id=uuid.uuid4().hex)
+    )
+    await asyncio.sleep(2)
+    running.cancel()  # a crash, a drain, a proxy: no explicit stop
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await world.service.settle()
+    left = await world.sh(
+        sandbox_id,
+        "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done "
+        "| grep -c '[s]leep 121' || true",
+    )
+    assert left.stdout.strip() == "0"
+    assert await world.pid(sandbox_id) == first
+    found = await world.status(sandbox_id)
+    assert (found[0].generation, found[0].restart_count) == (1, 0)
 
 
 # --- an administrator's restart keeps /work ------------------------------------------------------
@@ -366,7 +408,7 @@ async def test_a_restarted_runner_restarts_the_daemons_and_keeps_work(world):
         found = await world.until(
             sandbox_id, lambda d: d[0].state == "ready" and d[0].generation > 1, service=fresh
         )
-        assert found[0].generation >= int(time.time()) - 600
+        assert found[0].generation > WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE
         told = await world.sh(sandbox_id, "cat /work/keep.txt", service=fresh)
         assert told.stdout.strip() == "survives"
         assert told.daemons_restarted == ["web"]

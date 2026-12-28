@@ -7515,7 +7515,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EnvironmentSessionDaemonsRestarted"
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemonList"
                 }
               }
             }
@@ -25940,6 +25940,29 @@
         ],
         "title": "EnvironmentSessionDaemon",
         "description": "One background process of a running sandbox, as the runner reports it: its state, how often\nit was started (``generation``) and restarted, the exit code of its last run, and the end of\nits output (control characters removed; the runner keeps the last 64 KiB in memory only)."
+      },
+      "EnvironmentSessionDaemonList": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+            },
+            "type": "array",
+            "title": "Daemons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "daemons"
+        ],
+        "title": "EnvironmentSessionDaemonList",
+        "description": "``GET /sessions/{id}/daemons``: a running sandbox's daemons, read from its runner now."
       },
       "EnvironmentSessionDaemonsRestarted": {
         "properties": {

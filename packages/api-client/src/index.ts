@@ -78,6 +78,7 @@ import type {
   EnvironmentEndedSessionPage,
   EnvironmentHelperDetail,
   EnvironmentHelperSummary,
+  EnvironmentSessionDaemonList,
   EnvironmentSessionDaemonsRestarted,
   EnvironmentSessionDetail,
   EnvironmentSessionStopResponse,
@@ -860,9 +861,7 @@ export function createClient(config: ClientConfig) {
         http("POST", `/api/admin/tools/environments/sessions/${sessionId}/stop`),
 
       // A running sandbox's background processes (daemons), read from its runner now.
-      getEnvironmentSessionDaemons: (
-        sessionId: string
-      ): Promise<EnvironmentSessionDaemonsRestarted> =>
+      getEnvironmentSessionDaemons: (sessionId: string): Promise<EnvironmentSessionDaemonList> =>
         http("GET", `/api/admin/tools/environments/sessions/${sessionId}/daemons`),
 
       // Restart them: the sandbox, its /work and the commands running stay.

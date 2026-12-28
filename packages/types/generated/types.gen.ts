@@ -5669,6 +5669,22 @@ export type EnvironmentSessionDaemon = {
 };
 
 /**
+ * EnvironmentSessionDaemonList
+ *
+ * ``GET /sessions/{id}/daemons``: a running sandbox's daemons, read from its runner now.
+ */
+export type EnvironmentSessionDaemonList = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Daemons
+     */
+    daemons: Array<EnvironmentSessionDaemon>;
+};
+
+/**
  * EnvironmentSessionDaemonsRestarted
  *
  * ``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox
@@ -22463,7 +22479,7 @@ export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSession
     /**
      * Successful Response
      */
-    200: EnvironmentSessionDaemonsRestarted;
+    200: EnvironmentSessionDaemonList;
 };
 
 export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponse = GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponses[keyof GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponses];
