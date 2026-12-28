@@ -446,8 +446,32 @@ def test_a_wrapped_zip_with_a_root_file_is_not_stripped():
 
 
 def test_a_top_folder_named_helpers_is_not_stripped():
-    error = refused(make_zip({"helpers/a.py": "x"}))
+    error = refused(make_zip({"helpers/definition.yaml": WORKSPACE_YAML}))
     assert error.code == "definition_file_missing"
+
+
+def test_a_folder_entry_with_content_is_refused():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("definition.yaml", "a")
+        archive.writestr(zipfile.ZipInfo("sub/"), b"x")
+    assert refused(buffer.getvalue()).code == "zip_directory_entry"
+
+
+def test_the_junk_name_must_match_exactly():
+    error = refused(make_zip({"definition.yaml": WORKSPACE_YAML, "__MACOSXfoo/a": "x"}))
+    assert error.code == "zip_directory_entry"
+
+
+def test_junk_paths_are_still_checked():
+    error = refused(make_zip({"definition.yaml": WORKSPACE_YAML, "__MACOSX/../x": "x"}))
+    assert error.code == "zip_unsafe_path"
+
+
+def test_the_cap_follows_the_re_rooted_name():
+    big = "# " + "x" * DEFINITION_YAML_MAX_BYTES
+    error = refused(make_zip({"v/definition.yaml": WORKSPACE_YAML + big}))
+    assert (error.code, error.field) == ("zip_too_large", "definition.yaml")
 
 
 def test_a_folder_entry_with_dots_is_refused():

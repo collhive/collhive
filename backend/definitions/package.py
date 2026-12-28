@@ -9,9 +9,12 @@ untrusted:
   member is read through a cap, the total is capped, and the unpacked bytes over the
   upload's own size must stay under a ratio (a bomb is a few hundred bytes of ``a``);
 - only the known names sit at the root, and the helper files the definition lists under
-  ``helpers/``: no directory, no ``..``, no absolute or drive path, no backslash, no symlink or
-  other special file, no encrypted member, no duplicate name, and at most
-  ``DEFINITION_ZIP_MAX_FILES`` entries. A helper file the definition does not list, or lists and
+  ``helpers/``: no ``..``, no absolute or drive path, no backslash, no symlink or other
+  special file, no encrypted member, no duplicate name, and at most ``DEFINITION_ZIP_MAX_FILES``
+  files. Tolerated, as ordinary zip tools write them: empty folder entries (not counted as
+  files), a top-level ``__MACOSX/`` folder and ``.DS_Store`` files, and one wrapping folder
+  (stripped; never one named ``helpers``). Entries of any kind are capped at
+  ``DEFINITION_ZIP_MAX_ENTRIES``. A helper file the definition does not list, or lists and
   is missing, or whose sha256 or size differs, is a named refusal; a helper must be text;
 - the YAML is ``safe_load`` (no Python objects), bounded in size, with no aliases (a
   billion-laughs document) and no duplicate keys;
