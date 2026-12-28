@@ -94,6 +94,7 @@ from backend.constants import (
     ENVIRONMENT_WORK_DIR,
     ENVIRONMENT_WRITE_FILE_MAX_BYTES,
     SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
+    SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
     TOOL_RESULT_HEAD_SHARE,
     WORKSPACE_DAEMONS_RESTARTED_NOTE,
 )
@@ -843,6 +844,8 @@ async def _run_call(
                 runner_id=runner_id,
                 sandbox_id=sandbox_id,
                 timeout_seconds=timeout,
+                # The command may first wait for the workspace's daemons (outside its time).
+                daemon_wait_seconds=SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS if daemons else 0.0,
             )
             response = await client.exec(
                 sandbox_id, argv, timeout, stream=spec, declared=True, **daemon_options

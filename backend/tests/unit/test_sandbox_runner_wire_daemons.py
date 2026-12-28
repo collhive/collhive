@@ -115,3 +115,61 @@ async def test_a_file_tool_the_runner_holds_for_a_daemon_is_given_time_and_refus
     assert caught.value.daemon == "browser"
     # The runner may wait up to this long for the daemons before it does the operation.
     assert timeouts[0] > WORKSPACE_DAEMON_FILE_WAIT_SECONDS + SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS
+
+
+# --- the real client's Stop path -----------------------------------------------------------------
+
+
+async def _cancelled_exec(wanted: bool, answer_restarted: bool = True):
+    """Cancel a real `client.exec(..., stop=...)` while the runner holds the request open."""
+    import asyncio
+
+    from backend.sandbox_runner.client import ExecStop
+
+    log: list[str] = []
+    release = asyncio.Event()
+
+    class Transport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/cancel"):
+                log.append("cancel-post")
+                return httpx2.Response(
+                    200, json={"stopped": True, "daemons_restarted": answer_restarted}
+                )
+            log.append("exec-open")
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                log.append("exec-closed")
+                raise
+            return httpx2.Response(200, json={})
+
+    client = SandboxRunnerClient("http://runner", "t", transport=Transport())
+    stop = ExecStop(wanted=lambda: wanted)
+    task = asyncio.ensure_future(client.exec("sb", ["true"], 5, stop=stop, daemons=True))
+    while "exec-open" not in log:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return log, stop
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_exec_that_is_the_employees_stop_tells_the_runner_before_closing():
+    log, stop = await _cancelled_exec(wanted=True)
+    assert log == ["exec-open", "cancel-post", "exec-closed"]
+    assert stop.daemons_restarted is True
+
+
+@pytest.mark.asyncio
+async def test_the_runners_answer_is_what_is_recorded():
+    _log, stop = await _cancelled_exec(wanted=True, answer_restarted=False)
+    assert stop.daemons_restarted is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_exec_that_is_not_the_employees_stop_sends_nothing():
+    log, stop = await _cancelled_exec(wanted=False)
+    assert log == ["exec-open", "exec-closed"]
+    assert stop.daemons_restarted is False

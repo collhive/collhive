@@ -47,6 +47,7 @@ from backend.constants import (
     SERVICE_DATA_DIR,
     SERVICE_DATA_ENV,
     SERVICE_DATA_READONLY_ENV,
+    WORKSPACE_DAEMON_CHECK_DIR,
     service_call_tmpdir,
 )
 from backend.sandbox_runner.schemas import ServiceDaemon
@@ -199,6 +200,7 @@ class DaemonRunner:
         clock: Clock = time.monotonic,
         sleep: Callable[[float], object] = asyncio.sleep,
         generation_base: int = 0,
+        check_environment: Mapping[str, str] | None = None,
     ) -> None:
         self.definition = definition
         self.uid = uid
@@ -207,6 +209,9 @@ class DaemonRunner:
         self._argv = argv
         self._ready_argv = ready_argv
         self._environment = dict(environment)
+        # What the ready check gets (default: the daemon's own). A workspace daemon makes its
+        # private directory itself at each start, so its check is given one that exists.
+        self._check_environment = dict(check_environment or environment)
         self._timing = timing or DaemonTiming()
         self._clock = clock
         self._sleep = sleep
@@ -387,7 +392,7 @@ class DaemonRunner:
                 code = await self._host.check_as(
                     self._ready_argv,
                     uid=self.uid,
-                    environment=self._environment,
+                    environment=self._check_environment,
                     timeout=self._timing.check_timeout,
                 )
             except asyncio.CancelledError:
@@ -526,6 +531,11 @@ class DaemonManager:
                         )
                     ),
                     environment=daemon_environment(uid, daemon.env, data_dir=False),
+                    check_environment={
+                        **daemon_environment(uid, daemon.env, data_dir=False),
+                        "TMPDIR": WORKSPACE_DAEMON_CHECK_DIR,
+                        "HOME": WORKSPACE_DAEMON_CHECK_DIR,
+                    },
                     timing=self._timing,
                     clock=self._clock,
                     sleep=self._sleep,
@@ -545,6 +555,9 @@ class DaemonManager:
         """Restart every daemon of the sandbox on purpose (all at once, each with its own
         grace); the names. The next call waits for them to be ready again."""
         runners = list(self._by_sandbox.get(sandbox_id, []))
+        if runners:
+            # The next command waits for them as at the session's start, outside its own time.
+            self._awaiting_first_command.add(sandbox_id)
         lock = self._restart_locks.setdefault(sandbox_id, asyncio.Lock())
         if lock.locked():
             # A restart is under way (a Stop and an administrator's action together): one

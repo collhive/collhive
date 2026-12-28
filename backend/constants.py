@@ -3540,10 +3540,12 @@ WORKSPACE_DAEMONS_RESTARTED_NOTE = (
     "The workspace's background processes ({names}) were restarted, so their state "
     "(sign-ins, open pages) was lost."
 )
-# After a runner restart adopts a sandbox, its daemons' generation counts from here: far above the
-# few a session's daemons normally reach, so a tool never mistakes a new process for an old one,
-# and a small number (no clock in it).
-WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE = 1000
+# After a runner restart adopts a sandbox, its daemons' generation counts from here plus the
+# seconds the sandbox has lived: above the few a session's daemons normally reach, growing with
+# every adoption, so a tool never mistakes a new process for an old one; and a small number.
+WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE = 100
+# HOME and TMPDIR of a workspace daemon's ready check: a directory that always exists.
+WORKSPACE_DAEMON_CHECK_DIR = "/tmp"
 # How long a file tool (read, write, list) waits for the daemons that are starting or restarting
 # before it fails naming the daemon (an exec waits within its own timeout instead).
 WORKSPACE_DAEMON_FILE_WAIT_SECONDS = 120.0
@@ -3551,6 +3553,9 @@ WORKSPACE_DAEMON_FILE_WAIT_SECONDS = 120.0
 SANDBOX_RUNNER_DISCONNECT_POLL_SECONDS = 0.2
 # How long the explicit stop of a command waits for it to unwind before reaping.
 SANDBOX_RUNNER_EXEC_CANCEL_WAIT_SECONDS = 10.0
+# How long the runner remembers a stop (and a finished command's id): a stop that arrives before
+# its command registered still cancels it, and a stop that arrives after it ended does nothing.
+SANDBOX_RUNNER_EXEC_STOP_MEMORY_SECONDS = 10.0
 # The explicit stop of a command is short: it is sent while the turn is being stopped.
 SANDBOX_RUNNER_EXEC_CANCEL_REQUEST_SECONDS = 30.0
 # What a file tool's request may take: the runner can first wait for the daemons

@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -545,12 +546,13 @@ async def world(tmp_path, monkeypatch):
     monkeypatch.setattr(DockerWorkspaceBackend, "stop_daemon_uid", stop_daemon_uid)
     monkeypatch.setattr(DockerWorkspaceBackend, "kill_daemon_uid", kill_daemon_uid)
 
-    def make_service() -> SandboxService:
+    def make_service(**extra) -> SandboxService:
         return SandboxService(
             EmulatedHandle(docker),
             runtime="runc",
             max_output_bytes=64 * 1024,
             daemon_timing=FAST,
+            **extra,
         )
 
     service = make_service()
@@ -642,7 +644,7 @@ async def test_every_command_sees_the_daemons_generation_and_state(world):
 async def test_the_first_command_waits_for_the_daemon_and_a_late_one_is_a_409_naming_it(world):
     world.script.ready[SERVICE_DAEMON_UID_MIN] = False
     sandbox_id = await world.create(
-        [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 600}}]
+        [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 1}}]
     )
     waiting = asyncio.ensure_future(world.run(sandbox_id, "echo hi", timeout=20))
     await asyncio.sleep(0.15)
@@ -671,6 +673,71 @@ async def test_the_first_command_keeps_its_whole_time_after_waiting_for_the_daem
     world.script.ready[SERVICE_DAEMON_UID_MIN] = True
     answer = (await first).json()
     assert (answer["outcome"], answer["stdout"]) == ("completed", "done\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["admin", "stop"])
+async def test_the_command_after_a_restart_has_the_first_commands_allowance(world, how):
+    """As at the session's start: it waits for the daemons outside its own time, then has its
+    whole time."""
+    sandbox_id = await world.create(
+        [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 600}}]
+    )
+    (await world.run(sandbox_id, "true")).raise_for_status()  # the start's allowance is used
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = False
+    if how == "admin":
+        await world.http.post(f"/sandboxes/{sandbox_id}/daemons/restart")
+    else:
+        call_id = _call_id()
+        running = await _running(world, sandbox_id, call_id)
+        await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    nxt = asyncio.ensure_future(world.run(sandbox_id, "sleep 1.4; echo done", timeout=2))
+    await asyncio.sleep(1.6)  # longer than the command's whole time: still waiting
+    assert not nxt.done()
+    world.script.ready[SERVICE_DAEMON_UID_MIN] = True
+    answer = (await nxt).json()
+    assert (answer["outcome"], answer["stdout"]) == ("completed", "done\n")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_overtakes_its_command_still_cancels_it_and_restarts_the_daemons(world):
+    sandbox_id = await world.create(_daemons("browser"))
+    await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 1)})
+    call_id = _call_id()
+    answer = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{call_id}/cancel")
+    assert answer.json() == {"stopped": True, "daemons_restarted": True}
+    await _until(lambda: _states(world, sandbox_id) == {"browser": ("ready", 2)})
+    # The command arrives afterwards: it never runs.
+    with pytest.raises(asyncio.CancelledError):
+        await world.service.exec(sandbox_id, ["/bin/sh", "-c", "touch ran"], 10, call_id=call_id)
+    assert (await world.run(sandbox_id, "ls ran 2>&1; true")).json()["stdout"].startswith("ls:")
+    # And a second stop for it, or a stop for a command that ended, does nothing more.
+    done_id = _call_id()
+    await world.service.exec(sandbox_id, ["/bin/true"], 10, call_id=done_id)
+    again = await world.http.post(f"/sandboxes/{sandbox_id}/exec/{done_id}/cancel")
+    assert again.json() == {"stopped": False, "daemons_restarted": False}
+
+
+@pytest.mark.asyncio
+async def test_the_ready_check_gets_a_home_and_tmpdir_that_exist(world):
+    seen: list[dict] = []
+    original = DockerWorkspaceBackend.check_as
+
+    async def check_as(self, argv, *, uid, environment, timeout):
+        seen.append(dict(environment))
+        return 0
+
+    DockerWorkspaceBackend.check_as = check_as
+    try:
+        await world.create(
+            [{"name": "browser", "command": ["x"], "ready": {"port": 9222, "timeout_seconds": 5}}]
+        )
+        await _until(lambda: bool(seen))
+    finally:
+        DockerWorkspaceBackend.check_as = original
+    assert seen[0]["TMPDIR"] == "/tmp" and seen[0]["HOME"] == "/tmp"
 
 
 @pytest.mark.asyncio
@@ -890,10 +957,11 @@ async def test_a_runner_restart_adopts_the_sandbox_kills_the_leftovers_and_tells
     assert sorted(world.script.kills) == [SERVICE_DAEMON_UID_MIN, SERVICE_DAEMON_UID_MIN + 1]
     assert fresh._adopted is True  # noqa: SLF001
     await _until(lambda: all(s.state == READY for s in fresh.daemons.status(sandbox_id)))
-    # A new count, far above what a session's daemons reach, with no clock in it.
+    # A new count above what a session's daemons reach, and small.
+    first_generations = [s.generation for s in fresh.daemons.status(sandbox_id)]
     assert all(
-        s.generation == WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE + 1
-        for s in fresh.daemons.status(sandbox_id)
+        WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE < g < WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE + 60
+        for g in first_generations
     )
     first = await fresh.exec(sandbox_id, ["/bin/sh", "-c", "cat kept.txt"], 10)
     assert first.stdout == "kept\n"
@@ -903,6 +971,14 @@ async def test_a_runner_restart_adopts_the_sandbox_kills_the_leftovers_and_tells
     taken = {r.uid for r in fresh.daemons._by_sandbox[sandbox_id]}  # noqa: SLF001
     assert fresh.daemons.reserve(1)[0] not in taken
     await fresh.daemons.stop_all()
+    # A second runner restart, later: its generation is above the first's, whatever the first was.
+    later = world.make_service(clock=lambda: time.time() + 500)
+    await later.adopt_service_sandboxes()
+    await _until(lambda: all(s.state == READY for s in later.daemons.status(sandbox_id)))
+    assert all(
+        s.generation >= max(first_generations) + 400 for s in later.daemons.status(sandbox_id)
+    )
+    await later.daemons.stop_all()
 
 
 @pytest.mark.asyncio

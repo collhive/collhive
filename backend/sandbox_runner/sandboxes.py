@@ -59,6 +59,7 @@ from backend.constants import (
     ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS,
     ENVIRONMENT_IMAGE_PRUNE_AFTER_DAYS,
     ENVIRONMENT_IMAGE_REPOSITORY,
+    ENVIRONMENT_LABEL_CREATED_AT,
     ENVIRONMENT_LABEL_DAEMON_PREFIX,
     ENVIRONMENT_LABEL_DAEMON_UIDS,
     ENVIRONMENT_LABEL_DAEMONS,
@@ -83,6 +84,7 @@ from backend.constants import (
     SANDBOX_FILE_LIST_MAX_ENTRIES,
     SANDBOX_PROCESS_LIST_MAX_ENTRIES,
     SANDBOX_RUNNER_EXEC_CANCEL_WAIT_SECONDS,
+    SANDBOX_RUNNER_EXEC_STOP_MEMORY_SECONDS,
     SANDBOX_RUNNER_FOREIGN_WARN_INTERVAL_SECONDS,
     SANDBOX_STATS_TIMEOUT_SECONDS,
     SERVICE_CALL_CLEANUP_FAILURES_MAX,
@@ -403,6 +405,10 @@ class SandboxService:
         self._call_tasks: set[asyncio.Task] = set()
         # Commands with a name, in flight: (sandbox id, call id) -> entry.
         self._execs: dict[tuple[str, str], _ExecEntry] = {}
+        # Stops that arrived before their command registered, and commands that have ended:
+        # (sandbox id, call id) -> when to forget it (see `cancel_exec`).
+        self._stopped_calls: dict[tuple[str, str], float] = {}
+        self._ended_calls: dict[tuple[str, str], float] = {}
         # What the sweep last measured of the service-data volumes (`service_data`).
         self.data_usage = ServiceDataUsage(clock)
         # One lock per service id around (ensure volume + init + sandbox create) and the
@@ -1011,8 +1017,12 @@ class SandboxService:
         the command can be stopped on purpose (`cancel_exec`)."""
         if call_id is None:
             return await self._exec_stream(sandbox_id, argv, timeout, stream, declared)
-        entry = _ExecEntry(task=asyncio.current_task())
         key = (sandbox_id, call_id)
+        if self._recalled(self._stopped_calls, key):
+            # Its stop arrived first (and restarted the daemons): it never runs.
+            self._stopped_calls.pop(key, None)
+            raise asyncio.CancelledError
+        entry = _ExecEntry(task=asyncio.current_task())
         self._execs[key] = entry
         try:
             return await self._exec_stream(sandbox_id, argv, timeout, stream, declared)
@@ -1020,6 +1030,17 @@ class SandboxService:
             entry.finished.set()
             if self._execs.get(key) is entry:
                 del self._execs[key]
+            self._remember(self._ended_calls, key)
+
+    def _remember(self, memory: dict[tuple[str, str], float], key: tuple[str, str]) -> None:
+        now = self.book.clock()
+        for old in [k for k, until in memory.items() if until <= now]:
+            del memory[old]
+        memory[key] = now + SANDBOX_RUNNER_EXEC_STOP_MEMORY_SECONDS
+
+    def _recalled(self, memory: dict[tuple[str, str], float], key: tuple[str, str]) -> bool:
+        until = memory.get(key)
+        return until is not None and until > self.book.clock()
 
     async def cancel_exec(self, sandbox_id: str, call_id: str) -> ExecCancelResponse:
         """The caller stopped a command on purpose (the employee's Stop): stop it, reap what it
@@ -1027,7 +1048,15 @@ class SandboxService:
         is unknown). A command that is already over answers `stopped: false`. A caller that
         merely went away (a crash, a drain, a timeout, a proxy) stops the command the same way
         but never restarts anything: only this route does."""
-        entry = self._execs.get((sandbox_id, call_id))
+        key = (sandbox_id, call_id)
+        entry = self._execs.get(key)
+        if entry is None and not self._recalled(self._ended_calls, key):
+            # Not registered yet (the stop overtook its request) and not over: remember the
+            # stop, so the command never runs when it arrives, and restart now as for any Stop.
+            await self._live(sandbox_id)
+            self._remember(self._stopped_calls, key)
+            restarted = await self._reap_then_restart_daemons(sandbox_id)
+            return ExecCancelResponse(stopped=True, daemons_restarted=restarted)
         if entry is None or entry.task is None or entry.finished.is_set():
             return ExecCancelResponse(stopped=False, daemons_restarted=False)
         entry.task.cancel()
@@ -1238,6 +1267,17 @@ class SandboxService:
         await self.daemons.restart_all(sandbox_id)
         return await self.list_daemons(sandbox_id)
 
+    def _adopted_generation_base(self, summary: Mapping[str, Any]) -> int:
+        """Where an adopted sandbox's daemons' generation counts from: a fixed offset plus the
+        seconds the sandbox has lived. It grows with every adoption (a second runner restart is
+        later than the first), stays small, and is above any count of restarts a session reaches
+        (a crash is at least a second apart)."""
+        try:
+            created = float(_labels(summary).get(ENVIRONMENT_LABEL_CREATED_AT, ""))
+        except ValueError:
+            created = self.book.clock()
+        return WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE + max(0, int(self.book.clock() - created))
+
     async def _adopt_workspace_daemons(self, sandbox_id: str, summary: Mapping[str, Any]) -> bool:
         """A workspace sandbox with daemons that a previous runner started: its `/work` is the
         session, so it is kept. What is left of its daemons goes (their uids are in its labels),
@@ -1279,7 +1319,7 @@ class SandboxService:
             definitions,
             uids,
             backend,
-            generation_base=WORKSPACE_DAEMON_ADOPTED_GENERATION_BASE,
+            generation_base=self._adopted_generation_base(summary),
             told=False,
         )
         logger.info("sandbox %s adopted with %d daemon(s) restarted", sandbox_id[:12], count)
