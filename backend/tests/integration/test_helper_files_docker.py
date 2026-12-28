@@ -29,6 +29,7 @@ from aiodocker.exceptions import DockerError
 from backend.constants import (
     DEFAULT_ENVIRONMENT_BASE_IMAGE,
     ENVIRONMENT_LABEL_ENVIRONMENT_ID,
+    ENVIRONMENT_TMP_TMPFS_BYTES,
     SERVICE_RUNTIME_VERSION,
     WORKSPACE_HELPERS_DIR,
 )
@@ -90,6 +91,14 @@ async def environment(docker) -> AsyncIterator[str]:
                 pass
 
 
+# The runner gives every sandbox a /tmp tmpfs (docker_backend.py, "Tmpfs"); the run shim makes its
+# private working folder there, so a call without one crashes before the tool runs.
+SANDBOX_TMPFS = (
+    "--tmpfs",
+    f"/tmp:rw,exec,nosuid,nodev,size={ENVIRONMENT_TMP_TMPFS_BYTES},mode=1777",
+)
+
+
 def _docker_run(
     image: str, *command: str, mounts: tuple[str, ...] = ()
 ) -> subprocess.CompletedProcess:
@@ -106,6 +115,7 @@ def _docker_run(
             "--read-only",
             "--network",
             "none",
+            *SANDBOX_TMPFS,
             *mounts,
             image,
             *command,
@@ -220,7 +230,7 @@ async def test_a_python_service_imports_a_shipped_helper_module(docker, environm
     )
     call = subprocess.run(
         ["docker", "run", "--rm", "-i", "--label", LABEL, "--user", "65534:65534", "--read-only",
-         "--network", "none", *mount, image, "python3", "-I", "-m", "collhive._run",
+         "--network", "none", *SANDBOX_TMPFS, *mount, image, "python3", "-I", "-m", "collhive._run",
          "/work/service.py"],
         input=payload, capture_output=True, text=True, timeout=120,
     )  # fmt: skip
