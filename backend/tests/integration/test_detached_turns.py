@@ -39,6 +39,7 @@ from backend.agents.supervisor import SupervisorResult
 from backend.constants import CALL_STOPPED_RESULT
 from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_URL_ASYNC
 from backend.db.models.conversations import Message
+from backend.environments.context import turn_daemons_restarted
 from backend.services import builtin_tools as builtin_tools_svc
 from backend.services._conversations_crypto import decrypt_message_content
 from backend.telemetry.writer import drain_pending_writes
@@ -1204,3 +1205,36 @@ async def test_a_stop_after_a_tool_round_preamble_is_a_stop_between_calls(sessio
     # The server says it was a stop, for a reload.
     detail = await _get_conversation_detail(user, conv.id)
     assert detail.messages[-2].retry.last_error_code == "stopped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [True, False])
+async def test_a_stop_says_whether_it_restarted_the_workspaces_background_processes(
+    session_factory, runner, restarted
+):
+    """The dispatch notes (``turn_daemons_restarted``) that the stopped call ran in a sandbox
+    with background processes: the error frame and a reload's retry info carry it, and a stop
+    that reached none says nothing."""
+    user = await _make_user(session_factory)
+    conv = await _make_conversation(session_factory, user.id)
+    in_call = asyncio.Event()
+
+    async def supervisor(**kwargs):
+        if restarted:
+            turn_daemons_restarted.get()[0] = True
+        in_call.set()
+        await asyncio.sleep(60)
+
+    viewer = Viewer()
+    with _patched_supervisor(supervisor):
+        start(runner, session_factory, user, conv.id, viewer)
+        await asyncio.wait_for(in_call.wait(), 10)
+        assert await runner.stop(TurnAddress(conv.id), requested_by=user.id) is True
+        await finish(runner)
+
+    [error] = viewer.of_type("error")
+    assert error["code"] == "stopped"
+    assert error["workspace_daemons_restarted"] is restarted
+    detail = await _get_conversation_detail(user, conv.id)
+    retry = [m for m in detail.messages if m.role == "user"][-1].retry
+    assert retry.workspace_daemons_restarted is restarted

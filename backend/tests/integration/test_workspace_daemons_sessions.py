@@ -356,3 +356,37 @@ async def test_the_assistants_restart_waits_for_the_confirm_and_is_audited(db): 
     assert (
         len(await _admin_rows(AdminActionType.ENVIRONMENT_SESSION_DAEMONS_RESTARTED, row.id)) == 1
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_daemons", [True, False])
+async def test_a_call_cancelled_by_a_stop_notes_it_only_for_a_sandbox_with_daemons(
+    db,  # noqa: F811
+    with_daemons,
+):
+    import asyncio
+
+    from backend.environments.context import turn_daemons_restarted
+
+    w = await _world(db, **({"daemons": DAEMONS} if with_daemons else {}))
+    await w.call("exec", {"command": "true"})
+    entered = asyncio.Event()
+    hold = asyncio.Event()
+
+    async def observe(call: str) -> None:
+        if call == "exec":
+            entered.set()
+            await hold.wait()
+
+    cell = [False]
+    token = turn_daemons_restarted.set(cell)
+    try:
+        w.runner.observe = observe
+        task = asyncio.ensure_future(w.call("exec", {"command": "sleep 100"}))
+        await asyncio.wait_for(entered.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        turn_daemons_restarted.reset(token)
+    assert cell == [with_daemons]

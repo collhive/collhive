@@ -30336,6 +30336,11 @@
               }
             ],
             "title": "Last Error Code"
+          },
+          "workspace_daemons_restarted": {
+            "type": "boolean",
+            "title": "Workspace Daemons Restarted",
+            "default": false
           }
         },
         "type": "object",
@@ -45260,6 +45265,11 @@
             "title": "Skills Changed",
             "type": "boolean"
           },
+          "workspace_daemons_restarted": {
+            "default": false,
+            "title": "Workspace Daemons Restarted",
+            "type": "boolean"
+          },
           "user_message_id": {
             "anyOf": [
               {
@@ -45729,6 +45739,11 @@
           "tool_results_compacted": {
             "default": false,
             "title": "Tool Results Compacted",
+            "type": "boolean"
+          },
+          "workspace_daemons_restarted": {
+            "default": false,
+            "title": "Workspace Daemons Restarted",
             "type": "boolean"
           },
           "user_message_id": {

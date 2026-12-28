@@ -61,6 +61,13 @@ environment_status_cb: ContextVar[Callable[[dict], Awaitable[None]] | None] = Co
 )
 
 
+#: Set by a chat turn to a one-item list ``[False]``: the dispatch sets it to ``[True]`` when the
+#: turn is stopped while a call ran in a sandbox that has background processes (the runner
+#: restarts them), so the turn's closing frames and trace say so. ``None`` outside a chat turn.
+turn_daemons_restarted: ContextVar[list[bool] | None] = ContextVar(
+    "turn_daemons_restarted", default=None
+)
+
 #: The session the environment tool call in progress ran in: set
 #: by the dispatch once it has the session, read by the chokepoint when it
 #: writes the call's ``audit_tool_call_steps`` row. Reset to None by the

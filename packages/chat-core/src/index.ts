@@ -484,3 +484,4 @@ export {
 // Skills hook (shared across web, electron, mobile)
 export type { EmployeeSkill } from "./useSkills";
 export { useSkills } from "./useSkills";
+export { WORKSPACE_DAEMONS_RESTARTED_NOTE_TEXT } from "./workspaceDaemonsRestartedNote";

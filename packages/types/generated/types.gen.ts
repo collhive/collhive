@@ -8267,6 +8267,10 @@ export type MessageRetryOut = {
      * Last Error Code
      */
     last_error_code?: string | null;
+    /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
 };
 
 /**
@@ -16767,6 +16771,10 @@ export type ErrorFrame = {
      */
     skills_changed?: boolean;
     /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
+    /**
      * User Message Id
      */
     user_message_id?: string | null;
@@ -17050,6 +17058,10 @@ export type ResponseFrame = {
      * Tool Results Compacted
      */
     tool_results_compacted?: boolean;
+    /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
     /**
      * User Message Id
      */

@@ -1010,6 +1010,53 @@ describe("useChatEngine — detached turns", () => {
       expect(result.current.turns[0].stopped).toBeUndefined();
     });
 
+    it("a stop that restarted the workspace's background processes says so, live and on a reload", async () => {
+      const { result, ws } = await bootHook("conv-1");
+      await act(async () => {
+        result.current.setInputText("x");
+      });
+      await act(async () => {
+        result.current.handleSend();
+      });
+      const turnId = result.current.turns[0].id;
+      await act(async () => {
+        ws.triggerFrame({
+          type: "error",
+          turn_id: turnId,
+          code: "stopped",
+          detail: STOPPED_TURN_DETAIL,
+          retryable: true,
+          workspace_daemons_restarted: true,
+          user_message_id: "msg-1",
+        });
+      });
+      expect(result.current.turns[0].workspaceDaemonsRestarted).toBe(true);
+
+      // A reload: the server's flag on the prompt's retry info, with the stopped code.
+      const reloaded = (flag: boolean) => [
+        msg({
+          sequence: 1,
+          role: "user",
+          id: "msg-1",
+          retry: {
+            allowed: true,
+            wrote_tools: [],
+            last_error_code: "stopped",
+            workspace_daemons_restarted: flag,
+          },
+        } as never),
+        msg({ sequence: 2, role: "assistant", id: "msg-2", is_error: true, content: "x" }),
+      ];
+      await act(async () => {
+        result.current.hydrateTurns(reloaded(true));
+      });
+      expect(result.current.turns[0].workspaceDaemonsRestarted).toBe(true);
+      await act(async () => {
+        result.current.hydrateTurns(reloaded(false));
+      });
+      expect(result.current.turns[0].workspaceDaemonsRestarted).toBeUndefined();
+    });
+
     it("a stopped Continue with nothing written is not shown as a failure", async () => {
       conversationMessages = [
         ...promptOnly(),

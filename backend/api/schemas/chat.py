@@ -183,6 +183,10 @@ class ResponseFrame(BaseModel):
     # earlier tool results were compacted to make room."). Also stored on the
     # message (`MessageOut.tool_results_compacted`) so a reload keeps it.
     tool_results_compacted: bool = False
+    # A Stop of this turn reached a sandbox with background processes and they were restarted
+    # (their state - sign-ins, open pages - is lost): the bubble of a stopped answer shows one
+    # quiet line. Only set on the stopped answer's frame.
+    workspace_daemons_restarted: bool = False
     # What ↻ Retry of a cut-off answer needs, as on `ErrorFrame`:
     # the stored prompt (named in `retry_of`) and the explicitly mutating tools
     # the turn dispatched (the client asks before re-running them). Null / empty
@@ -228,6 +232,9 @@ class ErrorFrame(BaseModel):
     wrote_tools: list[str] = []
     # As on `ResponseFrame` — a turn can write a skill and then fail.
     skills_changed: bool = False
+    # A Stop (code `stopped`) reached a sandbox with background processes and they were
+    # restarted: the stopped turn's line says so quietly. False for every other error.
+    workspace_daemons_restarted: bool = False
     # The stored user message this turn ran (null when the
     # failure came before it was stored). A retry names it in `retry_of`.
     user_message_id: UUID | None = None

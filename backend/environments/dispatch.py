@@ -110,6 +110,7 @@ from backend.environments.context import (
     SessionOwner,
     environment_call_session,
     environment_status_cb,
+    turn_daemons_restarted,
     turn_output_collector,
     turn_session_owner,
 )
@@ -732,7 +733,26 @@ async def _run(
             return await _run_call(client, env, tool, args, sandbox_id, live, row.runner_id)
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
+        except asyncio.CancelledError:
+            # A Stop of the turn reaches the runner as a closed request: it reaps the command and
+            # restarts the sandbox's background processes. Remember it for the turn's closing
+            # frames (the bubble's quiet line), only when the sandbox has any.
+            await _note_stop_restarted_daemons(row)
+            raise
     return await _run_call(client, env, tool, args, sandbox_id)
+
+
+async def _note_stop_restarted_daemons(row: SessionRow) -> None:
+    cell = turn_daemons_restarted.get()
+    if cell is None:
+        return
+    try:
+        if await sessions.session_has_daemons(row.environment_id, row.definition_hash):
+            cell[0] = True
+    except Exception:  # noqa: BLE001 - a line under a stopped answer never costs the Stop
+        logger.warning(
+            "could not tell whether the stopped call's sandbox has daemons", exc_info=True
+        )
 
 
 async def _run_call(

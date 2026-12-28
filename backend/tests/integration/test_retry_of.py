@@ -384,6 +384,7 @@ async def test_retry_of_is_refused_unless_it_is_this_users_latest_user_message(
                 "retryable": False,
                 "wrote_tools": [],
                 "skills_changed": False,
+                "workspace_daemons_restarted": False,
                 "user_message_id": None,
             }
         ], label
@@ -523,6 +524,7 @@ async def test_input_errors_are_not_retryable_and_name_no_message(session_factor
             "retryable": False,
             "wrote_tools": [],
             "skills_changed": False,
+            "workspace_daemons_restarted": False,
             "user_message_id": None,
         }
     ]

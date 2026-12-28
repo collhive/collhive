@@ -58,6 +58,7 @@ from backend.db.constants import (
 from backend.db.models.automations import AutomationRun
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import (
+    EnvironmentBuild,
     EnvironmentSession,
     EnvironmentTool,
     ExecutionEnvironment,
@@ -143,6 +144,25 @@ class EnvironmentRuntime:
     # The limits of every streaming tool of the environment.
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
+
+
+async def session_has_daemons(environment_id: UUID, definition_hash: str) -> bool:
+    """Whether the sandbox of a session started on an image that declares daemons: the build of
+    the session's own ``definition_hash`` carries the daemons it was frozen with (the
+    environment's current ones may have changed since)."""
+    async with session() as db:
+        found = (
+            await db.execute(
+                select(EnvironmentBuild.id)
+                .where(
+                    EnvironmentBuild.environment_id == environment_id,
+                    EnvironmentBuild.image_hash == definition_hash,
+                    EnvironmentBuild.daemons.is_not(None),
+                )
+                .limit(1)
+            )
+        ).first()
+    return found is not None
 
 
 @dataclass(frozen=True)

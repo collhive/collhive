@@ -1021,6 +1021,40 @@ async def claim_turn(db: AsyncSession, message: Message) -> UUID | None:
     return claimed
 
 
+async def latest_attempt_restarted_daemons(
+    db: AsyncSession, conversation_id: UUID, message: Message
+) -> bool:
+    """Whether the prompt's latest attempt was stopped by the employee while a call ran in a
+    sandbox with background processes (the runner restarted them): its ``turn_stopped`` trace
+    row says so. False for any other outcome, and once a later attempt ended otherwise."""
+    latest = (
+        await db.execute(
+            select(AuditEvent.id)
+            .where(
+                AuditEvent.conversation_id == conversation_id,
+                AuditEvent.timestamp >= message.created_at,
+            )
+            .order_by(AuditEvent.timestamp.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest is None:
+        return False
+    payloads = (
+        (
+            await db.execute(
+                select(AgentTraceEvent.payload).where(
+                    AgentTraceEvent.audit_event_id == latest,
+                    AgentTraceEvent.event_type == TraceEventType.TURN_STOPPED.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return any((p or {}).get("workspace_daemons_restarted") is True for p in payloads)
+
+
 async def retry_eligibility(
     db: AsyncSession, conversation_id: UUID, message: Message
 ) -> RetryEligibility:

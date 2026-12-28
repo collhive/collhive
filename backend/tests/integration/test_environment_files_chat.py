@@ -179,6 +179,7 @@ async def test_a_frame_carrying_inline_attachments_is_refused_and_stores_nothing
                 "retryable": False,
                 "wrote_tools": [],
                 "skills_changed": False,
+                "workspace_daemons_restarted": False,
                 "user_message_id": None,
             }
         ]

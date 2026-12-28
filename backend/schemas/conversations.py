@@ -113,6 +113,9 @@ class MessageRetryOut(BaseModel):
     # `turn_error`), when it recorded one - `stopped` means the user stopped the
     # turn (a quiet note, not a failure). Null otherwise.
     last_error_code: str | None = None
+    # The latest attempt was stopped by the employee while a call ran in a sandbox with
+    # background processes: they were restarted, and the stopped turn shows one quiet line.
+    workspace_daemons_restarted: bool = False
 
 
 class MessageRunRetryOut(BaseModel):
