@@ -50,8 +50,10 @@ from backend.db.constants import (
 )
 from backend.definitions.fetch import audit_url
 from backend.environments.build_files import file_host, file_name
+from backend.environments.network_allowlist import canonical_workspace_allowlist
 from backend.environments.sandbox_size import cpus_text
 from backend.environments.service_validation import ServiceDefinitionError
+from backend.environments.validation import EnvironmentDefinitionError
 from backend.schemas.definition_provenance import DefinitionProvenance
 from backend.schemas.definition_sources import (
     CatalogPick,
@@ -601,6 +603,35 @@ def _workspace_daemons_stated(definition: WorkspaceDefinition) -> bool:
     )
 
 
+def _suggested_sites(current: Any, definition: WorkspaceDefinition) -> list[str] | None:
+    """The site list the definition suggests when it differs from the record's own, else None.
+    An update never applies it: the admin's list is kept."""
+    suggested = definition.network_allowlist
+    if suggested is None:
+        return None
+    mine = list(current.network_allowlist) if current.network_allowlist is not None else None
+    try:
+        suggested = canonical_workspace_allowlist(suggested)
+    except EnvironmentDefinitionError:
+        return None  # a definition this CollHive refuses never reaches here
+    return suggested if suggested != mine else None
+
+
+def _site_list_changes(current: Any, definition: WorkspaceDefinition) -> list[Any]:
+    """The only way an update touches the admin's site list: a definition that turns internet
+    access off removes it (a list needs internet access)."""
+    if definition.internet_access or not current.network_allowlist:
+        return []
+    return [
+        DefinitionChange(
+            field="network_allowlist",
+            label="Sites it may reach",
+            before=", ".join(current.network_allowlist),
+            after="removed (internet access is off)",
+        )
+    ]
+
+
 def _workspace_daemons_after(current: Any, definition: WorkspaceDefinition) -> list[Any]:
     """The daemons the update would leave: the definition's when it speaks for them (an update
     replaces them), else the record's own (an older definition could not have stated them and
@@ -1129,9 +1160,11 @@ def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
                 else []
             ),
             *_workspace_daemon_changes(current, definition),
+            *_site_list_changes(current, definition),
             *_tool_changes(current, definition),
         ],
         secrets_missing=[],
+        suggested_network_allowlist=_suggested_sites(current, definition),
     )
 
 
@@ -1171,6 +1204,10 @@ async def apply_workspace_update(
         # The daemons likewise (schema 4 or more, or it lists some), else the record's own stay.
         **({"daemons": list(d.daemons or [])} if _workspace_daemons_stated(d) else {}),
         internet_access=d.internet_access,
+        # The admin's site list is kept, whatever the definition suggests (see
+        # `suggested_network_allowlist` of the answer); a definition that turns the internet off
+        # takes the list with it, since a list needs internet access.
+        **({"network_allowlist": None} if not d.internet_access else {}),
         exec_tool_enabled=d.exec_tool_enabled,
         idle_timeout_seconds=d.idle_timeout_seconds,
         max_lifetime_seconds=d.max_lifetime_seconds,
@@ -1201,7 +1238,12 @@ async def apply_workspace_update(
         raise definitions_service._in_definition_terms(exc) from exc
     _audit_update(actor, view.plan)
     return DefinitionUpdateResponse(
-        kind="workspace", server_id=server_id, version=view.plan.version
+        kind="workspace",
+        server_id=server_id,
+        version=view.plan.version,
+        suggested_network_allowlist=_suggested_sites(
+            await environments.get_execution_environment(server_id), d
+        ),
     )
 
 

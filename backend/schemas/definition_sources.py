@@ -393,6 +393,9 @@ class DefinitionUpdatePreview(BaseModel):
     workspace_changes: list[DefinitionChange]
     # A service: secret names the definition reads that the service has no value for.
     secrets_missing: list[str]
+    # A workspace: the site list the new version suggests, when it differs from the record's own.
+    # An update never applies it (the admin's list is kept); null when it states none or the same.
+    suggested_network_allowlist: list[str] | None = None
 
 
 class DefinitionUpdateRequest(BaseModel):
@@ -420,6 +423,9 @@ class DefinitionUpdateResponse(BaseModel):
     revision_id: UUID | None = None
     # A service: the live-setting differences the update did NOT apply.
     setting_changes: list[DefinitionChange] = []
+    # A workspace: the site list the definition suggests when it differs from the record's own,
+    # which the update kept as it was (null: the definition states none, or the same).
+    suggested_network_allowlist: list[str] | None = None
 
 
 class DefinitionSettingsResponse(BaseModel):

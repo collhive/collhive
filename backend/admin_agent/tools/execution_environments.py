@@ -9,11 +9,16 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.admin_agent.tools.registry import admin_tool
-from backend.schemas.execution_environments import ExecutionEnvironmentResponse
+from backend.constants import ENVIRONMENT_EGRESS_REFUSALS_ASSISTANT_TOP
+from backend.schemas.execution_environments import (
+    BlockedSiteResponse,
+    ExecutionEnvironmentResponse,
+)
 from backend.services.actor import Actor
+from backend.services.environment_egress_refusals import blocked_sites as _blocked_sites_service
 from backend.services.execution_environments import (
     get_execution_environment as _get_service,
 )
@@ -30,6 +35,13 @@ class GetExecutionEnvironmentInput(BaseModel):
     environment_id: UUID
 
 
+class ExecutionEnvironmentWithBlockedSites(ExecutionEnvironmentResponse):
+    """``get_environment``'s answer: the environment, plus (when it has a site list) the hosts
+    that list refused, the ``ENVIRONMENT_EGRESS_REFUSALS_ASSISTANT_TOP`` most recent."""
+
+    blocked_sites: list[BlockedSiteResponse] = Field(default_factory=list)
+
+
 @admin_tool(
     name="list_environments",
     mutating=False,
@@ -40,7 +52,8 @@ class GetExecutionEnvironmentInput(BaseModel):
         "image with admin-chosen apt packages) a persona can attach like an MCP "
         "server. Each has its id (the MCP server id personas attach), base image, "
         "packages, whether Python / Node.js is on with its pip / npm packages and the "
-        "install-scripts switch, internet access, whether the shell 'exec' tool is on, idle "
+        "install-scripts switch, internet access (with network_allowlist: null is the whole "
+        "public web, a list limits it to those sites), whether the shell 'exec' tool is on, idle "
         "timeout, maximum lifetime, instance ceiling, its declared tools (argv "
         "templates: tokens and 'only when' groups) and the full tool list its "
         "manifest exposes (built-ins "
@@ -68,10 +81,23 @@ async def list_environments(
     mutating=False,
     input_model=GetExecutionEnvironmentInput,
     description=(
-        "(Tools page, Environments tab.) Get one execution environment by its id. Read-only."
+        "(Tools page, Environments tab.) Get one execution environment by its id. When its "
+        "internet access is limited to a list of sites (network_allowlist; null is the whole "
+        "public web), blocked_sites lists the hosts the list refused, newest first (host, count, "
+        "first_seen, last_seen, and allowed_now when the list covers it since): a page often "
+        "loads fonts or scripts from other hosts, and adding them with update_environment "
+        "(network_allowlist) lets it work. Read-only."
     ),
 )
 async def get_environment(
     args: GetExecutionEnvironmentInput, *, actor: Actor
-) -> ExecutionEnvironmentResponse:
-    return await _get_service(args.environment_id)
+) -> ExecutionEnvironmentWithBlockedSites:
+    environment = await _get_service(args.environment_id)
+    blocked: list[BlockedSiteResponse] = []
+    if environment.network_allowlist is not None:
+        blocked = (
+            await _blocked_sites_service(
+                args.environment_id, limit=ENVIRONMENT_EGRESS_REFUSALS_ASSISTANT_TOP
+            )
+        ).sites
+    return ExecutionEnvironmentWithBlockedSites(**environment.model_dump(), blocked_sites=blocked)

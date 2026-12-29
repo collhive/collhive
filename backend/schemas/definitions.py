@@ -68,8 +68,9 @@ from backend.constants import (
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER
 from backend.definitions.errors import DefinitionRefusalCode
 from backend.environments import helper_files as helper_rules
+from backend.environments.network_allowlist import validate_network_allowlist
 from backend.environments.service_validation import ServiceRefusalCode
-from backend.environments.validation import EnvironmentRefusalCode
+from backend.environments.validation import EnvironmentDefinitionError, EnvironmentRefusalCode
 from backend.schemas.definition_provenance import DefinitionFileInfo, DefinitionKindName
 from backend.schemas.execution_environments import EnvironmentFile, EnvironmentToolSpec
 from backend.schemas.mcp_servers import _validate_credential_header
@@ -254,6 +255,16 @@ class WorkspaceDefinition(_DefinitionBase):
         ),
     )
     internet_access: bool = False
+    network_allowlist: list[str] | None = Field(
+        default=None,
+        description=(
+            "The sites internet_access is limited to: host names (`portal.example.com`) or "
+            "one-level wildcards (`*.example.com`), at most 64, never a port or an IP address. "
+            "Needs internet_access and requires.definition_schema 5. Absent: the whole public "
+            "web. It is a suggestion: an import sets it, the admin may change it, and an update "
+            "from a newer version keeps the admin's list (and says when the definition's differs)."
+        ),
+    )
     exec_tool_enabled: bool = False
     idle_timeout_seconds: int = DEFAULT_ENVIRONMENT_IDLE_TIMEOUT_SECONDS
     max_lifetime_seconds: int = DEFAULT_ENVIRONMENT_MAX_LIFETIME_SECONDS
@@ -305,6 +316,14 @@ class WorkspaceDefinition(_DefinitionBase):
     @model_validator(mode="after")
     def _helpers_listed_well(self) -> WorkspaceDefinition:
         _check_listed_helpers(self.helpers, reserved=())
+        return self
+
+    @model_validator(mode="after")
+    def _sites_listed_well(self) -> WorkspaceDefinition:
+        try:
+            validate_network_allowlist(self.network_allowlist, internet_access=self.internet_access)
+        except EnvironmentDefinitionError as exc:
+            raise ValueError(str(exc)) from exc
         return self
 
 
@@ -529,7 +548,8 @@ class DefinitionNeeds(BaseModel):
     # The helper files the definition carries (path, size, executable flag).
     helpers: list[DefinitionHelper] = []
     # A service: the hosts it may reach, and whether it may reach any public website
-    # (none | allowlist | public_web). A workspace: whether it has the internet.
+    # (none | allowlist | public_web). A workspace: whether it has the internet, and the sites
+    # that access is limited to (empty: the whole public web).
     network_allowlist: list[str] = []
     network_access: ServiceNetworkAccessName | None = None
     # A service's threads per call.
@@ -642,6 +662,10 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
         # Absent means no files: the key stays out unless there are some, so an
         # older CollHive still reads an ordinary workspace.
         body.pop("files", None)
+    if body.get("network_allowlist") is None:
+        # Absent means the whole public web: the key stays out unless the workspace is limited to
+        # some sites, so an older CollHive still reads an ordinary workspace.
+        body.pop("network_allowlist", None)
     if body.get("gpu") == EnvironmentGpu.NONE:
         # Absent means no GPU: the key stays out unless one is asked for, so an
         # older CollHive still reads an ordinary workspace.

@@ -50,6 +50,7 @@ from backend.constants import (
     WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
     AdminActionStatus,
@@ -212,6 +213,8 @@ def environment_create_body(
         helper_files=helper_bodies(definition, helper_contents),
         daemons=list(definition.daemons or []),
         internet_access=definition.internet_access,
+        # The definition's suggested sites: an import sets them, the admin may change them.
+        network_allowlist=definition.network_allowlist,
         exec_tool_enabled=definition.exec_tool_enabled,
         idle_timeout_seconds=definition.idle_timeout_seconds,
         max_lifetime_seconds=definition.max_lifetime_seconds,
@@ -358,6 +361,7 @@ def _needs(
         helpers=list(definition.helpers),
         daemons=[d.name for d in definition.daemons or []],
         internet_access=definition.internet_access,
+        network_allowlist=list(definition.network_allowlist or []),
         cpus=definition.cpus,
         memory_mib=definition.memory_mib,
         work_mib=definition.work_mib,
@@ -582,7 +586,9 @@ async def export_environment(
             # files the one before it, a live view the one before that, else 1.
             requires=DefinitionRequires(
                 definition_schema=(
-                    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
+                    WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA
+                    if environment.network_allowlist
+                    else WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
                     if environment.daemons
                     else WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
                     if helpers
@@ -602,6 +608,7 @@ async def export_environment(
             helpers=helpers,
             daemons=list(environment.daemons) or None,
             internet_access=environment.internet_access,
+            network_allowlist=environment.network_allowlist,
             exec_tool_enabled=environment.exec_tool_enabled,
             idle_timeout_seconds=environment.idle_timeout_seconds,
             max_lifetime_seconds=environment.max_lifetime_seconds,

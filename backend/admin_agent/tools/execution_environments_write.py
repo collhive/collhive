@@ -101,6 +101,17 @@ _GPU_RULE = (
     "import. One GPU per session, never queued: a start with every GPU in use is refused as "
     "busy and the user tries again later. "
 )
+_SITES_RULE = (
+    "network_allowlist limits an environment that has internet_access on to a list of sites: "
+    "null (the default) is the whole public web, a list is ONLY these hosts. Each entry is a "
+    "host name ('portal.example.com') or a one-level wildcard ('*.example.com': any single "
+    "label in front, not the bare domain and not deeper names), at most 64, 1 or more; never a "
+    "port, never an IP address ('a workspace reaches public sites only'), and the sites must "
+    "resolve to public addresses. A list with internet_access off is refused; to remove a list "
+    "send network_allowlist null. It applies to the NEXT sandbox: a running one keeps the rule "
+    "it started with. get_environment shows the hosts it refused (blocked_sites): sites a page "
+    "loads from other hosts (fonts, scripts) are refused and may need adding. "
+)
 _RUNNER_RULES = RUNNER_ID_RULE + ENVIRONMENT_SIZE_RULE + _GPU_RULE
 _SIZE_FIELDS = ("cpus", "memory_mib", "work_mib")
 _SIZE_LABELS = {"cpus": "CPUs", "memory_mib": "Memory (MiB)", "work_mib": "Work space (MiB)"}
@@ -169,6 +180,16 @@ class TestExecutionEnvironmentInput(BaseModel):
 _FIELD_LABELS = {"gpu": "GPU"}
 
 
+def _internet_text(on: bool, sites: list[str] | None) -> str:
+    if not on:
+        return "off"
+    return f"on, only {', '.join(sites)}" if sites else "on, the whole public web"
+
+
+def _sites_text(sites: list[str] | None) -> str:
+    return ", ".join(sites) if sites else "the whole public web"
+
+
 def _size_show(value: int | None) -> str:
     return "runner default" if value is None else str(value)
 
@@ -203,7 +224,7 @@ async def _create_confirm_details(
                 else []
             ),
             *([["Files", _files_text(args.files)]] if args.files else []),
-            ["Internet access", "on" if args.internet_access else "off"],
+            ["Internet access", _internet_text(args.internet_access, args.network_allowlist)],
         ],
         notes=[
             "Its image is built on that runner before the first sandbox starts.",
@@ -244,7 +265,23 @@ async def _update_confirm_details(
         new_helpers = helper_rules.card_text(args.helper_files)
         if old_helpers != new_helpers:
             rows.append(["Helper files", old_helpers, new_helpers])
-    skip = {"environment_id", "runner_id", "tools", "files", "helper_files", *_SIZE_FIELDS}
+    if "network_allowlist" in args.model_fields_set:
+        old_sites, new_sites = (
+            _sites_text(current.network_allowlist),
+            _sites_text(args.network_allowlist),
+        )
+        if old_sites != new_sites:
+            rows.append(["Sites it may reach", old_sites, new_sites])
+            notes.append("It applies to the next sandbox; a running one keeps its rule.")
+    skip = {
+        "environment_id",
+        "runner_id",
+        "tools",
+        "files",
+        "helper_files",
+        "network_allowlist",
+        *_SIZE_FIELDS,
+    }
     for field_name in sorted(args.model_fields_set - skip):
         new = getattr(args, field_name)
         if new is None:
@@ -286,7 +323,7 @@ async def _update_confirm_details(
         "internet access, off by default; the "
         "shell 'exec' tool, off by default; idle timeout, maximum lifetime and "
         f"instance ceiling; declared tools). {_RUNNER_RULES}{_PACKAGE_RULES}{_FILES_RULES}"
-        f"{_TOOL_RULES} "
+        f"{_SITES_RULE}{_TOOL_RULES} "
         "A sandbox of it starts on a "
         "persona's first call to one of its tools in chat or an automation run. "
         "MUTATING — this call is blocked until the admin explicitly confirms it in the "
@@ -317,7 +354,7 @@ async def create_environment(
         "Update an execution environment by its id. Only the fields you provide "
         "change. 'tools', when given, REPLACES the whole declared-tool list — send "
         f"every tool to keep, in order. {_RUNNER_RULES}{_PACKAGE_RULES}{_FILES_RULES}"
-        f"{_TOOL_RULES} "
+        f"{_SITES_RULE}{_TOOL_RULES} "
         "MUTATING — this call is blocked "
         "until the admin explicitly confirms it in the panel; if declined, nothing changes."
     ),

@@ -1011,6 +1011,22 @@
           "title": "Internet Access",
           "type": "boolean"
         },
+        "network_allowlist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The sites internet_access is limited to: host names (`portal.example.com`) or one-level wildcards (`*.example.com`), at most 64, never a port or an IP address. Needs internet_access and requires.definition_schema 5. Absent: the whole public web. It is a suggestion: an import sets it, the admin may change it, and an update from a newer version keeps the admin's list (and says when the definition's differs).",
+          "title": "Network Allowlist"
+        },
         "exec_tool_enabled": {
           "default": false,
           "title": "Exec Tool Enabled",
