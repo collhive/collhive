@@ -208,6 +208,38 @@ describe("Update available", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("says a workspace update kept the site list and what the new version suggests", async () => {
+    routes["GET /api/admin/tools/environments/s1/update-preview?version=1.1.0"] = () =>
+      json({
+        ...SERVICE_PREVIEW,
+        kind: "workspace",
+        code_diff: null,
+        code_changed: false,
+        setting_changes: [],
+        secrets_missing: [],
+        workspace_changes: [],
+        suggested_network_allowlist: ["portal.example.com", "*.cdn.example.com"],
+      });
+    routes["POST /api/admin/tools/environments/s1/update"] = () =>
+      json({
+        kind: "workspace",
+        server_id: "s1",
+        version: "1.1.0",
+        setting_changes: [],
+        suggested_network_allowlist: ["portal.example.com", "*.cdn.example.com"],
+      });
+    const user = userEvent.setup();
+    renderNote("workspace");
+    await user.click(screen.getByRole("button", { name: "Review update" }));
+    expect(await screen.findByTestId("suggested-sites")).toHaveTextContent(
+      "suggests limiting internet access to portal.example.com, *.cdn.example.com. Updating keeps your own site list"
+    );
+    await user.click(screen.getByRole("button", { name: "Apply update" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Your site list was kept; this version suggests: portal.example.com, *.cdn.example.com."
+    );
+  });
+
   it("shows a refusal and does not report success", async () => {
     routes["GET /api/admin/tools/services/s1/update-preview?version=1.1.0"] = () =>
       json(

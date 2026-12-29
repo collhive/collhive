@@ -138,5 +138,24 @@ describe("export and import wording", () => {
     expect(wb["Declared tools"]).toBe("count_words, count_matches");
     expect(wb["Background processes"]).toBe("browser, cache");
     expect(wb["Python packages"]).toBeUndefined();
+
+    const limited = needLines({
+      ...base,
+      kind: "workspace",
+      needs: {
+        pip_packages: [],
+        npm_packages: [],
+        packages: [],
+        allow_install_scripts: false,
+        secrets: [],
+        tools: [],
+        tools_read_from_code: false,
+        internet_access: true,
+        network_allowlist: ["portal.example.com", "*.cdn.example.com"],
+      },
+    } as DefinitionPreviewResponse);
+    expect(limited.find((l) => l.label === "Internet")?.value).toBe(
+      "Only portal.example.com, *.cdn.example.com"
+    );
   });
 });

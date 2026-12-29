@@ -247,6 +247,10 @@ services:
       # volume is seeded from the image's /run/collhive-egress, owned by the
       # runner's user (10001). A fixed path — no env var.
       - egress_rules:/run/collhive-egress
+      # The egress proxy's report of the host names a workspace's site allowlist refused: the
+      # proxy writes it, this runner only reads it (read-only) and serves it to CollHive
+      # (`GET /egress/refusals`). Seeded from the image's directory, owned by uid 10001.
+      - egress_reports:/run/collhive-egress-reports:ro
       # The Docker socket — mounted here and NOWHERE else.
       - /var/run/docker.sock:/var/run/docker.sock
 
@@ -277,7 +281,8 @@ services:
       PROCESS_ROLE: egress-proxy
       EGRESS_PROXY_BIND: ${EGRESS_PROXY_BIND:-0.0.0.0:3128}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    # The image's own non-root user (10001); nothing to write but its log.
+    # The image's own non-root user (10001); it writes only its log and the refusal report (the
+    # egress_reports volume).
     read_only: true
     cap_drop:
       - ALL
@@ -308,6 +313,10 @@ services:
       # The per-sandbox egress rules, written by the sandbox runner: READ-ONLY here. Missing or invalid means every connection
       # is refused (fail closed).
       - egress_rules:/run/collhive-egress:ro
+      # The refused host names of a workspace's site allowlist, counted per workspace:
+      # read-WRITE here (the proxy writes it every few seconds when it changed); the runner
+      # mounts it read-only. Hosts and counts only.
+      - egress_reports:/run/collhive-egress-reports
 
   # Chat runners - OPT-IN capacity via the `chat-runners`
   # compose profile, so `docker compose up -d` without `--profile chat-runners`
@@ -496,5 +505,7 @@ volumes:
   backend_logs:
   # The sandbox runner writes, the egress proxy reads.
   egress_rules:
+  # The egress proxy writes, the sandbox runner reads.
+  egress_reports:
   caddy_data:
   caddy_config:

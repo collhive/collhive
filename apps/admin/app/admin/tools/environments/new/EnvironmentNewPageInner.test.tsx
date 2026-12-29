@@ -55,8 +55,8 @@ function routeFetch(onPost: (body: unknown) => Response) {
 }
 
 // These two tests drive ~35 form interactions through the whole page. They take
-// 1.5-3 s alone but still exceeded 20 s when the pre-push hook ran next to the
-// backend suite, so the budget is generous: it only has to catch
+// 1.5-3 s alone but still exceeded 20 s under load (a full suite beside
+// other work), so the budget is generous: it only has to catch
 // a hang, and a hang is caught well inside a minute.
 const LONG_FORM_TEST_TIMEOUT_MS = 60_000;
 
@@ -162,6 +162,7 @@ describe("EnvironmentNewPageInner", () => {
         files: [],
         daemons: [],
         internet_access: false,
+        network_allowlist: null,
         exec_tool_enabled: true,
         idle_timeout_seconds: 900,
         max_lifetime_seconds: 7200,
@@ -216,7 +217,7 @@ describe("EnvironmentNewPageInner", () => {
     "an only-when group: insert and rename reach inside it, and it turns back into plain arguments",
     async () => {
       // No per-keystroke delay, and room for a loaded host: it timed out at
-      // 5.16 s under a full pre-push run.
+      // 5.16 s under a full suite beside other work.
       const user = userEvent.setup({ delay: null });
       routeFetch(() => jsonResponse({ id: "x" }, 201));
       renderPage();
@@ -478,7 +479,7 @@ describe("EnvironmentNewPageInner", () => {
   it("explains what Internet access allows", () => {
     routeFetch(() => jsonResponse({}, 201));
     renderPage();
-    expect(screen.getByRole("switch", { name: "Internet access" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Internet access" })).toBeInTheDocument();
     expect(screen.getByTestId("environment-internet-note")).toHaveTextContent(
       "Through CollHive's egress proxy: public addresses on ports 80 and 443 only."
     );

@@ -87,6 +87,7 @@ from backend.sandbox_runner.schemas import (
     CreateSandboxRequest,
     DaemonInfo,
     DaemonList,
+    EgressRefusals,
     EnvironmentImagesRemoved,
     ExecCancelResponse,
     ExecRequest,
@@ -759,6 +760,14 @@ class SandboxRunnerClient:
             f"/environments/{environment_id}/images",
             timeout=timeout,
         )
+
+    async def egress_refusals(
+        self, *, timeout: float = SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS
+    ) -> EgressRefusals:
+        """The egress proxy's report of the host names a rule with a report key refused (a
+        workspace's site allowlist), as it wrote it: empty when it has written none. A runner
+        that predates the route answers 404 (a request error)."""
+        return await self._model(EgressRefusals, "GET", "/egress/refusals", timeout=timeout)
 
     async def list_service_data(
         self, *, timeout: float = SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS

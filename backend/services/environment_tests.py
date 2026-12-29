@@ -248,6 +248,8 @@ class ClaimedTest:
     helper_files: tuple[dict[str, Any], ...] = ()
     # The daemons (part of the image hash): the test's sandbox starts them.
     daemons: tuple[dict[str, Any], ...] = ()
+    # The sites the environment's internet access is limited to (empty: the whole public web).
+    network_allowlist: tuple[str, ...] = ()
     # The runner the test runs on - the environment's current one (its own choice,
     # else the default), read at the claim. None: the implicit dev runner.
     runner_id: UUID | None = None
@@ -298,6 +300,7 @@ async def claim_next_test() -> ClaimedTest | None:
             daemons=tuple(environment.daemons or ()),
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
+            network_allowlist=tuple(environment.network_allowlist or ()),
             tools=tuple(
                 ToolToCheck(name=t.name, program=argv_program(t.argv_template)) for t in tools
             ),

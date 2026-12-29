@@ -118,7 +118,7 @@ function renderComposer(client: ReturnType<typeof makeClient>, detail = automati
 
 // The board mounts only after the catalogue, personal-skill and detail fetches
 // resolve, and the first test in a worker also pays the cold import/transform
-// of the whole composer tree. Under the pre-push hook's CPU contention that
+// of the whole composer tree. Under CPU contention (e.g. a full suite beside other work) that
 // exceeded findBy's default 1 s.
 const BOARD_READY_TIMEOUT_MS = 10_000;
 

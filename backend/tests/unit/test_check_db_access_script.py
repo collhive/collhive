@@ -47,8 +47,8 @@ def _clean_git_env() -> dict[str, str]:
     """A copy of the process environment with every ``GIT_*`` var stripped.
 
     Found the hard way (while landing it): when this
-    test suite itself runs AS a git hook's subprocess (the repo's
-    ``pytest`` pre-commit/pre-push hook — see ``.pre-commit-config.yaml``),
+    test suite itself runs AS a git hook's subprocess (a run launched from
+    inside any git hook),
     git sets ``GIT_DIR``/``GIT_WORK_TREE``/``GIT_INDEX_FILE`` etc. in the
     hook process's environment for its OWN outer repo, and those vars are
     inherited by any child process unless explicitly cleared. Without this,
