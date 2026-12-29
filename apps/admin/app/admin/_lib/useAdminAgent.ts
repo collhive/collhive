@@ -17,7 +17,8 @@ import { chipOf, hydrateTurns } from "./hydrateTurns";
 /** Where the panel's socket stands: opening (or reopening), open, or given up on. */
 export type AdminAgentConnectionState = "connecting" | "open" | "lost";
 
-export const CONNECTION_LOST_DETAIL = "Connection lost before the answer finished";
+export const CONNECTION_LOST_DETAIL =
+  "Connection lost before the answer arrived. Reload the page to see what was saved.";
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
@@ -53,7 +54,12 @@ export function useAdminAgent() {
       setTurns((prev) =>
         prev.map((t) =>
           t.id === id && t.status === "pending"
-            ? { ...t, status: "error", errorDetail: CONNECTION_LOST_DETAIL }
+            ? {
+                ...t,
+                status: "error",
+                errorDetail: CONNECTION_LOST_DETAIL,
+                pendingConfirm: undefined,
+              }
             : t
         )
       );
@@ -87,11 +93,13 @@ export function useAdminAgent() {
       .then((conv) => {
         if (stale) return;
         // A token refresh re-runs this load while the conversation is already
-        // on screen. Replace the turns only if nothing was sent since the
-        // screen last matched the saved conversation (a turn made since may
-        // not be saved yet or complete, and a prepend would show every turn
-        // twice), and no Reset ran meanwhile (it would bring the cleared
-        // conversation back).
+        // on screen. Once anything was sent, such a reload does NOT replace
+        // the screen, until a Reset or a page reload: the answer is stored
+        // only after `done` is sent, so a reload right after `done` could
+        // replace a real answer with "No reply was stored". Before the first
+        // send the screen matches the saved conversation, and the replace is
+        // safe (and never a prepend, which would show every turn twice). A
+        // Reset that ran meanwhile would be undone by this load, so skip too.
         if (sendCountRef.current !== loadedSendCountRef.current) return;
         if (resetCountRef.current !== resetsBefore) return;
         loadedSendCountRef.current = sendCountRef.current;
@@ -302,6 +310,8 @@ export function useAdminAgent() {
   const reset = useCallback(async () => {
     resetCountRef.current += 1;
     await client.admin.resetAdminConversation();
+    // Screen and server are both empty now, so they match again.
+    loadedSendCountRef.current = sendCountRef.current;
     setTurns([]);
   }, [client]);
 

@@ -577,7 +577,9 @@ describe("useAdminAgent history reload on a token change", () => {
     const turns = result.current.agent.turns;
     expect(turns.map((t) => t.userText)).toEqual(["in flight"]);
     expect(turns[0].status).toBe("error");
-    expect(turns[0].errorDetail).toBe("Connection lost before the answer finished");
+    expect(turns[0].errorDetail).toBe(
+      "Connection lost before the answer arrived. Reload the page to see what was saved."
+    );
     expect(result.current.agent.isStreaming).toBe(false);
 
     const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
@@ -642,12 +644,20 @@ describe("useAdminAgent connection state", () => {
     act(() => {
       result.current.send("hello", {});
     });
+    ws.simulateMessage({
+      type: "confirm_request",
+      request_id: "r1",
+      tool: "create_automation_block",
+      arguments: {},
+    });
+    await waitFor(() => expect(result.current.turns[0].pendingConfirm).toBeDefined());
     act(() => {
       ws.readyState = FakeWebSocket.CLOSED;
       ws.onclose?.({ code: 1006 });
     });
     expect(result.current.isStreaming).toBe(false);
     expect(result.current.turns[0].status).toBe("error");
+    expect(result.current.turns[0].pendingConfirm).toBeUndefined();
   });
 });
 
