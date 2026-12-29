@@ -1,7 +1,19 @@
+import { appHeadMetadata, appViewport } from "@collhive/brand/pwa";
+import ServiceWorkerRegistration from "@collhive/chat-ui/src/components/ServiceWorkerRegistration";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { loadBranding } from "../lib/branding";
 import { webThemeStore } from "../lib/theme";
 import "./globals.css";
+
+// Installable app: the icons and Apple home-screen tags, and an edge-to-edge viewport
+// (`viewport-fit=cover`; the safe-area padding is on <body>, see `.chat-safe-area`).
+// The manifest link comes from app/manifest.ts. The <title> stays the tenant's display name.
+// Pages that sign someone in. The worker is installed on the page they land on afterwards.
+const SIGN_IN_PATHS = ["/login", "/setup", "/signed-out"];
+
+export const metadata: Metadata = appHeadMetadata("chat");
+export const viewport: Viewport = appViewport();
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const result = await loadBranding();
@@ -18,18 +30,21 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: fixed, non-user-controlled literal from @collhive/brand/theme's buildThemeInitScript — no user input reaches this string */}
         <script dangerouslySetInnerHTML={{ __html: webThemeStore.initScript }} />
         <title>{title}</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
       </head>
       <body
+        className="chat-safe-area"
         style={{
           height: "100dvh",
           margin: 0,
-          padding: 0,
           display: "flex",
           flexDirection: "column",
         }}
       >
         {children}
+        <ServiceWorkerRegistration
+          buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? "dev"}
+          skipPathPrefixes={SIGN_IN_PATHS}
+        />
       </body>
     </html>
   );

@@ -5,7 +5,7 @@
     ".": {
       "entry": ["scripts/*.{mjs,cjs,js}"],
       "project": ["scripts/**", "e2e/**", "*.ts"],
-      "ignoreDependencies": ["@biomejs/biome"]
+      "ignoreDependencies": ["@biomejs/biome", "sharp"]
     },
     "apps/admin": {
       "entry": ["scripts/*.cjs"],
