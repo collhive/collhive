@@ -1,6 +1,7 @@
 "use client";
 
 import { Input } from "@/app/admin/_components/Input";
+import { Pill } from "@/app/admin/_components/Pill";
 import { Select } from "@/app/admin/_components/Select";
 import {
   type EnvironmentErrors,
@@ -8,6 +9,7 @@ import {
   type ParamDraft,
   type ParamType,
   paramPath,
+  SECRET_KEYWORD,
 } from "@/lib/executionEnvironments";
 import { anchorProps } from "./anchorProps";
 import { CheckboxField } from "./CheckboxField";
@@ -65,6 +67,11 @@ export function ParameterRow({
           ))}
         </Select>
       </div>
+      {param.extra[SECRET_KEYWORD] === true && (
+        <div className="pb-2" data-testid={`${id}-secret`}>
+          <Pill variant="warn">Takes a secret</Pill>
+        </div>
+      )}
       <div className="pb-2">
         <CheckboxField
           id={`${id}-required`}

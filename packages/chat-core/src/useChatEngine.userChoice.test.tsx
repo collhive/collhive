@@ -539,3 +539,45 @@ describe("useChatEngine — a reload", () => {
     ]);
   });
 });
+
+describe("useChatEngine — a secret question", () => {
+  const SECRET = { label: "Password", tool: "Workspace · type", origin: "https://example.com" };
+
+  it("puts the secret card on the turn and sends the typed value once, never keeping it", async () => {
+    const { result, ws, turnId } = await bootAndSend();
+    await act(async () => {
+      ws.triggerFrame(prompt(turnId, { options: [], allow_other: false, secret: SECRET }));
+    });
+    expect(result.current.turns[0].userChoicePrompt?.secret).toEqual(SECRET);
+    await act(async () => {
+      result.current.answerUserChoice(turnId, { secretValue: "hunter2" });
+    });
+    expect(ws.sentFrames[ws.sentFrames.length - 1]).toEqual({
+      type: "user_choice_reply",
+      request_id: "req-1",
+      turn_id: turnId,
+      conversation_id: "conv-1",
+      answer: [],
+      other_text: null,
+      declined: false,
+      secret_value: "hunter2",
+    });
+    const turn = result.current.turns[0];
+    expect(turn.userChoices?.[0].secret).toEqual(SECRET);
+    // The value is in no state of the engine.
+    expect(JSON.stringify(result.current.turns)).not.toContain("hunter2");
+  });
+
+  it("Skip sends no value", async () => {
+    const { result, ws, turnId } = await bootAndSend();
+    await act(async () => {
+      ws.triggerFrame(prompt(turnId, { options: [], allow_other: false, secret: SECRET }));
+    });
+    await act(async () => {
+      result.current.answerUserChoice(turnId, { declined: true });
+    });
+    const sent = ws.sentFrames[ws.sentFrames.length - 1];
+    expect(sent.declined).toBe(true);
+    expect("secret_value" in sent).toBe(false);
+  });
+});

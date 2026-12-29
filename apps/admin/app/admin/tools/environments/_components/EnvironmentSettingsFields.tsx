@@ -3,6 +3,7 @@
 import { Input } from "@/app/admin/_components/Input";
 import { Toggle } from "@/app/admin/system/_components/Toggle";
 import {
+  draftTakesSecrets,
   ENVIRONMENT_HELPER_MAX_BYTES_MAX,
   ENVIRONMENT_HELPER_MAX_BYTES_MIN,
   ENVIRONMENT_HELPER_MAX_COUNT_MAX,
@@ -19,6 +20,7 @@ import {
   ENVIRONMENT_STREAM_MAX_FRAME_BYTES_MIN,
   type EnvironmentDraft,
   type EnvironmentErrors,
+  WORKSPACE_TAKES_SECRETS_NOTICE,
 } from "@/lib/executionEnvironments";
 
 type SettingsPatch = Partial<
@@ -54,6 +56,7 @@ export function EnvironmentSettingsFields({
   onChange: (patch: SettingsPatch) => void;
   errors: EnvironmentErrors;
 }) {
+  const takesSecrets = draftTakesSecrets(draft);
   return (
     <div className="flex flex-col gap-4">
       <div
@@ -152,12 +155,24 @@ export function EnvironmentSettingsFields({
         <Toggle
           id="environment-exec-tool"
           label="Exec tool"
-          checked={draft.execToolEnabled}
+          checked={draft.execToolEnabled && !takesSecrets}
+          disabled={takesSecrets}
+          describedBy={takesSecrets ? "environment-secrets-note" : undefined}
           onChange={(v) => onChange({ execToolEnabled: v })}
         />
         <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
           Adds the built-in exec tool, which lets the model run any command inside the sandbox.
         </p>
+        {takesSecrets ? (
+          <p
+            id="environment-secrets-note"
+            data-testid="environment-secrets-note"
+            className="text-xs"
+            style={{ color: "var(--color-text-muted)" }}
+          >
+            {WORKSPACE_TAKES_SECRETS_NOTICE}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-col gap-1">
         <Toggle

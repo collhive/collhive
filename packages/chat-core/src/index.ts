@@ -420,6 +420,7 @@ export type {
   UserChoiceCard,
   UserChoiceOption,
   UserChoicePrompt,
+  UserChoiceSecret,
 } from "./types";
 // The quiet "This message can't be read." line standing in for a stored message the server could not decrypt
 export { UNREADABLE_NOTE_TEXT } from "./unreadableNote";
@@ -468,14 +469,20 @@ export { usePromptHistory } from "./usePromptHistory";
 export type { PromptHistorySearch } from "./usePromptHistorySearch";
 export { usePromptHistorySearch } from "./usePromptHistorySearch";
 export {
+  canSubmitSecret,
   canSubmitUserChoice,
   describeUserChoice,
+  secretTargetLine,
   toUserChoiceCard,
   USER_CHOICE_ANNOUNCEMENT,
   USER_CHOICE_FRAMING,
   USER_CHOICE_OTHER_LABEL,
   USER_CHOICE_OTHER_MAX_CHARS,
   USER_CHOICE_OTHER_PLACEHOLDER,
+  USER_CHOICE_SECRET_ANNOUNCEMENT,
+  USER_CHOICE_SECRET_FIELD_LABEL,
+  USER_CHOICE_SECRET_MAX_CHARS,
+  USER_CHOICE_SECRET_PRIVACY,
   USER_CHOICE_SKIP_LABEL,
   USER_CHOICE_SKIPPED_TEXT,
   USER_CHOICE_SUBMIT_LABEL,

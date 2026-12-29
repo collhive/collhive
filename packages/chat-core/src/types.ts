@@ -151,6 +151,20 @@ export type ToolLimitPrompt = {
   hardLimit: number | null;
 };
 
+/**
+ * What a SECRET `ask_user` question is for (decision 2026-12-29): the card has one masked field
+ * instead of options, and what is typed goes to one tool and never to the assistant. Plain text
+ * written by the model; never a value.
+ */
+export type UserChoiceSecret = {
+  /** What the value is, e.g. "Password for your example.com account". */
+  label: string;
+  /** The tool that will use it, as "Server · tool". */
+  tool: string;
+  /** The site it is for (`https://host[:port]`), when the assistant named one. */
+  origin: string | null;
+};
+
 /** One option of an `ask_user` question: plain text, written by the model. */
 export type UserChoiceOption = { label: string; description?: string | null };
 
@@ -170,6 +184,8 @@ export type UserChoicePrompt = {
   multiple: boolean;
   /** Offer an "Other" row with a text field. */
   allowOther: boolean;
+  /** Set for a secret question: one masked field, no options. */
+  secret?: UserChoiceSecret;
 };
 
 /** One argument of a tool card: plain text, the value already shortened by the server. */
@@ -220,6 +236,8 @@ export type UserChoiceCard = {
   answer: string[];
   /** What was typed under Other. */
   otherText: string | null;
+  /** Set for a secret question: the card says "You gave: <label>" and never a value. */
+  secret?: UserChoiceSecret;
   /**
    * Set while the card is the employee's own optimistic answer on this device
    * (the prompt's request id): dropped when the server says the question is

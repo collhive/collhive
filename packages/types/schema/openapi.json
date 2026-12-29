@@ -23826,6 +23826,7 @@
                   "secret_input_invalid",
                   "secret_input_in_argv",
                   "too_many_secret_inputs",
+                  "workspace_takes_secrets",
                   "argv_template_invalid",
                   "argv_program_templated",
                   "argv_placeholder_unknown",
@@ -26844,13 +26845,23 @@
           "position": {
             "type": "integer",
             "title": "Position"
+          },
+          "takes_secret": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Takes Secret",
+            "description": "The inputs that take a secret the employee types (``x-collhive-secret``): the assistant\nnever sees the value; empty for a tool that takes none.",
+            "readOnly": true
           }
         },
         "type": "object",
         "required": [
           "name",
           "argv_template",
-          "position"
+          "position",
+          "takes_secret"
         ],
         "title": "EnvironmentToolResponse"
       },
@@ -27484,6 +27495,7 @@
               "secret_input_invalid",
               "secret_input_in_argv",
               "too_many_secret_inputs",
+              "workspace_takes_secrets",
               "argv_template_invalid",
               "argv_program_templated",
               "argv_placeholder_unknown",
@@ -27827,6 +27839,12 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "takes_secrets": {
+            "type": "boolean",
+            "title": "Takes Secrets",
+            "description": "A declared tool has a secret input: the workspace then offers no model-written code\n(no command tool, no file writing, no helpers).",
+            "readOnly": true
           }
         },
         "type": "object",
@@ -27858,7 +27876,8 @@
           "test_status",
           "running_sessions",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "takes_secrets"
         ],
         "title": "ExecutionEnvironmentResponse"
       },
@@ -38992,12 +39011,22 @@
             "type": "boolean",
             "title": "Streams By Definition",
             "default": false
+          },
+          "takes_secret": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Takes Secret",
+            "description": "The inputs that take a secret the employee types (``x-collhive-secret``): the assistant\nnever sees the value; empty for a tool that takes none.",
+            "readOnly": true
           }
         },
         "type": "object",
         "required": [
           "name",
-          "input_schema"
+          "input_schema",
+          "takes_secret"
         ],
         "title": "ServiceToolResponse",
         "description": "One tool of a revision. For a stdio MCP service ``read_only`` /\n``destructive`` are the EFFECTIVE flags (the admin's override, else the server's own\nannotation, which is ``server_read_only`` / ``server_destructive``), and ``enabled`` is\nthe admin's live switch - a disabled tool is not offered to employees and cannot run."

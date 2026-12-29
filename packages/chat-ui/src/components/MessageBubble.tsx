@@ -27,6 +27,7 @@ import RecoveryLine from "./RecoveryLine";
 import RequestContextBlock from "./RequestContextBlock";
 import RetryControl from "./RetryControl";
 import SaveAsChip from "./SaveAsChip";
+import SecretQuestionPrompt from "./SecretQuestionPrompt";
 import SecretRevealBox from "./SecretRevealBox";
 import SummaryNote from "./SummaryNote";
 import ToolConfirmPrompt from "./ToolConfirmPrompt";
@@ -99,7 +100,12 @@ interface Props {
    */
   onUserChoiceAnswer?: (
     turnId: string,
-    reply: { answer?: string[]; otherText?: string | null; declined?: boolean }
+    reply: {
+      answer?: string[];
+      otherText?: string | null;
+      declined?: boolean;
+      secretValue?: string;
+    }
   ) => void;
   /**
    * The reveal box's value fetch and dismiss (`useChatEngine`'s `revealSecret`
@@ -610,12 +616,20 @@ export default function MessageBubble({
           ))}
 
           {/* The open question: radios/checkboxes, Other, Submit / Skip */}
-          {turn.status === "pending" && turn.userChoicePrompt && onUserChoiceAnswer && (
-            <UserChoicePrompt
-              prompt={turn.userChoicePrompt}
-              onAnswer={(reply) => onUserChoiceAnswer(turn.id, reply)}
-            />
-          )}
+          {turn.status === "pending" &&
+            turn.userChoicePrompt &&
+            onUserChoiceAnswer &&
+            (turn.userChoicePrompt.secret ? (
+              <SecretQuestionPrompt
+                prompt={turn.userChoicePrompt}
+                onAnswer={(reply) => onUserChoiceAnswer(turn.id, reply)}
+              />
+            ) : (
+              <UserChoicePrompt
+                prompt={turn.userChoicePrompt}
+                onAnswer={(reply) => onUserChoiceAnswer(turn.id, reply)}
+              />
+            ))}
 
           {/* A tool that asks before running: Approve / Decline. Plain text. */}
           {turn.status === "pending" && turn.toolConfirmPrompt && onToolConfirm && (
