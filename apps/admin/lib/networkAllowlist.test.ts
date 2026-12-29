@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  canonicalSites,
-  checkSiteEntry,
-  ENVIRONMENT_MAX_SITES,
-  PUBLIC_SITES_ONLY_TEXT,
-} from "./networkAllowlist";
+import { checkSiteEntry, ENVIRONMENT_MAX_SITES, PUBLIC_SITES_ONLY_TEXT } from "./networkAllowlist";
 
 describe("checkSiteEntry", () => {
   it("accepts a host name and a one-level wildcard, in canonical form", () => {
@@ -35,11 +30,13 @@ describe("checkSiteEntry", () => {
     expect(checkSiteEntry("a..b").error).toMatch(/Not a valid host name/);
   });
 
-  it("drops a repeat when it writes the stored form", () => {
-    expect(canonicalSites(["A.example.com", "a.example.com", "bad:1", "*.b.example.com"])).toEqual([
-      "a.example.com",
-      "*.b.example.com",
-    ]);
+  it("refuses a name whose two IDNA forms differ and asks for the xn-- form", () => {
+    for (const raw of ["faß.de", "ΟΔΟΣ.gr".replace("Σ", "ς"), "a\u200db.example.com"]) {
+      expect(checkSiteEntry(raw).error, raw).toMatch(/xn--/);
+    }
+  });
+
+  it("has a cap of 64 sites", () => {
     expect(ENVIRONMENT_MAX_SITES).toBe(64);
   });
 });

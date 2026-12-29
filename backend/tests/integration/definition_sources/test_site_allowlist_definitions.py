@@ -154,3 +154,65 @@ async def test_an_update_keeps_the_admins_list_and_reports_a_different_suggestio
         assert (await client.get(f"{ENVS}/{env_id}")).json()["network_allowlist"] == [
             "mine.example.com"
         ]
+
+
+async def test_an_update_turning_internet_on_applies_the_list_and_turning_it_off_removes_it(
+    db, admin, source_fixture
+):
+    base = fixture_files("text_tools")
+    document = yaml.safe_load(base["definition.yaml"])
+    document.pop("version")
+    document["requires"] = {**document["requires"], "definition_schema": 5}
+    async with client_for(make_app(admin)) as client:
+        sid = (
+            await client.post(SOURCES, json={"display_name": "Acme", "base_url": BASE_URL})
+        ).json()["id"]
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        use = {
+            "source_id": sid,
+            "kind": "workspace",
+            "definition_id": "text-tools",
+            "version": "1.0.0",
+            "display_name": "Text",
+        }
+        env_id = (await client.post(f"{DEFS}/catalog/use", json=use)).json()["server_id"]
+        got = (await client.get(f"{ENVS}/{env_id}")).json()
+        assert got["internet_access"] is False and got["network_allowlist"] is None
+
+        # 1.1.0 turns internet on, limited to one site: with no admin list to keep, it applies.
+        source_fixture.add_version(
+            bump(
+                base,
+                "1.1.0",
+                **{**document, "internet_access": True, "network_allowlist": ["only.example.com"]},
+            )
+        )
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        shown = (await client.get(f"{ENVS}/{env_id}/update-preview")).json()
+        change = next(c for c in shown["workspace_changes"] if c["field"] == "network_allowlist")
+        assert (change["before"], change["after"]) == ("(none)", "only.example.com")
+        assert shown["suggested_network_allowlist"] is None
+        out = await client.post(f"{ENVS}/{env_id}/update", json={})
+        assert out.status_code == 200, out.text
+        assert out.json()["suggested_network_allowlist"] is None
+        got = (await client.get(f"{ENVS}/{env_id}")).json()
+        assert got["internet_access"] is True
+        assert got["network_allowlist"] == ["only.example.com"]
+
+        # 1.2.0 turns internet off: the list goes with it, and the preview says so.
+        source_fixture.add_version(bump(base, "1.2.0", **{**document, "internet_access": False}))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        shown = (await client.get(f"{ENVS}/{env_id}/update-preview")).json()
+        change = next(c for c in shown["workspace_changes"] if c["field"] == "network_allowlist")
+        assert change["before"] == "only.example.com"
+        assert change["after"] == "removed (internet access is off)"
+        assert (await client.post(f"{ENVS}/{env_id}/update", json={})).status_code == 200
+        got = (await client.get(f"{ENVS}/{env_id}")).json()
+        assert got["internet_access"] is False and got["network_allowlist"] is None
+
+        # 1.3.0 turns internet on with no list: the whole public web.
+        source_fixture.add_version(bump(base, "1.3.0", **{**document, "internet_access": True}))
+        await client.post(f"{SOURCES}/{sid}/refresh")
+        assert (await client.post(f"{ENVS}/{env_id}/update", json={})).status_code == 200
+        got = (await client.get(f"{ENVS}/{env_id}")).json()
+        assert got["internet_access"] is True and got["network_allowlist"] is None

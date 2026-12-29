@@ -281,7 +281,8 @@ services:
       PROCESS_ROLE: egress-proxy
       EGRESS_PROXY_BIND: ${EGRESS_PROXY_BIND:-0.0.0.0:3128}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    # The image's own non-root user (10001); nothing to write but its log.
+    # The image's own non-root user (10001); it writes only its log and the refusal report (the
+    # egress_reports volume).
     read_only: true
     cap_drop:
       - ALL

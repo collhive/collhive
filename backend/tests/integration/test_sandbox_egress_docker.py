@@ -70,7 +70,7 @@ from backend.constants import (
 from backend.sandbox_runner.config import EgressSettings, resolve_docker_host
 from backend.sandbox_runner.docker_backend import DockerHandle
 from backend.sandbox_runner.sandboxes import SandboxService, sandbox_image_tag
-from backend.sandbox_runner.schemas import CreateSandboxRequest
+from backend.sandbox_runner.schemas import CreateSandboxRequest, EgressRefusals
 
 _REPO_BACKEND = Path(__file__).resolve().parents[2]
 _PROXY_PORT = 3128
@@ -141,6 +141,11 @@ if _SKIP_REASON is not None:
 
 _HOST_NAME = "lan-target.test"
 
+# `host:port` and `ip:port` entries (a destination that may be private) are a SERVICE's: a
+# workspace's rule names public hosts only and the runner refuses such an entry. proxy_env sets
+# HTTP_PROXY in the sandbox, which these tests speak to the proxy through.
+SERVICE_SANDBOX = {"max_concurrent_calls": 1, "proxy_env": True}
+
 
 def _host_lan_ip() -> str | None:
     """This host's private address on its default route (a target that is
@@ -181,7 +186,9 @@ class Egress:
         self.extra_containers: list[str] = []
         self.extra_networks: list[str] = []
 
-    async def create(self, *, internet_access: bool, egress: dict | None = None) -> str:
+    async def create(
+        self, *, internet_access: bool, egress: dict | None = None, service: dict | None = None
+    ) -> str:
         assert self.service is not None
         info = await self.service.create(
             CreateSandboxRequest.model_validate(
@@ -193,6 +200,7 @@ class Egress:
                     "max_lifetime": 1200,
                     "internet_access": internet_access,
                     **({"egress": egress} if egress is not None else {}),
+                    **({"service": service} if service is not None else {}),
                 }
             )
         )
@@ -680,6 +688,7 @@ async def test_an_allowlist_sandbox_reaches_only_its_listed_destinations(egress)
                     "*.public-only.test",
                 ],
             },
+            service=SERVICE_SANDBOX,
         )
         document = json.loads(egress.rules_file.read_text())
         [(subnet, rule)] = document["rules"].items()
@@ -727,6 +736,7 @@ async def test_a_listed_host_inside_a_docker_network_is_still_refused(egress):
     sandbox_id = await egress.create(
         internet_access=True,
         egress={"kind": "allowlist", "entries": [f"{docker_ip}:7777", "db-target:7777"]},
+        service=SERVICE_SANDBOX,
     )
     document = json.loads(egress.rules_file.read_text())
     target_net = await (
@@ -785,7 +795,7 @@ async def test_a_workspace_site_list_refuses_other_hosts_and_reports_them(egress
     deadline = time.monotonic() + 40
     hosts: dict = {}
     while time.monotonic() < deadline:
-        report = await egress.service.egress_refusals()
+        report = EgressRefusals.model_validate_json(await egress.service.egress_refusals())
         hosts = report.refusals.get(egress.env_id, {})
         if "unlisted.example.org" in hosts and "a.b.example.net" in hosts:
             break
@@ -806,6 +816,7 @@ async def test_a_lost_rules_file_refuses_everything_until_the_sweep_rebuilds_it(
         sandbox_id = await egress.create(
             internet_access=True,
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
+            service=SERVICE_SANDBOX,
         )
         first = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
         if "200" not in first.stdout:
@@ -874,6 +885,7 @@ async def test_proxychains_reaches_a_listed_tcp_service_and_nothing_else(egress_
         sandbox_id = await egress.create(
             internet_access=True,
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
+            service=SERVICE_SANDBOX,
         )
         listed = await egress.bash(sandbox_id, _PROXYCHAINS_CALL, _HOST_NAME, str(host_port))
         if listed.stdout.strip().startswith("FAILED"):

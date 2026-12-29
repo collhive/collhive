@@ -61,17 +61,35 @@ export function EnvironmentBlockedSitesCard({
       setProblem({ host, text: `${host} cannot be added: ${checked.error}` });
       return;
     }
-    if (list && list.length >= ENVIRONMENT_MAX_SITES) {
-      setProblem({
-        host,
-        text: `The list is full (${ENVIRONMENT_MAX_SITES} sites). Remove one, or use a wildcard like *.${host.split(".").slice(1).join(".")}.`,
-      });
-      return;
-    }
     setAdding(host);
     try {
+      // The list on screen may be stale (another admin, the assistant): append to the current one.
+      const fresh = await client.admin.getExecutionEnvironment(environment.id);
+      const current = fresh.network_allowlist ?? null;
+      if (current === null) {
+        // The list was removed meanwhile: the page takes the current workspace (and this card
+        // goes with the list); nothing is added.
+        onSaved(fresh);
+        return;
+      }
+      if (current.includes(host)) {
+        onSaved(fresh);
+        await load();
+        return;
+      }
+      if (current.length >= ENVIRONMENT_MAX_SITES) {
+        // A wildcard stands for one name in front of its domain: only a name with a parent that is
+        // itself a domain (three labels or more) has a useful one.
+        const labels = host.split(".");
+        const parent = labels.length >= 3 ? labels.slice(1).join(".") : null;
+        setProblem({
+          host,
+          text: `The list is full (${ENVIRONMENT_MAX_SITES} sites). Remove one${parent ? `, or replace several with a wildcard such as *.${parent}` : ""}.`,
+        });
+        return;
+      }
       const saved = await client.admin.patchExecutionEnvironment(environment.id, {
-        network_allowlist: [...(list ?? []), checked.entry],
+        network_allowlist: [...current, host],
       });
       onSaved(saved);
       await load();

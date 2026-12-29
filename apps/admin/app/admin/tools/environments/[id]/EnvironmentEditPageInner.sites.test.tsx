@@ -9,7 +9,7 @@
  *   1. Internet access is one control with three states; "Only these sites" shows the list editor,
  *      its help text and the "next sandbox" note; the other states show no list.
  *   2. An entry is checked as it is typed: a port or an IP address says why.
- *   3. Saving sends the canonical list; choosing "Public web" sends null (which removes it).
+ *   3. Saving sends what was typed (the server canonicalises); choosing "Public web" sends null (which removes it).
  *   4. A server refusal lands under the entry it names.
  *   5. The Blocked sites card exists only with a list, shows host, count and last seen, says so
  *      when empty, and "Add to the list" is one save with the host added; an invalid host does
@@ -181,7 +181,7 @@ describe("Internet access with a site list", () => {
     expect(screen.getByText(/public sites only/)).toBeInTheDocument();
   });
 
-  it("saves the canonical list, and 'Public web' sends null", async () => {
+  it("sends what was typed, one entry per row, and 'Public web' sends null", async () => {
     const patches: Record<string, unknown>[] = [];
     route(ENV, patches);
     renderPage();
@@ -194,7 +194,7 @@ describe("Internet access with a site list", () => {
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toMatchObject({
       internet_access: true,
-      network_allowlist: ["portal.example.com", "*.cdn.example.com"],
+      network_allowlist: ["Portal.Example.com", "*.CDN.example.com"],
     });
 
     await user.click(screen.getByRole("radio", { name: "Public web" }));
@@ -260,6 +260,34 @@ describe("Blocked sites card", () => {
     await user.click(screen.getByRole("button", { name: "Add fonts.example.org to the list" }));
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toEqual({ network_allowlist: ["example.com", "fonts.example.org"] });
+  });
+
+  it("appends to the list as it is now, not the one on screen", async () => {
+    const patches: Record<string, unknown>[] = [];
+    route({ ...ENV, network_allowlist: ["example.com"] }, patches, { blocked: BLOCKED });
+    renderPage();
+    const button = await screen.findByRole("button", { name: "Add fonts.example.org to the list" });
+    // Meanwhile someone else added a site.
+    route({ ...ENV, network_allowlist: ["example.com", "other.example.com"] }, patches, {
+      blocked: BLOCKED,
+    });
+    await userEvent.setup().click(button);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({
+      network_allowlist: ["example.com", "other.example.com", "fonts.example.org"],
+    });
+  });
+
+  it("adds nothing when the list was removed meanwhile", async () => {
+    const patches: Record<string, unknown>[] = [];
+    route({ ...ENV, network_allowlist: ["example.com"] }, patches, { blocked: BLOCKED });
+    renderPage();
+    const button = await screen.findByRole("button", { name: "Add fonts.example.org to the list" });
+    route({ ...ENV, network_allowlist: null }, patches, { blocked: BLOCKED });
+    await userEvent.setup().click(button);
+    // The page takes the current workspace: no list, so no card, and nothing was patched.
+    await waitFor(() => expect(screen.queryByText("Blocked sites")).toBeNull());
+    expect(patches).toHaveLength(0);
   });
 
   it("does nothing for a host that cannot be an entry, and says why", async () => {

@@ -52,6 +52,15 @@ def _is_name(host: str) -> bool:
     return normalise_host(host) == host
 
 
+def _entry_size(host: str, entry: dict[str, int]) -> int:
+    """The bytes one host certainly saves when cut: `"host":{...}` (its comma may stay)."""
+    return (
+        len(json.dumps(host))
+        + len(json.dumps(entry, separators=(",", ":"), sort_keys=True))
+        + 1  # the colon
+    )
+
+
 class RefusalReport:
     """The in-memory counters and their file."""
 
@@ -100,26 +109,39 @@ class RefusalReport:
         return max((h["last_seen"] for h in hosts.values()), default=0)
 
     def document(self) -> bytes:
-        """The file's content, trimmed (oldest hosts first) to the size cap."""
+        """The file's content, trimmed (oldest hosts first) to the size cap. Linear: each entry's
+        serialised size is computed once and the oldest are cut until the total fits, never by
+        re-serialising the whole report after each cut."""
         refusals: dict[str, Any] = {k: dict(v) for k, v in self._counts.items()}
-        while True:
-            content = json.dumps(
-                {"version": EGRESS_REPORTS_FILE_VERSION, "refusals": refusals},
+
+        def dump(body: dict[str, Any]) -> bytes:
+            return json.dumps(
+                {"version": EGRESS_REPORTS_FILE_VERSION, "refusals": body},
                 separators=(",", ":"),
                 sort_keys=True,
             ).encode()
-            if len(content) <= self._max_bytes or not refusals:
-                return content
-            key, host = min(
-                ((k, h) for k, hosts in refusals.items() for h in hosts),
-                key=lambda kh: refusals[kh[0]][kh[1]]["last_seen"],
-                default=(None, None),
-            )
-            if key is None:
-                return content
+
+        content = dump(refusals)
+        if len(content) <= self._max_bytes:
+            return content
+        # An entry's bytes: its host name, its counters and the two separators. The total is only
+        # ever over-counted (a comma or a key's own bytes stay in it after a cut), so the result
+        # fits; it may drop an entry more than strictly needed.
+        entries = sorted(
+            (
+                (hosts_entry["last_seen"], key, host, _entry_size(host, hosts_entry))
+                for key, hosts in refusals.items()
+                for host, hosts_entry in hosts.items()
+            ),
+            key=lambda e: e[0],
+        )
+        total = len(content)
+        for _last_seen, key, host, size in entries:
+            if total <= self._max_bytes:
+                break
             del refusals[key][host]
-            if not refusals[key]:
-                del refusals[key]
+            total -= size
+        return dump({k: v for k, v in refusals.items() if v})
 
     def flush(self) -> bool:
         """Write the file when something changed since the last write. True when it wrote.

@@ -290,12 +290,26 @@ def parse_entries(raw: Iterable[str]) -> tuple[Entry, ...]:
 PUBLIC_ONLY_MESSAGE = "a workspace reaches public sites only: use a host name, without a port"
 
 
+# The four characters the two IDNA standards encode differently (IDNA2003 maps the first two to
+# `ss` and `σ` and drops the joiners; IDNA2008 keeps all four): a name with one of them has two
+# ASCII forms, and a client that picks the other would never match the entry.
+_IDNA_DEVIATIONS = "\u00df\u03c2\u200c\u200d"
+
+
 def parse_public_entry(raw: str) -> HostEntry:
     """A workspace's allowlist entry: `host` or `*.host` and nothing else. An
     IP literal or a port, in any form, is refused with `PUBLIC_ONLY_MESSAGE`
-    (the grammar's own errors for what is not an entry at all)."""
+    (the grammar's own errors for what is not an entry at all). A name whose
+    IDNA2003 and IDNA2008 forms differ (ß, a final sigma, a joiner) is refused:
+    write it in its `xn--` form."""
     if isinstance(raw, str):
         text = raw.strip()
+        if any(c in _IDNA_DEVIATIONS for c in text):
+            raise RuleError(
+                f"{text!r}: this name has two internationalised forms (a character such as ß, "
+                "a final sigma or a joiner is encoded differently by IDNA2003 and IDNA2008): "
+                "write it in its xn-- form"
+            )
         if ":" in text or "[" in text or _literal(text) is not None:
             raise RuleError(f"{text!r}: {PUBLIC_ONLY_MESSAGE}")
     entry = parse_entry(raw)

@@ -607,8 +607,10 @@ def _suggested_sites(current: Any, definition: WorkspaceDefinition) -> list[str]
     """The site list the definition suggests when it differs from the record's own, else None.
     An update never applies it: the admin's list is kept."""
     suggested = definition.network_allowlist
-    if suggested is None:
+    if suggested is None or not definition.internet_access:
         return None
+    if not current.internet_access:
+        return None  # the record had no internet: there is no admin list to keep, it is applied
     mine = list(current.network_allowlist) if current.network_allowlist is not None else None
     try:
         suggested = canonical_workspace_allowlist(suggested)
@@ -617,17 +619,37 @@ def _suggested_sites(current: Any, definition: WorkspaceDefinition) -> list[str]
     return suggested if suggested != mine else None
 
 
+def _sites_after(current: Any, definition: WorkspaceDefinition) -> tuple[bool, list[str] | None]:
+    """Whether an update changes the record's site list, and to what. The admin's list is kept
+    while internet access stays on; the two moments it is not: a definition that turns internet
+    access off removes it (a list needs internet access), and one that turns it ON from off takes
+    the definition's own (there was no admin list to keep)."""
+    if not definition.internet_access:
+        return (current.network_allowlist is not None), None
+    if not current.internet_access:
+        wanted = definition.network_allowlist
+        listed = canonical_workspace_allowlist(wanted) if wanted is not None else None
+        return (listed != current.network_allowlist), listed
+    return False, None
+
+
 def _site_list_changes(current: Any, definition: WorkspaceDefinition) -> list[Any]:
-    """The only way an update touches the admin's site list: a definition that turns internet
-    access off removes it (a list needs internet access)."""
-    if definition.internet_access or not current.network_allowlist:
+    """The change the update makes to the site list, when it makes one (see `_sites_after`)."""
+    changed, value = _sites_after(current, definition)
+    if not changed:
         return []
+    before = ", ".join(current.network_allowlist) if current.network_allowlist else _NONE
+    if value is None:
+        after = (
+            "removed (internet access is off)"
+            if not definition.internet_access
+            else "the whole public web"
+        )
+    else:
+        after = ", ".join(value)
     return [
         DefinitionChange(
-            field="network_allowlist",
-            label="Sites it may reach",
-            before=", ".join(current.network_allowlist),
-            after="removed (internet access is off)",
+            field="network_allowlist", label="Sites it may reach", before=before, after=after
         )
     ]
 
@@ -1176,6 +1198,7 @@ async def apply_workspace_update(
     view = await _workspace_view(server_id, version)
     d = view.definition
     tools = [EnvironmentToolSpec.model_validate(t.model_dump()) for t in d.tools]
+    current_env = view.current
     if view.definition.requires.definition_schema < WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA:
         # A definition that predates the live view cannot state it: the admin's choice for a tool
         # of the same name stays (the tools are replaced whole, which would switch it off).
@@ -1205,9 +1228,13 @@ async def apply_workspace_update(
         **({"daemons": list(d.daemons or [])} if _workspace_daemons_stated(d) else {}),
         internet_access=d.internet_access,
         # The admin's site list is kept, whatever the definition suggests (see
-        # `suggested_network_allowlist` of the answer); a definition that turns the internet off
-        # takes the list with it, since a list needs internet access.
-        **({"network_allowlist": None} if not d.internet_access else {}),
+        # `suggested_network_allowlist` of the answer), except when internet access turns off (the
+        # list goes with it) or on (the definition's own list applies): see `_sites_after`.
+        **(
+            {"network_allowlist": _sites_after(current_env, d)[1]}
+            if _sites_after(current_env, d)[0]
+            else {}
+        ),
         exec_tool_enabled=d.exec_tool_enabled,
         idle_timeout_seconds=d.idle_timeout_seconds,
         max_lifetime_seconds=d.max_lifetime_seconds,

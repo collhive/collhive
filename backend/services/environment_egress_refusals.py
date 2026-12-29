@@ -219,7 +219,11 @@ async def poll_runner(runner_id: UUID | None) -> int:
 
 async def poll_all() -> int:
     """One pass over every runner (the housekeeping loop's): nothing is read while no workspace
-    has a site list. One failing runner never stops the others. Returns the rows changed."""
+    has a site list (old rows are purged regardless). One failing runner never stops the others.
+    Returns the rows changed."""
+    # Old rows go whether or not a list is still set (a workspace that dropped its list keeps
+    # its rows until they age out).
+    await purge_old()
     if not await _any_list():
         return 0
     changed = 0
@@ -228,7 +232,6 @@ async def poll_all() -> int:
             changed += await poll_runner(runner_id)
         except Exception:
             logger.exception("egress refusals: reading runner %s failed", runner_id)
-    await purge_old()
     return changed
 
 

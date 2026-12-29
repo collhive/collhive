@@ -15,7 +15,7 @@ import {
   validateDaemons,
 } from "@/lib/environmentDaemons";
 import { type FileDraft, fileBodyOf, fileDraftOf, validateFiles } from "@/lib/environmentFiles";
-import { canonicalSites, checkSiteEntry, ENVIRONMENT_MAX_SITES } from "@/lib/networkAllowlist";
+import { checkSiteEntry, ENVIRONMENT_MAX_SITES } from "@/lib/networkAllowlist";
 import { GPU_REFUSAL_CODES, gpuKindOf } from "@/lib/sandboxGpus";
 import {
   type EnvironmentSizeBody,
@@ -1227,11 +1227,10 @@ export function environmentBodyOf(
     files: draft.files.map(fileBodyOf),
     daemons: draft.daemons.map(daemonBodyOf),
     internet_access: draft.internetAccess,
-    // null is the whole public web (and, on an edit, removes a list).
+    // What was typed, one entry per row (so a refusal's index is the admin's own row); the server
+    // canonicalises. null is the whole public web (and, on an edit, removes a list).
     network_allowlist:
-      draft.internetAccess && draft.sitesOnly
-        ? canonicalSites(draft.sites.map((s) => s.value))
-        : null,
+      draft.internetAccess && draft.sitesOnly ? draft.sites.map((s) => s.value.trim()) : null,
     exec_tool_enabled: draft.execToolEnabled,
     idle_timeout_seconds: Number(draft.idleTimeout),
     max_lifetime_seconds: Number(draft.maxLifetime),

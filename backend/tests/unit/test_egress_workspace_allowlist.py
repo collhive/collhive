@@ -10,7 +10,12 @@ from ipaddress import ip_address, ip_network
 
 import pytest
 
-from backend.constants import EGRESS_REPORT_MAX_HOSTS, EGRESS_RULES_FILE_MAX_BYTES
+from backend.constants import (
+    EGRESS_REPORT_MAX_HOSTS,
+    EGRESS_REPORT_MAX_KEYS,
+    EGRESS_REPORTS_FILE_MAX_BYTES,
+    EGRESS_RULES_FILE_MAX_BYTES,
+)
 from backend.egress_proxy.refusal_report import RefusalReport
 from backend.egress_proxy.rules_file import (
     RulesDocument,
@@ -310,6 +315,29 @@ def test_the_file_is_capped_in_size_and_the_oldest_hosts_go_first(tmp_path):
     assert len(raw) <= 600
     hosts = _read(tmp_path / "r.json")["refusals"]["k"]
     assert "host-39.example.test" in hosts and "host-00.example.test" not in hosts
+
+
+def test_a_full_report_is_built_fast_and_fits_the_cap(tmp_path):
+    """The worst case (every key full of the longest names) must not be quadratic: building the
+    file once took minutes when each cut re-serialised the whole report."""
+    import time
+
+    clock = Clock()
+    report = RefusalReport(tmp_path / "r.json", clock=clock)
+    for key in range(EGRESS_REPORT_MAX_KEYS):
+        for host in range(EGRESS_REPORT_MAX_HOSTS):
+            clock.now += 1
+            label = f"{key:02d}{host:03d}".ljust(63, "x")
+            report.record(f"key-{key:02d}", f"{label}.{label}.{label}.com")
+    started = time.perf_counter()
+    document = report.document()
+    assert time.perf_counter() - started < 5
+    assert len(document) <= EGRESS_REPORTS_FILE_MAX_BYTES
+    kept = json.loads(document)["refusals"]
+    assert sum(len(h) for h in kept.values()) > 0
+    # What goes is the oldest: the newest host of the newest key is still there.
+    newest = f"{EGRESS_REPORT_MAX_KEYS - 1:02d}{EGRESS_REPORT_MAX_HOSTS - 1:03d}".ljust(63, "x")
+    assert f"{newest}.{newest}.{newest}.com" in kept[f"key-{EGRESS_REPORT_MAX_KEYS - 1:02d}"]
 
 
 def test_the_file_is_written_only_on_a_change_and_atomically(tmp_path, monkeypatch):

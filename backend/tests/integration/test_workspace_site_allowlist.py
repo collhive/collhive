@@ -151,6 +151,36 @@ async def test_a_port_or_an_ip_gets_the_public_sites_message(db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry", ["faß.example.com", "*.ΟΔΟΣ.gr".replace("Σ", "ς"), "a\u200db.example.com"]
+)
+async def test_a_name_with_two_idna_forms_is_refused_with_the_xn_hint(db, entry):
+    actor = await _admin(db)
+    detail = await _refusal(
+        svc.create_execution_environment(actor, _create(network_allowlist=[entry]))
+    )
+    assert detail["code"] == "network_allowlist_invalid"
+    assert "xn--" in detail["message"]
+    # The xn-- form itself is fine.
+    ok = await svc.create_execution_environment(
+        actor, _create(network_allowlist=["xn--fa-hia.example.com"])
+    )
+    assert ok.network_allowlist == ["xn--fa-hia.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_points_at_the_admins_own_row_even_after_repeats(db):
+    actor = await _admin(db)
+    detail = await _refusal(
+        svc.create_execution_environment(
+            actor,
+            _create(network_allowlist=["a.example.com", "A.example.com", "b.example.com:443"]),
+        )
+    )
+    assert detail["field"] == "network_allowlist[2]"
+
+
+@pytest.mark.asyncio
 async def test_the_list_has_limits_and_needs_internet_access(db):
     actor = await _admin(db)
     many = [f"h{i}.example.com" for i in range(EGRESS_RULE_MAX_ENTRIES)]
@@ -399,6 +429,22 @@ async def test_polling_reads_nothing_while_no_workspace_has_a_list(db, monkeypat
     if not await refusals._any_list():
         assert await refusals.poll_all() == 0
         assert called == []
+
+
+@pytest.mark.asyncio
+async def test_old_rows_are_purged_even_when_no_workspace_has_a_list(db, monkeypatch):
+    actor = await _admin(db)
+    env = await svc.create_execution_environment(actor, _create(network_allowlist=["example.com"]))
+    old = int((datetime.now(UTC) - timedelta(days=40)).timestamp())
+    await refusals.apply_report("r1", _report(str(env.id), old_example_org=(1, 1, old)))
+    # No list anywhere (as far as the poll can tell): nothing is read, rows still age out.
+    monkeypatch.setattr(refusals, "_any_list", lambda: _false())
+
+    async def _false():
+        return False
+
+    assert await refusals.poll_all() == 0
+    assert (await refusals.blocked_sites(env.id)).sites == []
 
 
 @pytest.mark.asyncio
