@@ -779,3 +779,19 @@ def test_a_typed_value_is_past_its_age_after_the_cap():
     )
     assert not fresh.too_old() and old.too_old()
     assert TurnSecret(1, "v", "t", "s", None, "c").too_old()  # no stamp: not trusted
+
+
+def test_the_docker_tests_tool_template_passes_the_real_validation():
+    # The CI-only Docker test builds this tool: its command must be a valid argv template (a
+    # literal '{' is refused), and the probe's pattern must not match its own command line.
+    import re
+
+    from backend.tests.fixtures import secret_docker_tool as docker_test
+
+    spec = docker_test._sign_in()
+    validate_input_schema(spec.input_schema, "input_schema")
+    validate_argv_template(spec.argv_template, spec.input_schema, "argv_template")
+    assert docker_test.PASSWORD not in docker_test._PROBE
+    assert docker_test.PASSWORD not in docker_test._TOOL_RUNNING
+    assert re.search(docker_test._PATTERN, docker_test.PASSWORD)
+    assert not re.search(docker_test._PATTERN, docker_test._PROBE)

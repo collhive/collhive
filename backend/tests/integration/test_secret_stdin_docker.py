@@ -30,7 +30,7 @@ import backend.services.execution_environments as svc
 from backend.agents.groups.base import PersonaSubagent
 from backend.agents.resume import SecretTool, TurnGathered, turn_gathered
 from backend.environments.context import SessionOwner, session_owner
-from backend.schemas.execution_environments import EnvironmentToolSpec, ExecutionEnvironmentCreate
+from backend.schemas.execution_environments import ExecutionEnvironmentCreate
 from backend.services import turn_secrets
 from backend.tests.fixtures.environment_sessions import make_conversation
 from backend.tests.fixtures.persona_access import (
@@ -40,6 +40,14 @@ from backend.tests.fixtures.persona_access import (
     make_persona,
 )
 from backend.tests.fixtures.runners import use_fake_runner
+from backend.tests.fixtures.secret_docker_tool import (
+    _OTHER_UID,
+    _PROBE,
+    _TOOL_RUNNING,
+    ORIGIN,
+    PASSWORD,
+    _sign_in,
+)
 from backend.tests.integration.conftest import make_actor
 from backend.tests.integration.test_environment_jobs_docker import (  # noqa: F401 - fixtures
     _run_jobs,
@@ -50,53 +58,29 @@ from backend.tests.integration.test_environment_jobs_docker import (  # noqa: F4
 )
 from backend.tests.integration.test_user_personas_service import make_user
 
-PASSWORD = "correct-horse-battery-staple-4711"
-ORIGIN = "https://example.com"
-# The tool reads its stdin document, reports only how long it was, and stays alive for a while so
-# that another process of the sandbox can look for it.
-_READ_STDIN = 'v=$(cat); echo "read ${#v} bytes"; sleep 8'
-# What another uid looks for: the value in any process's command line or environment, and in /work.
-_PROBE = (
-    f'grep -l -a -F "{PASSWORD}" /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null; '
-    f'grep -r -l -a -F "{PASSWORD}" /work 2>/dev/null; echo probe-done'
-)
-_OTHER_UID = "23456:23456"
 
-
-def _sign_in() -> EnvironmentToolSpec:
-    return EnvironmentToolSpec(
-        name="sign_in",
-        description="Sign in with the typed password",
-        input_schema={
-            "type": "object",
-            "properties": {"password": {"type": "string", "x-collhive-secret": True}},
-            "required": ["password"],
-        },
-        argv_template=["sh", "-c", _READ_STDIN],
-        timeout_seconds=30,
-    )
-
-
-async def _exec_as_other_uid(client, environment_id: str) -> str:
-    """Run the probe inside the environment's running sandbox as another uid; its output."""
-    for _ in range(40):
-        containers = await client.containers.list(
-            filters={"label": [f"collhive.environment_id={environment_id}"]}
-        )
-        if containers:
-            break
-        await asyncio.sleep(0.25)
-    else:
-        raise AssertionError("the sandbox never started")
-    container = containers[0]
-    execution = await container.exec(
-        cmd=["sh", "-c", _PROBE], user=_OTHER_UID, stdout=True, stderr=True
-    )
+async def _exec_in(container, command: str, user: str) -> str:
+    execution = await container.exec(cmd=["sh", "-c", command], user=user, stdout=True, stderr=True)
     chunks: list[bytes] = []
     async with execution.start(detach=False) as stream:
         while (message := await stream.read_out()) is not None:
             chunks.append(message.data)
     return b"".join(chunks).decode(errors="replace")
+
+
+async def _exec_as_other_uid(client, environment_id: str) -> str:
+    """Wait until the tool's command runs in the environment's sandbox, then run the probe in it as
+    another uid; its output."""
+    for _ in range(120):
+        containers = await client.containers.list(
+            filters={"label": [f"collhive.environment_id={environment_id}"]}
+        )
+        if containers:
+            running = await _exec_in(containers[0], _TOOL_RUNNING, "root")
+            if running.strip() not in ("", "0"):
+                return await _exec_in(containers[0], _PROBE, _OTHER_UID)
+        await asyncio.sleep(0.25)
+    raise AssertionError("the tool never started in the sandbox")
 
 
 @pytest.mark.asyncio
