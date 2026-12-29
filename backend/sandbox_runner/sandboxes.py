@@ -24,6 +24,7 @@ refused (409 `egress_unavailable`), never given an open network.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 import logging
@@ -253,14 +254,20 @@ def sandbox_image_tag(environment_id: str, definition_hash: str) -> str:
 
 def stdin_values(stdin: bytes | None) -> list[str]:
     """The secret values on a call's *stdin* (``{"collhive_stdin": 1, "inputs": {name: {value,
-    origin}}}``), for the live view's text lines to be scrubbed of. Never raises."""
+    origin}}, "secrets": {name: value}}``), for the live view's text lines to be scrubbed of.
+    Never raises."""
     if not stdin:
         return []
     try:
-        inputs = json.loads(stdin).get("inputs", {})
-        return [
+        document = json.loads(stdin)
+        inputs = document.get("inputs", {})
+        found = [
             i["value"] for i in inputs.values() if isinstance(i.get("value"), str) and i["value"]
         ]
+        found.extend(
+            v for v in (document.get("secrets") or {}).values() if isinstance(v, str) and v
+        )
+        return found
     except (ValueError, AttributeError, TypeError, KeyError):
         return []
 
@@ -917,7 +924,11 @@ class SandboxService:
         summary, lease = await self._live(sandbox_id)
         if workspace_daemons:
             self.daemons.start_workspace(
-                sandbox_id, workspace_daemons, daemon_uids, self._backend(sandbox_id)
+                sandbox_id,
+                workspace_daemons,
+                daemon_uids,
+                self._backend(sandbox_id),
+                stdin=base64.b64decode(request.daemon_stdin) if request.daemon_stdin else None,
             )
         if daemons:
             # After the sandbox (and its proxychains config) exist: a detached exec per daemon,
@@ -1039,6 +1050,7 @@ class SandboxService:
         declared: bool = False,
         call_id: str | None = None,
         stdin: bytes | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResponse:
         """Run *argv* in the sandbox. A sandbox with daemons first waits for them (see
         `_daemon_gate`; *declared*: the command is a declared tool, which a daemon that will not
@@ -1047,9 +1059,10 @@ class SandboxService:
         `COLLHIVE_STREAM` and `collhive-stream`, and the response says what it streamed. A
         channel that cannot start never stops the command: it runs with none. With a *call_id*
         the command can be stopped on purpose (`cancel_exec`). *stdin*: what the command
-        reads on its stdin (a tool's secret inputs); never logged."""
+        reads on its stdin (a tool's secret inputs); never logged. *env*: extra variables for this
+        one command (a workspace's ordinary settings); never logged."""
         if call_id is None:
-            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin)
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin, env)
         key = (sandbox_id, call_id)
         if self._recalled(self._stopped_calls, key):
             # Its stop arrived first (and restarted the daemons): it never runs.
@@ -1058,7 +1071,7 @@ class SandboxService:
         entry = _ExecEntry(task=asyncio.current_task())
         self._execs[key] = entry
         try:
-            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin)
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin, env)
         finally:
             entry.finished.set()
             if self._execs.get(key) is entry:
@@ -1106,9 +1119,12 @@ class SandboxService:
         stream: StreamSpec | None,
         declared: bool,
         stdin: bytes | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResponse:
         if stream is None:
-            return await self._exec_command(sandbox_id, argv, timeout, stdin, declared=declared)
+            return await self._exec_command(
+                sandbox_id, argv, timeout, stdin, declared=declared, call_env=env
+            )
         await self._live(sandbox_id)
         backend = self._backend(sandbox_id)
         directory = stream_directory(stream.call_id)
@@ -1129,6 +1145,7 @@ class SandboxService:
                 stream_env=stream_env(stream, directory) if call_stream is not None else None,
                 declared=declared,
                 streaming=call_stream is not None,
+                call_env=env,
             )
             response.stream = await self._close_stream(pump, call_stream, stop=True)
             return response
@@ -1154,6 +1171,7 @@ class SandboxService:
         stream_env: Mapping[str, str] | None = None,
         declared: bool = False,
         streaming: bool = False,
+        call_env: Mapping[str, str] | None = None,
     ) -> ExecResponse:
         summary, _lease = await self._live(sandbox_id)
         self.book.renew(sandbox_id)
@@ -1172,14 +1190,14 @@ class SandboxService:
                 result = await backend.run_streaming(
                     argv,
                     timeout=timeout,
-                    env={**(stream_env or {}), **(daemons_env or {})},
+                    env={**(call_env or {}), **(stream_env or {}), **(daemons_env or {})},
                     **({"stdin": stdin} if stdin else {}),
                 )
             else:
                 result = await backend.run(
                     argv,
                     timeout=timeout,
-                    env=daemons_env or None,
+                    env={**(call_env or {}), **(daemons_env or {})} or None,
                     **({"stdin": stdin} if stdin else {}),
                 )
         except WorkspaceTimeoutError as exc:

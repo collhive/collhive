@@ -78,6 +78,7 @@ has no row at all is deleted.
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -117,6 +118,7 @@ from backend.db.constants import (
     ServiceContainerEndReason,
     ServiceRuntime,
 )
+from backend.environments import secret_inputs
 from backend.environments.install_output import InstalledPackages
 from backend.environments.network_allowlist import egress_request
 from backend.environments.sandbox_size import RAISE_MAXIMUM_ADVICE, SandboxSize
@@ -144,6 +146,7 @@ from backend.sandbox_runner.schemas import (
     ServiceSandbox,
 )
 from backend.schemas.execution_environments import EnvironmentTestCheck
+from backend.services import definition_settings
 from backend.services import environment_builds as builds
 from backend.services import environment_sessions as sessions
 from backend.services import environment_tests as tests
@@ -477,6 +480,34 @@ def _size_fields(size: SandboxSize | None) -> dict[str, int]:
     return {"cpus": size.cpus, "memory_mib": size.memory_mib, "work_mib": size.work_mib}
 
 
+async def _daemons_with_settings(
+    definition: Any, service: Any
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The workspace's daemons as the runner is told them, with the settings its definition
+    declares: each ordinary setting a ``COLLHIVE_SETTING_<NAME>`` variable of every daemon's start
+    environment, and the secret settings ``{"collhive_stdin": 1, "secrets": {...}}`` on each
+    daemon's start stdin (base64; never in the environment, a label or a log). A service's
+    daemons are its revision's and get neither. Read now, so a daemon starts with the values the
+    admin has set at that moment; a change reaches it at its next start."""
+    if service is not None:
+        return None, None
+    started = [dict(d) for d in (getattr(definition, "daemons", None) or ())]
+    if not started:
+        return None, None
+    if not getattr(definition, "settings", None):
+        return started, None
+    resolved = await definition_settings.resolve(definition.environment_id)
+    if resolved.env:
+        for daemon in started:
+            daemon["env"] = {**(daemon.get("env") or {}), **resolved.env}
+    stdin = (
+        base64.b64encode(secret_inputs.stdin_document({}, resolved.secrets)).decode()
+        if resolved.secrets
+        else None
+    )
+    return started, stdin
+
+
 async def start_sandbox(
     definition: ImageDefinition,
     *,
@@ -509,6 +540,7 @@ async def start_sandbox(
     on its own network behind the egress proxy, and the runner refuses the
     start when it has no proxy ("Internet access needs the egress proxy:
     …"), never falling back to an open network."""
+    daemons, daemon_stdin = await _daemons_with_settings(definition, service)
     for attempt in range(2):
         image = await _ensure_image(
             definition,
@@ -537,11 +569,9 @@ async def start_sandbox(
                     gpu=gpu,
                     # An environment's daemons, started with its sandbox; a service's are in
                     # `service`. Sent only when there are some.
-                    daemons=(
-                        [dict(d) for d in (getattr(definition, "daemons", None) or ())] or None
-                        if service is None
-                        else None
-                    ),
+                    daemons=daemons,
+                    # The workspace's secret settings, on each daemon's start stdin.
+                    daemon_stdin=daemon_stdin,
                 )
             )
         except SandboxImageMissingClientError as exc:

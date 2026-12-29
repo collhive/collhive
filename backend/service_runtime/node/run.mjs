@@ -537,6 +537,15 @@ function makeContext(raw, rawFiles, rawLimits, rawStream) {
   });
   Object.freeze(secretValues);
   Object.defineProperty(context, "secrets", { value: secretValues, enumerable: false });
+  // The service's settings (context API 8): a frozen NAME -> typed value map (boolean, number,
+  // string or array of strings), read afresh for each call.
+  const settingValues = Object.create(null);
+  const rawSettings = raw && typeof raw.settings === "object" && raw.settings ? raw.settings : {};
+  for (const [name, value] of Object.entries(rawSettings)) {
+    settingValues[name] = Array.isArray(value) ? Object.freeze([...value]) : value;
+  }
+  Object.freeze(settingValues);
+  Object.defineProperty(context, "settings", { value: settingValues, enumerable: true });
   Object.defineProperty(context, "toJSON", {
     value: () => ({ callId: context.callId, user: context.user }),
   });

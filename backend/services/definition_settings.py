@@ -74,6 +74,8 @@ class Resolved:
     secrets: dict[str, str] = field(default_factory=dict, repr=False)
     #: The declared, required settings that are not set (a call is refused before dispatch).
     missing: list[Any] = field(default_factory=list)
+    #: The definition declares a secret setting (set or not): the workspace takes secrets.
+    takes_secrets: bool = False
 
     @property
     def declared(self) -> bool:
@@ -464,4 +466,5 @@ async def resolve(server_id: UUID, *, load_secrets: bool = True) -> Resolved:
         typed=rules.typed_values(declaration, values) if target.kind == "service" else {},
         secrets=secrets,
         missing=missing,
+        takes_secrets=bool(secret_names),
     )

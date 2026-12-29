@@ -4054,7 +4054,8 @@ ENVIRONMENT_TOOL_SECRET_INPUTS_MAX = 2
 # ``{"collhive_stdin": 1, "inputs": {"<input>": {"value": ..., "origin": ...}}}``; the runner's exec
 # request carries it as ``stdin`` (base64 of at most this many bytes).
 ENVIRONMENT_SECRET_STDIN_VERSION = 1
-SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES = 64 * 1024
+# Room for the secret inputs of a call and every secret setting of its workspace (16 of 8 KiB).
+SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES = 256 * 1024
 # What a delivered secret is replaced with wherever it shows in a call's result.
 SECRET_SCRUB_MARKER = "[secret]"
 # A workspace that takes secrets (a declared tool has a secret input) offers no model-written code:

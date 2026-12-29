@@ -532,7 +532,7 @@ def test_the_exec_request_takes_stdin_only_as_base64_within_the_limit():
 
 
 def test_a_refused_stdin_never_prints_the_value():
-    value = _b64(b"hunter2" * 20000)
+    value = _b64(b"hunter2" * 60000)
     with pytest.raises(ValidationError) as caught:
         _exec(stdin=value)
     assert "hunter2" not in str(caught.value) and value[:40] not in str(caught.value)
@@ -617,7 +617,7 @@ def test_the_python_shim_declares_a_secret_parameter_and_gives_the_tool_its_orig
     service = tmp_path / "service.py"
     service.write_text(PY_SERVICE)
     listed = json.loads(_python("collhive._list", service).stdout)
-    assert listed["context_api"] == 7
+    assert listed["context_api"] == 8
     props = listed["tools"][0]["input_schema"]["properties"]
     assert props["password"]["x-collhive-secret"] is True
     assert "x-collhive-secret" not in props["user"]

@@ -2035,11 +2035,13 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         environment: Mapping[str, str],
         on_output: Callable[[bytes], None],
         on_started: Callable[[], None],
+        stdin: bytes | None = None,
     ) -> int | None:
         """Run a service daemon as numeric uid:gid *uid* (outside the call pool) and wait for it
         to exit: the exec's stdout and stderr go to *on_output* as they arrive, *on_started* is
         called once the exec is running. Returns its exit code (None: not reported). The
-        exec holds no stdin. Cancelling this only lets go of the stream: stopping the process
+        exec holds no stdin, except *stdin* (a workspace's secret settings): written once, then
+        EOF. Cancelling this only lets go of the stream: stopping the process
         is `stop_daemon_uid`. A sandbox that is gone raises `WorkspaceUnavailableError`."""
         if not SERVICE_DAEMON_UID_MIN <= uid <= SERVICE_DAEMON_UID_MAX:
             raise ValueError(f"uid {uid} is not a daemon uid")
@@ -2049,13 +2051,15 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                 cmd=argv,
                 stdout=True,
                 stderr=True,
-                stdin=False,
+                stdin=stdin is not None,
                 tty=False,
                 user=f"{uid}:{uid}",
                 environment=dict(environment),
                 workdir=ENVIRONMENT_WORK_DIR,
             )
             async with execution.start(detach=False) as stream:
+                if stdin is not None:
+                    asyncio.ensure_future(self._send_stdin(stream, stdin))
                 on_started()
                 while True:
                     try:

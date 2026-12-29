@@ -82,6 +82,7 @@ class DaemonHost(Protocol):
         environment: Mapping[str, str],
         on_output: Callable[[bytes], None],
         on_started: Callable[[], None],
+        stdin: bytes | None = None,
     ) -> int | None: ...
 
     async def check_as(
@@ -201,8 +202,12 @@ class DaemonRunner:
         sleep: Callable[[float], object] = asyncio.sleep,
         generation_base: int = 0,
         check_environment: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> None:
         self.definition = definition
+        # What the daemon reads on its stdin at each start (a workspace's secret settings): held
+        # here only, never logged or written anywhere.
+        self._stdin = stdin
         self.uid = uid
         self.generation = generation_base
         self._host = host
@@ -326,6 +331,7 @@ class DaemonRunner:
                     environment=self._environment,
                     on_output=self._log.write,
                     on_started=self._on_started,
+                    **({"stdin": self._stdin} if self._stdin else {}),
                 )
             except asyncio.CancelledError:
                 raise
@@ -503,6 +509,7 @@ class DaemonManager:
         *,
         generation_base: int = 0,
         told: bool = True,
+        stdin: bytes | None = None,
     ) -> None:
         """Start the daemons of a workspace's sandbox, each as the (already taken) uid in
         *uids*. Wrapped by the shell (`build_workspace_daemon_argv`); the sandbox's own network
@@ -540,6 +547,7 @@ class DaemonManager:
                     clock=self._clock,
                     sleep=self._sleep,
                     generation_base=generation_base,
+                    stdin=stdin,
                 )
             )
         self._by_sandbox[sandbox_id] = runners

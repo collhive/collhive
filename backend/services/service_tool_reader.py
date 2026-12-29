@@ -66,9 +66,14 @@ from backend.schemas.tool_services import (
     ServiceToolResponse,
     ServiceTryNeedsCredential,
 )
+from backend.services import (
+    definition_settings,
+    service_revisions,
+    service_secrets,
+    service_tool_settings,
+)
 from backend.services import sandbox_runners as runners
 from backend.services import service_containers as containers
-from backend.services import service_revisions, service_secrets, service_tool_settings
 from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.environment_sessions import install_id, sandbox_label
@@ -188,6 +193,10 @@ async def read_tools_as_me(
     if source is None or definition is None:
         return _answer("failed", "The version's code or image is gone.", **meta)
     identity = replace(identity, secrets=await service_secrets.load_values(service_id))
+    identity = replace(
+        identity,
+        settings=(await definition_settings.resolve(service_id, load_secrets=False)).typed,
+    )
     secrets = identity_secrets(identity)
 
     outcome = await _list(
