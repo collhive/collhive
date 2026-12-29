@@ -206,7 +206,7 @@ jobs:
         # THE gate for formatting and rules. The commit hook only formats, so a
         # commit that skipped it is caught here. `npm run lint` (scripts/lint.sh)
         # is the same command by hand and runs every check even when one fails:
-        #   ruff check (all rules) and ruff format --check
+        #   ruff check (all rules) and ruff format --check, separately
         #   biome format + lint, check mode
         #   import-linter contracts, the service-layer rule (check-db-access --strict)
         #   the house rules: single component, colours, brand copies, no dialog

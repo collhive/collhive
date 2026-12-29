@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.."
 
 CHECKS=(
   lint:biome         # biome format + lint, check mode (js/ts/json/css)
-  lint:py            # ruff check (all rules) + ruff format --check
+  lint:ruff          # ruff check, all rules
+  lint:ruff-format   # ruff format --check
   lint:imports       # import-linter backend package boundaries
   lint:db-access:strict
   lint:components    # one React component per .tsx

@@ -79,6 +79,9 @@ repos:
       - id: check-json
         stages: [manual]
       - id: check-merge-conflict
+        # Without this flag the hook only fires while a merge is in progress;
+        # with it, it looks for the markers in every file, as CI needs.
+        args: [--assume-in-merge]
         stages: [manual]
       # Leftover debug print/pdb statements
       - id: debug-statements
