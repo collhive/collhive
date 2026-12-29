@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { PageHeader } from "@/app/admin/_components/PageHeader";
+import { DefinitionSettingsCard } from "@/app/admin/tools/_components/DefinitionSettingsCard";
 import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useClient } from "@/lib/client";
@@ -176,7 +177,16 @@ export function EnvironmentEditPageInner({ environmentId }: { environmentId: str
             )}
           </>
         }
-        statusSlot={<EnvironmentImageStatusSlot environment={environment} />}
+        statusSlot={
+          <>
+            <EnvironmentImageStatusSlot environment={environment} />
+            <DefinitionSettingsCard
+              kind="environments"
+              recordId={environment.id}
+              onChanged={load}
+            />
+          </>
+        }
         runner={environment.runner}
         runsOnSlot={
           <RunsOnField

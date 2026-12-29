@@ -167,11 +167,16 @@ export function ServicesPageInner() {
       header: "Secrets",
       render: (s) => {
         const missing = s.missing_secrets ?? [];
-        return missing.length > 0 ? (
-          <span title={`Missing: ${missing.join(", ")}`}>
-            <Pill variant="warn">{missing.length} missing</Pill>
+        return (
+          <span className="flex flex-wrap items-center gap-1">
+            {missing.length > 0 ? (
+              <span title={`Missing: ${missing.join(", ")}`}>
+                <Pill variant="warn">{missing.length} missing</Pill>
+              </span>
+            ) : null}
+            {s.needs_setup ? <Pill variant="warn">Needs setup</Pill> : null}
           </span>
-        ) : null;
+        );
       },
     },
   ];

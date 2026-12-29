@@ -176,6 +176,7 @@ export function EnvironmentsPageInner() {
             {env.enabled ? "Enabled" : "Disabled"}
           </Pill>
           <EnvironmentStatusBadges imageStatus={env.image_status} testStatus={env.test_status} />
+          {env.needs_setup && <Pill variant="warn">Needs setup</Pill>}
           {env.running_sessions > 0 && (
             <Link
               href={SANDBOXES_ROUTE}
