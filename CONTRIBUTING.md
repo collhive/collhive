@@ -11,7 +11,7 @@ Thanks for helping. This page covers how to propose a change and what a pull req
 
 ## Setting up
 
-Follow [docs/guides/development.md](docs/guides/development.md). `make install` also registers the git hooks: fast checks (ruff, biome and the repo's own lint rules) run on every commit; do not skip them with `--no-verify`. A push runs no tests: CI runs the full suites, and its required checks decide whether a pull request can merge.
+Follow [docs/guides/development.md](docs/guides/development.md). `make install` also registers the git hooks: fast checks (ruff, biome and the repo's own lint rules) run on every commit; do not skip them with `--no-verify`. A push runs no tests: CI runs the full suites, and its required checks (Type sync, Lock sync, Build, Lint, JS tests, the backend Test job and the others) decide whether a pull request can merge.
 
 The backend tests need a Postgres database whose role can create databases; the guide's "Running tests" section shows how.
 

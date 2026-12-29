@@ -130,6 +130,46 @@ jobs:
         run: npx turbo run build
 
   # ---------------------------------------------------------------------------
+  # Frontend tests: every package's vitest suite (the turbo test pipeline, which
+  # runs codegen first) and the typecheck of the e2e specs
+  # ---------------------------------------------------------------------------
+  js-tests:
+    name: JS tests
+    runs-on: ubuntu-latest
+    needs: type-sync
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Create venv and install Python dependencies from the dev lock
+        run: |
+          python -m venv .venv
+          uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
+        # `turbo run test` runs `@collhive/types#codegen` first, which calls
+        # `.venv/bin/python3 backend/export_openapi.py`.
+
+      - name: Test all packages
+        run: npm run test
+
+      - name: Typecheck the e2e specs
+        run: npx turbo run build --filter=@collhive/api-client && npm run typecheck:e2e
+
+  # ---------------------------------------------------------------------------
   # Lint
   # ---------------------------------------------------------------------------
   lint:
