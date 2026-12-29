@@ -99,7 +99,7 @@ dev = [
   # of hanging the whole run. Configured in [tool.pytest.ini_options].
   "pytest-timeout>=2.4.0",
   "psycopg2-binary>=2.9.0",
-  # Runs backend/tests/ + turbo-test on every `git commit` (previously declared nowhere,
+  # The git commit hooks (pre-commit) -- previously declared nowhere,
   # so no clean checkout could actually run the documented hook). Bumping its
   # version here does NOT change what
   # .pre-commit-config.yaml's `ruff` hook runs — pre-commit fetches its own
@@ -152,7 +152,7 @@ ignore = ["B008"]
 
 [tool.pytest.ini_options]
 # Per-test timeouts: a hung test fails by name
-# instead of hanging the whole run (and the pre-push hook) for an hour or more.
+# instead of hanging the whole run for an hour or more.
 # `signal` fails a hung ASYNC test after 600 s and keeps the worker. It cannot
 # interrupt a sync C-level wait (a psycopg2 call blocked in libpq retries on
 # EINTR), so faulthandler at 900 s is the backstop: it dumps every stack and
