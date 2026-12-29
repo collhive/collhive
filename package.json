@@ -19,6 +19,13 @@
     "test:e2e:web": "npm run test:mock-llm && npm run test:e2e --workspace apps/web",
     "typecheck:e2e": "npm run typecheck:e2e --workspace apps/admin && npm run typecheck:e2e --workspace apps/web && tsc --noEmit -p e2e/tsconfig.json",
     "codegen": "turbo run codegen",
+    "lint": "bash scripts/lint.sh",
+    "format": "bash scripts/format.sh",
+    "fix": "bash scripts/fix.sh",
+    "lint:biome": "biome ci --diagnostic-level=error .",
+    "lint:ruff": "$(test -x .venv/bin/ruff && echo .venv/bin/ruff || echo ruff) check .",
+    "lint:ruff-format": "$(test -x .venv/bin/ruff && echo .venv/bin/ruff || echo ruff) format --check .",
+    "lint:files": "$(test -x .venv/bin/pre-commit && echo .venv/bin/pre-commit || echo pre-commit) run --all-files --hook-stage manual",
     "lint:components": "node scripts/check-single-component.mjs",
     "lint:brand-copies": "node scripts/check-brand-copies.mjs",
     "lint:colors": "npm run lint:colors --workspace apps/admin",
@@ -28,7 +35,8 @@
     "lint:deadcode": "knip --no-exit-code",
     "lint:deadcode:py": "$(test -x .venv/bin/python && echo .venv/bin/python || echo python3) scripts/check-deadcode-py.py",
     "lint:db-access": "python3 scripts/check-db-access.py",
-    "lint:imports": "lint-imports --config .importlinter"
+    "lint:imports": "$(test -x .venv/bin/lint-imports && echo .venv/bin/lint-imports || echo lint-imports) --config .importlinter",
+    "lint:db-access:strict": "python3 scripts/check-db-access.py --strict"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.15",

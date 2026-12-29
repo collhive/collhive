@@ -109,8 +109,8 @@ dev = [
   "pre-commit>=4.0.0",
   # Enforces the package-boundary contracts in .importlinter: backend.automations must not import backend.api/
   # backend.main/backend.worker; backend.api must not import
-  # backend.worker. Runs via `npm run lint:imports` (a pre-commit hook,
-  # fast stage) — see docs/claude-roles/CLAUDE-CODER.md.
+  # backend.worker. Runs via `npm run lint:imports` (part of `npm run lint` and
+  # CI's Lint job) — see docs/claude-roles/CLAUDE-CODER.md.
   "import-linter>=2.0",
   # Repo-wide dead-code report over backend/ (report-only): `npm run lint:deadcode:py`.
   "vulture>=2.14",
