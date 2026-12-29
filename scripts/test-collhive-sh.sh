@@ -515,6 +515,11 @@ mkdir -p "$dir"
 printf 'sudo %s
 ' "$*" >> "$dir/calls.log"
 [[ -f "$dir/sudo-fail" ]] && exit 1
+# `sudo [-n] mkdir -p DIR` really makes DIR (a harness case's stand-in for a root-made folder).
+args=("$@"); [[ "${args[0]:-}" == -n ]] && args=("${args[@]:1}")
+if [[ "${args[0]:-}" == mkdir && -f "$dir/sudo-makes-dirs" ]]; then
+  parent="$(dirname "${args[2]}")"; chmod u+w "$parent"; /usr/bin/mkdir -p "${args[2]}"; chmod u-w "$parent"
+fi
 exit 0
 STUB
 chmod +x "$FAKE_BIN/sudo"
@@ -525,7 +530,7 @@ chmod +x "$FAKE_BIN/sudo"
 #   os            what `uname -s` prints (default Linux)
 #   df-avail-kb   the "Available" column of `df -Pk` (default 50000000)
 #   ss-output     the lines `ss -ltn[p]` prints after its header (default none: nothing listens)
-#   hosts         lines "<name> <address>" for `getent hosts <name>`
+#   hosts         lines "<name> <address>" for `getent ahosts <name>` (one line per address)
 #   docker-gid    the docker group's id for `getent group docker` (default: no such group)
 cat > "$FAKE_BIN/uname" <<'STUB'
 #!/usr/bin/env bash
@@ -554,6 +559,16 @@ cat > "$FAKE_BIN/getent" <<'STUB'
 #!/usr/bin/env bash
 dir="${MISC_STUB_DIR:?}"; mkdir -p "$dir"; printf 'getent %s\n' "$*" >> "$dir/calls.log"
 case "${1:-}" in
+  ahosts)
+    # `getent ahosts` prints one line per address (and socket type), all of them.
+    [[ -f "$dir/hosts" ]] || exit 2
+    found=0
+    while read -r name addr; do
+      [[ "$name" == "${2:-}" ]] || continue
+      found=1; printf '%s  STREAM %s\n' "$addr" "$name"
+    done < "$dir/hosts"
+    [[ "$found" == 1 ]] || exit 2
+    ;;
   hosts)
     [[ -f "$dir/hosts" ]] || exit 2
     line="$(grep -E "^${2:-} " "$dir/hosts" | head -n1)" || true
@@ -2245,6 +2260,27 @@ NEW_SERVICE_TOKEN=
 EOF
 write_sums "$FIXTURES/assets-v3"
 
+# A release whose env.example also has a key the install handles itself (POSTGRES_PASSWORD), one
+# whose example value is a placeholder, and one whose default holds a "$".
+mkdir -p "$FIXTURES/assets-v4"
+cp "$FIXTURES/assets-v3/." "$FIXTURES/assets-v4/" -r
+sed -i 's/collhive-backend:3.0.0/collhive-backend:4.0.0/' "$FIXTURES/assets-v4/docker-compose.yml"
+cat > "$FIXTURES/assets-v4/env.example" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+PGCRYPTO_KEY=
+
+# The database password.
+POSTGRES_PASSWORD=changeme-generate-a-real-password
+
+# Who gets the widget reports.
+NEW_CONTACT=ops@example.com
+
+# What one widget costs.
+NEW_PRICE=$5
+EOF
+write_sums "$FIXTURES/assets-v4"
+
 # The line the bootstrap admin seed writes, as `docker compose logs` shows it (JSON log).
 SETUP_LINK_URL="https://chat.acme.test/setup/Zk3-_abcDEF0123456789xyz"
 seed_install_logs() {
@@ -2269,21 +2305,39 @@ run_install() {
 
 # A fake terminal: runs "$@" under `script` with $1 fed to it as typed input (printf %b
 # escapes), so stdin AND stdout are real terminals and /dev/tty answers. Output (CRs
-# stripped) goes to $OUT, the exit status to $CODE.
+# stripped) goes to $OUT, the exit status to $CODE. The terminal keeps its echo ON, so a
+# typed answer shows in $OUT unless the script under test turned echo off for it.
+#
+# TTY_LATE_AFTER / TTY_LATE: a secret answer is not typed ahead with the rest. TTY_LATE (printf
+# %b escapes) is written only once the run's output contains the text TTY_LATE_AFTER (the
+# secret's own prompt), so the script has switched echo off by the time it arrives -- no
+# sleeps, nothing to race. Any failure to see the prompt in 60 s ends the run.
 run_tty() {
   local answers="$1"; shift
-  local cmd=""
-  local a
+  local cmd="" a
   for a in "$@"; do cmd+="$(printf '%q ' "$a")"; done
-  # TTY_NOECHO=1: turn the terminal's echo off first and feed the input a second later, so
-  # nothing the test types is echoed back -- what is left in $OUT is the script's own output.
-  if [[ -n "${TTY_NOECHO:-}" ]]; then
-    OUT="$(cd "$WORK" && { sleep 1; printf '%b' "$answers"; } | PROMPT_TTY=/dev/tty timeout 120 script -qec "stty -echo; $cmd" /dev/null 2>&1)"
-  else
-    OUT="$(cd "$WORK" && printf '%b' "$answers" | PROMPT_TTY=/dev/tty timeout 120 script -qec "$cmd" /dev/null 2>&1)"
+  local tdir outf fifo
+  tdir="$(mktemp -d "$WORK/tty.XXXXXX")"; outf="$tdir/out"; fifo="$tdir/in"
+  mkfifo "$fifo"; : > "$outf"
+  ( cd "$WORK" && PROMPT_TTY=/dev/tty timeout 120 script -qec "$cmd" /dev/null < "$fifo" > "$outf" 2>&1; echo $? > "$tdir/code" ) &
+  local bg=$!
+  exec 9> "$fifo"
+  printf '%b' "$answers" >&9
+  if [[ -n "${TTY_LATE_AFTER:-}" ]]; then
+    local i
+    for ((i = 0; i < 1200; i++)); do
+      grep -qF -- "$TTY_LATE_AFTER" "$outf" && break
+      sleep 0.05
+    done
+    grep -qF -- "$TTY_LATE_AFTER" "$outf" || { exec 9>&-; kill "$bg" 2>/dev/null; fail "run_tty: never saw the prompt [$TTY_LATE_AFTER]"; }
+    printf '%b' "${TTY_LATE:-}" >&9
   fi
-  CODE=$?
+  exec 9>&-
+  wait "$bg"
+  CODE="$(cat "$tdir/code" 2>/dev/null || echo 1)"
+  OUT="$(cat "$outf")"
   OUT="${OUT//$'\r'/}"
+  rm -rf "$tdir"
 }
 
 # A PATH that lacks the given commands, to stand in for a host that does not have them: the
@@ -2400,6 +2454,26 @@ test_install_low_memory_stops_and_warns() {
   assert_contains "$OUT" "WARNING: this machine has 3072 MB of memory" "the warning"
 }
 
+test_install_memory_threshold_allows_for_memtotal() {
+  # A "4 GB" machine reports about 3.8 GiB: no warning. 3 GiB warns.
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  printf 'MemTotal:        3900000 kB\n' > "$PROC_MEMINFO"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_not_contains "$OUT" "WARNING: this machine has" "3.7 GiB is a 4 GB machine: no warning"
+}
+
+test_install_non_numeric_thresholds_fail_loudly() {
+  local v
+  for v in MIN_MEMORY_MB_STOP MIN_MEMORY_MB_WARN MIN_DISK_GB SETUP_LINK_WAIT_SECONDS; do
+    new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+    run_install "$v=lots" "${STD_ARGS[@]}"
+    [[ "$CODE" -ne 0 ]] || fail "expected $v=lots to fail"
+    assert_contains "$OUT" "$v must be a whole number" "names $v"
+    assert_file_absent "$dir" "nothing is created"
+  done
+}
+
 test_install_low_disk_stops() {
   new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
   echo 5000000 > "$MISC_STUB_DIR/df-avail-kb"
@@ -2460,6 +2534,68 @@ test_install_existing_folder_refused() {
   done
 }
 
+_chown_calls_naming() {  # $1 = a path: the recorded sudo/chown calls that mention it
+  grep -F -- "$1" "$CHOWN_STUB_DIR/calls.log" 2>/dev/null | grep -E '(^|[ ])(chown|sudo)' | grep -vF -- "$1/" || true
+}
+
+test_install_existing_unwritable_folder_refused_and_never_chowned() {
+  [[ "$(id -u)" != 0 ]] || { echo "  (skipped: running as root)"; return 0; }
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  mkdir -p "$dir"; chmod 555 "$dir"
+  run_install "${STD_ARGS[@]}"
+  chmod 755 "$dir"
+  [[ "$CODE" -ne 0 ]] || fail "expected an unwritable existing folder to be refused"
+  assert_contains "$OUT" "cannot write to it" "says why"
+  assert_contains "$OUT" "does not change the owner of an existing folder" "and that it never chowns"
+  assert_eq "$(_chown_calls_naming "$dir")" "" "no sudo or chown was run on that folder"
+  assert_not_contains "$(cat "$CHOWN_STUB_DIR/calls.log" 2>/dev/null || true)" "sudo" "no sudo at all"
+  # A path such as /usr/local is exactly that case: it is root's, so it is refused untouched.
+  new_case; std_args /usr/local
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected /usr/local to be refused"
+  assert_not_contains "$(cat "$CHOWN_STUB_DIR/calls.log" 2>/dev/null || true)" "/usr/local" "never chowned"
+}
+
+test_install_existing_non_empty_folder_refused() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  mkdir -p "$dir"; echo precious > "$dir/notes.txt"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a non-empty folder to be refused"
+  assert_contains "$OUT" "is not empty" "says why"
+  assert_eq "$(cat "$dir/notes.txt")" "precious" "its content is untouched"
+  assert_eq "$(_chown_calls_naming "$dir")" "" "no chown on it"
+}
+
+test_install_existing_empty_writable_folder_is_used_unchanged() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  mkdir -p "$dir"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_exists "$dir/.env" "installed into it"
+  assert_eq "$(_chown_calls_naming "$dir")" "" "the folder itself was never chowned"
+}
+
+test_install_ignores_a_generic_INSTALL_DIR_variable() {
+  new_case; local dir="$WORK/case-$CASE_N/stray"
+  run_install INSTALL_DIR="$dir" --non-interactive --yes --domain chat.acme.test --admin-domain admin.acme.test \
+    --acme-email ops@example.com --admin-email boss@example.com --assets-dir "$INSTALL_ASSETS" --version 9.9.9
+  [[ "$CODE" -ne 0 ]] || fail "INSTALL_DIR in the environment must not pick the folder"
+  assert_contains "$OUT" "--dir" "the missing --dir is named"
+  assert_file_absent "$dir" "nothing was created there"
+}
+
+test_install_sudo_creates_only_a_folder_it_made_and_never_prompts_unattended() {
+  [[ "$(id -u)" != 0 ]] || { echo "  (skipped: running as root)"; return 0; }
+  new_case; local parent="$WORK/case-$CASE_N/rootowned" dir; dir="$parent/inst"; std_args "$dir"; seed_install_logs
+  mkdir -p "$parent"; chmod 555 "$parent"; : > "$CHOWN_STUB_DIR/sudo-makes-dirs"
+  run_install "${STD_ARGS[@]}"
+  chmod 755 "$parent"
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "sudo -n mkdir -p $dir" "unattended: sudo -n"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "sudo -n chown $(id -u):$(id -g) $dir" "the new folder is handed over"
+  assert_not_contains "$(grep -E '^sudo [^-]' "$CHOWN_STUB_DIR/calls.log" || true)" "sudo mkdir" "never a bare sudo"
+}
+
 test_install_non_interactive_names_each_missing_answer() {
   new_case; local dir="$WORK/case-$CASE_N/inst"
   local -a all=(--dir "$dir" --domain chat.acme.test --admin-domain admin.acme.test --acme-email ops@example.com --admin-email boss@example.com --yes)
@@ -2512,8 +2648,10 @@ test_install_writes_env_and_leaves_the_rest_alone() {
   # Every other line is the example's own: only the eight owned lines differ.
   local changed
   changed="$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^<' || true)"
-  assert_eq "$changed" "8" "only the eight owned lines changed"
-  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^>' || true)" "8" "and eight lines took their place"
+  assert_eq "$changed" "9" "only the nine owned lines changed"
+  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^>' || true)" "10" "and ten lines took their place (the reason comment is one)"
+  assert_eq "$(env_value "$dir/.env" FORWARDED_ALLOW_IPS)" "*" "the backend publishes no port, so Caddy is trusted as *"
+  assert_contains "$(cat "$dir/.env")" "the backend publishes no port" "with the reason beside it"
   assert_eq "$(env_value "$dir/.env" ENVIRONMENT)" "production" "an untouched line"
   grep -q '^COMPOSE_PROFILES=' "$dir/.env" && fail "no sandbox: COMPOSE_PROFILES must stay commented"
   # The files, the folder and the next steps.
@@ -2534,6 +2672,18 @@ test_install_writes_env_and_leaves_the_rest_alone() {
   [[ -d "$dir/data/blobs" ]] || fail "data/blobs: the attachment folder was not created"
   assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "--assets-dir skips the pull"
   assert_no_secret_leaks "$dir"
+}
+
+test_install_keys_file_is_written_through_a_private_temp_file() {
+  # The keys file is a new 0600 file moved into place (never an existing file reused), and
+  # no temp file is left behind. (An existing folder must be empty, so the replace-an-old-file
+  # case cannot arise through install itself; the temp-and-mv is what makes it safe anyway.)
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$(stat -c %a "$dir/collhive-keys.txt")" "600" "keys file mode"
+  local leftovers=("$dir"/.collhive-keys.txt.* "$dir"/collhive-keys.txt.*)
+  local n=0 f; for f in "${leftovers[@]}"; do [[ -e "$f" ]] && n=$((n+1)); done
+  assert_eq "$n" "0" "no temp file left behind"
 }
 
 test_install_keys_file() {
@@ -2560,7 +2710,7 @@ test_install_sandbox_runner() {
   assert_eq "$(env_value "$dir/.env" SANDBOX_RUNNER_URL)" "http://sandbox-runner:8100" "the runner's address"
   [[ "$(env_value "$dir/.env" SANDBOX_RUNNER_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || fail "SANDBOX_RUNNER_TOKEN is not generated"
   assert_file_contains "$DOCKER_STUB_DIR/calls.log" "--profile environments" "the profile is passed to compose"
-  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^<' || true)" "12" "eight plus four sandbox lines"
+  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^<' || true)" "13" "nine plus four sandbox lines"
   assert_no_secret_leaks "$dir"
 }
 
@@ -2629,6 +2779,16 @@ test_install_failure_after_start_leaves_the_folder_and_a_rerun_refuses() {
   assert_contains "$OUT" "collhive.sh update" "or to use update"
 }
 
+test_install_dns_check_matches_any_address() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  echo 203.0.113.9 > "$CURL_STUB_DIR/public-ip"
+  printf 'chat.acme.test 2001:db8::1\nchat.acme.test 203.0.113.9\nadmin.acme.test 203.0.113.9\n' > "$MISC_STUB_DIR/hosts"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "chat.acme.test resolves to this host (203.0.113.9)" "one matching address among several is enough"
+  assert_not_contains "$OUT" "WARNING: chat.acme.test resolves" "no mismatch warning"
+}
+
 test_install_dns_check() {
   new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
   echo 203.0.113.9 > "$CURL_STUB_DIR/public-ip"
@@ -2687,7 +2847,7 @@ test_install_interactive_declined_custody_changes_nothing() {
   new_case; local dir="$WORK/case-$CASE_N/inst"
   run_tty "$dir\nchat.acme.test\nadmin.acme.test\nops@example.com\nboss@example.com\nn\ny\nno\n" \
     bash "$COLLHIVE_SH" install --assets-dir "$INSTALL_ASSETS" --version 9.9.9
-  [[ "$CODE" -ne 0 ]] || fail "expected a failure when key custody is not accepted"
+  assert_eq "$CODE" "0" "a refused custody step is a decline, like a declined confirm"
   assert_contains "$OUT" "Key custody was not accepted" "says so"
   assert_file_absent "$dir" "nothing is created"
 }
@@ -2731,11 +2891,13 @@ test_update_checksum_mismatch_stops() {
 }
 
 test_update_release_without_sha256sums_warns_and_goes_on() {
+  # Only a release that predates collhive.sh (so it cannot have a checksum list either) may
+  # be used unverified, and only by an update, with a warning.
   ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   echo ok > "$DOCKER_STUB_DIR/health-sequence"
-  local old="$WORK/case-$CASE_N/old"; cp -r "$FIXTURES/assets-v2" "$old"; rm "$old/SHA256SUMS"
+  local old="$WORK/case-$CASE_N/old"; cp -r "$FIXTURES/assets-v2" "$old"; rm "$old/SHA256SUMS" "$old/collhive.sh"
   run_update "$dir" 2.0.0 --assets-dir "$old" --no-backup
   assert_eq "$CODE" "0" "exit code"
   assert_contains "$OUT" "WARNING: this release publishes no SHA256SUMS" "warns"
@@ -2744,11 +2906,46 @@ test_update_release_without_sha256sums_warns_and_goes_on() {
   new_case; dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   echo ok > "$DOCKER_STUB_DIR/health-sequence"
-  seed_release v2.0.0 "$FIXTURES/assets-v2"; rm "$RELEASE_STUB_DIR/releases/v2.0.0/SHA256SUMS"
+  seed_release v2.0.0 "$FIXTURES/assets-v2"; rm "$RELEASE_STUB_DIR/releases/v2.0.0/SHA256SUMS" "$RELEASE_STUB_DIR/releases/v2.0.0/collhive.sh"
   printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
   run_update "$dir" --no-backup
   assert_eq "$CODE" "0" "exit code (GitHub path)"
   assert_contains "$OUT" "WARNING: this release publishes no SHA256SUMS" "warns (GitHub path)"
+}
+
+test_update_release_with_collhive_sh_but_no_sha256sums_stops() {
+  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  local bad="$WORK/case-$CASE_N/bad"; cp -r "$FIXTURES/assets-v2" "$bad"; rm "$bad/SHA256SUMS"
+  run_update "$dir" 2.0.0 --assets-dir "$bad" --no-backup
+  [[ "$CODE" -ne 0 ]] || fail "expected a stop: a release with collhive.sh always has SHA256SUMS"
+  assert_contains "$OUT" "publishes no SHA256SUMS -- refusing" "says why"
+  assert_contains "$(cat "$dir/docker-compose.yml")" "collhive-backend:1.0.0" "the compose file is untouched"
+  # The GitHub path.
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  seed_release v2.0.0 "$FIXTURES/assets-v2"; rm "$RELEASE_STUB_DIR/releases/v2.0.0/SHA256SUMS"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_update "$dir" --no-backup
+  [[ "$CODE" -ne 0 ]] || fail "expected a stop (GitHub path)"
+  assert_contains "$OUT" "refusing" "says why (GitHub path)"
+}
+
+test_install_requires_sha256sums() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  local noSums="$WORK/case-$CASE_N/nosums"; cp -r "$INSTALL_ASSETS" "$noSums"; rm "$noSums/SHA256SUMS"
+  run_install "${STD_ARGS[@]}" --assets-dir "$noSums"
+  [[ "$CODE" -ne 0 ]] || fail "install must stop without SHA256SUMS"
+  assert_contains "$OUT" "publishes no SHA256SUMS -- refusing" "says why"
+  assert_file_absent "$dir" "nothing is created"
+  # Even a release that predates collhive.sh does not get an install without a checksum list.
+  new_case; dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  local older="$WORK/case-$CASE_N/older"; cp -r "$INSTALL_ASSETS" "$older"; rm "$older/SHA256SUMS" "$older/collhive.sh"
+  run_install "${STD_ARGS[@]}" --assets-dir "$older"
+  [[ "$CODE" -ne 0 ]] || fail "install must stop for an old release too"
+  assert_contains "$OUT" "SHA256SUMS" "names the missing list"
+  assert_file_absent "$dir" "nothing is created (old release)"
 }
 
 test_update_checksum_mismatch_stops_on_the_github_path() {
@@ -2781,8 +2978,11 @@ seed_interactive_update() {
 
 test_update_interactive_offers_each_new_setting() {
   seed_interactive_update
-  # Confirm; NEW_FEATURE_LIMIT: Enter (keeps 25); NEW_FEATURE_NAME: a value; NEW_SERVICE_TOKEN: a secret.
-  TTY_NOECHO=1 run_tty "y\n\nWidget Board\ns3cr3t-value-123\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
+  # Confirm; NEW_FEATURE_LIMIT: Enter (keeps 25); NEW_FEATURE_NAME: a value; NEW_SERVICE_TOKEN: a
+  # secret, typed only once its own prompt is on screen. The terminal's echo is ON, so the
+  # secret is absent from the output only because the script read it with `read -s`.
+  TTY_LATE_AFTER="NEW_SERVICE_TOKEN [Enter keeps the default]:" TTY_LATE="s3cr3t-value-123\n" \
+    run_tty "y\n\nWidget Board\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
   assert_eq "$CODE" "0" "exit code"
   assert_contains "$OUT" "Running:  1.0.0" "shows the running version"
   assert_contains "$OUT" "Target:   3.0.0" "shows the target"
@@ -2809,6 +3009,34 @@ test_update_interactive_unset_default_adds_nothing() {
   assert_eq "$(env_value "$IDIR/.env" NEW_FEATURE_LIMIT)" "25" "a non-empty default is written"
   assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_NAME" "an unset default adds nothing"
   assert_not_contains "$(cat "$IDIR/.env")" "NEW_SERVICE_TOKEN" "an unset secret adds nothing"
+}
+
+test_update_interactive_skips_handled_keys_and_placeholders_and_quotes_dollars() {
+  new_case; IDIR="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$IDIR" "1.0.0"; cp "$IDIR/Caddyfile" "$IDIR/.caddyfile-installed-by-update.sh"
+  chmod 600 "$IDIR/.env"; sed -i '/^POSTGRES_PASSWORD=/d' "$IDIR/.env"
+  echo ok > "$DOCKER_STUB_DIR/health-sequence"
+  seed_release v4.0.0 "$FIXTURES/assets-v4"
+  printf 'v4.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "## v4.0.0" > "$RELEASE_STUB_DIR/notes/v4.0.0"
+  # Confirm; NEW_CONTACT: Enter; NEW_PRICE: Enter.
+  run_tty "y\n\n\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "0" "exit code"
+  assert_not_contains "$OUT" "New setting in this release: POSTGRES_PASSWORD" "a key the install handles is never offered"
+  assert_not_contains "$(cat "$IDIR/.env")" "POSTGRES_PASSWORD" "and not added"
+  assert_contains "$OUT" "New setting in this release: NEW_CONTACT" "a placeholder key is still shown"
+  assert_contains "$OUT" "a placeholder: Enter adds nothing" "and said to be a placeholder"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_CONTACT" "Enter on a placeholder adds nothing"
+  assert_contains "$(cat "$IDIR/.env")" "NEW_PRICE='\$5'" "a value with a dollar sign is single-quoted"
+}
+
+test_update_interactive_keeps_a_symlinked_env() {
+  seed_interactive_update
+  mv "$IDIR/.env" "$IDIR/real.env"; ln -s real.env "$IDIR/.env"
+  run_tty "y\n\n\n\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "0" "exit code"
+  [[ -L "$IDIR/.env" ]] || fail ".env must still be a symlink"
+  assert_eq "$(env_value "$IDIR/real.env" NEW_FEATURE_LIMIT)" "25" "the value went through the link"
 }
 
 test_update_interactive_declined_changes_nothing() {
@@ -2918,14 +3146,21 @@ run_extra_tests() {
     test_install_ports_busy_names_the_process test_install_low_memory_stops_and_warns \
     test_install_low_disk_stops test_install_missing_tool \
     test_install_same_domain_twice test_install_invalid_hostname_and_email \
-    test_install_existing_folder_refused test_install_non_interactive_names_each_missing_answer \
+    test_install_existing_folder_refused test_install_existing_unwritable_folder_refused_and_never_chowned \
+    test_install_existing_non_empty_folder_refused test_install_existing_empty_writable_folder_is_used_unchanged \
+    test_install_ignores_a_generic_INSTALL_DIR_variable test_install_sudo_creates_only_a_folder_it_made_and_never_prompts_unattended \
+    test_install_requires_sha256sums test_update_release_with_collhive_sh_but_no_sha256sums_stops \
+    test_install_non_interactive_names_each_missing_answer \
     test_install_non_interactive_never_opens_the_terminal test_install_interactive_without_a_terminal_says_so \
     test_install_writes_env_and_leaves_the_rest_alone test_install_keys_file \
     test_install_sandbox_runner test_install_sandbox_runner_without_docker_group_stops \
     test_install_dry_run_creates_nothing test_install_checksum_mismatch_stops_before_env \
     test_install_setup_link_missing_prints_the_fallback \
     test_install_failure_after_start_leaves_the_folder_and_a_rerun_refuses \
-    test_install_dns_check test_install_through_github_release \
+    test_install_dns_check test_install_dns_check_matches_any_address test_install_through_github_release \
+    test_install_memory_threshold_allows_for_memtotal test_install_non_numeric_thresholds_fail_loudly \
+    test_install_keys_file_is_written_through_a_private_temp_file \
+    test_update_interactive_skips_handled_keys_and_placeholders_and_quotes_dollars test_update_interactive_keeps_a_symlinked_env \
     test_install_interactive_wizard test_install_interactive_declined_custody_changes_nothing \
     test_install_interactive_declined_continue_changes_nothing \
     test_update_checksum_mismatch_stops test_update_release_without_sha256sums_warns_and_goes_on \

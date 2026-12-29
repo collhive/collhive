@@ -86,7 +86,9 @@ CHECKSUMS_FILE="SHA256SUMS"
 #    grow from there, and a pull during an update holds the old and the new images at once.
 #    10 GB free is a conservative floor to start with.
 MIN_MEMORY_MB_STOP="${MIN_MEMORY_MB_STOP:-2048}"
-MIN_MEMORY_MB_WARN="${MIN_MEMORY_MB_WARN:-4096}"
+# MemTotal is what the kernel leaves after its own reservations, so a "4 GB" machine reports
+# about 3.8 GiB: warn under 3.5 GiB, not under 4096 MB.
+MIN_MEMORY_MB_WARN="${MIN_MEMORY_MB_WARN:-3584}"
 MIN_DISK_GB="${MIN_DISK_GB:-10}"
 # The oldest Docker Compose v2 this script accepts. A conservative floor, not a measured
 # one: docker-compose.prod.yml uses profiles, `depends_on` with `condition`, `deploy.replicas`
@@ -155,6 +157,8 @@ SUDO_INTERACTIVE=false
 RELEASE_JSON_CACHE=""
 ASSETS_PREFETCHED=false
 NEW_SETTINGS_OFFERED=false
+# `install` sets this: it never goes on without a SHA256SUMS to check against.
+REQUIRE_CHECKSUMS=false
 
 log() { printf '[collhive] %s\n' "$*" >&2; }
 die() { printf '[collhive] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -725,11 +729,17 @@ do_backup() {
 
 # Checks every asset in $1 against the release's SHA256SUMS (also in $1, if the release has
 # one) with `sha256sum -c`, before anything is used. A mismatch, or an asset the list has no
-# entry for, stops the run. A release without SHA256SUMS (it predates the file) is let
+# entry for, stops the run. A release without SHA256SUMS is stopped, unless it predates collhive.sh (an old one reached by an update), which is let
 # through with a warning, so downgrades within policy still work.
 verify_asset_checksums() {
   local dir="$1" sums="$1/$CHECKSUMS_FILE" f line checks="$1/.checks" out count=0
   if [[ ! -f "$sums" ]]; then
+    # Every release that carries collhive.sh also carries SHA256SUMS, so a missing list there
+    # is a broken or tampered release, never an old one. `install` always requires it. Only
+    # an update to an old release that predates collhive.sh may go on, with a warning.
+    if $REQUIRE_CHECKSUMS || [[ -f "$dir/collhive.sh" ]]; then
+      die "This release publishes no $CHECKSUMS_FILE -- refusing to use files that cannot be verified. (Only a release that predates collhive.sh may lack it.)"
+    fi
     log "WARNING: this release publishes no $CHECKSUMS_FILE (it predates it) -- the downloaded files were NOT verified."
     return 0
   fi
@@ -941,19 +951,23 @@ _append_env_var() {
   if _needs_env_quoting "$value"; then
     value="'${value}'"
   fi
-  mode=$(stat -c %a .env 2>/dev/null || echo 600)
-  tmp=$(mktemp ./.env.XXXXXX)
-  cat .env > "$tmp"
+  # A symlinked .env is written THROUGH the link (the temp file goes next to the real file and
+  # replaces it), so the link survives.
+  local target
+  target=$(readlink -f .env 2>/dev/null || echo .env)
+  mode=$(stat -c %a "$target" 2>/dev/null || echo 600)
+  tmp=$(mktemp "$(dirname "$target")/.env.XXXXXX")
+  cat "$target" > "$tmp"
   if [[ -s "$tmp" && -n "$(tail -c1 "$tmp")" ]]; then
     printf '\n' >> "$tmp"
   fi
   printf '%s=%s\n' "$key" "$value" >> "$tmp"
   chmod "$mode" "$tmp"
-  mv "$tmp" .env
+  mv "$tmp" "$target"
 }
 
 _needs_env_quoting() {
-  [[ "$1" =~ ^[[:space:]]|[[:space:]]$|[[:space:]]# ]]
+  [[ "$1" =~ ^[[:space:]]|[[:space:]]$|[[:space:]]#|\$ ]]
 }
 
 # Shows the running and the target version and the target release's notes (the first 40
@@ -981,26 +995,49 @@ interactive_update_begin() {
   fi
 }
 
+# The keys a deployment's .env always carries from install on (the ones `install` writes, and
+# the database names): never offered as "new", even if an old .env lacks one. Whether a key is
+# new SINCE THE RUNNING RELEASE can't be told from .env alone, so this is the guard.
+_is_install_handled_key() {
+  local k
+  for k in "${OWNED_ENV_KEYS[@]}" POSTGRES_USER POSTGRES_DB ENVIRONMENT; do
+    if [[ "$1" == "$k" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# An example value that is a stand-in, not a real default: Enter on it adds nothing.
+_is_placeholder_value() {
+  [[ -z "$1" || "$1" == *example.com* || "$1" == *changeme* || "$1" == *"<"*">"* ]]
+}
+
 # For each KEY= in the release's env.example $1 that .env lacks (the keys warn_new_env_keys
 # would list): shows its comment block and default and asks for a value. Enter keeps the
 # default; the value is appended to .env, or nothing is added when the default is unset.
 # Secrets are read without echo and never shown back.
 offer_new_settings() {
-  local example="$1" key default value block secret
+  local example="$1" key default default_shown value block secret
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
-    if grep -q "^${key}=" .env 2>/dev/null; then
+    if grep -q "^${key}=" .env 2>/dev/null || _is_install_handled_key "$key"; then
       continue
     fi
     default=$(grep -E "^${key}=" "$example" | head -n1 | cut -d= -f2-)
     default="${default%$'\r'}"
+    if _is_placeholder_value "$default"; then
+      default_shown="$default"; default=""
+    else
+      default_shown="$default"
+    fi
     secret=false
     if _is_secret_setting "$key"; then secret=true; fi
     block=$(_env_comment_block "$example" "$key")
     {
       printf '\nNew setting in this release: %s\n' "$key"
       if [[ -n "$block" ]]; then printf '%s\n' "$block"; fi
-      if [[ -z "$default" ]]; then
+      if [[ -z "$default" && -n "$default_shown" ]]; then
+        printf 'Example value: %s  (a placeholder: Enter adds nothing)\n' "$default_shown"
+      elif [[ -z "$default" ]]; then
         printf 'Default: (unset)\n'
       elif $secret; then
         printf 'Default: (a secret -- not shown)\n'
@@ -1724,7 +1761,9 @@ SETUP_LINK_POLL_INTERVAL_SECONDS="${SETUP_LINK_POLL_INTERVAL_SECONDS:-2}"
 _require_positive_interval "SETUP_LINK_POLL_INTERVAL_SECONDS" "$SETUP_LINK_POLL_INTERVAL_SECONDS"
 
 # The answers. Each starts from the flag or environment variable of the same bare name.
-INSTALL_DIR="${INSTALL_DIR:-}"
+# Not a generic INSTALL_DIR: a stray variable of that name in someone's environment must never pick
+# the folder. COLLHIVE_INSTALL_DIR is the private seam for unattended runs.
+INSTALL_DIR="${COLLHIVE_INSTALL_DIR:-}"
 ANSWER_DOMAIN="${DOMAIN:-}"
 ANSWER_ADMIN_DOMAIN="${ADMIN_DOMAIN:-}"
 ANSWER_ACME_EMAIL="${ACME_EMAIL:-}"
@@ -1758,7 +1797,7 @@ Every question has a flag, and an environment variable of the same bare name whe
 listed; a question with an answer given is not asked.
 
 Options:
-  --dir PATH             Install folder (env INSTALL_DIR). Asked, suggesting /opt/collhive.
+  --dir PATH             Install folder (env COLLHIVE_INSTALL_DIR). Asked, suggesting /opt/collhive.
   --domain HOST          Chat domain (env DOMAIN).
   --admin-domain HOST    Studio (admin portal) domain (env ADMIN_DOMAIN); differs from --domain.
   --acme-email EMAIL     Email for the certificates (env ACME_EMAIL).
@@ -1998,7 +2037,7 @@ check_dns_points_here() {
     return 0
   fi
   for host in "$ANSWER_DOMAIN" "$ANSWER_ADMIN_DOMAIN"; do
-    found=$(getent hosts "$host" 2>/dev/null | awk '{print $1}' || true)
+    found=$(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u || true)
     if [[ -z "$found" ]]; then
       log "WARNING: $host does not resolve yet -- certificates will fail until DNS points it at this host ($public_ip)."
       continue
@@ -2027,6 +2066,12 @@ install_collect_answers() {
     fi
   done
   [[ ! -e "$INSTALL_DIR" || -d "$INSTALL_DIR" ]] || die "$INSTALL_DIR exists and is not a folder."
+  # An existing folder is used only if it is empty and already yours to write: this script
+  # never changes the owner of a folder it did not create.
+  if [[ -d "$INSTALL_DIR" ]]; then
+    [[ -w "$INSTALL_DIR" ]] || die "$INSTALL_DIR already exists and you cannot write to it. This script does not change the owner of an existing folder: choose another folder (--dir), or make this one yours first (sudo chown $(id -un): $INSTALL_DIR)."
+    [[ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]] || die "$INSTALL_DIR already exists and is not empty. Choose an empty or new folder (--dir)."
+  fi
   local free_gb
   free_gb=$(_free_disk_gb "$INSTALL_DIR")
   if [[ -n "$free_gb" ]] && ((free_gb < MIN_DISK_GB)); then
@@ -2127,7 +2172,7 @@ EOF
   else
     _ask "Type yes to confirm you understand" ""
     [[ "$(printf '%s' "$REPLY_VALUE" | tr '[:upper:]' '[:lower:]')" == "yes" ]] \
-      || die "Key custody was not accepted -- nothing was installed."
+      || { log "Key custody was not accepted -- nothing was installed."; exit 0; }
   fi
   if $NON_INTERACTIVE; then
     SAVE_KEYS_FILE=true
@@ -2140,15 +2185,22 @@ EOF
 
 # --- the folder and its files -------------------------------------------------------------
 
-# Creates $INSTALL_DIR owned by the current user. `sudo` only when the parent isn't ours to
-# write to, and it says so.
+# Creates $INSTALL_DIR owned by the current user. An existing folder was already checked
+# (empty, writable) and is left exactly as it is. A new one is made with `sudo mkdir` only
+# when its parent isn't ours to write to -- and only a folder this function itself created
+# is ever chown'ed. Unattended runs use `sudo -n`: they never wait for a password.
 _create_install_dir() {
-  if mkdir -p "$INSTALL_DIR" 2>/dev/null && [[ -w "$INSTALL_DIR" ]]; then
+  if [[ -e "$INSTALL_DIR" ]]; then
     return 0
   fi
-  log "Creating $INSTALL_DIR needs elevated rights (its parent folder is not yours): running sudo mkdir, then chown to $(id -un)."
-  sudo mkdir -p "$INSTALL_DIR" || die "Could not create $INSTALL_DIR. Create it yourself and give it to your user (sudo mkdir -p $INSTALL_DIR && sudo chown $(id -un): $INSTALL_DIR), then run this again."
-  sudo chown "$(id -u):$(id -g)" "$INSTALL_DIR" || die "Could not give $INSTALL_DIR to your user (sudo chown $(id -un): $INSTALL_DIR)."
+  if mkdir -p "$INSTALL_DIR" 2>/dev/null; then
+    return 0
+  fi
+  local sudo_cmd=(sudo)
+  if $NON_INTERACTIVE; then sudo_cmd=(sudo -n); fi
+  log "Creating $INSTALL_DIR needs elevated rights (its parent folder is not yours): running sudo mkdir, then chown of that new folder to $(id -un)."
+  "${sudo_cmd[@]}" mkdir -p "$INSTALL_DIR" || die "Could not create $INSTALL_DIR. Create it yourself and give it to your user (sudo mkdir -p $INSTALL_DIR && sudo chown $(id -un): $INSTALL_DIR), then run this again."
+  "${sudo_cmd[@]}" chown "$(id -u):$(id -g)" "$INSTALL_DIR" || die "Could not give $INSTALL_DIR to your user (sudo chown $(id -un): $INSTALL_DIR)."
 }
 
 # The value the wizard sets for an env.example key, or fails (status 1) if it owns no such key.
@@ -2162,6 +2214,10 @@ _owned_env_value() {
     PGCRYPTO_KEY) printf '%s' "$SECRET_PGCRYPTO_KEY" ;;
     MESSAGE_ENCRYPTION_KEY) printf '%s' "$SECRET_MESSAGE_KEY" ;;
     WEB_SESSION_SIGNING_KEY) printf '%s' "$SECRET_WEB_SESSION_KEY" ;;
+    # The compose file publishes no backend port (only Caddy is reachable from outside), so
+    # trusting X-Forwarded-For from any peer is safe, and without it every login shares one
+    # rate-limit bucket (Caddy's own address).
+    FORWARDED_ALLOW_IPS) printf '*' ;;
     COMPOSE_PROFILES|DOCKER_GID|SANDBOX_RUNNER_URL|SANDBOX_RUNNER_TOKEN)
       # Only with the sandbox runner on.
       [[ "$SANDBOX_ANSWER" == yes ]] || return 1
@@ -2177,7 +2233,7 @@ _owned_env_value() {
 }
 
 # The keys the wizard owns, in the order they are checked and appended.
-OWNED_ENV_KEYS=(DOMAIN ADMIN_DOMAIN ACME_EMAIL BOOTSTRAP_ADMIN_EMAIL POSTGRES_PASSWORD PGCRYPTO_KEY MESSAGE_ENCRYPTION_KEY WEB_SESSION_SIGNING_KEY COMPOSE_PROFILES DOCKER_GID SANDBOX_RUNNER_URL SANDBOX_RUNNER_TOKEN)
+OWNED_ENV_KEYS=(DOMAIN ADMIN_DOMAIN ACME_EMAIL BOOTSTRAP_ADMIN_EMAIL POSTGRES_PASSWORD PGCRYPTO_KEY MESSAGE_ENCRYPTION_KEY WEB_SESSION_SIGNING_KEY FORWARDED_ALLOW_IPS COMPOSE_PROFILES DOCKER_GID SANDBOX_RUNNER_URL SANDBOX_RUNNER_TOKEN)
 
 # Writes $2 (a new .env) from the release's env.example $1: only the lines the wizard owns
 # are set (a commented example line is uncommented where it is the key's first appearance),
@@ -2195,12 +2251,15 @@ _write_env_file() {
       # example ships commented out (a `# DOMAIN=` in prose must not be taken for the real one).
       if [[ -n "${BASH_REMATCH[1]}" ]]; then
         case "$key" in
-          BOOTSTRAP_ADMIN_EMAIL|COMPOSE_PROFILES|DOCKER_GID|SANDBOX_RUNNER_URL|SANDBOX_RUNNER_TOKEN) ;;
+          BOOTSTRAP_ADMIN_EMAIL|FORWARDED_ALLOW_IPS|COMPOSE_PROFILES|DOCKER_GID|SANDBOX_RUNNER_URL|SANDBOX_RUNNER_TOKEN) ;;
           *) key="" ;;
         esac
       fi
     fi
     if [[ -n "$key" && "$emitted" != *" $key "* ]] && value=$(_owned_env_value "$key"); then
+      if [[ "$key" == FORWARDED_ALLOW_IPS ]]; then
+        printf '# Set by collhive.sh install: the backend publishes no port, so only Caddy can reach it and * is safe.\n' >> "$dest"
+      fi
       printf '%s=%s\n' "$key" "$value" >> "$dest"
       emitted+="$key "
     else
@@ -2235,15 +2294,19 @@ verify_env_written() {
 }
 
 write_keys_file() {
-  local dest="$INSTALL_DIR/$KEYS_FILE_NAME"
+  local dest="$INSTALL_DIR/$KEYS_FILE_NAME" tmp
+  # Always a new file made under umask 077, then moved over any older one: a keys file that
+  # already existed with looser permissions is replaced, never reused.
+  tmp="$INSTALL_DIR/.${KEYS_FILE_NAME}.$$"
   ( umask 077
     {
       printf '# CollHive key custody copy -- MOVE THIS FILE OFF THIS SERVER and keep it safe.\n'
       printf '# These two keys can never be changed; losing them loses every stored message and credential.\n'
       printf 'MESSAGE_ENCRYPTION_KEY=%s\n' "$SECRET_MESSAGE_KEY"
       printf 'PGCRYPTO_KEY=%s\n' "$SECRET_PGCRYPTO_KEY"
-    } > "$dest" )
-  chmod 0600 "$dest"
+    } > "$tmp" )
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$dest"
 }
 
 # Moves the verified release files into the install folder and records the Caddyfile as
@@ -2339,8 +2402,19 @@ _install_exit() {
   fi
 }
 
+# The tunables that are numbers: a non-numeric one (a typo in a test or CI override) stops the
+# run naming the variable, instead of being compared as text.
+_validate_install_numbers() {
+  local name
+  for name in MIN_MEMORY_MB_STOP MIN_MEMORY_MB_WARN MIN_DISK_GB SETUP_LINK_WAIT_SECONDS; do
+    [[ "${!name}" =~ ^[0-9]+$ ]] || die "$name must be a whole number (got '${!name}')."
+  done
+}
+
 cmd_install() {
   parse_install_args "$@"
+  _validate_install_numbers
+  REQUIRE_CHECKSUMS=true
   TMP_DIR=$(mktemp -d)
   trap _install_exit EXIT
   STAMP="$(date +%Y%m%d-%H%M%S)"
