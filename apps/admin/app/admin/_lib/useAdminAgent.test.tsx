@@ -18,7 +18,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthProvider } from "@/lib/auth";
+import { AuthProvider, useAuth } from "@/lib/auth";
 import { useAdminAgent } from "./useAdminAgent";
 
 // A stable router object is required: useClient()'s useMemo deps include
@@ -504,5 +504,72 @@ describe("useAdminAgent readiness", () => {
       ws.onclose?.({ code: 1006 });
     });
     expect(result.current.ready).toBe(false);
+  });
+});
+
+describe("useAdminAgent history reload on a token change", () => {
+  const saved = [
+    {
+      id: "m1",
+      sequence: 1,
+      role: "user",
+      content: "first",
+      agent_actions: null,
+      draft_data: null,
+      trace_events: null,
+      files: [],
+      created_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: "m2",
+      sequence: 2,
+      role: "assistant",
+      content: "answer",
+      agent_actions: null,
+      draft_data: null,
+      trace_events: null,
+      files: [],
+      created_at: "2026-01-01T00:00:01Z",
+    },
+  ];
+
+  it("shows each turn exactly once after the token is refreshed", async () => {
+    fetchStub.mockImplementation(async () =>
+      jsonResponse({ id: "conv-1", created_at: "2026-01-01T00:00:00Z", messages: saved })
+    );
+    const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
+      wrapper,
+    });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
+
+    act(() => result.current.auth.setToken("refreshed-token"));
+    await waitFor(() =>
+      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
+    );
+    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
+    act(() => ws2?.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
+  });
+
+  it("keeps a turn that is streaming when the token is refreshed", async () => {
+    const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
+      wrapper,
+    });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    act(() => {
+      result.current.agent.send("in flight", {});
+    });
+    act(() => result.current.auth.setToken("refreshed-token"));
+    await waitFor(() =>
+      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
+    );
+    await act(async () => {});
+    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["in flight"]);
   });
 });

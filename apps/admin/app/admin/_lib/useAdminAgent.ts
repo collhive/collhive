@@ -31,6 +31,9 @@ export function useAdminAgent() {
   // threw "not open" or was wiped when the history landed over it.
   const [socketOpen, setSocketOpen] = useState(false);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const sendCountRef = useRef(0);
+  const streamingRef = useRef(false);
+  streamingRef.current = isStreaming;
   const lastTurnIdRef = useRef<string | null>(null);
   const bufferRef = useRef("");
   const connectionRef = useRef<AdminAgentConnection | null>(null);
@@ -50,15 +53,19 @@ export function useAdminAgent() {
   useEffect(() => {
     if (!token) return;
     let stale = false;
+    const sentBefore = sendCountRef.current;
     setHistoryLoaded(false);
     clientRef.current.admin
       .getAdminConversation()
       .then((conv) => {
         if (stale) return;
-        const hydrated = hydrateTurns(conv.messages);
-        // The saved turns come BEFORE anything already on screen, never
-        // replace it: a turn sent while the history was loading must survive.
-        setTurns((prev) => (prev.length === 0 ? hydrated : [...hydrated, ...prev]));
+        // A token refresh re-runs this load while the conversation is already
+        // on screen. Replace the turns only when nothing was sent since the
+        // load began and no turn is streaming, so a refresh never wipes an
+        // in-flight turn (the saved copy of it is not complete yet) and
+        // never shows the conversation twice.
+        if (sendCountRef.current !== sentBefore || streamingRef.current) return;
+        setTurns(hydrateTurns(conv.messages));
       })
       .catch(() => {})
       .finally(() => {
@@ -210,6 +217,7 @@ export function useAdminAgent() {
       opts?: { detailed?: boolean; debug?: boolean; files?: AdminFileChip[] }
     ): boolean => {
       if (!readyRef.current) return false;
+      sendCountRef.current += 1;
       const turnId = newId();
       lastTurnIdRef.current = turnId;
       bufferRef.current = "";
