@@ -48,6 +48,7 @@ uses it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -72,12 +73,14 @@ from backend.constants import (
     ENVIRONMENT_MAX_PACKAGES,
     ENVIRONMENT_MAX_PIP_PACKAGES,
     ENVIRONMENT_MAX_TOOLS,
+    ENVIRONMENT_TOOL_SECRET_INPUTS_MAX,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
     ENVIRONMENT_TOOL_TIMEOUT_MIN_SECONDS,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FPS_MIN,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_MAX_FRAME_BYTES_MIN,
+    WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE,
 )
 from backend.environments.build_files import FileError, check_files
 from backend.environments.helper_files import (
@@ -93,7 +96,15 @@ from backend.environments.image import (
     check_npm_specs,
     check_pip_specs,
 )
-from backend.environments.manifest import RESERVED_TOOL_NAMES
+from backend.environments.manifest import (
+    RESERVED_TOOL_NAMES,
+    SECRET_FORBIDDEN_KEYWORDS,
+    SECRET_KEYWORD,
+    takes_secrets,
+)
+from backend.environments.manifest import (
+    declared_secret_inputs as secret_inputs,
+)
 
 #: Why a definition was refused — the admin UI maps on the code, never on
 #: the message.
@@ -147,6 +158,10 @@ EnvironmentRefusalCode = Literal[
     "tool_name_duplicate",
     "input_schema_invalid",
     "input_schema_property_invalid",
+    "secret_input_invalid",
+    "secret_input_in_argv",
+    "too_many_secret_inputs",
+    "workspace_takes_secrets",
     "argv_template_invalid",
     "argv_program_templated",
     "argv_placeholder_unknown",
@@ -205,6 +220,7 @@ _PROPERTY_KEYS = frozenset(
         "pattern",
         ALLOW_LEADING_DASH_KEYWORD,
         ATTACHMENT_KEYWORD,
+        SECRET_KEYWORD,
     }
 )
 
@@ -336,6 +352,17 @@ def _validate_helper_files(helpers: list[dict[str, Any]]) -> None:
             refusal_field(exc, helpers),
             str(exc),
         ) from exc
+
+
+def validate_secret_workspace(
+    *, exec_tool_enabled: bool, input_schemas: Iterable[dict[str, Any]]
+) -> None:
+    """A workspace that takes secrets (``takes_secrets``) keeps the command tool off: no code
+    written by the assistant may run where a secret is delivered."""
+    if exec_tool_enabled and takes_secrets(input_schemas):
+        raise EnvironmentDefinitionError(
+            "workspace_takes_secrets", "exec_tool_enabled", WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE
+        )
 
 
 def validate_settings(
@@ -561,6 +588,8 @@ def _check_property_values(name: str, prop: dict[str, Any], prop_type: str, at: 
             raise refuse(
                 f"The parameter {name!r} has a '{ATTACHMENT_KEYWORD}' that is not true or false."
             )
+    if SECRET_KEYWORD in prop:
+        _check_secret_property(name, prop, prop_type, at)
     if prop_type == "string" and prop.get(ALLOW_LEADING_DASH_KEYWORD) is not True:
         # The renderer refuses such a value at call time: a default or an
         # allowed value it would always refuse is a definition error.
@@ -583,6 +612,34 @@ def _check_property_values(name: str, prop: dict[str, Any], prop_type: str, at: 
                 )
             if not _is_number(prop[keyword]):
                 raise refuse(f"The parameter {name!r} has a '{keyword}' that is not a number.")
+
+
+def _check_secret_property(name: str, prop: dict[str, Any], prop_type: str, at: str) -> None:
+    """A secret input: a string the employee types, never a literal the model could write, so it
+    takes no default, no allowed values and no file token."""
+
+    def refuse(message: str) -> EnvironmentDefinitionError:
+        return EnvironmentDefinitionError("secret_input_invalid", at, message)
+
+    if prop_type != "string":
+        raise refuse(
+            f"The parameter {name!r} is a {prop_type}: '{SECRET_KEYWORD}' applies to strings only."
+        )
+    if not isinstance(prop[SECRET_KEYWORD], bool):
+        raise refuse(f"The parameter {name!r} has a '{SECRET_KEYWORD}' that is not true or false.")
+    if prop[SECRET_KEYWORD]:
+        for keyword in ("default", "enum", ATTACHMENT_KEYWORD):
+            if keyword in prop:
+                raise refuse(
+                    f"The secret parameter {name!r} cannot have '{keyword}': its value is "
+                    "only ever what the employee types."
+                )
+        for keyword in SECRET_FORBIDDEN_KEYWORDS:
+            if keyword in prop:
+                raise refuse(
+                    f"The secret parameter {name!r} cannot have '{keyword}': a refusal of the "
+                    "value would hint at it. The tool checks what it gets itself."
+                )
 
 
 def validate_input_schema(schema: Any, field: str) -> list[str]:
@@ -639,6 +696,14 @@ def validate_input_schema(schema: Any, field: str) -> list[str]:
     required = schema.get("required", [])
     if not isinstance(required, list) or any(r not in properties for r in required):
         raise refuse("The input schema's 'required' must list only its own properties.")
+    secrets = secret_inputs(schema)
+    if len(secrets) > ENVIRONMENT_TOOL_SECRET_INPUTS_MAX:
+        raise EnvironmentDefinitionError(
+            "too_many_secret_inputs",
+            field,
+            f"A tool declares at most {ENVIRONMENT_TOOL_SECRET_INPUTS_MAX} secret inputs, "
+            f"got {len(secrets)}.",
+        )
     return list(properties)
 
 
@@ -741,10 +806,20 @@ def validate_argv_template(template: Any, input_schema: Any, field: str) -> None
     def is_boolean(name: str) -> bool:
         return properties[name].get("type") == "boolean"
 
-    used: set[str] = set()
+    secrets = set(secret_inputs(input_schema))
+    # A secret never goes into argv, where every process in the sandbox could read it: it
+    # reaches the tool on its stdin, so it is the one parameter no token uses.
+    used: set[str] = set(secrets)
 
     def check_token(token: str, at: str) -> None:
         for name in _token_placeholders(token, at):
+            if name in secrets:
+                raise EnvironmentDefinitionError(
+                    "secret_input_in_argv",
+                    at,
+                    f"The parameter {name!r} is a secret: the tool reads it on stdin, "
+                    "never as an argv {placeholder}.",
+                )
             if name not in properties:
                 raise EnvironmentDefinitionError(
                     "argv_placeholder_unknown",
@@ -783,6 +858,13 @@ def validate_argv_template(template: Any, input_schema: Any, field: str) -> None
             check_token(item, at)
             continue
         when = item["when"]
+        if when in secrets:
+            raise EnvironmentDefinitionError(
+                "secret_input_in_argv",
+                f"{at}.when",
+                f"The parameter {when!r} is a secret: the tool reads it on stdin, "
+                "never used in argv, a group's condition included.",
+            )
         if when not in properties:
             raise EnvironmentDefinitionError(
                 "argv_group_condition_unknown",

@@ -28,7 +28,12 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from backend.agents.groups.base import last_substantive_call
-from backend.agents.resume import TOOL_CONFIRM_STOPPED, PauseInfo, tool_confirm_record
+from backend.agents.resume import (
+    TOOL_CONFIRM_STOPPED,
+    PauseInfo,
+    choice_secret_out,
+    tool_confirm_record,
+)
 from backend.agents.resume import storable as resume_storable
 from backend.api import relay_bus
 from backend.api.relay_registry import relay_registry
@@ -135,6 +140,7 @@ def choice_frame(request_id: UUID, pause: PauseInfo) -> dict[str, Any] | None:
         "options": [dict(o) for o in choice.options],
         "multiple": choice.multiple,
         "allow_other": choice.allow_other,
+        **({"secret": choice_secret_out(choice)} if choice.secret is not None else {}),
     }
 
 
@@ -265,6 +271,7 @@ async def answer_user_choice_question(
         answer=frame.get("answer") if frame.get("answer") is not None else [],
         other_text=frame.get("other_text"),
         declined=declined is True,
+        secret_value=frame.get("secret_value"),
     )
     if outcome.claimed is None:
         return False

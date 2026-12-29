@@ -31,6 +31,8 @@ export interface ProfileDraft {
   restrict_servers: boolean;
   /** Employees may stop being asked for a tool from its approval card. */
   allow_dont_ask_again: boolean;
+  /** The assistant may ask these employees for a secret (a password, a code) a tool uses. */
+  allow_secret_questions: boolean;
   chat_policy_override: boolean;
   chat_policy_enabled: boolean;
   chat_policy_whitelist: string;
@@ -46,6 +48,7 @@ export function emptyDraft(): ProfileDraft {
     description: "",
     restrict_servers: false,
     allow_dont_ask_again: true,
+    allow_secret_questions: true,
     chat_policy_override: false,
     chat_policy_enabled: false,
     chat_policy_whitelist: "",
@@ -62,6 +65,7 @@ export function draftFromProfile(p: SecurityProfileResponse): ProfileDraft {
     description: p.description ?? "",
     restrict_servers: p.restrict_servers,
     allow_dont_ask_again: p.allow_dont_ask_again ?? true,
+    allow_secret_questions: p.allow_secret_questions ?? true,
     chat_policy_override: p.chat_policy_override ?? false,
     chat_policy_enabled: p.chat_policy_enabled ?? false,
     chat_policy_whitelist: p.chat_policy_whitelist ?? "",
@@ -91,6 +95,7 @@ export function draftToBody(d: ProfileDraft): SecurityProfileCreate & SecurityPr
     description: textOrNull(d.description),
     restrict_servers: d.restrict_servers,
     allow_dont_ask_again: d.allow_dont_ask_again,
+    allow_secret_questions: d.allow_secret_questions,
     chat_policy_override: d.chat_policy_override,
     chat_policy_enabled: d.chat_policy_enabled,
     chat_policy_whitelist: textOrNull(d.chat_policy_whitelist),

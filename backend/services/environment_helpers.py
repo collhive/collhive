@@ -54,6 +54,7 @@ from backend.db.models.configuration import McpServer
 from backend.db.models.environments import (
     EnvironmentHelper,
     EnvironmentSessionHelperSync,
+    EnvironmentTool,
     ExecutionEnvironment,
 )
 from backend.db.models.identity import User
@@ -64,6 +65,7 @@ from backend.environments.helpers import (
     validate_helper_description,
     validate_helper_name,
 )
+from backend.environments.manifest import takes_secrets
 from backend.schemas.execution_environments import (
     EnvironmentHelperDetail,
     EnvironmentHelperOwner,
@@ -158,6 +160,24 @@ async def attached_environments(persona_id: UUID) -> list[HelperScope]:
             )
             for server, env in rows
         ]
+
+
+async def environment_takes_secrets(environment_id: UUID) -> bool:
+    """Whether the environment takes secrets (``manifest.takes_secrets``): no helper is kept,
+    saved or synced there, because no code written by the model may run where a secret goes."""
+    async with session() as db:
+        schemas = (
+            (
+                await db.execute(
+                    select(EnvironmentTool.input_schema).where(
+                        EnvironmentTool.environment_id == environment_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return takes_secrets(schemas)
 
 
 async def resolve_environment(

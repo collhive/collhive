@@ -1,5 +1,5 @@
 import type { UserChoiceCard } from "@collhive/chat-core";
-import { userChoiceSummary } from "@collhive/chat-core";
+import { secretTargetLine, userChoiceSummary } from "@collhive/chat-core";
 
 interface Props {
   card: UserChoiceCard;
@@ -26,6 +26,9 @@ export default function UserChoiceSummary({ card }: Props) {
       }}
     >
       <div>{card.question}</div>
+      {card.secret && card.outcome === "answered" && (
+        <div data-testid="user-choice-secret-target">{secretTargetLine(card.secret)}</div>
+      )}
       <div
         style={{
           color: card.outcome === "answered" ? "var(--color-text-primary)" : undefined,

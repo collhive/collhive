@@ -123,6 +123,31 @@ export function SecurityProfileEditor({
         </label>
       </Section>
 
+      <Section title="Secret questions">
+        <label
+          className="inline-flex items-start gap-2 text-sm"
+          htmlFor="profile-allow-secret-questions"
+        >
+          <input
+            id="profile-allow-secret-questions"
+            data-agent-id="profile-allow-secret-questions"
+            type="checkbox"
+            className="mt-0.5"
+            checked={draft.allow_secret_questions}
+            onChange={(e) => patch({ allow_secret_questions: e.target.checked })}
+            style={{ accentColor: "var(--color-warm-authority)" }}
+          />
+          <span className="flex flex-col gap-0.5">
+            <span style={{ color: "var(--color-text-primary)" }}>Allow secret questions</span>
+            <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              The assistant can ask an employee for a password or a one-time code that a tool uses.
+              The employee types it into a masked field; the assistant never sees it and it lasts
+              only for that turn. Off: the assistant is told it cannot ask.
+            </span>
+          </span>
+        </label>
+      </Section>
+
       <Section title="MCP servers">
         <ServerEntriesEditor
           entries={draft.servers}

@@ -75,6 +75,7 @@ const DETAIL = {
   description: "Outside staff",
   restrict_servers: true,
   allow_dont_ask_again: true,
+  allow_secret_questions: true,
   chat_policy_override: true,
   chat_policy_enabled: true,
   chat_policy_whitelist: null,
@@ -225,6 +226,7 @@ describe("SecurityProfilesPageInner — create inline", () => {
       description: null,
       restrict_servers: false,
       allow_dont_ask_again: true,
+      allow_secret_questions: true,
       chat_policy_override: false,
       chat_policy_enabled: false,
       chat_policy_whitelist: null,
@@ -276,6 +278,7 @@ describe("SecurityProfilesPageInner — create inline", () => {
       description: null,
       restrict_servers: false,
       allow_dont_ask_again: true,
+      allow_secret_questions: true,
       chat_policy_override: true,
       chat_policy_enabled: false,
       chat_policy_whitelist: null,
@@ -414,5 +417,38 @@ describe("SecurityProfilesPageInner — Allow only listed", () => {
     await user.click(screen.getByRole("menuitem", { name: "Edit" }));
     const warnings = await screen.findByRole("status");
     expect(warnings).toHaveTextContent("no MCP server is reachable");
+  });
+});
+
+describe("Allow secret questions", () => {
+  it("shows the current value and PATCHes it when turned off", async () => {
+    const user = userEvent.setup({ delay: null });
+    detailOverride.current = { ...DETAIL, allow_secret_questions: true };
+    route();
+    renderPage();
+    await screen.findByText("Contractors");
+    await user.click(screen.getByRole("button", { name: "Actions for Contractors" }));
+    await user.click(screen.getByRole("menuitem", { name: "Edit" }));
+    const box = await screen.findByRole("checkbox", { name: /Allow secret questions/ });
+    expect(box).toBeChecked();
+    await user.click(box);
+    await act(async () => {
+      await user.click(screen.getByRole("button", { name: "Save profile" }));
+    });
+    const [patch] = callsTo("/api/admin/security-profiles/prof-1", "PATCH");
+    expect(JSON.parse((patch[1] as RequestInit).body as string).allow_secret_questions).toBe(false);
+  });
+
+  it("an edited profile that has it off shows the box unchecked", async () => {
+    const user = userEvent.setup({ delay: null });
+    detailOverride.current = { ...DETAIL, allow_secret_questions: false };
+    route();
+    renderPage();
+    await screen.findByText("Contractors");
+    await user.click(screen.getByRole("button", { name: "Actions for Contractors" }));
+    await user.click(screen.getByRole("menuitem", { name: "Edit" }));
+    expect(
+      await screen.findByRole("checkbox", { name: /Allow secret questions/ })
+    ).not.toBeChecked();
   });
 });

@@ -1639,7 +1639,9 @@ async def _process_turn_once(
             dispatched_writes.seed(resume_seed.writes)
         # The persona and tool calls the turn gathers, read by the
         # failure path below to keep them for a Continue.
-        gathered_turn = TurnGathered(can_pause=ctx.can_pause)
+        gathered_turn = TurnGathered(
+            can_pause=ctx.can_pause, conversation_id=conv_id, prompt_id=user_message_id
+        )
         gathered_token = turn_gathered.set(gathered_turn)
         # The models the turn actually called, for its audit row.
         models_record = TurnModels()

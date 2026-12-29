@@ -3560,6 +3560,14 @@ When the persona's model calls `ask_user`, the answer bubble shows a **question 
 - **Detailed view / DEBUG:** a "user_choice" trace line shows the question and the labels picked, telling a Skip ("you skipped") from an expiry ("no answer, skipped"). An Other answer appears only as "typed their own answer (N chars)".
 - **Not in automations or consults**, where the model is told to decide itself.
 
+**A secret question** (decisions 2026-12-29, `@collhive/chat-ui` `SecretQuestionPrompt.tsx`): when the assistant needs a password or a one-time code for a tool, the same card asks for it instead of a choice.
+
+- **The card** shows the question, the **label** of what is asked, the **origin** it is for and the tool ("Browser workspace · browser_type"), then one **masked field** (`type=password`, `autocomplete=off`, at most 1024 characters) and **Submit** / **Skip**. A plain line under the field says the assistant will not see what is typed. Submit is off while the field is empty.
+- **After Submit** the card collapses to **"You gave: <label>"**, never the value; a Skip reads **"No answer, skipped"**. Both are kept on reload. The field is cleared at once and the value is never stored in the browser.
+- **Detailed view / DEBUG:** the trace line names the label, the tool and the origin, never the value or its length.
+- **Off by a security profile** ("Allow secret questions" off): the assistant is told it cannot ask, and no card appears.
+- **Studio:** a workspace tool's parameter and a service tool's list show a **"Takes a secret"** badge; a workspace that takes secrets locks its **Exec tool** switch off and says "The command tool, file writing and helpers are off because this workspace takes secrets."
+
 ### Chat — the question cards sit under the answer (decisions 2026-12-06)
 
 **Order in the assistant bubble** (`MessageBubble` in `@collhive/chat-ui`, so web, desktop and the Studio Assistant, and `apps/mobile`'s own), top to bottom: the progress and recovery lines, the trace, the answer text, then the **reply file list** (the download chips), then every **question-shaped** element: the answered `ask_user` summaries ("You chose: …"), the open `ask_user` card, the **tool approval card**, the **tool-call limit** question, and the consent popup, inline consent and credential form (a turn stopped for the employee), then the secret box and the save-as chip, then the trailing small print: the compacted-results note, the bottom line (the ⋯ menu and the usage line), the error line, the cut-off note, the run-retry controls, "Still working on this — reload to check.". A card appears under whatever text the turn has streamed, or first in the bubble when there is none. The unreadable-answer note stays where the answer would be, above the files. The Studio Assistant's own file list (`AdminMessageBubble`) already sat under the answer and is unchanged; the user bubble is unchanged. Presentation only: nothing stored or sent changes.

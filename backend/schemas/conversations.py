@@ -196,6 +196,22 @@ class UserChoiceOut(BaseModel):
     outcome: Literal["answered", "skipped", "expired"]
     answer: list[str] = []
     other_text: str | None = None
+    # A SECRET question (decision 2026-12-29): the card collapses to "You gave: <label>" (or "No
+    # answer, skipped"). The value is never stored here - only what it was for and where it goes.
+    secret: bool = False
+    label: str | None = None
+    origin: str | None = None
+    tool: str | None = None
+
+
+class UserChoiceSecretOut(BaseModel):
+    """What the card of a SECRET question shows beside the question: the label of the value, the
+    tool that will use it ("Browser workspace · browser_type") and the site it is for. Plain text
+    written by the model; never a value."""
+
+    label: str
+    tool: str
+    origin: str | None = None
 
 
 class MessagePersonaOut(BaseModel):
@@ -457,6 +473,8 @@ class ActiveTurnChoiceOut(BaseModel):
     options: list[UserChoiceOptionOut]
     multiple: bool = False
     allow_other: bool = True
+    # Set for a secret question: the card has one masked field instead of options.
+    secret: UserChoiceSecretOut | None = None
 
 
 class ActiveTurnConfirmArgumentOut(BaseModel):

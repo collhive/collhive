@@ -319,6 +319,15 @@ class ServiceIdentity:
     # A deleted employee's stub (the ``forget_user`` hook call): ``context.user`` carries only
     # the id, and there is no credential or OAuth token.
     id_only: bool = False
+    # The values the employee typed into a secret question for THIS call (the tool's declared
+    # secret inputs): already in the call's arguments, here so they are scrubbed from whatever the
+    # call returns like any other secret. ``secret_origins`` is the site of each, by input name
+    # (``context.secret_origin``).
+    typed_secrets: tuple[str, ...] = field(default=(), repr=False)
+    secret_origins: dict[str, str] = field(default_factory=dict, repr=False)
+    # The subset of ``typed_secrets`` this call was handed as parameters: told to the shim so its
+    # own logs and live-view lines scrub them (it already holds them as parameters).
+    delivered_secrets: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
     def deleted_user(cls, user_id: UUID) -> ServiceIdentity:
@@ -345,6 +354,10 @@ class ServiceIdentity:
             context["oauth_token"] = self.oauth_token
         if self.secrets:
             context["secrets"] = dict(self.secrets)
+        if self.secret_origins:
+            context["secret_origins"] = dict(self.secret_origins)
+        if self.delivered_secrets:
+            context["typed_values"] = list(self.delivered_secrets)
         return context
 
 

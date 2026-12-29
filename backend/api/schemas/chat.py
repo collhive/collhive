@@ -17,6 +17,7 @@ from backend.schemas.conversations import (
     SecretItemOut,
     UserChoiceOptionOut,
     UserChoiceOut,
+    UserChoiceSecretOut,
 )
 from backend.schemas.usage import UsageOut
 
@@ -502,6 +503,9 @@ class UserChoicePromptFrame(BaseModel):
     options: list[UserChoiceOptionOut]
     multiple: bool = False
     allow_other: bool = True
+    # Set for a secret question (decision 2026-12-29): the card has ONE masked field, no options,
+    # and answers with ``secret_value``. The assistant never sees what is typed.
+    secret: UserChoiceSecretOut | None = None
 
 
 class UserChoiceReply(BaseModel):
@@ -524,6 +528,9 @@ class UserChoiceReply(BaseModel):
     answer: list[str] = []
     other_text: str | None = None
     declined: bool = False
+    # A secret question's answer: the typed value (one non-empty string, at most 1024 characters),
+    # sealed on the turn the moment it arrives; never echoed, logged or stored beyond that turn.
+    secret_value: str | None = Field(default=None, repr=False)
 
 
 class ToolConfirmArgument(BaseModel):

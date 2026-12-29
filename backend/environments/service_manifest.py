@@ -20,7 +20,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from backend.environments.manifest import model_input_schema
+from backend.environments.manifest import (
+    SECRET_INPUTS_KEY,
+    declared_secret_inputs,
+    model_input_schema,
+)
 
 
 def service_manifest(tools: Iterable[Any] | None) -> dict[str, Any]:
@@ -31,6 +35,7 @@ def service_manifest(tools: Iterable[Any] | None) -> dict[str, Any]:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
             continue
         schema = tool.get("input_schema")
+        secrets = declared_secret_inputs(schema)
         entries.append(
             {
                 "name": tool["name"],
@@ -44,6 +49,7 @@ def service_manifest(tools: Iterable[Any] | None) -> dict[str, Any]:
                     "readOnlyHint": bool(tool.get("read_only")),
                     "destructiveHint": bool(tool.get("destructive")),
                 },
+                **({SECRET_INPUTS_KEY: secrets} if secrets else {}),
             }
         )
     return {"tools": entries}

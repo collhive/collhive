@@ -14,6 +14,7 @@ import pytest
 
 from backend.constants import (
     DEFINITION_README_MAX_BYTES,
+    DEFINITION_SCHEMA_VERSIONS,
     DEFINITION_UNPACKED_MAX_BYTES,
     DEFINITION_YAML_MAX_BYTES,
     DEFINITION_ZIP_MAX_ENTRIES,
@@ -241,7 +242,9 @@ def test_python_object_tags_are_not_constructed():
 
 
 def test_an_unknown_definition_schema_is_refused():
-    text = WORKSPACE_YAML.replace("definition_schema: 1", "definition_schema: 6")
+    text = WORKSPACE_YAML.replace(
+        "definition_schema: 1", f"definition_schema: {max(DEFINITION_SCHEMA_VERSIONS) + 1}"
+    )
     error = refused(text.encode())
     assert (error.code, error.field) == (
         "definition_schema_unsupported",

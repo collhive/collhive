@@ -164,6 +164,7 @@ from backend.agents.resume import (
     ResumedCall,
     ResumedWrite,
     ResumeState,
+    SecretTool,
     TurnGathered,
     declined_call,
     replay_call_id,
@@ -231,12 +232,14 @@ from backend.db.constants import (
     ToolErrorPolicy,
     TraceEventType,
 )
+from backend.environments import secret_inputs
 from backend.environments.context import environment_call_session, turn_session_owner
 from backend.environments.dispatch import (
     dispatch_environment_tool,
     environments_prompt,
 )
 from backend.environments.helpers import listing_text
+from backend.environments.secret_inputs import SecretSwap
 from backend.environments.service_dispatch import (
     ServiceCredentialRejectedError,
     dispatch_service_tool,
@@ -1323,6 +1326,44 @@ def _compose_tool_name(skill_name: str, mcp_tool: str, discriminator: str | None
     return f"{name[:keep]}__{digest}"
 
 
+async def _swap_secret_inputs(
+    db: AsyncSession,
+    server: McpServer,
+    mcp_tool: str,
+    arguments: dict[str, Any],
+    *,
+    user_id: UUID,
+) -> SecretSwap:
+    """The call's secret inputs swapped for the values the employee typed (module docstring of
+    ``backend.environments.secret_inputs``), or the arguments as they are when the call holds no
+    placeholder. A declared input is read from the tool's manifest; everything else is only
+    scanned, so a placeholder outside a declared input is refused for every kind of tool."""
+    declared: tuple[str, ...] = ()
+    deliver = "stdin"
+    if server.kind in (McpServerKind.ENVIRONMENT, McpServerKind.SERVICE):
+        meta = (await resolve_server_tools(db, server)).get(mcp_tool)
+        declared = tuple((meta or {}).get("secret_inputs") or ())
+        deliver = "stdin" if server.kind == McpServerKind.ENVIRONMENT else "argument"
+    gathered = turn_gathered.get()
+    session_of_turn = turn_session_owner.get()
+    conversation_id = (
+        gathered.conversation_id
+        if gathered is not None and gathered.conversation_id is not None
+        else (session_of_turn.conversation_id if session_of_turn else None)
+    )
+    return await secret_inputs.prepare(
+        mcp_server_id=server.id,
+        tool=mcp_tool,
+        declared=declared,
+        arguments=arguments,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        prompt_id=gathered.prompt_id if gathered is not None else None,
+        deliver=deliver,
+        nested=consult_nested_ctx.get(),
+    )
+
+
 def _compose_persona_tool_name(mcp_tool: str, discriminator: str | None) -> str:
     """The model-facing name of a tool a persona attaches: the MCP tool's own name, sanitized to
     the provider
@@ -2246,6 +2287,24 @@ class PersonaSubagent:
                 and env_server.kind == McpServerKind.ENVIRONMENT
             ):
                 registered_env_tools.setdefault(sid, set()).add(t)
+        # The tools of this run that take a secret input (a secret question may name only these):
+        # noted as each is registered, so access, the security profile, the employee's own tool view
+        # and a disabled server have all been applied.
+        secret_registry: dict[str, SecretTool] = {}
+
+        def _note_secret_tool(
+            server: McpServer, mcp_tool: str, tool_name: str, meta: ToolMeta
+        ) -> None:
+            inputs = tuple(meta.get("secret_inputs") or ())
+            if inputs:
+                secret_registry[tool_name] = SecretTool(
+                    model_name=tool_name,
+                    tool=mcp_tool,
+                    server_id=server.id,
+                    server_name=server.display_name,
+                    inputs=inputs,
+                )
+
         multi = len(declared) > 1
         tool_tally: dict[str, int] = {}
         for _, t in declared:
@@ -2322,6 +2381,7 @@ class PersonaSubagent:
                 # server row's own primary key.
                 discriminator = server_id.hex if tool_tally[mcp_tool] > 1 else None
                 tool_name = _compose_tool_name(s.name, mcp_tool, discriminator)
+            _note_secret_tool(server, mcp_tool, tool_name, meta)
             tools.append(
                 self._build_skill_tool(
                     s,
@@ -2394,6 +2454,7 @@ class PersonaSubagent:
             tool_name = _compose_persona_tool_name(
                 mcp_tool, "__".join(discriminators) if discriminators else None
             )
+            _note_secret_tool(server, mcp_tool, tool_name, meta)
             tools.append(
                 self._build_skill_tool(
                     None,
@@ -2422,6 +2483,10 @@ class PersonaSubagent:
                     confirm_runners=confirm_runners,
                 )
             )
+        gathered_here = turn_gathered.get()
+        if gathered_here is not None and not consult_nested_ctx.get():
+            # The answering run's own tools (a consulted persona's nested run never replaces them).
+            gathered_here.secret_tools = secret_registry
         # Nothing registered — no skill tool and no attached tool
         # (none declared/attached, or every one was left out above:
         # profile-denied, not in the employee's own tool view, disabled or
@@ -5849,6 +5914,7 @@ class PersonaSubagent:
         seq_ref[0] += 1
 
         dispatch_via: str | None = None
+        swap = SecretSwap(arguments={})
 
         try:
             # --- attachment-token substitution -----------------------
@@ -5874,6 +5940,14 @@ class PersonaSubagent:
                 in (McpServerKind.ENVIRONMENT, McpServerKind.BUILTIN, McpServerKind.SERVICE)
                 else _substitute_attachment_tokens(arguments, attachment_refs)
             )
+
+            # A secret input the employee typed (decision 2026-12-29): swapped in HERE, after the
+            # arguments were recorded (they hold `secret:N`), only for the tool's declared inputs.
+            # A placeholder anywhere else is refused.
+            swap = await _swap_secret_inputs(
+                db, mcp_server, mcp_tool, dispatch_arguments, user_id=user_id
+            )
+            dispatch_arguments = swap.arguments
 
             # The call below waits on something
             # outside the database (an upstream API, a desktop, a sandbox) -
@@ -5913,6 +5987,8 @@ class PersonaSubagent:
                     seq_ref=seq_ref,
                     attachment_refs=attachment_refs,
                     persona_id=persona.id,
+                    secret_stdin=swap.stdin,
+                    scrub_text=swap.scrub_text if swap.values else None,
                 )
             elif mcp_server.kind == McpServerKind.SERVICE:
                 # The call runs as the employee in the
@@ -5923,6 +5999,13 @@ class PersonaSubagent:
                 # then the connection goes back to the pool for the runner call.
                 prepared = await prepare_service_call(mcp_server.id, mcp_tool, dispatch_arguments)
                 identity = await resolve_service_identity(db, user_id, mcp_server)
+                if swap.values:
+                    identity = replace(
+                        identity,
+                        typed_secrets=swap.values,
+                        delivered_secrets=swap.delivered,
+                        secret_origins=swap.origins,
+                    )
                 await release_transaction(db)
                 # The file bridge: a token argument stays the token;
                 # the conversation's attachment it names goes in on stdin, read
@@ -6020,6 +6103,8 @@ class PersonaSubagent:
             # behaviour of not emitting an ERROR trace here either.
             raise
         except Exception as exc:
+            # No typed secret may reach the audit row, the trace or the model through an error.
+            swap.scrub_exception(exc)
             # A 401/403 from a per-user static server refused the
             # employee's OWN credential — say so on the step, the trace and to
             # the model instead of the generic upstream text.
@@ -6143,7 +6228,7 @@ class PersonaSubagent:
                 raise refusal from None
             raise
 
-        return result, dispatch_via
+        return swap.scrub(result), dispatch_via
 
     # ---------------------------------------------------------------------------
     # Private helpers

@@ -21,6 +21,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
+from backend.agents.resume import choice_secret_out
 from backend.auth.dual import get_current_user_dual
 from backend.constants import (
     ALLOWED_DOCUMENT_MEDIA_TYPES,
@@ -68,6 +69,7 @@ from backend.schemas.conversations import (
     SecretValueOut,
     UploadedAttachment,
     UserChoiceOptionOut,
+    UserChoiceSecretOut,
 )
 from backend.schemas.usage import ConversationUsageOut
 from backend.services import attachment_uploads as uploads
@@ -322,6 +324,11 @@ async def get_conversation(
                     options=[UserChoiceOptionOut(**o) for o in pause.choice.options],
                     multiple=pause.choice.multiple,
                     allow_other=pause.choice.allow_other,
+                    secret=(
+                        UserChoiceSecretOut(**choice_secret_out(pause.choice))
+                        if pause.choice.secret is not None
+                        else None
+                    ),
                 )
                 if pause is not None
                 and pause.choice is not None

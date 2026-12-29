@@ -2,6 +2,7 @@
 
 import type { ServiceToolResponse } from "@collhive/types";
 import { Pill } from "@/app/admin/_components/Pill";
+import { secretInputNames } from "@/lib/executionEnvironments";
 
 /** The tools a version declares: name, read-only / destructive pills, description. */
 export function ServiceToolList({ tools }: { tools: readonly ServiceToolResponse[] }) {
@@ -24,6 +25,11 @@ export function ServiceToolList({ tools }: { tools: readonly ServiceToolResponse
             </span>
             {tool.read_only && <Pill variant="success">Read-only</Pill>}
             {tool.destructive && <Pill variant="error">Destructive</Pill>}
+            {secretInputNames(tool.input_schema).map((input) => (
+              <Pill key={input} variant="warn">
+                Takes a secret: {input}
+              </Pill>
+            ))}
           </span>
           {tool.description && (
             <span className="text-xs" style={{ color: "var(--color-text-secondary)" }}>

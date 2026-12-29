@@ -73,6 +73,7 @@ import contextvars
 import logging
 import posixpath
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -119,6 +120,7 @@ from backend.environments.context import (
 from backend.environments.files import human_size, sanitize_filename
 from backend.environments.helper_sync import HelperSyncError, sync_helpers
 from backend.environments.helpers import referenced_helper_names
+from backend.environments.manifest import takes_secrets
 from backend.environments.network_allowlist import egress_request
 from backend.environments.render import ArgvRenderError, render_argv
 from backend.environments.sandbox_size import SandboxSize
@@ -629,6 +631,18 @@ def confine_path(path: Any) -> str:
 # --- running one call -------------------------------------------------------------------------
 
 
+#: The call's text scrub (every secret value the turn holds, ``SecretSwap.scrub_text``): applied to
+#: what the sandbox returned BEFORE it is clipped, so a cut can never leave half a value behind.
+_scrub_text: contextvars.ContextVar[Callable[[str], str] | None] = contextvars.ContextVar(
+    "environment_scrub_text", default=None
+)
+
+
+def _scrubbed(text: str) -> str:
+    scrub = _scrub_text.get()
+    return scrub(text) if scrub is not None else text
+
+
 def _clip(text: str) -> tuple[str, bool]:
     """Bound one output stream to ``ENVIRONMENT_TOOL_OUTPUT_MAX_CHARS`` (the
     trace's capture): its start and its end around a marker
@@ -660,8 +674,8 @@ _FORCE_STOP_NOTE = (
 
 
 def _exec_result(response: ExecResponse) -> dict[str, Any]:
-    stdout, cut_out = _clip(response.stdout)
-    stderr, cut_err = _clip(response.stderr)
+    stdout, cut_out = _clip(_scrubbed(response.stdout))
+    stderr, cut_err = _clip(_scrubbed(response.stderr))
     result: dict[str, Any] = {
         "exit_code": response.exit_code,
         "stdout": stdout,
@@ -717,6 +731,7 @@ async def _run(
     args: dict[str, Any],
     row: SessionRow,
     live: live_view.LiveCall | None = None,
+    secret_stdin: bytes | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one call in the sandbox. Returns ``(result, destroyed)`` —
     *destroyed* when the runner had to destroy the sandbox. Raises
@@ -751,6 +766,7 @@ async def _run(
                 row.runner_id,
                 stop=stop,
                 daemons=has_daemons,
+                secret_stdin=secret_stdin,
             )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
@@ -786,6 +802,7 @@ async def _run_call(
     *,
     stop: ExecStop | None = None,
     daemons: bool = False,
+    secret_stdin: bytes | None = None,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -795,6 +812,11 @@ async def _run_call(
             raise ModelRetry(_request_refusal(env, exc, path)) from exc
         truncated = len(data) > ENVIRONMENT_READ_FILE_MAX_BYTES
         shown = data[:ENVIRONMENT_READ_FILE_MAX_BYTES]
+        if _scrub_text.get() is not None:
+            # Scrubbed before the cut, on the whole file: a cut never leaves half a value.
+            shown = _scrubbed(data.decode("utf-8", errors="replace")).encode()[
+                :ENVIRONMENT_READ_FILE_MAX_BYTES
+            ]
         result: dict[str, Any] = {
             "path": path,
             # NUL is replaced too: the result is stored as JSON in the trace,
@@ -837,6 +859,9 @@ async def _run_call(
         daemon_options["stop"] = stop
     if daemons:
         daemon_options["daemons"] = True
+    if secret_stdin and tool != EnvironmentBuiltinTool.EXEC:
+        # Only a declared tool's command gets its secret inputs, on its stdin.
+        daemon_options["stdin"] = secret_stdin
     try:
         if spec is not None:
             await live_view.announce(
@@ -1176,6 +1201,12 @@ async def _collect_outputs(
         if len(data) > collector.bytes_left() or len(data) > ENVIRONMENT_FILE_MAX_BYTES:
             skipped.append(f"{label}: over the limits for one answer (left at {moved})")
             continue
+        if _scrub_text.get() is not None:
+            as_text = data.decode("utf-8", errors="replace")
+            if _scrubbed(as_text) != as_text:
+                # A value the employee typed this turn is in the file: it is never delivered.
+                skipped.append(f"{label}: holds a secret typed in this turn (left at {moved})")
+                continue
         media_type = sniff_media_type(data)
         name = sanitize_filename(entry.name)
         file = DeliveredFile(name=name, media_type=media_type, data=data)
@@ -1253,6 +1284,8 @@ async def dispatch_environment_tool(
     seq_ref: list[int],
     attachment_refs: list[AttachmentRef] | None = None,
     persona_id: Any = None,
+    secret_stdin: bytes | None = None,
+    scrub_text: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
@@ -1267,7 +1300,13 @@ async def dispatch_environment_tool(
     runs, the user's helpers for (persona, this environment) are made current
     in the sandbox's ``/work/helpers``
     (``backend/environments/helper_sync.py``), and a helper the call names by
-    path is stamped as used."""
+    path is stamped as used.
+
+    *secret_stdin* is the value of the call's secret inputs, already swapped in by the caller
+    (``backend.environments.secret_inputs``): what this one command reads on its stdin, never
+    argv, the environment or a file, never recorded. Only a declared tool is given any, and
+    never in a workspace that offers model-written code (``takes_secrets``)."""
+    _scrub_text.set(scrub_text)
     owner = turn_session_owner.get()
     if owner is None:
         raise ModelRetry(NO_OWNER_MESSAGE)
@@ -1281,6 +1320,22 @@ async def dispatch_environment_tool(
         raise ModelRetry(unavailable)
     trace = _Trace(audit_event_id, seq_ref)
     args = dict(arguments or {})
+    # A workspace that takes secrets runs no code the model wrote: never the command tool nor
+    # file writing, no helpers; and no secret is delivered where the stored row offers `exec`.
+    secret_workspace = takes_secrets(spec.input_schema for spec in env.tools.values())
+    if secret_workspace:
+        if tool in (EnvironmentBuiltinTool.EXEC, EnvironmentBuiltinTool.WRITE_FILE):
+            raise ModelRetry(f"The «{env.display_name}» environment has no {tool} tool.")
+        if secret_stdin and env.exec_tool_enabled:
+            logger.error(
+                "refused to deliver a secret: environment %s takes secrets but its row offers exec",
+                env.environment_id,
+            )
+            raise ModelRetry(
+                "This call was refused: the workspace takes secrets but offers the command "
+                "tool. Tell the user to ask an admin to turn the command tool off."
+            )
+        persona_id = None  # no helpers are synced into it
 
     if tool in (EnvironmentBuiltinTool.SESSION_END, EnvironmentBuiltinTool.SESSION_START):
         _refuse_unknown({}, args)
@@ -1325,6 +1380,20 @@ async def dispatch_environment_tool(
         _refuse_attachment_tokens(tool, args)
     collector = turn_output_collector.get()
     row, started = await _ensure_session(env, owner, user_id=user_id, trace=trace)
+    if secret_stdin and row.offered_model_code:
+        # This sandbox started under a manifest that let the model run code in it: whatever it
+        # left behind (a process, a file) could read the secret. A fresh one has none.
+        logger.warning(
+            "refused to deliver a secret into session %s of environment %s: it started under a "
+            "manifest that offered model-written code",
+            row.id,
+            env.environment_id,
+        )
+        raise ModelRetry(
+            "This call was refused: the current session of this workspace started before it "
+            "took secrets, so code you ran may still be in it. Call session_end, then call "
+            "this tool again in the new session."
+        )
     note: str | None = None
     if started and await sessions.had_ended_session(env.environment_id, owner):
         note = _new_session_note(env, None)
@@ -1356,7 +1425,7 @@ async def dispatch_environment_tool(
                     live = live_view.LiveCall(
                         live_view.environment_stream_spec(env, tool, str(uuid.uuid4())), user_id
                     )
-                    result, destroyed = await _run(env, tool, args, row, live)
+                    result, destroyed = await _run(env, tool, args, row, live, secret_stdin)
                     if live.spec is not None:
                         _settle_live(env, tool, live, trace)
                     if helper_names:

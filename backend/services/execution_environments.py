@@ -62,7 +62,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.constants import ENVIRONMENT_DELETE_IMAGE_CLEANUP_TIMEOUT_SECONDS, EnvironmentGpu
@@ -70,18 +70,24 @@ from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
     EnvironmentSessionEndReason,
+    EnvironmentSessionStatus,
     McpServerKind,
 )
 from backend.db.models.configuration import McpServer, Skill, SkillTool
-from backend.db.models.environments import EnvironmentTool, ExecutionEnvironment
+from backend.db.models.environments import (
+    EnvironmentSession,
+    EnvironmentTool,
+    ExecutionEnvironment,
+)
 from backend.environments import helper_files as helper_rules
 from backend.environments.image import definition_image_hash
-from backend.environments.manifest import environment_manifest
+from backend.environments.manifest import environment_manifest, takes_secrets
 from backend.environments.network_allowlist import validate_network_allowlist
 from backend.environments.validation import (
     EnvironmentDefinitionError,
     ToolDefinition,
     is_well_formed_argv_group,
+    validate_secret_workspace,
     validate_settings,
     validate_tools,
 )
@@ -188,7 +194,11 @@ def _validate(
     tools: list[EnvironmentToolSpec] | None,
     internet_access: bool,
     network_allowlist: list[str] | None,
+    exec_tool_enabled: bool = False,
+    stored_input_schemas: list[dict[str, Any]] | None = None,
 ) -> None:
+    """*stored_input_schemas*: the input schemas of the tools already stored, for a patch that
+    sends no ``tools`` (the workspace's tools are then those)."""
     try:
         validate_network_allowlist(network_allowlist, internet_access=internet_access)
         validate_settings(
@@ -211,6 +221,12 @@ def _validate(
         )
         if tools is not None:
             validate_tools(_definitions(tools))
+        validate_secret_workspace(
+            exec_tool_enabled=exec_tool_enabled,
+            input_schemas=(
+                [t.input_schema for t in tools] if tools is not None else stored_input_schemas or []
+            ),
+        )
     except EnvironmentDefinitionError as exc:
         raise _refusal(exc) from exc
 
@@ -447,6 +463,7 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         stream_max_fps=body.stream_max_fps,
         stream_max_frame_bytes=body.stream_max_frame_bytes,
         tools=body.tools,
+        exec_tool_enabled=body.exec_tool_enabled,
         internet_access=body.internet_access,
         network_allowlist=body.network_allowlist,
     )
@@ -623,6 +640,7 @@ async def update_execution_environment(
         def effective(field: str, current: Any) -> Any:
             return changes.get(field, current)
 
+        stored_schemas = [t.input_schema for t in await _tools_of(db, environment_id)]
         _validate(
             display_name=effective("display_name", server.display_name),
             base_image=effective("base_image", environment.base_image),
@@ -647,9 +665,17 @@ async def update_execution_environment(
                 "stream_max_frame_bytes", environment.stream_max_frame_bytes
             ),
             tools=body.tools,
+            exec_tool_enabled=effective("exec_tool_enabled", environment.exec_tool_enabled),
+            stored_input_schemas=stored_schemas,
             internet_access=effective("internet_access", environment.internet_access),
             network_allowlist=sent["network_allowlist"] if allowlist_sent else allowlist_before,
         )
+        # The workspace now takes secrets and did not: its live sessions may hold code the model
+        # ran in them, so they end and the next one starts clean (after the commit, below).
+        takes_after = takes_secrets(
+            [t.input_schema for t in body.tools] if body.tools is not None else stored_schemas
+        )
+        became_secret = not takes_secrets(stored_schemas) and takes_after
 
         hash_before = definition_image_hash(environment)
         helper_files_before = helper_rules.audit_summary(environment.helper_files or [])
@@ -766,6 +792,17 @@ async def update_execution_environment(
             server.manifest_refreshed_at = now
         server.updated_at = now
         environment.updated_at = now
+        if not takes_after:
+            # The manifest now offers exec / write_file: a live session may be (or become) one the
+            # model runs code in, so it never gets a secret later - same transaction as the save.
+            await db.execute(
+                update(EnvironmentSession)
+                .where(
+                    EnvironmentSession.environment_id == environment_id,
+                    EnvironmentSession.status != EnvironmentSessionStatus.ENDED.value,
+                )
+                .values(offered_model_code=True)
+            )
         build_id = None
         if definition_image_hash(environment) != hash_before or moved:
             build_id = (await queue_build(db, environment, actor.id)).id
@@ -841,6 +878,16 @@ async def update_execution_environment(
                 tables_written=[*_TABLES, "environment_builds"] if build_id else _TABLES,
             )
         response = await _full_response(db, server, environment)
+    if became_secret:
+        ended = await environment_sessions.end_environment_sessions(
+            environment_id,
+            EnvironmentSessionEndReason.ADMIN_STOPPED,
+            elsewhere_than=None,
+            everywhere=True,
+        )
+        await environment_sessions.remove_sandboxes(
+            ended, EnvironmentSessionEndReason.ADMIN_STOPPED
+        )
     if moved:
         # After the commit and outside the session: its live sessions on the OLD runner end
         # (best effort, then that runner's sweeps) - those on the runner it runs on now, which a

@@ -1,5 +1,5 @@
 import type { UserChoiceOut, UserChoicePayload } from "@collhive/types";
-import type { UserChoiceCard } from "./types";
+import type { UserChoiceCard, UserChoiceSecret } from "./types";
 
 /**
  * The `ask_user` tool's question, as the employee sees it. One copy
@@ -32,9 +32,29 @@ export const USER_CHOICE_FRAMING = "Question and options written by the assistan
 /** Said on a collapsed card the employee did not answer. */
 export const USER_CHOICE_SKIPPED_TEXT = "No answer, skipped";
 
-/** What a collapsed card says: "You chose: A, B" or "No answer, skipped". */
+/** The most characters a secret's masked field takes (the server refuses more). */
+export const USER_CHOICE_SECRET_MAX_CHARS = 1024;
+/** Said on a secret card: what is typed does not reach the assistant. */
+export const USER_CHOICE_SECRET_PRIVACY =
+  "The assistant will not see what you type. It goes to the tool for this request only, and CollHive deletes it when the request ends.";
+export const USER_CHOICE_SECRET_FIELD_LABEL = "Value";
+/** Said (politely, to a screen reader) when a secret card appears. */
+export const USER_CHOICE_SECRET_ANNOUNCEMENT = "The assistant is asking you for a secret.";
+
+/** Whether a secret can be submitted: something typed, within the limit. */
+export function canSubmitSecret(value: string): boolean {
+  return value.length > 0 && value.length <= USER_CHOICE_SECRET_MAX_CHARS;
+}
+
+/** The card's "For: Browser workspace · browser_type" line, with the site when one was named. */
+export function secretTargetLine(secret: UserChoiceSecret): string {
+  return `For: ${secret.tool}${secret.origin ? ` on ${secret.origin}` : ""}`;
+}
+
+/** What a collapsed card says: "You chose: A, B", "You gave: <label>" or "No answer, skipped". */
 export function userChoiceSummary(card: UserChoiceCard): string {
   if (card.outcome !== "answered") return USER_CHOICE_SKIPPED_TEXT;
+  if (card.secret) return `You gave: ${card.secret.label}`;
   const parts = card.otherText ? [...card.answer, card.otherText] : card.answer;
   return `You chose: ${parts.join(", ")}`;
 }
@@ -62,6 +82,9 @@ export function toUserChoiceCard(c: UserChoiceOut): UserChoiceCard {
     outcome: c.outcome,
     answer: c.answer ?? [],
     otherText: c.other_text ?? null,
+    ...(c.secret && c.label
+      ? { secret: { label: c.label, tool: c.tool ?? "", origin: c.origin ?? null } }
+      : {}),
   };
 }
 
@@ -71,6 +94,16 @@ export function toUserChoiceCard(c: UserChoiceOut): UserChoiceCard {
  */
 export function describeUserChoice(payload: Partial<UserChoicePayload> | null | undefined): string {
   const asked = payload?.question ? `Asked you: ${payload.question}` : "Asked you to choose";
+  if (payload?.secret) {
+    // A secret: what it was for, never its value or its length.
+    const what = payload.label
+      ? `Asked you for a secret: ${payload.label}`
+      : "Asked you for a secret";
+    const where = payload.origin ? ` (${payload.tool ?? "a tool"} on ${payload.origin})` : "";
+    if (payload.outcome === "answered")
+      return `${what}${where} — you gave it (the assistant never saw it)`;
+    return `${what}${where} — ${payload.outcome === "expired" ? "no answer, skipped" : "you skipped"}`;
+  }
   if (payload?.outcome === "answered") {
     // What was typed under Other is never in the trace: only how long it was.
     const typed = payload.other_text_chars

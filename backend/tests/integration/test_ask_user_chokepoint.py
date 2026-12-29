@@ -58,7 +58,7 @@ async def test_the_manifest_lists_the_tool_as_read_only_with_the_documented_sche
     [tool] = [t for t in builtin_manifest()["tools"] if t["name"] == "ask_user"]
     assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
     schema = tool["inputSchema"]
-    assert schema["required"] == ["question", "options"]
+    assert schema["required"] == ["question"]
     assert schema["properties"]["options"]["minItems"] == 2
     assert schema["properties"]["options"]["maxItems"] == 6
     assert schema["properties"]["allow_other"]["default"] is True

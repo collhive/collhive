@@ -28,6 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
 
 from backend.constants import (
+    SECRET_SCRUB_MARKER,
     STREAM_DEMAND_WAITING_FRACTION,
     STREAM_DIR_PREFIX,
     STREAM_DRAIN_MAX_BYTES,
@@ -226,6 +227,10 @@ class CallStream:
         self.newest_frame: bytes | None = None
         self.last_text: str | None = None
         self.broken = False
+        # The values the call was given as secrets (its stdin): a text line that holds one
+        # shows ``[secret]`` instead, before it is kept or sent anywhere. A frame is the tool's own
+        # picture and is not read.
+        self.scrub: tuple[str, ...] = ()
 
     # -- the records of the call --
 
@@ -278,6 +283,8 @@ class CallStream:
         line = _CONTROL.sub(" ", data.decode("utf-8", errors="replace")).strip()
         if not line:
             return
+        for value in sorted(self.scrub, key=len, reverse=True):
+            line = line.replace(value, SECRET_SCRUB_MARKER)
         if "text" not in self.kinds or not self._text_rate.take():
             self.texts_dropped += 1
             return

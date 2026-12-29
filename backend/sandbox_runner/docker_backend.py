@@ -1451,15 +1451,26 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         shell: bool = False,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        stdin: bytes | None = None,
     ) -> CommandResult:
         argv = _argv(command, shell)
         validate_timeout(timeout)
         return await self._run(
-            argv, env=env, timeout=timeout, max_output=self._max_output_bytes, stdin_data=None
+            argv,
+            env=env,
+            timeout=timeout,
+            max_output=self._max_output_bytes,
+            stdin_data=stdin,
+            read_output=True,
         )
 
     async def run_streaming(
-        self, argv: list[str], *, timeout: float, env: Mapping[str, str]
+        self,
+        argv: list[str],
+        *,
+        timeout: float,
+        env: Mapping[str, str],
+        stdin: bytes | None = None,
     ) -> CommandResult:
         """`run` for a command that may stream: *env* carries the call's channel
         (`COLLHIVE_STREAM` and its limits, made by `open_stream_relay`), and the command finds
@@ -1470,7 +1481,8 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
             env=env,
             timeout=timeout,
             max_output=self._max_output_bytes,
-            stdin_data=None,
+            stdin_data=stdin,
+            read_output=True,
             wrapper=_STREAM_ARGV_WRAPPER,
         )
 
@@ -1540,11 +1552,13 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         timeout: float | None,
         max_output: int,
         stdin_data: bytes | None,
+        read_output: bool = False,
         wrapper: tuple[str, ...] = _ARGV_WRAPPER,
     ) -> CommandResult:
         """`run`, plus what the file operations need: their own output cap
         (a bounded read moves 1 MiB chunks) and data fed to stdin (a write
-        streams the file instead of pasting it into argv)."""
+        streams the file instead of pasting it into argv). With *read_output* the command's
+        output is read while its stdin is fed (a declared tool that takes a secret on stdin)."""
         container = await self._ensure_container()
         exec_id = uuid.uuid4().hex
         # The marker goes last, so a caller's env can never override it.
@@ -1576,6 +1590,8 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                 async with deadline:
                     if stdin_data is None:
                         exit_code = await self._pump(execution, output)
+                    elif read_output:
+                        exit_code = await self._pump(execution, output, stdin_data)
                     else:
                         exit_code = await self._feed(execution, stdin_data)
             except _OutputLimitReached:

@@ -314,7 +314,7 @@ async def test_a_command_that_fails_unexpectedly_leaves_no_relay_or_directory(wo
 
     async def broken(*args, **kwargs):
         # The channel is up (the relay is running, its directory made) when the command dies.
-        assert kwargs["env"] is not None and leftovers("call-9")
+        assert kwargs["stream_env"] is not None and leftovers("call-9")
         raise RuntimeError("the runner broke")
 
     monkeypatch.setattr(world.service, "_exec_command", broken)

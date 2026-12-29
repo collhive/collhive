@@ -268,7 +268,8 @@ class PreparedServiceCall:
 
     info: ServiceCallInfo
     tool: str
-    arguments: dict[str, Any]
+    # Never in repr: a secret input holds the real value the employee typed.
+    arguments: dict[str, Any] = field(repr=False)
     # The conversation's attachments the arguments' tokens name (never in repr).
     files: tuple[service_files.InputFile, ...] = ()
     # A hook CollHive calls (``forget_user``) instead of a tool: ``tool`` is then the hook's
@@ -383,7 +384,7 @@ def _secrets(identity: ServiceIdentity) -> list[str]:
             plain.append(value.partition(":")[2])
     if identity.oauth_token:
         plain.append(identity.oauth_token)
-    return scrub_forms(plain)
+    return scrub_forms(plain, any_length=[v for v in identity.typed_secrets if v])
 
 
 _scrub = scrub_text

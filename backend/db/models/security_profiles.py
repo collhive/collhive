@@ -82,6 +82,12 @@ class SecurityProfile(Base):
     allow_dont_ask_again = sa.Column(
         sa.Boolean, nullable=False, default=True, server_default=sa.text("true")
     )
+    # Migration 0220: may the users this profile reaches be asked for a secret (a password, a
+    # one-time code) that a tool of the turn uses and the model never sees? Off: the model's
+    # secret question is refused with a sentence.
+    allow_secret_questions = sa.Column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.text("true")
+    )
 
     created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
     updated_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)

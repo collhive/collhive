@@ -215,6 +215,12 @@ class UserChoicePayload(BaseModel):
     call_id: str = ""
     # The turn's prompt id: the row is written once per (prompt, call).
     prompt_id: str = ""
+    # A SECRET question (decision 2026-12-29): what it was for - never the value and never its
+    # length (``other_text_chars`` is 0). ``tool`` is the card's "Server · tool" text.
+    secret: bool = False
+    label: str | None = None
+    origin: str | None = None
+    tool: str | None = None
 
 
 class ToolConfirmPayload(BaseModel):

@@ -37,6 +37,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import func, select, text, update
+from sqlalchemy import true as sa_true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +67,7 @@ from backend.db.models.environments import (
 from backend.db.models.platform import SystemConfig
 from backend.db.models.services import ServiceContainer
 from backend.environments.context import SessionOwner
+from backend.environments.manifest import takes_secrets
 from backend.environments.sandbox_size import SandboxSize
 from backend.rbac.enforce import attached_tools_by_persona, denied_tools
 from backend.sandbox_runner.client import SandboxRunnerError, SandboxRunnerNotConfiguredError
@@ -193,6 +195,9 @@ class SessionRow:
     work_mib: int | None = None
     # The GPU the sandbox holds (the runner's id for it), None without one.
     gpu_id: str | None = None
+    # Whether the manifest this session started under offered the model code to run (``exec`` or
+    # ``write_file``): a secret is never delivered into such a sandbox.
+    offered_model_code: bool = True
 
     @property
     def owner(self) -> SessionOwner:
@@ -218,6 +223,7 @@ def _row(s: EnvironmentSession) -> SessionRow:
         memory_mib=s.memory_mib,
         work_mib=s.work_mib,
         gpu_id=s.gpu_id,
+        offered_model_code=s.offered_model_code,
     )
 
 
@@ -707,6 +713,17 @@ async def reserve(
         if gpu_refused is not None:
             await db.commit()
             return Reservation("gpu_refused", message=gpu_refused, stale_ended=stale)
+        tool_schemas = (
+            (
+                await db.execute(
+                    select(EnvironmentTool.input_schema).where(
+                        EnvironmentTool.environment_id == environment_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         inserted = (
             await db.execute(
                 pg_insert(EnvironmentSession)
@@ -723,6 +740,9 @@ async def reserve(
                     cpus=size.cpus if size is not None else None,
                     memory_mib=size.memory_mib if size is not None else None,
                     work_mib=size.work_mib if size is not None else None,
+                    # Under a workspace that takes secrets the manifest has neither exec nor
+                    # write_file; otherwise write_file is always offered.
+                    offered_model_code=not takes_secrets(tool_schemas),
                 )
                 .on_conflict_do_nothing(**conflict)
                 .returning(EnvironmentSession.id)
@@ -963,18 +983,22 @@ async def end_environment_sessions(
     reason: EnvironmentSessionEndReason,
     *,
     elsewhere_than: UUID | None,
+    everywhere: bool = False,
 ) -> list[LiveSandbox]:
     """End every live session of the environment that is NOT on runner *elsewhere_than* (the
     runner it runs on now: a session a racing start made there is the new one and stays);
     committed. Returns them, each with the runner it is on, for ``remove_sandboxes`` (issue
-    the environment moved to another runner)."""
+    the environment moved to another runner). *everywhere*: every live session, whatever its
+    runner (the workspace started taking secrets)."""
     async with session() as db:
         rows = await db.execute(
             update(EnvironmentSession)
             .where(
                 EnvironmentSession.environment_id == environment_id,
                 EnvironmentSession.status != _ENDED,
-                EnvironmentSession.runner_id.is_distinct_from(elsewhere_than),
+                sa_true()
+                if everywhere
+                else EnvironmentSession.runner_id.is_distinct_from(elsewhere_than),
             )
             .values(
                 status=EnvironmentSessionStatus.ENDED.value,

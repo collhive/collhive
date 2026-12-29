@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, TypedDict
 from backend.api_wrappers.operations import operations_to_capability_manifest
 from backend.builtin_tools.registry import builtin_manifest
 from backend.db.constants import McpServerKind
-from backend.environments.manifest import environment_manifest
+from backend.environments.manifest import SECRET_INPUTS_KEY, environment_manifest
 from backend.environments.service_manifest import service_manifest
 from backend.mcp_client.manifest import manifest_tools
 from backend.services import _tool_resolver
@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 class ToolMeta(TypedDict, total=False):
     description: str | None
     input_schema: dict | None
+    #: The inputs the tool takes as secrets (an environment's or a code service's tool that
+    #: declares some); absent for every other tool.
+    secret_inputs: list[str]
 
 
 def _str_or_none(value: object) -> str | None:
@@ -109,6 +112,16 @@ async def resolve_server_manifest(
     return None
 
 
+def _secret_meta(server: McpServer, entry: dict) -> dict[str, list[str]]:
+    """The inputs a tool declares as secrets: honoured for an environment or a code service only
+    (their manifest is written by CollHive); a native MCP server's own wire manifest never is."""
+    if server.kind not in (McpServerKind.ENVIRONMENT, McpServerKind.SERVICE):
+        return {}
+    raw = entry.get(SECRET_INPUTS_KEY)
+    names = [n for n in raw if isinstance(n, str)] if isinstance(raw, list) else []
+    return {"secret_inputs": names} if names else {}
+
+
 async def resolve_server_tools(
     db: AsyncSession,
     server: McpServer,
@@ -124,6 +137,7 @@ async def resolve_server_tools(
             t["name"]: ToolMeta(
                 description=_str_or_none(t.get("description")),
                 input_schema=_dict_or_none(t.get("inputSchema")),
+                **_secret_meta(server, t),
             )
             for t in manifest_tools(manifest)
         }

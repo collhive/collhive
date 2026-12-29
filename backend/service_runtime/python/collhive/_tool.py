@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Union
 
-CONTEXT_API = 6
+CONTEXT_API = 7
 
 
 def allow_helper_imports(path: str) -> None:
@@ -56,14 +56,41 @@ class _AttachmentMarker:
 Attachment = Annotated[str, _AttachmentMarker()]
 
 
-def _strip_annotated(annotation: Any) -> tuple[Any, bool]:
-    """(the type inside any ``Annotated[...]``, whether it carried ``Attachment``)."""
+SECRET_KEYWORD = "x-collhive-secret"
+SECRET_HINT = (
+    "A secret the user types: ask for it first (ask_user with secret) and pass exactly the "
+    "secret:N it returns."
+)
+
+
+class _SecretMarker:
+    """The metadata ``Secret`` carries; it only marks a string parameter."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "Secret"
+
+
+#: (context API 7) A string parameter that takes a secret the employee typed into a question the
+#: model asked: the model never sees its value. The parameter holds the REAL value when the tool
+#: runs, and ``context.secret_origin(name)`` the site it was asked for. Never log or return it:
+#: CollHive replaces any exact occurrence in the result with ``[secret]``, but a tool that sends
+#: it anywhere is the one that decides where.
+Secret = Annotated[str, _SecretMarker()]
+
+
+def _strip_annotated(annotation: Any) -> tuple[Any, bool, bool]:
+    """(the type inside any ``Annotated[...]``, whether it carried ``Attachment``, whether it
+    carried ``Secret``)."""
     marked = False
+    secret = False
     while typing.get_origin(annotation) is Annotated:
         inner, *extras = typing.get_args(annotation)
         marked = marked or any(isinstance(extra, _AttachmentMarker) for extra in extras)
+        secret = secret or any(isinstance(extra, _SecretMarker) for extra in extras)
         annotation = inner
-    return annotation, marked
+    return annotation, marked, secret
 
 
 class ToolError(Exception):
@@ -193,7 +220,7 @@ def _is_none_type(a: Any) -> bool:
 def _parameter(fn: Callable, param: inspect.Parameter, annotation: Any) -> tuple[dict, bool]:
     """(property schema, optional) for one parameter."""
     optional = False
-    annotation, marked = _strip_annotated(annotation)
+    annotation, marked, secret = _strip_annotated(annotation)
     origin = typing.get_origin(annotation)
     if origin is Union or origin is types.UnionType:
         members = typing.get_args(annotation)
@@ -206,9 +233,16 @@ def _parameter(fn: Callable, param: inspect.Parameter, annotation: Any) -> tuple
                 "exactly one type and None (X | None)",
             )
         optional = True
-        annotation, inner_marked = _strip_annotated(rest[0])
+        annotation, inner_marked, inner_secret = _strip_annotated(rest[0])
         marked = marked or inner_marked
+        secret = secret or inner_secret
     schema = _scalar(fn, param.name, annotation)
+    if secret:
+        if schema["type"] != "string" or "enum" in schema or marked:
+            raise _fail(fn, param.name, "Secret applies to a plain string parameter only")
+        if param.default is not inspect.Parameter.empty and param.default is not None:
+            raise _fail(fn, param.name, "a Secret parameter cannot have a default value")
+        schema[SECRET_KEYWORD] = True
     if marked:
         if schema["type"] != "string" or "enum" in schema:
             raise _fail(fn, param.name, "Attachment applies to a string parameter only")
@@ -313,6 +347,9 @@ def describe(fn: Callable) -> dict[str, Any]:
         if schema.get(ATTACHMENT_KEYWORD):
             doc = arg_docs.get(name)
             schema["description"] = f"{doc} {ATTACHMENT_HINT}" if doc else ATTACHMENT_HINT
+        elif schema.get(SECRET_KEYWORD):
+            doc = arg_docs.get(name)
+            schema["description"] = f"{doc} {SECRET_HINT}" if doc else SECRET_HINT
         elif arg_docs.get(name):
             schema["description"] = arg_docs[name]
         properties[name] = schema

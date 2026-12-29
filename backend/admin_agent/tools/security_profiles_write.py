@@ -46,7 +46,10 @@ _LIST_RULES = (
     "chat_policy_blacklist, chat_policy_refusal_message. allow_dont_ask_again "
     "(default true): whether the users this profile reaches may answer a tool's "
     "Approve / Decline card with 'Approve and don't ask again'; false hides that "
-    "choice and makes their existing don't-ask-again grants inert (kept, not deleted)."
+    "choice and makes their existing don't-ask-again grants inert (kept, not deleted). "
+    "allow_secret_questions (default true): whether the assistant may ask the users this "
+    "profile reaches for a secret (a password, a one-time code) that a tool uses and the "
+    "assistant never sees; false makes the question refused."
 )
 
 
