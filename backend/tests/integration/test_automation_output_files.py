@@ -295,6 +295,11 @@ async def test_a_file_a_service_tool_sends_in_a_step_is_stored_on_the_run_and_it
         patch(f"{_RUNNER}.run_free_prompt_step", AsyncMock(side_effect=run)),
         patch.object(sd.service_secrets, "load_values", AsyncMock(return_value={})),
         patch.object(
+            sd.definition_settings,
+            "resolve",
+            AsyncMock(return_value=sd.definition_settings.Resolved()),
+        ),
+        patch.object(
             sd,
             "_run_and_settle",
             AsyncMock(return_value=(response, SimpleNamespace(id=uuid.uuid4()))),
