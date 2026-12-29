@@ -2070,7 +2070,13 @@ install_collect_answers() {
   # never changes the owner of a folder it did not create.
   if [[ -d "$INSTALL_DIR" ]]; then
     [[ -w "$INSTALL_DIR" ]] || die "$INSTALL_DIR already exists and you cannot write to it. This script does not change the owner of an existing folder: choose another folder (--dir), or make this one yours first (sudo chown $(id -un): $INSTALL_DIR)."
-    [[ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]] || die "$INSTALL_DIR already exists and is not empty. Choose an empty or new folder (--dir)."
+    # Allowed entries: the downloaded script itself and its checksum list (what `curl -O` leaves).
+    local _entry _extra=""
+    for _entry in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+      [[ -e "$_entry" || -L "$_entry" ]] || continue
+      case "${_entry##*/}" in collhive.sh|SHA256SUMS) ;; *) _extra="x" ;; esac
+    done
+    [[ -z "$_extra" ]] || die "$INSTALL_DIR already exists and is not empty (only collhive.sh and SHA256SUMS may be there). Choose an empty or new folder (--dir)."
   fi
   local free_gb
   free_gb=$(_free_disk_gb "$INSTALL_DIR")

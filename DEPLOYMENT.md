@@ -273,9 +273,19 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
 ./collhive.sh update
 ```
 
-An install made before `collhive.sh` existed has only `update.sh`: run
-`./update.sh` once, which fetches `collhive.sh` (verified against the release's
-`SHA256SUMS`); from then on `./collhive.sh update` works.
+An install made before `collhive.sh` existed has only `update.sh`. Download
+`collhive.sh` and `SHA256SUMS` from the release page into the deployment
+directory (next to `.env`), check it, then run it:
+
+```bash
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/collhive.sh
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x collhive.sh && ./collhive.sh update
+```
+
+`./update.sh` keeps working too: after an upgrade, a second run fetches
+`collhive.sh` (an install that is already current exits "Already on X" first).
 
 Run from the deployment directory (where `.env`, `docker-compose.yml` and
 `Caddyfile` already live). `collhive.sh` is a release asset — every release

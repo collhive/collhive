@@ -2575,6 +2575,20 @@ test_install_existing_empty_writable_folder_is_used_unchanged() {
   assert_eq "$(_chown_calls_naming "$dir")" "" "the folder itself was never chowned"
 }
 
+test_install_folder_holding_only_the_downloaded_script_is_used() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  mkdir -p "$dir"; cp "$INSTALL_ASSETS/collhive.sh" "$INSTALL_ASSETS/SHA256SUMS" "$dir/"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "a folder holding only collhive.sh and SHA256SUMS (what curl -O leaves) is fine"
+  assert_file_exists "$dir/.env" "installed into it"
+  # Anything else beside them still refuses it.
+  new_case; dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  mkdir -p "$dir"; cp "$INSTALL_ASSETS/collhive.sh" "$dir/"; : > "$dir/.hidden"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "a hidden extra file must still refuse the folder"
+  assert_contains "$OUT" "is not empty" "says why"
+}
+
 test_install_ignores_a_generic_INSTALL_DIR_variable() {
   new_case; local dir="$WORK/case-$CASE_N/stray"
   run_install INSTALL_DIR="$dir" --non-interactive --yes --domain chat.acme.test --admin-domain admin.acme.test \
@@ -3148,7 +3162,7 @@ run_extra_tests() {
     test_install_same_domain_twice test_install_invalid_hostname_and_email \
     test_install_existing_folder_refused test_install_existing_unwritable_folder_refused_and_never_chowned \
     test_install_existing_non_empty_folder_refused test_install_existing_empty_writable_folder_is_used_unchanged \
-    test_install_ignores_a_generic_INSTALL_DIR_variable test_install_sudo_creates_only_a_folder_it_made_and_never_prompts_unattended \
+    test_install_folder_holding_only_the_downloaded_script_is_used test_install_ignores_a_generic_INSTALL_DIR_variable test_install_sudo_creates_only_a_folder_it_made_and_never_prompts_unattended \
     test_install_requires_sha256sums test_update_release_with_collhive_sh_but_no_sha256sums_stops \
     test_install_non_interactive_names_each_missing_answer \
     test_install_non_interactive_never_opens_the_terminal test_install_interactive_without_a_terminal_says_so \

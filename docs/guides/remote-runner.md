@@ -641,7 +641,7 @@ CollHive refuses anything that would leave a GPU environment on a runner that ca
 
 **The runner runs the same image and version as CollHive. Upgrade it in the same maintenance window.** `collhive.sh update` upgrades only the CollHive host; it never touches a remote runner.
 
-1. Upgrade CollHive as usual (`./collhive.sh update`, or `./update.sh` once if this install has no `collhive.sh` yet; see [DEPLOYMENT.md](../../DEPLOYMENT.md#upgrading-a-running-deployment)).
+1. Upgrade CollHive as usual (`./collhive.sh update`, after downloading `collhive.sh` from the release page and checking it against `SHA256SUMS` if this install predates it; see [DEPLOYMENT.md](../../DEPLOYMENT.md#upgrading-a-running-deployment)).
 2. Read the new version from CollHive's `docker-compose.yml` (`grep -A1 '^  backend:' docker-compose.yml`) or Admin → Overview.
 3. On the runner host, change **both** `image:` lines in `/opt/collhive-runner/docker-compose.yml` to that version, then:
 
