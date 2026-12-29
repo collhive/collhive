@@ -4,7 +4,7 @@
 // platform sends it in on stdin for every call, and the service presents it to
 // the intranet as a bearer token. Nothing is shared and nothing is kept between
 // calls.
-import { tool, ToolError, CredentialRejected } from "collhive";
+import { CredentialRejected, ToolError, tool } from "collhive";
 
 // The intranet's address. It must also be in the service's network allowlist.
 const BASE_URL = "https://intranet.example.com:8443";
@@ -46,7 +46,7 @@ export const whoami = tool(
     readOnly: true,
     parameters: {},
   },
-  async (context) => get(context, "/whoami"),
+  async (context) => get(context, "/whoami")
 );
 
 export const get_document = tool(
@@ -57,5 +57,5 @@ export const get_document = tool(
       name: { type: "string", description: 'The document\'s name, for example "handbook".' },
     },
   },
-  async (context, args) => get(context, "/documents/" + encodeURIComponent(args.name)),
+  async (context, args) => get(context, "/documents/" + encodeURIComponent(args.name))
 );

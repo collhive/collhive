@@ -11,7 +11,7 @@ Thanks for helping. This page covers how to propose a change and what a pull req
 
 ## Setting up
 
-Follow [docs/guides/development.md](docs/guides/development.md). `make install` also registers the git hooks: fast checks (ruff, biome and the repo's own lint rules) run on every commit; do not skip them with `--no-verify`. A push runs no tests: CI runs the full suites, and its required checks (Type sync, Lock sync, Build, Lint, JS tests, the backend Test job and the others) decide whether a pull request can merge.
+Follow [docs/guides/development.md](docs/guides/development.md). `make install` also registers the git commit hook, which only formats: ruff format and import order, biome format and import order, trailing whitespace and end of file. It never fails a commit on a rule. CI's required **Lint** job runs every check, formatting included (ruff, biome lint, import boundaries, the repo's house rules, YAML/JSON syntax, merge markers, debug statements, test file names), so a commit made with `--no-verify` is caught on the pull request. Run `npm run lint` locally for exactly what CI runs, `npm run format` to apply every formatter, and `npm run fix` to also apply the safe auto-fixes of lint findings. A push runs no tests: CI runs the full suites, and its required checks (Type sync, Lock sync, Build, Lint, JS tests, the backend Test job and the others) decide whether a pull request can merge.
 
 The backend tests need a Postgres database whose role can create databases; the guide's "Running tests" section shows how.
 
@@ -25,7 +25,7 @@ The full list lives in [CLAUDE.md](CLAUDE.md), with the role files under `docs/c
 - **Access is enforced in code, before every tool call**, never in a prompt. The rule is in CLAUDE.md, "Security Invariants".
 - **Migrations are forward-only history:** never change an old migration's logic; add a new one with a working downgrade.
 - **No issue or PR numbers in the code, comments or docs.** Write the reason next to the code; the issue belongs in the PR body.
-- **A new dependency must carry a licence AGPL-3.0 can include** (MIT, BSD, Apache-2.0, ISC, LGPL, MPL-2.0 and the like; not GPL-2.0-only, SSPL, BSL or a non-commercial licence). `scripts/check-licences.py` checks every shipped package; the commit hook runs it when a lock changes, and CI on every push.
+- **A new dependency must carry a licence AGPL-3.0 can include** (MIT, BSD, Apache-2.0, ISC, LGPL, MPL-2.0 and the like; not GPL-2.0-only, SSPL, BSL or a non-commercial licence). `scripts/check-licences.py` checks every shipped package; CI runs it on every push (Type sync job).
 - **A change updates the doc that owns the behaviour**, in the same pull request: `ARCHITECTURE.md` for design and schema, `UX.md` for the interface.
 
 ## Licence of your contribution

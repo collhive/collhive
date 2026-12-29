@@ -17,8 +17,8 @@ OR choice is. Anything unknown fails, naming the package: add the licence to
 ALLOWED only if it is genuinely compatible, or the package to OVERRIDES with the
 licence its LICENSE file states and why its metadata does not say so.
 
-Run by the pre-commit hook when a lock changes and by CI's Type sync job, which
-installs the runtime lock exactly.
+Run by CI's Type sync job, which installs the runtime lock exactly (no longer a
+commit hook: the hook only formats).
 Exit 0 = all allowed, 1 = a problem (printed).
 """
 

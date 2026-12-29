@@ -10,7 +10,8 @@
       "**",
       "!!packages/types/generated",
       "!!packages/types/schema",
-      "!!backend/definitions/definition.v1.json"
+      "!!backend/definitions/definition.v1.json",
+      "!!packages/brand/src/tokens.css"
     ]
   },
   "formatter": {

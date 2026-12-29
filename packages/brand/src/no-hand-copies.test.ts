@@ -2,8 +2,8 @@
 // scripts/check-brand-copies.mjs: its rules on fixed lines (true positives
 // and the false positives it must not raise), then a scan of the real
 // apps/ + packages/ tree, which must come back clean with every allowlist
-// entry in use. The same script runs as a pre-commit hook and in CI's Lint
-// job, so a hand copy is caught even when turbo serves this package's tests
+// entry in use. The same script runs in CI's Lint job (`npm run lint`),
+// so a hand copy is caught even when turbo serves this package's tests
 // from cache. Also pins how the CSS surfaces consume the tokens, and that
 // Electron stays dark until its theme switch.
 import { readFileSync } from "node:fs";
