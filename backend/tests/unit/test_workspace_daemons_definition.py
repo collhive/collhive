@@ -50,7 +50,7 @@ def _definition(schema: int, daemons: list[dict] | None):
 
 
 def test_definition_schema_4_is_new_and_older_ones_stay():
-    assert DEFINITION_SCHEMA_VERSIONS == (1, 2, 3, 4, 5)
+    assert DEFINITION_SCHEMA_VERSIONS == (1, 2, 3, 4, 5, 6)
     assert WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA == 4
 
 

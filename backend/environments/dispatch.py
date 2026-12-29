@@ -121,6 +121,7 @@ from backend.environments.files import human_size, sanitize_filename
 from backend.environments.helper_sync import HelperSyncError, sync_helpers
 from backend.environments.helpers import referenced_helper_names
 from backend.environments.manifest import takes_secrets
+from backend.environments.network_allowlist import egress_request
 from backend.environments.render import ArgvRenderError, render_argv
 from backend.environments.sandbox_size import SandboxSize
 from backend.environments.sniff import sniff_media_type
@@ -381,6 +382,9 @@ async def _start(
                 idle_ttl=env.idle_timeout_seconds,
                 max_lifetime=env.max_lifetime_seconds,
                 internet_access=env.internet_access,
+                # Only these sites, when the environment lists some; else no `egress` field
+                # (the whole public web, as always).
+                egress=egress_request(env.network_allowlist) if env.internet_access else None,
                 build_inline=False,
                 # The size recorded in the session's row when it was reserved.
                 size=_row_size(row),

@@ -29,6 +29,9 @@ invalid file, refuses the connection) and the rule (`sandbox_rules`) either
 `public_web` — ports 80 and 443, public addresses, as always — or an
 allowlist of `host`, `*.host`, `host:port` and `ip:port` entries. A
 request no entry matches is refused (403) before anything is resolved.
+A rule with a `report_key` (a workspace's site allowlist) also has each host it refuses on
+ports 80/443 counted in `refusal_report` (`RefusalReport`), written to its own volume for the
+backend to read; a rule with `public_only` grants no explicit-port or IP entry at all.
 Then: a name is resolved ONCE, the answer filtered to public addresses
 (or, for a port-explicit entry, to the addresses `explicit_addresses`
 keeps: private allowed, loopback / link-local / the file's
@@ -69,6 +72,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from backend.constants import (
+    EGRESS_PROXY_ALLOWED_PORTS,
     EGRESS_PROXY_CONNECT_TIMEOUT_SECONDS,
     EGRESS_PROXY_HEADER_TIMEOUT_SECONDS,
     EGRESS_PROXY_IDLE_TIMEOUT_SECONDS,
@@ -83,8 +87,10 @@ from backend.constants import (
     EGRESS_PROXY_READ_CHUNK_BYTES,
     EGRESS_PROXY_REFUSAL_LINGER_SECONDS,
     EGRESS_PROXY_RESOLVE_TIMEOUT_SECONDS,
+    EGRESS_REPORT_FLUSH_SECONDS,
     EGRESS_RULES_FILE,
 )
+from backend.egress_proxy.refusal_report import RefusalReport
 from backend.egress_proxy.rules import public_addresses
 from backend.egress_proxy.rules_file import RulesFile, RulesSource
 from backend.egress_proxy.sandbox_rules import (
@@ -407,8 +413,12 @@ class EgressProxy:
         connector: Connector = open_tcp,
         limits: ProxyLimits | None = None,
         rules: RulesSource | None = None,
+        report: RefusalReport | None = None,
     ) -> None:
         self._rules: RulesSource = rules or RulesFile(Path(EGRESS_RULES_FILE))
+        # The refused destinations of a rule with a report key, written for the backend to read.
+        self.report = report or RefusalReport()
+        self._reporter: asyncio.Task | None = None
         self._resolve = resolver
         self._connect = connector
         self.limits = limits or ProxyLimits()
@@ -425,7 +435,13 @@ class EgressProxy:
             self.handle, host, port, limit=self.limits.max_header_bytes, reuse_address=True
         )
         self._flusher = asyncio.create_task(self._flush_forever(), name="egress-log-flusher")
+        self._reporter = asyncio.create_task(self._report_forever(), name="egress-report-writer")
         return server
+
+    async def _report_forever(self) -> None:
+        while True:
+            await asyncio.sleep(EGRESS_REPORT_FLUSH_SECONDS)
+            await asyncio.to_thread(self.report.flush)
 
     async def _flush_forever(self) -> None:
         while True:
@@ -439,6 +455,12 @@ class EgressProxy:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._flusher
             self._flusher = None
+        if self._reporter is not None:
+            self._reporter.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._reporter
+            self._reporter = None
+        self.report.flush()
         self.log.flush()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -549,6 +571,10 @@ class EgressProxy:
             raise _Refusal(403, f"port {port} is not allowed", "refused_port")
         access = rule.access(host, port)
         if access is None:
+            # A name the rule's list did not name, on a port it could have named it on: what the
+            # report is for (a name on another port would not be fixed by listing it).
+            if rule.report_key is not None and port in EGRESS_PROXY_ALLOWED_PORTS:
+                self.report.record(rule.report_key, host)
             raise _Refusal(403, _NOT_ALLOWED, "refused_destination")
         chosen = await self._choose(host, port, access, document.denied_networks)
         address, up_reader, up_writer = await self._open(chosen, port)

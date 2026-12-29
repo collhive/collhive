@@ -233,6 +233,8 @@ services:
       - runner_logs:/app/backend/logs
       # The runner writes each sandbox network's egress rule here; the proxy reads it.
       - egress_rules:/run/collhive-egress
+      # The proxy's report of refused hosts: the proxy writes it, the runner reads it.
+      - egress_reports:/run/collhive-egress-reports:ro
       # The Docker socket: mounted here and nowhere else.
       - /var/run/docker.sock:/var/run/docker.sock
       - ./certs:/certs:ro
@@ -269,6 +271,7 @@ services:
     volumes:
       - runner_logs:/app/backend/logs
       - egress_rules:/run/collhive-egress:ro
+      - egress_reports:/run/collhive-egress-reports
 
 # Small fixed subnets, as on the CollHive host, so Docker does not take a /16
 # that could shadow a network this host must reach. Change them only if they
@@ -286,6 +289,7 @@ networks:
 volumes:
   runner_logs:
   egress_rules:
+  egress_reports:
 ```
 
 **4. Write `/opt/collhive-runner/.env`** with the token from step 3 and the host's `docker` group id:
@@ -395,6 +399,7 @@ write_files:
           volumes:
             - runner_logs:/app/backend/logs
             - egress_rules:/run/collhive-egress
+            - egress_reports:/run/collhive-egress-reports:ro
             - /var/run/docker.sock:/var/run/docker.sock
             - ./certs:/certs:ro
         egress-proxy:
@@ -429,6 +434,7 @@ write_files:
           volumes:
             - runner_logs:/app/backend/logs
             - egress_rules:/run/collhive-egress:ro
+            - egress_reports:/run/collhive-egress-reports
       networks:
         default:
           ipam:
@@ -441,6 +447,7 @@ write_files:
       volumes:
         runner_logs:
         egress_rules:
+        egress_reports:
 
   - path: /opt/collhive-runner/.env
     permissions: "0600"

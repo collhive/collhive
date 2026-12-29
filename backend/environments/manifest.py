@@ -206,7 +206,7 @@ def _builtin(name: EnvironmentBuiltinTool, environment: str) -> dict[str, Any]:
 COLLHIVE_KEYWORD_PREFIX = "x-collhive-"
 #: The property keyword that marks a string input as a SECRET: its value is never written by the
 #: model but typed by the employee in an ``ask_user`` secret question, and reaches the tool on its
-#: stdin, never argv, the environment or a file. Definition schema 5 / context API 7.
+#: stdin, never argv, the environment or a file. Definition schema 6 / context API 7.
 SECRET_KEYWORD = "x-collhive-secret"
 
 

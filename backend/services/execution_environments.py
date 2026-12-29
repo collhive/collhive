@@ -82,6 +82,7 @@ from backend.db.models.environments import (
 from backend.environments import helper_files as helper_rules
 from backend.environments.image import definition_image_hash
 from backend.environments.manifest import environment_manifest, takes_secrets
+from backend.environments.network_allowlist import validate_network_allowlist
 from backend.environments.validation import (
     EnvironmentDefinitionError,
     ToolDefinition,
@@ -145,7 +146,7 @@ _NOT_FOUND = "Execution environment not found"
 # The sandbox size an environment asks for: an explicit null is a value
 # ("the runner's default"), not "unchanged" - like the runner choice.
 _SIZE_FIELDS = ("cpus", "memory_mib", "work_mib")
-_NULLABLE_FIELDS = ("runner_id", *_SIZE_FIELDS)
+_NULLABLE_FIELDS = ("runner_id", "network_allowlist", *_SIZE_FIELDS)
 
 
 def _refusal(exc: EnvironmentDefinitionError) -> ValidationError:
@@ -191,12 +192,15 @@ def _validate(
     stream_max_fps: int,
     stream_max_frame_bytes: int,
     tools: list[EnvironmentToolSpec] | None,
+    internet_access: bool,
+    network_allowlist: list[str] | None,
     exec_tool_enabled: bool = False,
     stored_input_schemas: list[dict[str, Any]] | None = None,
 ) -> None:
     """*stored_input_schemas*: the input schemas of the tools already stored, for a patch that
     sends no ``tools`` (the workspace's tools are then those)."""
     try:
+        validate_network_allowlist(network_allowlist, internet_access=internet_access)
         validate_settings(
             display_name=display_name,
             base_image=base_image,
@@ -311,6 +315,9 @@ def _response(
         ],
         daemons=[WorkspaceDaemonDefinition(**d) for d in environment.daemons or []],
         internet_access=environment.internet_access,
+        network_allowlist=list(environment.network_allowlist)
+        if environment.network_allowlist is not None
+        else None,
         exec_tool_enabled=environment.exec_tool_enabled,
         idle_timeout_seconds=environment.idle_timeout_seconds,
         max_lifetime_seconds=environment.max_lifetime_seconds,
@@ -457,6 +464,8 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         stream_max_frame_bytes=body.stream_max_frame_bytes,
         tools=body.tools,
         exec_tool_enabled=body.exec_tool_enabled,
+        internet_access=body.internet_access,
+        network_allowlist=body.network_allowlist,
     )
 
 
@@ -524,6 +533,9 @@ async def create_execution_environment(
             helper_files=helper_rules.check_helpers([h.model_dump() for h in body.helper_files]),
             daemons=daemons_json(body.daemons),
             internet_access=body.internet_access,
+            network_allowlist=validate_network_allowlist(
+                body.network_allowlist, internet_access=body.internet_access
+            ),
             exec_tool_enabled=body.exec_tool_enabled,
             idle_timeout_seconds=body.idle_timeout_seconds,
             max_lifetime_seconds=body.max_lifetime_seconds,
@@ -562,6 +574,12 @@ async def create_execution_environment(
                 "runner": await sandbox_runners.runner_label(db, body.runner_id),
                 "tool_names": [t.name for t in tools],
                 **_live_view_audit(tools),
+                # The stored (canonical) list, which can differ from the one sent.
+                **(
+                    {"network_allowlist": list(environment.network_allowlist)}
+                    if environment.network_allowlist is not None
+                    else {}
+                ),
                 "build_id": str(build_id),
             },
             tables_written=[*_TABLES, "environment_builds"],
@@ -609,6 +627,13 @@ async def update_execution_environment(
                 [WorkspaceDaemonDefinition(**d) for d in changes["daemons"]]
             )
         runner_sent = "runner_id" in sent
+        # The site list: an explicit null removes it (the whole public web).
+        allowlist_sent = "network_allowlist" in sent
+        allowlist_before = (
+            list(environment.network_allowlist)
+            if environment.network_allowlist is not None
+            else None
+        )
         # The size too: an explicit null clears it (the runner's default).
         size_sent = {k: sent[k] for k in _SIZE_FIELDS if k in sent}
 
@@ -642,6 +667,8 @@ async def update_execution_environment(
             tools=body.tools,
             exec_tool_enabled=effective("exec_tool_enabled", environment.exec_tool_enabled),
             stored_input_schemas=stored_schemas,
+            internet_access=effective("internet_access", environment.internet_access),
+            network_allowlist=sent["network_allowlist"] if allowlist_sent else allowlist_before,
         )
         # The workspace now takes secrets and did not: its live sessions may hold code the model
         # ran in them, so they end and the next one starts clean (after the commit, below).
@@ -722,6 +749,12 @@ async def update_execution_environment(
             setattr(environment, field, value)
         if "gpu" in changes:
             environment.gpu = str(changes["gpu"])
+        if allowlist_sent:
+            # Stored canonical (validated above with the internet flag it will have).
+            environment.network_allowlist = validate_network_allowlist(
+                sent["network_allowlist"],
+                internet_access=effective("internet_access", environment.internet_access),
+            )
         for field in (
             "base_image",
             "packages",
@@ -806,6 +839,14 @@ async def update_execution_environment(
             # after.
             payload["helper_files"] = helper_rules.audit_summary(environment.helper_files)
             payload["previous_helper_files"] = helper_files_before
+        if allowlist_sent and environment.network_allowlist != allowlist_before:
+            # Both lists: who limited a workspace to which sites, and what it was before.
+            payload["network_allowlist"] = (
+                list(environment.network_allowlist)
+                if environment.network_allowlist is not None
+                else None
+            )
+            payload["previous_network_allowlist"] = allowlist_before
         if body.tools is not None:
             payload["tool_names"] = [t.name for t in tools]
             live_after = [t.name for t in tools if t.live_view]
@@ -815,7 +856,7 @@ async def update_execution_environment(
                 payload["previous_live_view_tools"] = live_before
         if build_id is not None:
             payload["build_id"] = str(build_id)
-        if changes or size_sent or body.tools is not None or runner_audit is None:
+        if changes or size_sent or allowlist_sent or body.tools is not None or runner_audit is None:
             write_admin_action(
                 admin_user_id=actor.id,
                 action_type=AdminActionType.EXECUTION_ENVIRONMENT_UPDATED,

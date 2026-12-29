@@ -104,6 +104,11 @@ RUN mkdir -p /app/backend/logs \
 # owner, so the runner can write on a fresh install.
 RUN mkdir -p /run/collhive-egress && chown collhive:collhive /run/collhive-egress && chmod 755 /run/collhive-egress
 
+# The egress proxy's refusal report directory (backend/constants.py EGRESS_REPORTS_FILE): the
+# proxy writes the report here as the same non-root user, the sandbox runner reads it
+# (read-only mount). Seeded into its named volume the same way.
+RUN mkdir -p /run/collhive-egress-reports && chown collhive:collhive /run/collhive-egress-reports && chmod 755 /run/collhive-egress-reports
+
 # Which build this is: set by release-qa.yml, empty for a source
 # build. Last layers on purpose, so a new value never invalidates the
 # dependency cache. Read once at startup by backend/services/release_info.py.

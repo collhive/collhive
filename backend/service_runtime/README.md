@@ -31,7 +31,7 @@ A service may carry text **helper files** next to its code (the definition's `he
 
 ## Secret inputs: a password the model never sees
 
-A tool may take a **secret**: a password or a one-time code the employee types into a masked field, so the model never reads it. The model asks the employee (`ask_user` with a `secret` question naming your tool), gets a placeholder (`secret:N`), and passes exactly that as the input. CollHive swaps in the real value when it calls your tool, and replaces any exact copy of it in your tool's result with `[secret]`. The value lasts only for the turn it was asked in. It needs `requires.context_api: 7` (a service) or `requires.definition_schema: 5` (a workspace); an older CollHive says "needs a newer CollHive".
+A tool may take a **secret**: a password or a one-time code the employee types into a masked field, so the model never reads it. The model asks the employee (`ask_user` with a `secret` question naming your tool), gets a placeholder (`secret:N`), and passes exactly that as the input. CollHive swaps in the real value when it calls your tool, and replaces any exact copy of it in your tool's result with `[secret]`. The value lasts only for the turn it was asked in. It needs `requires.context_api: 7` (a service) or `requires.definition_schema: 6` (a workspace); an older CollHive says "needs a newer CollHive".
 
 - **Declare it.** In a service, mark the parameter with the `Secret` type (Python) or `secret("description")` (Node):
 

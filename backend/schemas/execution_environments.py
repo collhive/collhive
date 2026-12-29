@@ -195,6 +195,10 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     # them rebuilds the image.
     daemons: WorkspaceDaemonsBody = []
     internet_access: bool = False
+    # The sites a workspace with internet access may reach: null = the whole public web; a list =
+    # only these hosts (`host` or `*.host`, at most 64; no port, no IP address). Needs
+    # `internet_access`. Applies to the next session: a live one keeps the rule it started with.
+    network_allowlist: list[str] | None = None
     exec_tool_enabled: bool = False
     idle_timeout_seconds: int = DEFAULT_ENVIRONMENT_IDLE_TIMEOUT_SECONDS
     max_lifetime_seconds: int = DEFAULT_ENVIRONMENT_MAX_LIFETIME_SECONDS
@@ -206,6 +210,25 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
     tools: list[EnvironmentToolSpec] = []
+
+
+class BlockedSiteResponse(BaseModel):
+    """A host a workspace's site list refused: how often, and when it was first and last seen.
+    ``allowed_now``: the list covers it today (added since)."""
+
+    host: str
+    count: int
+    first_seen: datetime
+    last_seen: datetime
+    allowed_now: bool = False
+
+
+class BlockedSitesResponse(BaseModel):
+    """``GET .../blocked-sites``: the refused hosts of a workspace, newest first, and whether it
+    has a site list at all (the card shows only when it has)."""
+
+    list_set: bool
+    sites: list[BlockedSiteResponse]
 
 
 class ExecutionEnvironmentPatch(BaseModel):
@@ -242,6 +265,9 @@ class ExecutionEnvironmentPatch(BaseModel):
     # Replaces the whole list when sent ([] clears it); null is "unchanged".
     daemons: WorkspaceDaemonsBody | None = None
     internet_access: bool | None = None
+    # The other field where an explicit null is a value: it removes the list (the whole public
+    # web). Absent = unchanged; a list replaces the current one.
+    network_allowlist: list[str] | None = None
     exec_tool_enabled: bool | None = None
     idle_timeout_seconds: int | None = None
     max_lifetime_seconds: int | None = None
@@ -386,6 +412,8 @@ class ExecutionEnvironmentResponse(BaseModel):
     # The daemons the workspace declares (what a new session's sandbox starts).
     daemons: list[WorkspaceDaemonDefinition] = []
     internet_access: bool
+    # null = the whole public web; a list = only these hosts (canonical form).
+    network_allowlist: list[str] | None = None
     exec_tool_enabled: bool
     idle_timeout_seconds: int
     max_lifetime_seconds: int

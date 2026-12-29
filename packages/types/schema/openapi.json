@@ -7821,6 +7821,55 @@
         }
       }
     },
+    "/api/admin/tools/environments/{environment_id}/blocked-sites": {
+      "get": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "List Execution Environment Blocked Sites",
+        "description": "The hosts the workspace's site list refused (newest first), for Studio's Blocked sites\ncard. Adding one to the list is the ordinary ``PATCH`` of ``network_allowlist``.",
+        "operationId": "list_execution_environment_blocked_sites_api_admin_tools_environments__environment_id__blocked_sites_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Environment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockedSitesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/environments/{environment_id}/builds": {
       "get": {
         "tags": [
@@ -20502,6 +20551,64 @@
         "title": "BlockUpdate",
         "description": "Body for PATCH /api/admin/automation-blocks/{id}. All fields optional."
       },
+      "BlockedSiteResponse": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Seen"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Seen"
+          },
+          "allowed_now": {
+            "type": "boolean",
+            "title": "Allowed Now",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "host",
+          "count",
+          "first_seen",
+          "last_seen"
+        ],
+        "title": "BlockedSiteResponse",
+        "description": "A host a workspace's site list refused: how often, and when it was first and last seen.\n``allowed_now``: the list covers it today (added since)."
+      },
+      "BlockedSitesResponse": {
+        "properties": {
+          "list_set": {
+            "type": "boolean",
+            "title": "List Set"
+          },
+          "sites": {
+            "items": {
+              "$ref": "#/components/schemas/BlockedSiteResponse"
+            },
+            "type": "array",
+            "title": "Sites"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_set",
+          "sites"
+        ],
+        "title": "BlockedSitesResponse",
+        "description": "``GET .../blocked-sites``: the refused hosts of a workspace, newest first, and whether it\nhas a site list at all (the card shows only when it has)."
+      },
       "BlockedWriteTool": {
         "properties": {
           "server": {
@@ -23817,6 +23924,10 @@
                   "helper_max_bytes_out_of_range",
                   "stream_max_fps_out_of_range",
                   "stream_max_frame_bytes_out_of_range",
+                  "network_allowlist_invalid",
+                  "network_allowlist_empty",
+                  "network_allowlist_without_internet",
+                  "too_many_network_allowlist_entries",
                   "too_many_tools",
                   "tool_name_invalid",
                   "tool_name_reserved",
@@ -24250,6 +24361,20 @@
             },
             "type": "array",
             "title": "Secrets Missing"
+          },
+          "suggested_network_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Network Allowlist"
           }
         },
         "type": "object",
@@ -24325,6 +24450,20 @@
             "type": "array",
             "title": "Setting Changes",
             "default": []
+          },
+          "suggested_network_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Network Allowlist"
           }
         },
         "type": "object",
@@ -27061,6 +27200,20 @@
             "title": "Internet Access",
             "default": false
           },
+          "network_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Network Allowlist"
+          },
           "exec_tool_enabled": {
             "type": "boolean",
             "title": "Exec Tool Enabled",
@@ -27335,6 +27488,20 @@
             ],
             "title": "Internet Access"
           },
+          "network_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Network Allowlist"
+          },
           "exec_tool_enabled": {
             "anyOf": [
               {
@@ -27486,6 +27653,10 @@
               "helper_max_bytes_out_of_range",
               "stream_max_fps_out_of_range",
               "stream_max_frame_bytes_out_of_range",
+              "network_allowlist_invalid",
+              "network_allowlist_empty",
+              "network_allowlist_without_internet",
+              "too_many_network_allowlist_entries",
               "too_many_tools",
               "tool_name_invalid",
               "tool_name_reserved",
@@ -27685,6 +27856,20 @@
           "internet_access": {
             "type": "boolean",
             "title": "Internet Access"
+          },
+          "network_allowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Network Allowlist"
           },
           "exec_tool_enabled": {
             "type": "boolean",

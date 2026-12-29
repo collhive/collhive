@@ -64,8 +64,14 @@ export function DefinitionUpdateNote({
           `Draft created from ${update.version}. Try it, then publish it under Versions; employees keep the published version until then.`
         );
       } else {
-        await client.admin.updateEnvironmentFromDefinition(serverId, update.version);
-        setDone(`Updated to ${update.version}.`);
+        const result = await client.admin.updateEnvironmentFromDefinition(serverId, update.version);
+        setDone(
+          `Updated to ${update.version}.${
+            result.suggested_network_allowlist
+              ? ` Your site list was kept; this version suggests: ${result.suggested_network_allowlist.join(", ")}.`
+              : ""
+          }`
+        );
       }
       setPreview(null);
       onChanged();
@@ -176,6 +182,17 @@ export function DefinitionUpdateNote({
             </p>
           )}
           <DefinitionChangeList title="Workspace" changes={preview.workspace_changes} />
+          {preview.suggested_network_allowlist && (
+            <p
+              className="text-xs"
+              data-testid="suggested-sites"
+              style={{ color: "var(--color-text-secondary)" }}
+            >
+              This version suggests limiting internet access to{" "}
+              {preview.suggested_network_allowlist.join(", ")}. Updating keeps your own site list;
+              change it on the workspace if you want the suggestion.
+            </p>
+          )}
           <DefinitionChangeList
             title="Settings (applied only when you ask)"
             changes={preview.setting_changes}

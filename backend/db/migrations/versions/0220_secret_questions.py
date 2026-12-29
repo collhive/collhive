@@ -1,7 +1,7 @@
 """Secret questions: a password or a one-time code the model never sees.
 
-Revision ID: 0218
-Revises: 0217
+Revision ID: 0220
+Revises: 0219
 Create Date: 2026-12-29
 
 Decisions 2026-12-29: the ``ask_user`` tool may ask the employee for a secret (a password, a
@@ -27,8 +27,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0218"
-down_revision = "0217"
+revision = "0220"
+down_revision = "0219"
 branch_labels = None
 depends_on = None
 

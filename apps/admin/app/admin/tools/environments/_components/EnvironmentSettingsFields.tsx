@@ -22,6 +22,7 @@ import {
   type EnvironmentErrors,
   WORKSPACE_TAKES_SECRETS_NOTICE,
 } from "@/lib/executionEnvironments";
+import { InternetAccessField } from "./InternetAccessField";
 
 type SettingsPatch = Partial<
   Pick<
@@ -35,12 +36,10 @@ type SettingsPatch = Partial<
     | "streamMaxFrameBytes"
     | "execToolEnabled"
     | "internetAccess"
+    | "sitesOnly"
+    | "sites"
   >
 >;
-
-/** The note under "Internet access" (egress): what it allows. */
-export const INTERNET_ACCESS_NOTE =
-  "Through CollHive's egress proxy: public addresses on ports 80 and 443 only.";
 
 /**
  * An environment's session settings: idle timeout, maximum lifetime (the
@@ -174,21 +173,7 @@ export function EnvironmentSettingsFields({
           </p>
         ) : null}
       </div>
-      <div className="flex flex-col gap-1">
-        <Toggle
-          id="environment-internet-access"
-          label="Internet access"
-          checked={draft.internetAccess}
-          onChange={(v) => onChange({ internetAccess: v })}
-        />
-        <p
-          className="text-xs"
-          data-testid="environment-internet-note"
-          style={{ color: "var(--color-text-muted)" }}
-        >
-          {INTERNET_ACCESS_NOTE}
-        </p>
-      </div>
+      <InternetAccessField draft={draft} errors={errors} onChange={onChange} />
     </div>
   );
 }

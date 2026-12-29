@@ -440,15 +440,15 @@ def _workspace(schema: int, tool_schema: dict | None):
     return parse_definition_upload(make_zip({"definition.yaml": yaml.safe_dump(document)}))
 
 
-@pytest.mark.parametrize("schema", [1, 2, 3, 4])
-def test_a_workspace_with_a_secret_input_needs_schema_5(schema):
+@pytest.mark.parametrize("schema", [1, 2, 3, 4, 5])
+def test_a_workspace_with_a_secret_input_needs_schema_6(schema):
     with pytest.raises(DefinitionError) as caught:
         _workspace(schema, _schema(password=True))
     assert caught.value.field == "requires.definition_schema"
 
 
-def test_schema_5_accepts_a_secret_input_and_an_older_one_without_secrets_is_unchanged():
-    assert _workspace(5, _schema(password=True)).definition.tools[0].name == "login"
+def test_schema_6_accepts_a_secret_input_and_an_older_one_without_secrets_is_unchanged():
+    assert _workspace(6, _schema(password=True)).definition.tools[0].name == "login"
     assert _workspace(1, None).definition.tools[0].name == "hello"
 
 

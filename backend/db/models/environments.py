@@ -55,6 +55,7 @@ from backend.constants import (
     DEFAULT_SANDBOX_WORK_MIB,
     DEFAULT_STREAM_MAX_FPS,
     DEFAULT_STREAM_MAX_FRAME_BYTES,
+    EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_ARGV_MAX_TOKENS,
     ENVIRONMENT_HELPER_MAX_BYTES_MAX,
     ENVIRONMENT_HELPER_MAX_BYTES_MIN,
@@ -386,6 +387,12 @@ class ExecutionEnvironment(Base):
     internet_access = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # Migration 0219: the sites a workspace with internet access may reach: NULL = the whole
+    # public web (what every workspace had), a list = only these hosts (``host`` or ``*.host``,
+    # public addresses, ports 80 and 443; canonical form, 1 to EGRESS_RULE_MAX_ENTRIES). Valid only
+    # with ``internet_access`` (CHECK). Read when a session starts, so a live session keeps the
+    # rule it was created with.
+    network_allowlist = sa.Column(ARRAY(sa.Text), nullable=True)
     # Adds the destructive ``exec`` built-in to the manifest.
     exec_tool_enabled = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
@@ -471,6 +478,12 @@ class ExecutionEnvironment(Base):
             name="ck_execution_environments_stream_max_frame_bytes",
         ),
         sa.CheckConstraint(sql_in("gpu", EnvironmentGpu), name="ck_execution_environments_gpu"),
+        sa.CheckConstraint(
+            "network_allowlist IS NULL OR (internet_access AND "
+            f"cardinality(network_allowlist) BETWEEN 1 AND {EGRESS_RULE_MAX_ENTRIES} "
+            "AND array_position(network_allowlist, NULL) IS NULL)",
+            name="ck_execution_environments_network_allowlist",
+        ),
         sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
         sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_execution_environments_helper_files"),
         sa.CheckConstraint(DAEMONS_CHECK, name="ck_execution_environments_daemons"),
@@ -866,7 +879,7 @@ class EnvironmentSession(Base):
         server_default=EnvironmentSessionStatus.STARTING.value,
     )
     ended_reason = sa.Column(sa.Text, nullable=True)
-    # Migration 0218: whether the manifest the session started under offered ``exec`` or
+    # Migration 0220: whether the manifest the session started under offered ``exec`` or
     # ``write_file`` (code the model may have run in this sandbox). A secret is never delivered
     # into such a session.
     offered_model_code = sa.Column(
@@ -1030,3 +1043,38 @@ class EnvironmentSessionHelperSync(Base):
     persona_id = sa.Column(UUID(as_uuid=True), nullable=False)
     digest = sa.Column(sa.Text, nullable=False)
     synced_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+
+class EnvironmentEgressRefusal(Base):
+    """A host a workspace's site allowlist refused, with how often and when (migration 0219): one
+    row per (workspace, host), CASCADE from the workspace. The sandbox runners' egress proxies
+    count refusals in memory and report cumulative totals; ``proxy_totals`` holds, per runner
+    (its id, or ``implicit``), the last total seen, so a poll adds only the increase and reads a
+    drop as a proxy restart. At most ``ENVIRONMENT_EGRESS_REFUSALS_MAX_HOSTS`` hosts per
+    workspace (the oldest ``last_seen`` goes), and rows are deleted after
+    ``ENVIRONMENT_EGRESS_REFUSALS_RETENTION_DAYS`` days without a sighting. Hosts and counts only.
+    Owned by ``backend/services/environment_egress_refusals.py``."""
+
+    __tablename__ = "environment_egress_refusals"
+
+    mcp_server_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    host = sa.Column(sa.Text, primary_key=True)
+    count = sa.Column(sa.BigInteger, nullable=False)
+    first_seen = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False)
+    last_seen = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False)
+    proxy_totals = sa.Column(
+        JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb")
+    )
+
+    __table_args__ = (
+        sa.CheckConstraint("count >= 1", name="ck_environment_egress_refusals_count"),
+        sa.CheckConstraint(
+            "char_length(host) BETWEEN 1 AND 253", name="ck_environment_egress_refusals_host"
+        ),
+        sa.CheckConstraint(
+            "jsonb_typeof(proxy_totals) = 'object'", name="ck_environment_egress_refusals_totals"
+        ),
+        sa.Index("ix_environment_egress_refusals_recent", "mcp_server_id", "last_seen"),
+    )

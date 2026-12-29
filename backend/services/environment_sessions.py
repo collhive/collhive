@@ -143,6 +143,9 @@ class EnvironmentRuntime:
     # The GPU the environment asks for: none, any, nvidia, amd or intel. A new session
     # asks its runner for one; the runner picks a free one or refuses the start as busy.
     gpu: str = "none"
+    # The sites the environment's internet access is limited to (empty: the whole public web).
+    # Read when a session starts: a live session keeps the rule it was created with.
+    network_allowlist: tuple[str, ...] = ()
     # The limits of every streaming tool of the environment.
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
@@ -338,6 +341,7 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             using_previous_build=image.using_previous_build,
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
+            network_allowlist=tuple(environment.network_allowlist or ()),
             idle_timeout_seconds=environment.idle_timeout_seconds,
             max_lifetime_seconds=environment.max_lifetime_seconds,
             max_instances=environment.max_instances,

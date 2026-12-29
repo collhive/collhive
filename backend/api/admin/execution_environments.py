@@ -59,6 +59,7 @@ from backend.constants import (
 )
 from backend.schemas.execution_environments import (
     EXECUTION_ENVIRONMENT_REFUSAL_RESPONSES,
+    BlockedSitesResponse,
     EnvironmentBuildResponse,
     EnvironmentBuildSummary,
     EnvironmentEndedSessionPage,
@@ -96,6 +97,7 @@ from backend.services.definition_helper_files import (
 from backend.services.environment_builds import get_build as _get_build_service
 from backend.services.environment_builds import list_builds as _list_builds_service
 from backend.services.environment_builds import request_build as _request_build_service
+from backend.services.environment_egress_refusals import blocked_sites as _blocked_sites_service
 from backend.services.environment_helpers import admin_delete_helper as _delete_helper_service
 from backend.services.environment_helpers import get_helper_for_admin as _get_helper_service
 from backend.services.environment_helpers import list_for_environment as _list_helpers_service
@@ -269,6 +271,18 @@ async def build_execution_environment(
 ) -> EnvironmentBuildResponse:
     try:
         return await _request_build_service(admin, environment_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/{environment_id}/blocked-sites", response_model=BlockedSitesResponse)
+async def list_execution_environment_blocked_sites(
+    environment_id: UUID, admin: AdminActor
+) -> BlockedSitesResponse:
+    """The hosts the workspace's site list refused (newest first), for Studio's Blocked sites
+    card. Adding one to the list is the ordinary ``PATCH`` of ``network_allowlist``."""
+    try:
+        return await _blocked_sites_service(environment_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

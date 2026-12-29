@@ -22,6 +22,7 @@ import asyncio
 import logging
 
 from backend.constants import (
+    ENVIRONMENT_EGRESS_REFUSALS_POLL_SECONDS,
     LOOP_SHUTDOWN_TIMEOUT_SECONDS,
     SANDBOX_RUNNER_CHECK_SECONDS,
     SERVICE_DATA_RECONCILE_INTERVAL_SECONDS,
@@ -30,7 +31,7 @@ from backend.constants import (
 )
 from backend.conversations.reaper import run_conversation_reaper_loop
 from backend.mcp_client.manifest import fetch_manifest
-from backend.services import service_forget, service_storage
+from backend.services import environment_egress_refusals, service_forget, service_storage
 from backend.services.admin_chat_files import expire_files as expire_admin_chat_files
 from backend.services.attachment_blob_sweep import sweep_orphan_attachment_blobs
 from backend.services.auth_native import reap_expired_native_auth_codes
@@ -263,6 +264,24 @@ async def _sandbox_runner_health_loop() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Blocked sites - the hosts a workspace's site list refused, read from each runner's proxy
+# ---------------------------------------------------------------------------
+
+
+async def _egress_refusals_loop() -> None:
+    """Every ``ENVIRONMENT_EGRESS_REFUSALS_POLL_SECONDS``: read every runner's report of the hosts
+    a workspace's site list refused and add the increases to ``environment_egress_refusals``
+    (``services.environment_egress_refusals``), then delete what has not been seen for 30 days.
+    Nothing is read while no workspace has a list. The loop never dies of a failed pass."""
+    while True:
+        await asyncio.sleep(ENVIRONMENT_EGRESS_REFUSALS_POLL_SECONDS)
+        try:
+            await environment_egress_refusals.poll_all()
+        except Exception:
+            logger.exception("Egress refusals poll error")
+
+
+# ---------------------------------------------------------------------------
 # Service data volumes - what each runner measured, limits, orphaned volumes
 # ---------------------------------------------------------------------------
 
@@ -338,6 +357,7 @@ async def _lead_until_lock_lost(conn) -> None:
     runner_health = asyncio.create_task(_sandbox_runner_health_loop())
     service_data = asyncio.create_task(_service_data_reconcile_loop())
     service_forget_worker = asyncio.create_task(_service_forget_loop())
+    egress_refusals = asyncio.create_task(_egress_refusals_loop())
     inner_loops = {
         "manifest_refresher": refresher,
         "oauth_consent_reaper": consent_reaper,
@@ -348,6 +368,7 @@ async def _lead_until_lock_lost(conn) -> None:
         "sandbox_runner_health": runner_health,
         "service_data_reconcile": service_data,
         "service_forget_worker": service_forget_worker,
+        "egress_refusals": egress_refusals,
     }
     watchdog = asyncio.create_task(watch_leader_lock(conn))
     try:

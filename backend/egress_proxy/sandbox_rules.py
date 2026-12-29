@@ -20,6 +20,14 @@ Two rule kinds:
 
   An IP literal needs a port, and a wildcard cannot have one.
 
+An allowlist rule may also be `public_only` (an environment sandbox's: a
+workspace reaches public sites only): then only the first form is ever
+granted, whatever the entries say, so every destination gets the
+public-address check of `public_web`; `parse_public_entry` is the one parser a
+workspace's entries go through, and a rule file entry of another form under
+`public_only` is refused when it is read. A rule may carry a `report_key`: the
+proxy counts the destinations it refuses under it (`refusal_report`).
+
 Matching: hostnames compare case-insensitively after IDNA normalisation; a
 hostname request is matched only against hostname entries and an IP-literal
 request only against IP entries (an entry for a name never admits its
@@ -51,6 +59,7 @@ RuleKind = Literal["public_web", "allowlist"]
 PUBLIC_WEB: RuleKind = "public_web"
 ALLOWLIST: RuleKind = "allowlist"
 
+_REPORT_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
 _HOSTNAME = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*$")
 _PORT = re.compile(r"[0-9]{1,5}")
@@ -100,13 +109,24 @@ class Access:
 
 @dataclass(frozen=True)
 class EgressRule:
+    """*public_only* and *report_key* belong to an allowlist rule only (see the
+    module docstring); a rule without them is exactly what it always was, in
+    memory and on the wire."""
+
     kind: RuleKind
     entries: tuple[Entry, ...] = ()
+    public_only: bool = False
+    report_key: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         if self.kind == PUBLIC_WEB:
             return {"kind": PUBLIC_WEB}
-        return {"kind": ALLOWLIST, "entries": [str(entry) for entry in self.entries]}
+        document: dict[str, Any] = {"kind": ALLOWLIST, "entries": [str(e) for e in self.entries]}
+        if self.public_only:
+            document["public_only"] = True
+        if self.report_key is not None:
+            document["report_key"] = self.report_key
+        return document
 
     def access(self, host: str, port: int) -> Access | None:
         """The access *host*:*port* (a CONNECT target or an absolute-form
@@ -118,6 +138,8 @@ class EgressRule:
         literal = _literal(host)
         granted: Access | None = None
         if literal is not None:
+            if self.public_only:
+                return None  # a public-only rule names hosts, never an address
             for entry in self.entries:
                 if isinstance(entry, IpEntry) and entry.port == port and entry.address == literal:
                     return Access(public_only=False)
@@ -129,7 +151,7 @@ class EgressRule:
             if not isinstance(entry, HostEntry) or not _host_matches(entry, name):
                 continue
             if entry.port is not None:
-                if entry.port == port:
+                if entry.port == port and not self.public_only:
                     return Access(public_only=False)
             elif port in EGRESS_PROXY_ALLOWED_PORTS:
                 granted = Access(public_only=True)
@@ -265,13 +287,59 @@ def parse_entries(raw: Iterable[str]) -> tuple[Entry, ...]:
     return tuple(entries)
 
 
-def allowlist_rule(raw_entries: Iterable[str]) -> EgressRule:
+PUBLIC_ONLY_MESSAGE = "a workspace reaches public sites only: use a host name, without a port"
+
+
+# The four characters the two IDNA standards encode differently (IDNA2003 maps the first two to
+# `ss` and `σ` and drops the joiners; IDNA2008 keeps all four): a name with one of them has two
+# ASCII forms, and a client that picks the other would never match the entry.
+_IDNA_DEVIATIONS = "\u00df\u03c2\u200c\u200d"
+
+
+def parse_public_entry(raw: str) -> HostEntry:
+    """A workspace's allowlist entry: `host` or `*.host` and nothing else. An
+    IP literal or a port, in any form, is refused with `PUBLIC_ONLY_MESSAGE`
+    (the grammar's own errors for what is not an entry at all). A name whose
+    IDNA2003 and IDNA2008 forms differ (ß, a final sigma, a joiner) is refused:
+    write it in its `xn--` form."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if any(c in _IDNA_DEVIATIONS for c in text):
+            raise RuleError(
+                f"{text!r}: this name has two internationalised forms (a character such as ß, "
+                "a final sigma or a joiner is encoded differently by IDNA2003 and IDNA2008): "
+                "write it in its xn-- form"
+            )
+        if ":" in text or "[" in text or _literal(text) is not None:
+            raise RuleError(f"{text!r}: {PUBLIC_ONLY_MESSAGE}")
+    entry = parse_entry(raw)
+    if not isinstance(entry, HostEntry) or entry.port is not None:
+        raise RuleError(f"{raw.strip()!r}: {PUBLIC_ONLY_MESSAGE}")
+    return entry
+
+
+def allowlist_rule(
+    raw_entries: Iterable[str], *, public_only: bool = False, report_key: str | None = None
+) -> EgressRule:
+    """An allowlist rule. *public_only*: every entry must be a name (see
+    `parse_public_entry`). *report_key*: 1-64 letters, digits, `_` or `-`."""
     raw = list(raw_entries)
     if not raw:
         raise RuleError("an allowlist needs at least one entry")
     if len(raw) > EGRESS_RULE_MAX_ENTRIES:
         raise RuleError(f"an allowlist has at most {EGRESS_RULE_MAX_ENTRIES} entries")
-    return EgressRule(ALLOWLIST, parse_entries(raw))
+    if report_key is not None and not (
+        isinstance(report_key, str) and _REPORT_KEY.fullmatch(report_key)
+    ):
+        raise RuleError("a report_key is 1-64 letters, digits, '_' or '-'")
+    if public_only:
+        entries: list[Entry] = []
+        for item in raw:
+            entry = parse_public_entry(item)
+            if entry not in entries:
+                entries.append(entry)
+        return EgressRule(ALLOWLIST, tuple(entries), public_only=True, report_key=report_key)
+    return EgressRule(ALLOWLIST, parse_entries(raw), report_key=report_key)
 
 
 def public_web_rule() -> EgressRule:
@@ -290,9 +358,20 @@ def rule_from_json(data: Any) -> EgressRule:
         return public_web_rule()
     if kind == ALLOWLIST:
         entries = data.get("entries")
-        if set(data) != {"kind", "entries"} or not isinstance(entries, list):
-            raise RuleError("an allowlist rule is {kind, entries: [...]}")
-        return allowlist_rule(entries)
+        if (
+            not {"kind", "entries"} <= set(data) <= {"kind", "entries", "public_only", "report_key"}
+            or not isinstance(entries, list)
+            or data.get("public_only", True) is not True
+        ):
+            # An unknown key is refused, never ignored: a reader that does not know a
+            # restriction (public_only) must refuse the rule, not read it as a plain allowlist.
+            raise RuleError(
+                "an allowlist rule is {kind, entries: [...]} with optional "
+                "public_only: true and report_key"
+            )
+        return allowlist_rule(
+            entries, public_only="public_only" in data, report_key=data.get("report_key")
+        )
     raise RuleError(f"unknown rule kind {kind!r}")
 
 

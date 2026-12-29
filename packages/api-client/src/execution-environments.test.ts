@@ -36,6 +36,25 @@ function setup(status = 200, body: unknown = {}) {
 const BASE = "http://localhost:8000/api/admin/tools/environments";
 
 describe("execution environment wrappers", () => {
+  it("reads a workspace's blocked sites and patches its site list on the right routes", async () => {
+    const blocked = setup(200, { list_set: true, sites: [] });
+    await blocked.client.admin.getEnvironmentBlockedSites("e1");
+    expect(blocked.call()).toEqual({
+      url: `${BASE}/e1/blocked-sites`,
+      method: "GET",
+      body: undefined,
+    });
+
+    const patch = setup();
+    await patch.client.admin.patchExecutionEnvironment("e1", {
+      network_allowlist: ["portal.example.com"],
+    });
+    expect(patch.call().body).toEqual({ network_allowlist: ["portal.example.com"] });
+    const remove = setup();
+    await remove.client.admin.patchExecutionEnvironment("e1", { network_allowlist: null });
+    expect(remove.call().body).toEqual({ network_allowlist: null });
+  });
+
   it("lists, gets, creates, patches and deletes on the right routes", async () => {
     const list = setup(200, []);
     await list.client.admin.listExecutionEnvironments();

@@ -2874,6 +2874,29 @@ EGRESS_RULES_FILE_VERSION = 1
 # The most entries one allowlist rule may carry, and the longest entry.
 EGRESS_RULE_MAX_ENTRIES = 64
 EGRESS_RULE_ENTRY_MAX_LENGTH = 270
+# What the egress proxy reports back about the destinations it refused, for the rules that carry
+# a `report_key` (a workspace with a site allowlist): ONE JSON file on its own volume
+# (`docker-compose.prod.yml`: `egress_reports`, read-write on the proxy, read-only on the sandbox
+# runner, which serves it at `GET /egress/refusals`). A fixed path, deliberately not an env var.
+# See `backend/egress_proxy/refusal_report.py`.
+EGRESS_REPORTS_FILE = "/run/collhive-egress-reports/refusals.json"
+EGRESS_REPORTS_FILE_VERSION = 1
+# The most hosts counted per report key (the oldest `last_seen` is dropped past it), the most keys
+# (the key with the oldest activity is dropped), the file's hard size cap (the oldest hosts go
+# first) and how often a changed report is written.
+EGRESS_REPORT_MAX_HOSTS = 200
+EGRESS_REPORT_MAX_KEYS = 64
+EGRESS_REPORTS_FILE_MAX_BYTES = 2 * 1024 * 1024
+EGRESS_REPORT_FLUSH_SECONDS = 10.0
+# The backend's side: how often the housekeeping pass reads every runner's report, the most hosts
+# kept per workspace and how long a host stays without being seen again.
+ENVIRONMENT_EGRESS_REFUSALS_POLL_SECONDS = 60
+ENVIRONMENT_EGRESS_REFUSALS_MAX_HOSTS = 200
+ENVIRONMENT_EGRESS_REFUSALS_RETENTION_DAYS = 30
+# What the Studio Assistant's environment read tool lists.
+ENVIRONMENT_EGRESS_REFUSALS_ASSISTANT_TOP = 20
+# The sandbox runner's own reading of the file: it serves at most this much.
+EGRESS_REPORTS_READ_MAX_BYTES = EGRESS_REPORTS_FILE_MAX_BYTES
 # The Docker network label holding a sandbox network's rule (compact JSON):
 # what the runner rebuilds the rules file from after a restart.
 ENVIRONMENT_LABEL_EGRESS_RULE = "collhive.egress_rule"
@@ -3120,8 +3143,9 @@ DEFINITION_HELPERS_DIR = "helpers"
 # declares its live view through `requires.context_api`).
 # 3 is a workspace with helper files (see DEFINITION_HELPERS_DIR).
 # 4 is a workspace with daemons (see "workspace daemons" below).
-# 5 is a workspace with a tool that takes a secret input (``x-collhive-secret``).
-DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
+# 5 is a workspace with a site allowlist (`network_allowlist`).
+# 6 is a workspace with a tool that takes a secret input (``x-collhive-secret``).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
@@ -3136,7 +3160,11 @@ WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA = 4
 # The first definition format with a secret input on a workspace tool: a tool whose input schema
 # carries ``x-collhive-secret`` makes the workspace declare at least this, so an older CollHive says
 # "needs a newer CollHive"; one that requires less is refused at import.
-WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA = 5
+WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA = 6
+# The first definition format with a workspace's `network_allowlist` (the sites its internet access
+# is limited to): a definition with one declares at least this, so an older CollHive lists it as
+# needing an update instead of failing on an unknown field; one that requires less is refused.
+WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA = 5
 # The definition format versions a SERVICE may declare.
 SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
@@ -3861,7 +3889,7 @@ ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX = 1000
 EGRESS_RULES_FILE_DENIED_NETWORKS_BUDGET = 4096
 EGRESS_RULES_FILE_MAX_BYTES = (
     ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX
-    * (EGRESS_RULE_MAX_ENTRIES * (EGRESS_RULE_ENTRY_MAX_LENGTH + 3) + 100)
+    * (EGRESS_RULE_MAX_ENTRIES * (EGRESS_RULE_ENTRY_MAX_LENGTH + 3) + 200)
     + EGRESS_RULES_FILE_DENIED_NETWORKS_BUDGET * 48
     + 1024
 )
