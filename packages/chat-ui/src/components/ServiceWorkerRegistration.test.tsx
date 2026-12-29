@@ -14,6 +14,11 @@ class FakeContainer extends EventTarget {
 
 let container: FakeContainer;
 const reload = vi.fn();
+let idleCallbacks: Array<() => void> = [];
+const goIdle = () =>
+  act(() => {
+    for (const cb of idleCallbacks.splice(0)) cb();
+  });
 
 function stubLocation(protocol: string, hostname: string) {
   vi.stubGlobal("location", { protocol, hostname, reload });
@@ -24,6 +29,11 @@ beforeEach(() => {
   Object.defineProperty(navigator, "serviceWorker", { value: container, configurable: true });
   reload.mockReset();
   vi.stubEnv("NODE_ENV", "production");
+  idleCallbacks = [];
+  vi.stubGlobal("requestIdleCallback", (cb: () => void) => {
+    idleCallbacks.push(cb);
+    return idleCallbacks.length;
+  });
   stubLocation("https:", "chat.example.com");
 });
 
@@ -35,26 +45,47 @@ afterEach(() => {
 });
 
 describe("registration", () => {
+  it("waits until the page has loaded and is idle, so it never competes with hydration", () => {
+    Object.defineProperty(document, "readyState", { value: "loading", configurable: true });
+    try {
+      render(<ServiceWorkerRegistration buildId="b1" />);
+      expect(idleCallbacks).toHaveLength(0);
+      expect(container.register).not.toHaveBeenCalled();
+      act(() => {
+        window.dispatchEvent(new Event("load"));
+      });
+      expect(container.register).not.toHaveBeenCalled();
+      goIdle();
+      expect(container.register).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, "readyState");
+    }
+  });
+
   it("registers /sw.js with the build id, scoped to /", () => {
     render(<ServiceWorkerRegistration buildId="b1" />);
+    goIdle();
     expect(container.register).toHaveBeenCalledWith("/sw.js?v=b1", { scope: "/" });
   });
 
   it("does nothing in a development build", () => {
     vi.stubEnv("NODE_ENV", "development");
     render(<ServiceWorkerRegistration buildId="b1" />);
+    goIdle();
     expect(container.register).not.toHaveBeenCalled();
   });
 
   it("does nothing on http other than localhost", () => {
     stubLocation("http:", "chat.example.com");
     render(<ServiceWorkerRegistration buildId="b1" />);
+    goIdle();
     expect(container.register).not.toHaveBeenCalled();
   });
 
   it("registers on http://localhost", () => {
     stubLocation("http:", "localhost");
     render(<ServiceWorkerRegistration buildId="b1" />);
+    goIdle();
     expect(container.register).toHaveBeenCalledTimes(1);
   });
 
@@ -66,6 +97,7 @@ describe("registration", () => {
   it("survives a failed registration", async () => {
     container.register.mockRejectedValueOnce(new Error("blocked"));
     render(<ServiceWorkerRegistration buildId="b1" />);
+    goIdle();
     await act(async () => {});
     expect(screen.queryByRole("status")).toBeNull();
   });

@@ -107,20 +107,31 @@
     );
   }
 
-  /** Cache-first for a hashed static asset. */
-  async function serveStatic(request, caches, cacheName, fetchFn) {
+  /**
+   * Cache-first for a hashed static asset. The response goes back to the page at once; storing
+   * its copy happens afterwards (`waitUntil`), so a first visit is not slower than no worker.
+   */
+  async function serveStatic(request, caches, cacheName, fetchFn, waitUntil) {
     const cache = await caches.open(cacheName);
     const hit = await cache.match(request);
     if (hit) return hit;
     const response = await fetchFn(request);
-    if (cacheable(response)) await cache.put(request, response.clone());
+    if (cacheable(response)) {
+      const store = cache.put(request, response.clone()).catch(() => {
+        /* a full or blocked cache only means this asset is fetched again next time */
+      });
+      if (waitUntil) waitUntil(store);
+      else await store;
+    }
     return response;
   }
 
   /** The network; the offline page only when the network itself failed. */
-  async function serveNavigation(request, caches, cacheName, fetchFn, waitUntil) {
+  async function serveNavigation(request, caches, cacheName, fetchFn, waitUntil, preload) {
     try {
-      const response = await fetchFn(request);
+      // The browser may have started the request while the worker was starting (navigation
+      // preload); use that answer rather than asking again.
+      const response = (preload && (await preload)) || (await fetchFn(request));
       if (waitUntil) {
         waitUntil(
           ensureOfflinePage(caches, cacheName, request.url).catch(() => {
@@ -152,7 +163,15 @@
     });
 
     scope.addEventListener("activate", (event) => {
-      event.waitUntil(deleteOtherCaches(scope.caches, cacheName).then(() => scope.clients.claim()));
+      event.waitUntil(
+        deleteOtherCaches(scope.caches, cacheName)
+          .then(() => {
+            // Starts the page request in parallel with the worker's own start-up.
+            const preload = scope.registration?.navigationPreload;
+            return preload ? preload.enable().catch(() => {}) : undefined;
+          })
+          .then(() => scope.clients.claim())
+      );
     });
 
     scope.addEventListener("fetch", (event) => {
@@ -160,7 +179,13 @@
       // "network": no respondWith, so the browser fetches it and nothing is stored.
       if (kind === "static") {
         event.respondWith(
-          serveStatic(event.request, scope.caches, cacheName, (r) => scope.fetch(r))
+          serveStatic(
+            event.request,
+            scope.caches,
+            cacheName,
+            (r) => scope.fetch(r),
+            (p) => event.waitUntil(p)
+          )
         );
       } else if (kind === "navigate") {
         event.respondWith(
@@ -169,9 +194,8 @@
             scope.caches,
             cacheName,
             (r) => scope.fetch(r),
-            (p) => {
-              event.waitUntil(p);
-            }
+            (p) => event.waitUntil(p),
+            event.preloadResponse
           )
         );
       }

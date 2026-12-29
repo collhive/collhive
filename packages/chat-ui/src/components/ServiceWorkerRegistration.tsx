@@ -48,10 +48,28 @@ export default function ServiceWorkerRegistration({ buildId }: Props) {
     }
 
     container.addEventListener("controllerchange", onControllerChange);
-    container.register(serviceWorkerUrl(buildId), { scope: "/" }).catch(() => {
-      // Installing is a convenience; the app works the same without the worker.
-    });
+    // After the page has loaded and gone idle, so installing the worker (and its claim of this
+    // page) never competes with the first paint and hydration; a form filled in that window
+    // would otherwise be reset by hydration.
+    let cancelled = false;
+    function register() {
+      if (cancelled) return;
+      container.register(serviceWorkerUrl(buildId), { scope: "/" }).catch(() => {
+        // Installing is a convenience; the app works the same without the worker.
+      });
+    }
+    function whenIdle() {
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(register, { timeout: 5000 });
+      } else {
+        window.setTimeout(register, 1000);
+      }
+    }
+    if (document.readyState === "complete") whenIdle();
+    else window.addEventListener("load", whenIdle, { once: true });
     return () => {
+      cancelled = true;
+      window.removeEventListener("load", whenIdle);
       container.removeEventListener("controllerchange", onControllerChange);
     };
   }, [buildId]);

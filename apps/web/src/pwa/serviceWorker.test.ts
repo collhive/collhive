@@ -19,14 +19,16 @@ interface Core {
     request: Request,
     caches: FakeCaches,
     name: string,
-    fetchFn: (r: Request) => Promise<Response>
+    fetchFn: (r: Request) => Promise<Response>,
+    waitUntil?: (p: Promise<unknown>) => void
   ): Promise<Response>;
   serveNavigation(
     request: Request,
     caches: FakeCaches,
     name: string,
     fetchFn: (r: Request) => Promise<Response>,
-    waitUntil?: (p: Promise<unknown>) => void
+    waitUntil?: (p: Promise<unknown>) => void,
+    preload?: Promise<Response | undefined>
   ): Promise<Response>;
   install(scope: unknown): void;
 }
@@ -136,6 +138,23 @@ describe("static assets", () => {
     expect(caches.urls()).toEqual([`${ORIGIN}/_next/static/chunks/a.js`]);
   });
 
+  it("hands the response back before the copy is stored, and stores it afterwards", async () => {
+    const caches = new FakeCaches();
+    const pending: Promise<unknown>[] = [];
+    const request = new Request(`${ORIGIN}/_next/static/chunks/slow.js`);
+    const res = await core.serveStatic(
+      request,
+      caches,
+      NAME,
+      async () => new Response("c"),
+      (p) => pending.push(p)
+    );
+    expect(await res.text()).toBe("c");
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(caches.urls()).toEqual([`${ORIGIN}/_next/static/chunks/slow.js`]);
+  });
+
   it("does not store a redirected 200", async () => {
     const caches = new FakeCaches();
     const request = new Request(`${ORIGIN}/_next/static/chunks/moved.js`);
@@ -173,6 +192,36 @@ describe("navigation", () => {
     );
     expect(await res.text()).toBe("<html>user data</html>");
     expect(caches.urls()).toEqual([`${ORIGIN}/offline.html`]);
+  });
+
+  it("uses the browser's navigation preload answer instead of asking the network again", async () => {
+    const caches = new FakeCaches();
+    let asked = 0;
+    const res = await core.serveNavigation(
+      nav,
+      caches,
+      NAME,
+      async () => {
+        asked += 1;
+        return new Response("network");
+      },
+      undefined,
+      Promise.resolve(new Response("preloaded"))
+    );
+    expect(await res.text()).toBe("preloaded");
+    expect(asked).toBe(0);
+  });
+
+  it("asks the network when there is no preload answer", async () => {
+    const res = await core.serveNavigation(
+      nav,
+      new FakeCaches(),
+      NAME,
+      async () => new Response("network"),
+      undefined,
+      Promise.resolve(undefined)
+    );
+    expect(await res.text()).toBe("network");
   });
 
   it("returns an HTTP error from the server as is, not the offline page", async () => {
