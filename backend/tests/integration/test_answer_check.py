@@ -338,7 +338,7 @@ async def test_the_check_writes_its_own_audit_row_with_usage(db):
     (audit,) = w.audits
     assert audit["conversation_id"] == w.conv.id
     assert audit["answer_check_message_id"] == w.answer.id
-    assert audit.get("skill_group") is None and audit.get("skill_name") is None
+    assert audit.get("skill_group") == w.persona.name and audit.get("skill_name") is None
     assert audit["args"][2] == AuditStatus.SUCCESS
     assert audit["token_usage"]["calls"][0]["agent_purpose"] == "answer_check"
     row = await db.get(MessageAnswerCheck, w.answer.id)

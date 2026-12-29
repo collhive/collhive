@@ -354,3 +354,23 @@ async def test_a_branch_copy_of_a_policy_blocked_or_unavailable_reply_offers_no_
         db, new_conv, [w.question, w.answer], w.user.id, carry_answer_state=True
     )
     assert copies[w.answer.id].copied_answer_status is None
+
+
+def test_the_budget_follows_the_smallest_window_across_the_backups():
+    from types import SimpleNamespace
+
+    from backend.agents.llm import Backup
+
+    def model(window):
+        m = SimpleNamespace(model_name="m")
+        tag_model(m, ModelLabel("M", "m", context_window=window))
+        return m
+
+    big, small = model(200_000), model(8_000)
+    alone = svc._prompt_budget(big)
+    with_backup = svc._prompt_budget(big, [Backup.of(small)])
+    assert with_backup < alone
+    assert with_backup == svc._prompt_budget(small)
+    # A skipped (unusable) backup is never called, so its window does not count.
+    skipped = Backup(name="x", model=small, skip_reason="model_disabled")
+    assert svc._prompt_budget(big, [skipped]) == alone

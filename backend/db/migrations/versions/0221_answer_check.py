@@ -23,7 +23,8 @@ answer, in its own ordered list; there is no workspace-wide setting and no fallb
 * ``messages.copied_answer_status`` also accepts ``not_checkable`` (a branch copy of a reply the
   check never reviews).
 
-Downgrade drops both tables (every persona's check list and every stored verdict go with them).
+Downgrade drops both tables (every persona's check list and every stored verdict go with them);
+the rows an Answer check already wrote to ``audit_tool_calls`` stay, unmarked.
 """
 
 from __future__ import annotations
@@ -122,7 +123,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
     op.execute(
         "UPDATE messages SET copied_answer_status = NULL WHERE copied_answer_status = 'not_checkable'"
     )
@@ -133,6 +133,5 @@ def downgrade() -> None:
         "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
     )
     op.drop_column(_AUDIT, "answer_check_message_id")
-    del bind
     op.drop_table(_CHECKS)
     op.drop_table(_ENTRIES)

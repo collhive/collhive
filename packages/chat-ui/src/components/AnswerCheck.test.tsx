@@ -4,6 +4,8 @@
  * issue panel (most severe first as the server sends them, quote highlight, Esc and focus),
  * and the inline error that offers the button again.
  */
+
+import { ApiError } from "@collhive/api-client";
 import type { AnswerCheckOut } from "@collhive/types";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -102,6 +104,23 @@ describe("AnswerCheck", () => {
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByTestId("answer-check-panel")).toBeNull();
     expect(document.activeElement).toBe(icon);
+  });
+
+  it("names its own reason when the server refused the check", async () => {
+    const cases: [string, string][] = [
+      ["check_too_long", "This answer is too long for the check model."],
+      ["check_no_model", "This persona has no model set up to check answers."],
+    ];
+    for (const [code, text] of cases) {
+      const onCheck = vi.fn().mockRejectedValue(new ApiError(409, { code, message: "x" } as never));
+      const onRead = vi.fn().mockResolvedValue({ state: "available", issues: [] });
+      const { unmount } = setup({ onCheck, onRead });
+      await userEvent.click(screen.getByRole("button", { name: "Check this answer" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(text);
+      expect(alert.textContent).not.toContain("Try again");
+      unmount();
+    }
   });
 
   it("shows a short error and offers the button again when the check could not be done", async () => {

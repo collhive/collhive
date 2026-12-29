@@ -84,7 +84,7 @@ async def test_the_audit_row_lands_with_usage_and_cost_and_counts_in_the_convers
         (row,) = [r for r in rows if r.id == stored.audit_event_id]
         assert row.user_id == w.user.id and row.conversation_id == w.conv.id
         assert row.answer_check_message_id == w.answer.id
-        assert row.skill_group is None and row.skill_name is None
+        assert row.skill_group == w.persona.name and row.skill_name is None
         assert row.status == "success"
         assert row.token_usage["calls"][0]["agent_purpose"] == "answer_check"
         assert row.token_usage["input_tokens"] > 0
@@ -274,44 +274,12 @@ async def test_a_check_does_not_hide_the_daemons_restarted_notice(maker):
 
 
 @pytest.mark.asyncio
-async def test_the_check_row_is_marked_in_its_insert_and_left_out_of_the_statistics(maker):
-    from datetime import UTC, datetime, timedelta
-
-    from backend.schemas.audit_stats import StatMetric, StatsQuery
-    from backend.services.audit import get_audit_event, query_audit_stats
+async def test_the_check_row_is_marked_in_its_insert_and_listed_by_the_audit_log(maker):
+    from backend.services.audit import get_audit_event
 
     w = await _committed_world(maker)
     await _run_check(w)
     async with maker() as s:
         checked = (await s.get(MessageAnswerCheck, w.answer.id)).audit_event_id
     event = await get_audit_event(checked)
-    assert event.answer_check_message_id == w.answer.id  # the audit log still lists it, marked
-    now = datetime.now(UTC)
-    result = await query_audit_stats(
-        StatsQuery(
-            metric=StatMetric.COUNT,
-            time_range={"start": now - timedelta(hours=1), "end": now + timedelta(hours=1)},
-        )
-    )
-    # Every row of this user: the world's own answer row counts, the check's does not. (Other
-    # committed rows of the file may exist, so compare against the rows of this conversation.)
-    async with maker() as s:
-        mine = (
-            (await s.execute(select(AuditEvent.id).where(AuditEvent.conversation_id == w.conv.id)))
-            .scalars()
-            .all()
-        )
-    assert len(mine) == 2  # the answer's row and the check's
-    total_before = result.rows[0][0]
-    assert total_before >= 1
-    # Removing the check from the count is exact: the same query over only this user.
-    from backend.schemas.audit_stats import StatDimension, StatsFilter
-
-    only_user = await query_audit_stats(
-        StatsQuery(
-            metric=StatMetric.COUNT,
-            filters=[StatsFilter(field=StatDimension.USER, op="eq", value=str(w.user.id))],
-            time_range={"start": now - timedelta(hours=1), "end": now + timedelta(hours=1)},
-        )
-    )
-    assert only_user.rows == [[1]]
+    assert event.answer_check_message_id == w.answer.id

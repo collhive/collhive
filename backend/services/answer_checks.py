@@ -121,12 +121,17 @@ _WINDOW_SHARE = 0.5
 _EARLIER_BUBBLES_NOTE = "(earlier answers of the same turn, which the answer below builds on:)"
 
 
-def _prompt_budget(model: Any) -> int:
-    """Characters the whole prompt may take: half the check model's context window (at the
-    default characters per token), else the fixed caps' sum."""
-    window = model_label(model).context_window
-    if window:
-        return int(window * CHARS_PER_TOKEN * _WINDOW_SHARE)
+def _prompt_budget(model: Any, backups: Any = ()) -> int:
+    """Characters the whole prompt may take: half the SMALLEST known context window across the
+    model and its usable backups (any of them may end up running the check), at the default
+    characters per token; the fixed caps' sum when no window is known."""
+    windows = [
+        w
+        for m in [model, *(b.model for b in backups if getattr(b, "usable", False))]
+        if (w := model_label(m).context_window)
+    ]
+    if windows:
+        return int(min(windows) * CHARS_PER_TOKEN * _WINDOW_SHARE)
     return (
         ANSWER_CHECK_MAX_EVIDENCE_CHARS + _HISTORY_TOTAL_CHARS + 2 * ANSWER_CHECK_MAX_EVIDENCE_CHARS
     )
@@ -736,7 +741,7 @@ async def check_answer(
         calls = await _tool_calls(db, audit_ids)
         limit = tool_result_limit_of(resolved.model)
         question_text = shorten_text(question_text or "(not available)", _QUESTION_CHARS, "q")
-        budget = _prompt_budget(resolved.model)
+        budget = _prompt_budget(resolved.model, resolved.backups)
         spare = budget - len(INSTRUCTIONS) - len(answer_text) - len(question_text)
         if len(answer_text) > budget // 2 or spare < _MIN_SPARE_CHARS:
             raise _refusal(
@@ -817,6 +822,8 @@ async def check_answer(
             AuditStatus.SUCCESS if failure is None else AuditStatus.ERROR,
             event_id=audit_id,
             conversation_id=prepared.conversation_id,
+            # The persona whose answer it reviewed: the statistics' spend by persona.
+            skill_group=prepared.persona_name,
             answer_check_message_id=message_id,
             subagent_model_id=prepared.model_id,
             token_usage=token_usage,

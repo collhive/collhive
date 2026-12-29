@@ -54,6 +54,21 @@ interface Props {
  * down) that opens the list of issues. Drawn only where the server says a check is available
  * or has a result. A check that was running at load is read again until it settles.
  */
+const REFUSALS: Record<string, string> = {
+  check_too_long: "This answer is too long for the check model.",
+  check_no_model: "This persona has no model set up to check answers.",
+  check_not_available: "This answer cannot be checked.",
+};
+
+/** What a refused check says: its own reason when the server named one, else the generic retry. */
+function refusalMessage(err: unknown): string {
+  const code = (err as { detail?: { code?: unknown } } | null)?.detail?.code;
+  return (
+    (typeof code === "string" ? REFUSALS[code] : undefined) ??
+    "The answer could not be checked right now. Try again in a moment."
+  );
+}
+
 export default function AnswerCheck({
   messageId,
   initial,
@@ -128,7 +143,7 @@ export default function AnswerCheck({
       const result = await onCheckRef.current(messageId);
       setState(result);
       if (result.state === "done") setOpen(true);
-    } catch {
+    } catch (err) {
       // Another click may already hold it, or a verdict may exist: ask the server first.
       try {
         const current = await onReadRef.current(messageId);
@@ -140,7 +155,7 @@ export default function AnswerCheck({
         /* fall through to the message */
       }
       setState({ state: "available", issues: [] });
-      setError("The answer could not be checked right now. Try again in a moment.");
+      setError(refusalMessage(err));
     }
   }
 
