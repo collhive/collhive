@@ -33,7 +33,7 @@ declared tools, ORM rows or anything with the same attributes.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
 from backend.db.constants import EnvironmentBuiltinTool
@@ -242,23 +242,32 @@ def model_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def takes_secrets(input_schemas: Iterable[Any]) -> bool:
+def takes_secrets(
+    input_schemas: Iterable[Any], settings: Iterable[Mapping[str, Any]] | None = None
+) -> bool:
     """Whether a workspace TAKES SECRETS: any of its declared tools (their *input_schemas*) has a
-    secret input. The one place the rule is decided, so that a workspace setting that takes a
-    secret can extend it later. A workspace that takes secrets offers no model-written code: the
-    command tool stays off, ``write_file`` is not offered, helpers are neither synced nor saved
-    (validation on save and import, the manifest, and again at dispatch)."""
-    return any(declared_secret_inputs(schema) for schema in input_schemas)
+    secret input, or its stored settings declaration (*settings*, the canonical dicts) has a
+    ``secret`` setting. The one place the rule is decided. A workspace that takes secrets offers
+    no model-written code: the command tool stays off, ``write_file`` is not offered, helpers are
+    neither synced nor saved (validation on save and import, the manifest, and again at
+    dispatch)."""
+    return any(declared_secret_inputs(schema) for schema in input_schemas) or any(
+        s.get("type") == "secret" for s in settings or ()
+    )
 
 
 def environment_manifest(
-    *, display_name: str, exec_tool_enabled: bool, tools: Iterable[DeclaredTool]
+    *,
+    display_name: str,
+    exec_tool_enabled: bool,
+    tools: Iterable[DeclaredTool],
+    settings: Iterable[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The environment's ``tools/list``-shaped manifest (see the module
     docstring for its order, annotations and descriptions)."""
     tools = list(tools)
     # No model-written code where a secret is delivered, whatever the stored flag says.
-    secret_workspace = takes_secrets(t.input_schema for t in tools)
+    secret_workspace = takes_secrets((t.input_schema for t in tools), settings)
     entries = [_builtin(name, display_name) for name in _LEADING]
     for tool in sorted(tools, key=lambda t: t.position):
         entries.append(

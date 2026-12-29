@@ -41,6 +41,7 @@ from backend.constants import (
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
+from backend.environments.definition_settings import SettingDeclaration, SettingsList
 from backend.environments.service_validation import ServiceRefusalCode
 from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
@@ -130,6 +131,10 @@ class ServiceCreate(RefusesNameField):
     # Long-running processes kept up in the container (at most 4); None: none. Set by a
     # definition's import.
     daemons: DaemonList | None = None
+    # Settings: values an admin sets in Studio that every call gets, read as
+    # `context.settings["NAME"]` (a secret setting as `context.secrets["NAME"]`). Rides with the
+    # version like the code (at most 32; rules: `backend/environments/definition_settings.py`).
+    settings: SettingsList | None = None
     # The live view: the tools a definition says stream (rides with the version), the limits
     # they stream under, and the statement that no daemon produces what is streamed. Set by a
     # definition's import; an admin's per-tool switch overrides the tools.
@@ -203,6 +208,9 @@ class ServicePatch(BaseModel):
     storage_size_mb: int | None = None
     # Unlike the other fields, an explicit null removes the daemons (unset leaves them).
     daemons: DaemonList | None = None
+    # Replaces the whole declaration when sent ([] removes it); null is "unchanged". The admin's
+    # values are kept by name.
+    settings: SettingsList | None = None
     # Likewise an explicit null removes the live view's tools (the limits and the daemon
     # statement are plain fields: unset leaves them).
     stream: ServiceStreamDefinition | None = None
@@ -328,6 +336,8 @@ class ServiceRevisionResponse(ServiceRevisionSummary):
     tools: list[ServiceToolResponse] | None = None
     # The daemons the version froze (None: none): what a container of it keeps up.
     daemons: list[ServiceDaemonDefinition] | None = None
+    # The settings the version declares (what its calls read).
+    settings: list[SettingDeclaration] = []
     # The live view the version froze (None: none): the tools its definition says stream.
     stream: ServiceStreamDefinition | None = None
     # A unified diff of the source against the newest earlier version with a
@@ -451,6 +461,8 @@ class ServiceResponse(BaseModel):
     storage_measured_at: datetime | None = None
     # The daemons the service keeps up (None: none).
     daemons: list[ServiceDaemonDefinition] | None = None
+    # The settings the DRAFT declares (the values are read from `.../settings`).
+    settings: list[SettingDeclaration] = []
     # The live view: the DRAFT's definition (tools, kinds), the limits and the daemon statement.
     # Per tool, ``tools[].streams`` says whether it streams now.
     stream: ServiceStreamDefinition | None = None

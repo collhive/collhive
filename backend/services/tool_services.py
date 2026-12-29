@@ -83,12 +83,14 @@ from backend.db.models.services import (
     ServiceSecret,
 )
 from backend.environments import helper_files as helper_rules
+from backend.environments.definition_settings import dump_declaration, parse_declaration
 from backend.environments.service_manifest import service_manifest
 from backend.environments.service_tool_settings import ToolSetting, apply_settings
 from backend.environments.service_validation import (
     ServiceDefinitionError,
     check_credential_guard,
     check_live_view,
+    check_service_settings,
     default_lifecycle,
     default_max_warm_sessions,
     resolve_network_access,
@@ -457,8 +459,13 @@ def _response(
         source=service.source,
         launch=_launch_of(service),
         source_hash=service_revisions.source_hash(
-            service.source, service.daemons, service.stream, service.helper_files
+            service.source,
+            service.daemons,
+            service.stream,
+            service.helper_files,
+            service.settings,
         ),
+        settings=parse_declaration(service.settings),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
@@ -728,6 +735,7 @@ def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
             fields.get("daemons"),
             fields.get("stream"),
             fields.get("helper_files"),
+            fields.get("settings"),
         )
         out["source_bytes"] = len(fields["source"].encode())
     return out
@@ -821,6 +829,11 @@ def validate_create(
             daemon_safe=body.stream_daemon_safe,
         )
         network_access = resolve_network_access(body.network_access, allowlist)
+        check_service_settings(
+            runtime=body.runtime,
+            network_access=network_access,
+            settings=dump_declaration(body.settings),
+        )
         auth_type = _normalise_auth_type(body.auth_type)
         check_credential_guard(
             network_access,
@@ -956,6 +969,7 @@ async def create_service(
             storage_size_mb=body.storage_size_mb,
             daemons=daemons_json(body.daemons),
             stream=stream_json(body.stream),
+            settings=dump_declaration(body.settings),
             stream_max_fps=body.stream_max_fps,
             stream_max_frame_bytes=body.stream_max_frame_bytes,
             stream_daemon_safe=body.stream_daemon_safe,
@@ -995,6 +1009,7 @@ async def create_service(
                         "source": stored_source,
                         "daemons": daemons_json(body.daemons),
                         "stream": stream_json(body.stream),
+                        "settings": dump_declaration(body.settings),
                         "pip_packages": stored_pip,
                         "npm_packages": stored_npm,
                     }
@@ -1074,6 +1089,9 @@ async def update_service(
         }
         if helper_edit is not None:
             changes["helper_files"] = helper_edit([dict(h) for h in service.helper_files or []])
+        if "settings" in changes:
+            # Stored canonical (None: none); an empty list removes the declaration.
+            changes["settings"] = dump_declaration(parse_declaration(changes["settings"]))
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
@@ -1192,6 +1210,11 @@ async def update_service(
                 else server.auth_type
             )
             await _check_update_guard(db, service_id, new_access, new_auth_type, changes)
+            check_service_settings(
+                runtime=service.runtime,
+                network_access=new_access,
+                settings=effective("settings", service.settings),
+            )
             if new_auth_type == McpAuthType.STATIC_API_KEY:
                 # Switching to a credential: the service default is each employee's own.
                 default_scope = (
@@ -1373,6 +1396,7 @@ async def update_service(
             "npm_packages",
             "files",
             "helper_files",
+            "settings",
             "allow_install_scripts",
             "call_timeout_seconds",
             "max_concurrent_calls",
@@ -1792,6 +1816,7 @@ async def get_revision(service_id: UUID, revision_id: UUID) -> ServiceRevisionRe
                 if isinstance(revision.tools, list)
                 else None
             ),
+            settings=parse_declaration(revision.settings),
             daemons=[ServiceDaemonDefinition.model_validate(d) for d in revision.daemons or []]
             or None,
             stream=(

@@ -172,6 +172,11 @@ ServiceRefusalCode = Literal[
     "secret_value_invalid",
     "secret_value_too_large",
     "too_many_secrets",
+    "setting_value_invalid",
+    "setting_unknown",
+    "setting_is_secret",
+    "setting_not_secret",
+    "settings_declaration_invalid",
     # A stdio MCP service's launch spec.
     "launch_spec_invalid",
     "launch_package_required",
@@ -488,6 +493,31 @@ def check_credential_guard(
             field,
             f"{_PUBLIC_WEB_NO_CREDENTIAL} Clear its secrets first.",
         )
+
+
+def check_service_settings(
+    *, runtime: str, network_access: str, settings: list[dict[str, Any]] | None
+) -> None:
+    """The rules a service's ``settings`` declaration must meet beyond its own shape: a stdio MCP
+    service takes only secret settings (its secrets, declared: the launch spec has nowhere to put
+    another kind), and a service open to the whole public web has no secret, a secret setting
+    included (the credential guard)."""
+    declared = list(settings or ())
+    if runtime == ServiceRuntime.STDIO_MCP:
+        other = next((s for s in declared if s.get("type") != "secret"), None)
+        if other is not None:
+            raise ServiceDefinitionError(
+                "settings_declaration_invalid",
+                "settings",
+                f"A stdio MCP service takes only secret settings; {other.get('name')} is "
+                f"{other.get('type')}.",
+            )
+    check_credential_guard(
+        network_access,
+        auth_type=None,
+        has_secrets=any(s.get("type") == "secret" for s in declared),
+        field="network_access",
+    )
 
 
 def _validate_files(files: list[dict[str, Any]], *, stdio: bool) -> None:

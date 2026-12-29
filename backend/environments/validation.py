@@ -162,6 +162,16 @@ EnvironmentRefusalCode = Literal[
     "secret_input_in_argv",
     "too_many_secret_inputs",
     "workspace_takes_secrets",
+    "secret_name_invalid",
+    "secret_value_required",
+    "secret_value_invalid",
+    "secret_value_too_large",
+    "too_many_secrets",
+    "setting_value_invalid",
+    "setting_unknown",
+    "setting_is_secret",
+    "setting_not_secret",
+    "settings_declaration_invalid",
     "argv_template_invalid",
     "argv_program_templated",
     "argv_placeholder_unknown",
@@ -355,11 +365,15 @@ def _validate_helper_files(helpers: list[dict[str, Any]]) -> None:
 
 
 def validate_secret_workspace(
-    *, exec_tool_enabled: bool, input_schemas: Iterable[dict[str, Any]]
+    *,
+    exec_tool_enabled: bool,
+    input_schemas: Iterable[dict[str, Any]],
+    settings: Iterable[dict[str, Any]] | None = None,
 ) -> None:
-    """A workspace that takes secrets (``takes_secrets``) keeps the command tool off: no code
-    written by the assistant may run where a secret is delivered."""
-    if exec_tool_enabled and takes_secrets(input_schemas):
+    """A workspace that takes secrets (``takes_secrets``: a tool with a secret input or a secret
+    setting) keeps the command tool off: no code written by the assistant may run where a secret
+    is delivered."""
+    if exec_tool_enabled and takes_secrets(input_schemas, settings):
         raise EnvironmentDefinitionError(
             "workspace_takes_secrets", "exec_tool_enabled", WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE
         )
