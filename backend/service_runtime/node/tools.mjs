@@ -30,7 +30,7 @@ export async function loadTools(file) {
       const named = exportNames.filter((n) => n !== "default");
       if (named.length > 1 && t.name === undefined) {
         throw new Error(
-          `a tool is exported under several names (${named.join(", ")}): give it an explicit name: tool({ name: ..., ... })`,
+          `a tool is exported under several names (${named.join(", ")}): give it an explicit name: tool({ name: ..., ... })`
         );
       }
       const name = t.name ?? (named.length === 0 ? undefined : snakeCase(named[0]));

@@ -89,7 +89,12 @@
    column); only /auth/callback has no frame. */
 .admin-frame {
   height: 100vh;
-  height: 100dvh;
+}
+
+@supports (height: 100dvh) {
+  .admin-frame {
+    height: 100dvh;
+  }
 }
 
 @media (prefers-color-scheme: light) {

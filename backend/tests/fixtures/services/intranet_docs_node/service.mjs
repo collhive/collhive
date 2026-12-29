@@ -46,7 +46,7 @@ export const whoami = tool(
     readOnly: true,
     parameters: {},
   },
-  async (context) => get(context, "/whoami"),
+  async (context) => get(context, "/whoami")
 );
 
 export const get_document = tool(
@@ -57,5 +57,5 @@ export const get_document = tool(
       name: { type: "string", description: 'The document\'s name, for example "handbook".' },
     },
   },
-  async (context, args) => get(context, "/documents/" + encodeURIComponent(args.name)),
+  async (context, args) => get(context, "/documents/" + encodeURIComponent(args.name))
 );

@@ -59,7 +59,10 @@ function describe(name, t) {
 // without running anything) is asked where it is.
 function lineNote(err) {
   if (!sourceFile || !(err instanceof Error)) return "";
-  const base = sourceFile.split("/").pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const base = sourceFile
+    .split("/")
+    .pop()
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const fromStack = new RegExp(`${base}:(\\d+)`).exec(String(err.stack || ""));
   if (fromStack) return ` (line ${fromStack[1]})`;
   if (err.name === "SyntaxError") {
@@ -81,7 +84,10 @@ async function collect(file) {
 function finish(document, code) {
   const text = JSON.stringify(document) + "\n";
   // ASCII-only, so the byte count is the character count.
-  const safe = text.replace(/[\u007f-￿]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  const safe = text.replace(
+    /[\u007f-￿]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")
+  );
   const buffer = Buffer.from(safe);
   let offset = 0;
   while (offset < buffer.length) {
@@ -100,24 +106,34 @@ const failure = (err) =>
     {
       runtime: RUNTIME,
       context_api: CONTEXT_API,
-      error: oneLine((err instanceof Error ? `${err.name}: ${err.message}` : String(err)) + lineNote(err)),
+      error: oneLine(
+        (err instanceof Error ? `${err.name}: ${err.message}` : String(err)) + lineNote(err)
+      ),
     },
-    1,
+    1
   );
 
 process.on("uncaughtException", failure);
 process.on("unhandledRejection", failure);
 
 function relay() {
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), CHILD_FLAG, process.argv[2]], {
-    stdio: ["ignore", 2, 2, "pipe"],
-    maxBuffer: REPORT_MAX_BYTES,
-  });
+  const child = spawnSync(
+    process.execPath,
+    [fileURLToPath(import.meta.url), CHILD_FLAG, process.argv[2]],
+    {
+      stdio: ["ignore", 2, 2, "pipe"],
+      maxBuffer: REPORT_MAX_BYTES,
+    }
+  );
   const report = child.output && child.output[REPORT_FD];
   // Partial bytes are never relayed (a killed child, ENOBUFS): only one complete line.
   const complete = report && report.length > 0 && report[report.length - 1] === 10;
   if (child.error || !complete) {
-    const why = child.error ? child.error.message : child.signal ? `signal ${child.signal}` : `exit code ${child.status}`;
+    const why = child.error
+      ? child.error.message
+      : child.signal
+        ? `signal ${child.signal}`
+        : `exit code ${child.status}`;
     failure(new Error(`the listing process ended without a complete report (${why})`));
     return;
   }

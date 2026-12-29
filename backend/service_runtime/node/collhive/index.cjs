@@ -45,7 +45,9 @@ function isPlainObject(v) {
 
 // The line of the author's tool(...) call: the first stack frame outside this file.
 function callerLine() {
-  const frames = String(new Error().stack || "").split("\n").slice(1);
+  const frames = String(new Error().stack || "")
+    .split("\n")
+    .slice(1);
   for (const frame of frames) {
     if (frame.includes(__filename)) continue;
     const match = /:(\d+):\d+\)?$/.exec(frame.trim());
@@ -63,7 +65,8 @@ function tool(options, fn) {
     }
   }
   const label = typeof options.name === "string" ? `tool '${options.name}'` : "tool()";
-  if (typeof fn !== "function") throw new TypeError(`${label}: the second argument must be a function`);
+  if (typeof fn !== "function")
+    throw new TypeError(`${label}: the second argument must be a function`);
   if (options.name !== undefined && (typeof options.name !== "string" || !options.name)) {
     throw new TypeError(`${label}: name must be a non-empty string`);
   }
