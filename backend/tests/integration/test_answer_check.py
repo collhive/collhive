@@ -512,3 +512,16 @@ async def test_deleting_the_conversation_deletes_the_verdict(db):
         )
     ).first()
     assert left is None
+
+
+@pytest.mark.asyncio
+async def test_one_answers_state_is_read_on_its_own(db):
+    w = await _world(db)
+    shown = await svc.read_answer_check(w.user.id, w.conv.id, w.answer.id, ALL_BOXES)
+    assert shown is not None and shown.state == "available"
+    assert await svc.read_answer_check(w.user.id, w.conv.id, w.question.id, ALL_BOXES) is None
+    await _check(w, db)
+    done = await svc.read_answer_check(w.user.id, w.conv.id, w.answer.id, ALL_BOXES)
+    assert done is not None and done.state == "done"
+    with pytest.raises(NotFoundError):
+        await svc.read_answer_check(uuid.uuid4(), w.conv.id, w.answer.id, ALL_BOXES)

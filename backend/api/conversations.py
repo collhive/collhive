@@ -253,6 +253,25 @@ async def branch_from_answer(
     return BranchFromRunResult(conversation_id=new_id, title=title)
 
 
+@router.get(
+    "/{conversation_id}/messages/{message_id}/answer-check",
+    response_model=AnswerCheckOut | None,
+)
+async def read_answer_check(
+    conversation_id: UUID,
+    message_id: UUID,
+    actor: Actor = Depends(get_current_user_dual),
+) -> AnswerCheckOut | None:
+    """The answer's Answer check state (null when it offers none): read after a turn ends
+    and while a check runs. 404 for a conversation or message that is not the caller's."""
+    try:
+        return await answer_checks.read_answer_check(
+            actor.id, conversation_id, message_id, visibility_of(actor)
+        )
+    except NotFoundError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+
+
 @router.post("/{conversation_id}/messages/{message_id}/answer-check", response_model=AnswerCheckOut)
 async def check_answer(
     conversation_id: UUID,

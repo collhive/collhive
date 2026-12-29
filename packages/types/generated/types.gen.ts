@@ -20459,6 +20459,42 @@ export type BranchFromAnswerApiConversationsConversationIdBranchPostResponses = 
 
 export type BranchFromAnswerApiConversationsConversationIdBranchPostResponse = BranchFromAnswerApiConversationsConversationIdBranchPostResponses[keyof BranchFromAnswerApiConversationsConversationIdBranchPostResponses];
 
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetData = {
+    body?: never;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: string;
+        /**
+         * Message Id
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/api/conversations/{conversation_id}/messages/{message_id}/answer-check';
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetError = ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors[keyof ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors];
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses = {
+    /**
+     * Response Read Answer Check Api Conversations  Conversation Id  Messages  Message Id  Answer Check Get
+     *
+     * Successful Response
+     */
+    200: AnswerCheckOut | null;
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponse = ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses[keyof ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses];
+
 export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostData = {
     body?: never;
     path: {

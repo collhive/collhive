@@ -536,6 +536,47 @@ class _Prepared:
     token: UUID
 
 
+async def read_answer_check(
+    user_id: UUID, conversation_id: UUID, message_id: UUID, visibility: UsageBoxes
+) -> AnswerCheckOut | None:
+    """One answer's ``answer_check`` as a conversation read would carry it (null when it
+    offers none): what the thread reads after a turn ends and while a check runs.
+    ``NotFoundError`` for a conversation or message that is not the caller's."""
+    async with session() as db:
+        conv = await load_conversation_owned_by(db, conversation_id, user_id)
+        if conv is None:
+            raise NotFoundError("Conversation not found")
+        rows = list(
+            (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == conv.id)
+                    .order_by(Message.sequence)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        answer = next((m for m in rows if m.id == message_id), None)
+        if answer is None:
+            raise NotFoundError("Message not found")
+        if answer.role != "assistant":
+            return None
+        text_of = (
+            await try_decrypt_message_content(db, answer.content, user_id)
+            if answer.content is not None
+            else None
+        )
+        states = await read_states(
+            db,
+            user_id=user_id,
+            rows=rows,
+            plain_by_id={m.id: ("x" if m.id != message_id else text_of) for m in rows},
+            visibility=visibility,
+        )
+        return states.get(message_id)
+
+
 async def check_answer(
     actor: Actor, conversation_id: UUID, message_id: UUID, visibility: UsageBoxes
 ) -> AnswerCheckOut:
@@ -798,6 +839,7 @@ __all__ = [
     "CHECK_RUNNING",
     "AnswerCheckFailedError",
     "check_answer",
+    "read_answer_check",
     "copy_done",
     "drop_for_message",
     "read_states",

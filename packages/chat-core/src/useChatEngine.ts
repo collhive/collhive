@@ -320,6 +320,7 @@ function hydratedTurn(
     toolResultsCompacted:
       !isError && assistantMsg?.tool_results_compacted === true ? true : undefined,
     usage: !isError ? (assistantMsg?.usage ?? undefined) : undefined,
+    answerCheck: !isError && assistantMsg ? (assistantMsg.answer_check ?? null) : undefined,
     messageId: assistantMsg?.id ?? null,
     userFiles: toTurnFiles(userMsg?.files),
     userAttachments:
