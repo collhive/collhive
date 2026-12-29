@@ -42,7 +42,6 @@ from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.credential_crypto import decrypt_value, encrypt_value
 from backend.services.errors import NotFoundError, ValidationError
-from backend.telemetry.writer import write_admin_action
 
 _NAME_RE = re.compile(rf"^{SERVICE_SECRET_NAME_PATTERN}$")
 
@@ -69,6 +68,8 @@ class SecretStoreSpec:
     refuse: Refuse
     #: "A service has at most N secrets." and the like name the owner in the sentence.
     owner_noun: str
+    #: Writes the audit row (the owner's own ``write_admin_action``, looked up at call time).
+    audit: Callable[..., None]
 
 
 @dataclass(frozen=True)
@@ -178,7 +179,7 @@ async def set_secret(
         existing.updated_at = now
         existing.updated_by = actor.id
     await db.commit()
-    write_admin_action(
+    spec.audit(
         admin_user_id=actor.id,
         action_type=spec.set_action,
         status=AdminActionStatus.CONFIRMED,
@@ -206,7 +207,7 @@ async def clear_secret(
     if result.scalar_one_or_none() is None:
         raise NotFoundError("Secret not found")
     await db.commit()
-    write_admin_action(
+    spec.audit(
         admin_user_id=actor.id,
         action_type=spec.cleared_action,
         status=AdminActionStatus.CONFIRMED,

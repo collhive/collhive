@@ -28,6 +28,7 @@ from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.errors import NotFoundError, ValidationError
 from backend.services.secret_store import SecretStatus
+from backend.telemetry.writer import write_admin_action
 
 _NOT_FOUND = "Execution environment not found"
 
@@ -40,6 +41,10 @@ def _refusal(code: str, field: str, message: str) -> ValidationError:
     )
 
 
+def _audit(**row) -> None:
+    write_admin_action(**row)
+
+
 SPEC = secret_store.SecretStoreSpec(
     model=EnvironmentSecret,
     owner_column="environment_id",
@@ -49,6 +54,7 @@ SPEC = secret_store.SecretStoreSpec(
     max_secrets=SERVICE_SECRETS_MAX,
     refuse=_refusal,
     owner_noun="workspace",
+    audit=_audit,
 )
 
 

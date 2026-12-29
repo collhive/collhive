@@ -756,6 +756,9 @@ class BuildImageRequest(_Request):
     # A workspace's daemons (never on a service image): nothing of them reaches the Dockerfile,
     # but they are part of the hash, so the runner checks the hash against them too.
     daemons: list[ServiceDaemon] = Field(default=[], max_length=SERVICE_DAEMONS_MAX)
+    # A workspace's settings declaration (never on a service image): nothing of it reaches the
+    # Dockerfile, but it is part of the hash, so the runner checks the hash against it too.
+    settings: list[dict[str, Any]] = Field(default=[], max_length=DEFINITION_SETTINGS_MAX)
 
     @model_validator(mode="after")
     def _definition_valid(self) -> BuildImageRequest:
@@ -800,6 +803,8 @@ class BuildImageRequest(_Request):
             raise ValueError(str(exc)) from exc
         if self.daemons and self.service_runtime_version is not None:
             raise ValueError("a service image has no daemons (they are its revision's)")
+        if self.settings and self.service_runtime_version is not None:
+            raise ValueError("a service image has no settings (they are its revision's)")
         expected = image_hash(
             self.base_image,
             self.packages,
@@ -813,6 +818,7 @@ class BuildImageRequest(_Request):
             files=[f.model_dump() for f in self.files],
             helpers=[h.model_dump() for h in self.helpers],
             daemons=[d.model_dump(mode="json", exclude_none=True) for d in self.daemons],
+            settings=self.settings or None,
         )
         if expected != self.image_hash:
             raise ValueError("image_hash is not the hash of this definition")

@@ -59,7 +59,7 @@ def test_image_hash_takes_no_tools():
 
     # The Python / Node.js fields are keyword-only; the service marker is the shim's
     # version (None for an environment); then come the pinned build-time files and the helper
-    # files; still no tools.
+    # files, the daemons and the settings declaration; still no tools.
     assert list(inspect.signature(image_hash).parameters) == [
         "base_image",
         "packages",
@@ -73,6 +73,7 @@ def test_image_hash_takes_no_tools():
         "files",
         "helpers",
         "daemons",
+        "settings",
     ]
 
 

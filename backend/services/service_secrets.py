@@ -51,6 +51,7 @@ from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.errors import NotFoundError, ValidationError
 from backend.services.secret_store import SecretStatus, redact_secrets
+from backend.telemetry.writer import write_admin_action
 
 _NOT_FOUND = "Service not found"
 _NAME_RE = re.compile(rf"^{SERVICE_SECRET_NAME_PATTERN}$")
@@ -186,6 +187,10 @@ def check_name(name: str) -> str:
     return secret_store.check_name(SPEC, name)
 
 
+def _audit(**row) -> None:
+    write_admin_action(**row)
+
+
 SPEC = secret_store.SecretStoreSpec(
     model=ServiceSecret,
     owner_column="service_id",
@@ -195,6 +200,7 @@ SPEC = secret_store.SecretStoreSpec(
     max_secrets=SERVICE_SECRETS_MAX,
     refuse=_refusal,
     owner_noun="service",
+    audit=_audit,
 )
 
 

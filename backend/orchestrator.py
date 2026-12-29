@@ -257,6 +257,10 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
                 getattr(claimed, "daemons", None)
                 and ("daemons" in str(exc) or "image_hash" in str(exc))
             )
+            or (
+                getattr(claimed, "settings", None)
+                and ("settings" in str(exc) or "image_hash" in str(exc))
+            )
         )
     )
     if stale_runner:
@@ -272,6 +276,8 @@ async def _runner_error_text(claimed: builds.ClaimedBuild, exc: SandboxRunnerErr
             else "helper files"
             if claimed.helper_files
             else "daemons"
+            if getattr(claimed, "daemons", None)
+            else "settings"
         )
         return (
             f"The sandbox runner \u00ab{name}\u00bb runs a different CollHive version (its "
@@ -305,6 +311,7 @@ async def run_build(
                     files=[dict(f) for f in claimed.files],
                     helpers=[dict(h) for h in claimed.helper_files],
                     daemons=[dict(d) for d in claimed.daemons],
+                    settings=[dict(d) for d in claimed.settings],
                     service_runtime_version=claimed.service_runtime_version,
                     mcp_program=claimed.mcp_program,
                 )
