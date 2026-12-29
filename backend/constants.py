@@ -3120,7 +3120,8 @@ DEFINITION_HELPERS_DIR = "helpers"
 # declares its live view through `requires.context_api`).
 # 3 is a workspace with helper files (see DEFINITION_HELPERS_DIR).
 # 4 is a workspace with daemons (see "workspace daemons" below).
-DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4)
+# 5 is a workspace with a tool that takes a secret input (``x-collhive-secret``).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
@@ -3132,6 +3133,10 @@ WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA = 3
 # least this, so an older CollHive lists it as needing an update; one that requires less is
 # refused at import.
 WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA = 4
+# The first definition format with a secret input on a workspace tool: a tool whose input schema
+# carries ``x-collhive-secret`` makes the workspace declare at least this, so an older CollHive says
+# "needs a newer CollHive"; one that requires less is refused at import.
+WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA = 5
 # The definition format versions a SERVICE may declare.
 SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
@@ -3350,7 +3355,10 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # 6: adds helper files (the definition's `helpers`): small text files that ship with the service,
 # sit beside the entry file (a Python service `import`s them, a Node service imports them with a
 # relative path) and are versioned with the code; the shims report it.
-SERVICE_CONTEXT_API_VERSION = 6
+# 7: adds secret inputs: a tool parameter the author marks as secret receives the value the employee
+# typed in an ``ask_user`` secret question (never the model), and ``context.secret_origin(name)``
+# says the site the employee named; the shims report it.
+SERVICE_CONTEXT_API_VERSION = 7
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3370,12 +3378,15 @@ SERVICE_STREAMING_FLAG_MIN_CONTEXT_API = 5
 # The first context API with helper files: a service definition with `helpers` must require at
 # least this (refused at import otherwise), and an export with helpers declares exactly this.
 SERVICE_HELPERS_MIN_CONTEXT_API = 6
+# The first context API with secret inputs: a service definition whose tool declares one must
+# require at least this (refused at import otherwise).
+SERVICE_SECRET_MIN_CONTEXT_API = 7
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6, 7)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"
@@ -3987,6 +3998,24 @@ ASK_USER_MAX_OPTIONS = 6
 ASK_USER_LABEL_MAX_CHARS = 80
 ASK_USER_DESCRIPTION_MAX_CHARS = 200
 ASK_USER_OTHER_TEXT_MAX_CHARS = 1000
+# A secret question (``ask_user`` with ``secret``): decision 2026-12-29. The label the card shows
+# above the field, the longest value the masked field takes, and how many secrets one turn may
+# hold (each is sealed on the turn's prompt row until the turn ends).
+ASK_USER_SECRET_LABEL_MAX_CHARS = 80
+ASK_USER_SECRET_MAX_CHARS = 1024
+ASK_USER_SECRET_MAX_PER_TURN = 4
+# The placeholder the model gets for a secret: ``secret:N``.
+ASK_USER_SECRET_PLACEHOLDER_PREFIX = "secret:"
+# A tool may declare at most this many inputs as secret (``x-collhive-secret``).
+ENVIRONMENT_TOOL_SECRET_INPUTS_MAX = 2
+# The environment variables a workspace tool's secret inputs reach it through:
+# ``COLLHIVE_SECRET_<INPUT>`` and ``COLLHIVE_SECRET_<INPUT>_ORIGIN``.
+ENVIRONMENT_SECRET_ENV_PREFIX = "COLLHIVE_SECRET_"
+# What the runner's per-call ``env`` may hold: how many variables, and the longest value.
+SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES = 8
+SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS = 4096
+# What a delivered secret is replaced with wherever it shows in a call's result.
+SECRET_SCRUB_MARKER = "[secret]"
 USER_CHOICE_EXPIRY_SECONDS = 24 * 60 * 60
 
 # Decisions 2026-10-31: "Ask before running". A tool that asks pauses

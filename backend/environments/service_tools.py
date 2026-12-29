@@ -40,12 +40,13 @@ from backend.constants import (
     SERVICE_MCP_TOOL_NAME_PATTERN,
     SERVICE_REVISION_ERROR_MAX_CHARS,
     SERVICE_REVISION_STDERR_TAIL_CHARS,
+    SERVICE_SECRET_MIN_CONTEXT_API,
     SERVICE_TOOL_DESCRIPTION_MAX_CHARS,
     SERVICE_TOOL_LIST_MAX_BYTES,
     SERVICE_TOOL_SCHEMA_MAX_BYTES,
 )
 from backend.db.constants import ServiceRuntime
-from backend.environments.manifest import RESERVED_TOOL_NAMES
+from backend.environments.manifest import RESERVED_TOOL_NAMES, declared_secret_inputs
 from backend.environments.validation import (
     ALLOW_LEADING_DASH_KEYWORD,
     EnvironmentDefinitionError,
@@ -171,8 +172,33 @@ def interpret_list(
         raise _failure(f"The tool listing is for runtime {document.get('runtime')!r}.")
     mcp = runtime == ServiceRuntime.STDIO_MCP
     tools = validate_tools(document.get("tools"), mcp=mcp)
+    _check_secret_inputs(tools, document.get("context_api"), mcp=mcp)
     # A stdio MCP server has no CollHive SDK, so no hook, whatever its listing says.
     return ListedService(tools=tools, hooks=[] if mcp else validate_hooks(document.get("hooks")))
+
+
+def _check_secret_inputs(tools: list[dict[str, Any]], context_api: Any, *, mcp: bool) -> None:
+    """A tool that takes a secret needs context API 7 (an older shim cannot deliver it), and a
+    stdio MCP server takes none (a server's own schema is not CollHive's to read secrets from)."""
+    for tool in tools:
+        secrets = declared_secret_inputs(tool.get("input_schema"))
+        if not secrets:
+            continue
+        if mcp:
+            raise _bad(
+                repr(tool["name"]),
+                "input_schema",
+                f"the input {secrets[0]!r} is marked secret, which a stdio MCP server cannot take.",
+                tool.get("line"),
+            )
+        if not isinstance(context_api, int) or context_api < SERVICE_SECRET_MIN_CONTEXT_API:
+            raise _bad(
+                repr(tool["name"]),
+                "input_schema",
+                f"the input {secrets[0]!r} is a secret, which needs context API "
+                f"{SERVICE_SECRET_MIN_CONTEXT_API}.",
+                tool.get("line"),
+            )
 
 
 def _bad(tool: str, field: str, message: str, line: Any = None) -> ToolExtractionError:

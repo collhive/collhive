@@ -268,7 +268,8 @@ class PreparedServiceCall:
 
     info: ServiceCallInfo
     tool: str
-    arguments: dict[str, Any]
+    # Never in repr: a secret input holds the real value the employee typed.
+    arguments: dict[str, Any] = field(repr=False)
     # The conversation's attachments the arguments' tokens name (never in repr).
     files: tuple[service_files.InputFile, ...] = ()
     # A hook CollHive calls (``forget_user``) instead of a tool: ``tool`` is then the hook's
@@ -375,6 +376,7 @@ def _secrets(identity: ServiceIdentity) -> list[str]:
     secrets, and the base64 and URL-encoded forms. Only strings of at least 4
     characters (a shorter one would mangle ordinary text), longest first."""
     plain: list[str] = [v for v in identity.secrets.values() if v]
+    plain.extend(v for v in identity.typed_secrets if v)
     credential = identity.credential
     if credential is not None and credential.get("value"):
         value = credential["value"]

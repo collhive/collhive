@@ -497,6 +497,10 @@ function makeContext(raw, rawFiles, rawLimits, rawStream) {
       sentFiles.push({ name, data: Buffer.from(data), contentType: contentType || undefined });
       sentBytes += data.length;
     },
+    secretOrigin(name) {
+      const origins = raw && typeof raw.secret_origins === "object" && raw.secret_origins ? raw.secret_origins : {};
+      return typeof origins[name] === "string" ? origins[name] : null;
+    },
     streamFrame(data) {
       stream.frame(data);
     },

@@ -418,6 +418,7 @@ def create_runner_app(
                 **({"stream": body.stream} if body.stream is not None else {}),
                 **({"declared": True} if body.declared else {}),
                 **({"call_id": body.call_id} if body.call_id is not None else {}),
+                **({"env": body.env} if body.env else {}),
             ),
         )
 

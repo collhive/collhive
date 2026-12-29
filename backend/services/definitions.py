@@ -41,6 +41,7 @@ from backend.constants import (
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_HELPERS_MIN_CONTEXT_API,
+    SERVICE_SECRET_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
@@ -50,6 +51,7 @@ from backend.constants import (
     WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
     AdminActionStatus,
@@ -67,6 +69,7 @@ from backend.definitions.package import (
     parse_definition_upload,
 )
 from backend.environments import helper_files as helper_rules
+from backend.environments.manifest import declared_secret_inputs
 from backend.environments.service_validation import resolve_network_access
 from backend.environments.stdio_mcp_spec import LaunchSpecError, image_packages, parse_launch_spec
 from backend.schemas.definition_provenance import DefinitionFileInfo
@@ -582,7 +585,9 @@ async def export_environment(
             # files the one before it, a live view the one before that, else 1.
             requires=DefinitionRequires(
                 definition_schema=(
-                    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
+                    WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA
+                    if any(declared_secret_inputs(t.input_schema) for t in environment.tools)
+                    else WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
                     if environment.daemons
                     else WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
                     if helpers
@@ -650,6 +655,14 @@ def _scan_hooks(source: str) -> list[str]:
 
 
 _STREAMING_FLAG_RE = re.compile(r"\.streaming\b")
+_SECRET_INPUT_RE = re.compile(r"\bSecret\b|\bsecret\(")
+
+
+def _declares_secret_input(source: str, runtime: str) -> bool:
+    """Whether the code appears to declare a secret input (the shims' ``Secret`` / ``secret()``,
+    context API 7). An older CollHive cannot run it, so the export must declare 7; over-declaring
+    is harmless. A stdio MCP service has no shim."""
+    return runtime != ServiceRuntime.STDIO_MCP and bool(_SECRET_INPUT_RE.search(source))
 
 
 def _reads_streaming_flag(source: str, runtime: str) -> bool:
@@ -807,6 +820,7 @@ async def export_service(
             streaming,
             _reads_streaming_flag(source, service.runtime),
             helpers,
+            _declares_secret_input(source, service.runtime),
         ),
         source,
         helper_contents,
@@ -841,6 +855,7 @@ def _service_definition(
     streaming: list[str],
     reads_streaming_flag: bool = False,
     helpers: list[DefinitionHelper] | None = None,
+    takes_secret: bool = False,
 ) -> ServiceDefinition:
     try:
         return _build_service_definition(
@@ -855,6 +870,7 @@ def _service_definition(
             streaming,
             reads_streaming_flag,
             helpers,
+            takes_secret,
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
@@ -884,6 +900,7 @@ def _build_service_definition(
     streaming: list[str],
     reads_streaming_flag: bool = False,
     helpers: list[DefinitionHelper] | None = None,
+    takes_secret: bool = False,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -898,7 +915,9 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_HELPERS_MIN_CONTEXT_API
+                SERVICE_SECRET_MIN_CONTEXT_API
+                if takes_secret
+                else SERVICE_HELPERS_MIN_CONTEXT_API
                 if helpers
                 else SERVICE_STREAMING_FLAG_MIN_CONTEXT_API
                 if reads_streaming_flag

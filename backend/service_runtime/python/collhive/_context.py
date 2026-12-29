@@ -10,6 +10,10 @@ context.oauth_token    the employee's OAuth access token, or None
 context.secrets        the service's own secrets, a read-only mapping NAME -> value
                        (context.secrets["API_KEY"]); set by an admin on the service's
                        page, shared by every version, never shown after they are saved
+context.secret_origin(name)
+                       (context API 7) the site (``https://host[:port]``) the employee was asked
+                       for the secret parameter ``name`` for, or None. The tool, not CollHive,
+                       checks the value is used only there
 context.log(message)   a line for the administrators (never the employee)
 context.read_file(ref) the bytes of a file passed to this call: ``ref`` is the
                        ``<attachment:N>`` token of a tool argument: a file of this
@@ -178,6 +182,7 @@ class Context:
         "credential",
         "oauth_token",
         "secrets",
+        "_secret_origins",
         "_logs",
         "_files",
         "_sent",
@@ -202,6 +207,12 @@ class Context:
         token = raw.get("oauth_token")
         self.oauth_token = token if isinstance(token, str) else None
         self.secrets = Secrets(raw.get("secrets"))
+        origins = raw.get("secret_origins")
+        self._secret_origins = (
+            {k: v for k, v in origins.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(origins, dict)
+            else {}
+        )
         self._logs = logs
         self._files = files if isinstance(files, dict) else {}
         self._sent: list[tuple[str, bytes, str | None]] = []
@@ -319,6 +330,10 @@ class Context:
         if credential is not None and credential.scheme == "basic" and plain:
             found.append(base64.b64encode(plain[0].encode()).decode())
         return sorted({v for v in found if len(v) >= MIN_SECRET_CHARS}, key=len, reverse=True)
+
+    def secret_origin(self, name: str) -> str | None:
+        """The site the employee was asked for the secret parameter *name* for, or None."""
+        return self._secret_origins.get(name)
 
     def log(self, message: Any) -> None:
         self._logs.add(message)

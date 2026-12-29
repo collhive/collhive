@@ -166,15 +166,30 @@ class DeclaredTool(Protocol):
     position: int
 
 
+#: The manifest entry key that names the inputs a tool takes as secrets (the employee types them in
+#: an ``ask_user`` secret question; the model never sees the value). Present only on a tool that
+#: declares one, and read by the run's registration (a secret question needs a tool that takes
+#: one) and the admin views; the schema the model gets has no such keyword.
+SECRET_INPUTS_KEY = "x-collhive-secret-inputs"
+
+
 def _entry(
-    name: str, description: str, schema: dict[str, Any], read_only: bool, destructive: bool
+    name: str,
+    description: str,
+    schema: dict[str, Any],
+    read_only: bool,
+    destructive: bool,
+    secret_inputs: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    entry: dict[str, Any] = {
         "name": name,
         "description": description,
         "inputSchema": schema,
         "annotations": {"readOnlyHint": read_only, "destructiveHint": destructive},
     }
+    if secret_inputs:
+        entry[SECRET_INPUTS_KEY] = list(secret_inputs)
+    return entry
 
 
 def _builtin(name: EnvironmentBuiltinTool, environment: str) -> dict[str, Any]:
@@ -189,6 +204,22 @@ def _builtin(name: EnvironmentBuiltinTool, environment: str) -> dict[str, Any]:
 #: the schema the manifest hands to the model: they describe how CollHive
 #: renders a value, not what the model should send.
 COLLHIVE_KEYWORD_PREFIX = "x-collhive-"
+#: The property keyword that marks a string input as a SECRET: its value is never written by the
+#: model but typed by the employee in an ``ask_user`` secret question, and reaches the tool through
+#: the environment (``COLLHIVE_SECRET_<INPUT>``), never argv. Definition schema 5 / context API 7.
+SECRET_KEYWORD = "x-collhive-secret"
+
+
+def declared_secret_inputs(schema: Any) -> list[str]:
+    """The names of *schema*'s properties that carry ``x-collhive-secret: true``, sorted."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return []
+    return sorted(
+        name
+        for name, prop in properties.items()
+        if isinstance(prop, dict) and prop.get(SECRET_KEYWORD) is True
+    )
 
 
 def model_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -221,6 +252,7 @@ def environment_manifest(
                 model_input_schema(tool.input_schema),
                 tool.read_only,
                 tool.destructive,
+                declared_secret_inputs(tool.input_schema),
             )
         )
     if exec_tool_enabled:

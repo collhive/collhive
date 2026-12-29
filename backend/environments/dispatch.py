@@ -713,6 +713,7 @@ async def _run(
     args: dict[str, Any],
     row: SessionRow,
     live: live_view.LiveCall | None = None,
+    secret_env: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one call in the sandbox. Returns ``(result, destroyed)`` —
     *destroyed* when the runner had to destroy the sandbox. Raises
@@ -747,6 +748,7 @@ async def _run(
                 row.runner_id,
                 stop=stop,
                 daemons=has_daemons,
+                secret_env=secret_env,
             )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
@@ -782,6 +784,7 @@ async def _run_call(
     *,
     stop: ExecStop | None = None,
     daemons: bool = False,
+    secret_env: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -833,6 +836,9 @@ async def _run_call(
         daemon_options["stop"] = stop
     if daemons:
         daemon_options["daemons"] = True
+    if secret_env and tool != EnvironmentBuiltinTool.EXEC:
+        # Only a declared tool's command gets its secret inputs, as its environment.
+        daemon_options["env"] = dict(secret_env)
     try:
         if spec is not None:
             await live_view.announce(
@@ -1249,6 +1255,7 @@ async def dispatch_environment_tool(
     seq_ref: list[int],
     attachment_refs: list[AttachmentRef] | None = None,
     persona_id: Any = None,
+    secret_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
@@ -1263,7 +1270,12 @@ async def dispatch_environment_tool(
     runs, the user's helpers for (persona, this environment) are made current
     in the sandbox's ``/work/helpers``
     (``backend/environments/helper_sync.py``), and a helper the call names by
-    path is stamped as used."""
+    path is stamped as used.
+
+    *secret_env* is the value of the call's secret inputs, already swapped in by the caller
+    (``backend.environments.secret_inputs``): the environment variables of this one command
+    (``COLLHIVE_SECRET_<INPUT>`` and ``..._ORIGIN``), never argv, never recorded. Only a declared
+    tool is given any."""
     owner = turn_session_owner.get()
     if owner is None:
         raise ModelRetry(NO_OWNER_MESSAGE)
@@ -1352,7 +1364,7 @@ async def dispatch_environment_tool(
                     live = live_view.LiveCall(
                         live_view.environment_stream_spec(env, tool, str(uuid.uuid4())), user_id
                     )
-                    result, destroyed = await _run(env, tool, args, row, live)
+                    result, destroyed = await _run(env, tool, args, row, live, secret_env)
                     if live.spec is not None:
                         _settle_live(env, tool, live, trace)
                     if helper_names:

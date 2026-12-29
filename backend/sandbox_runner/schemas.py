@@ -36,6 +36,7 @@ from backend.constants import (
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
     ENVIRONMENT_MAX_PIP_PACKAGES,
+    ENVIRONMENT_SECRET_ENV_PREFIX,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
     HELPER_FILE_MAX_BYTES,
     HELPER_FILES_MAX_COUNT,
@@ -44,6 +45,8 @@ from backend.constants import (
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
     SANDBOX_MEMORY_MIB_MIN,
+    SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES,
+    SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
     SERVICE_CALL_NPROC_MAX,
@@ -106,6 +109,7 @@ _HASH_PATTERN = r"^[a-f0-9]{8,128}$"
 _IMAGE_HASH_PATTERN = r"^[a-f0-9]{64}$"
 _BASE_IMAGE_MAX_CHARS = 512
 _ARGV_ITEM_MAX_CHARS = 32 * 1024
+_EXEC_ENV_NAME = re.compile(re.escape(ENVIRONMENT_SECRET_ENV_PREFIX) + r"[A-Z0-9_]{1,95}")
 _PROTECTED_TAG = re.compile(r"collhive-env/[a-z0-9][a-z0-9_.-]{0,127}:[a-f0-9]{64}")
 
 
@@ -449,6 +453,28 @@ class ExecRequest(_Request):
     # The caller's name for this command, so it can be stopped on purpose (`POST
     # /sandboxes/{id}/exec/{call_id}/cancel`). Sent only for a sandbox with daemons.
     call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
+    # Variables for this one command, set only for a declared tool that takes a secret the
+    # employee typed (``COLLHIVE_SECRET_<INPUT>`` and ``..._ORIGIN``). Sent only when present,
+    # so every other call is the request it always was; never logged, never put in argv.
+    env: dict[str, str] | None = None
+
+    @field_validator("env")
+    @classmethod
+    def _env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return value
+        if not 0 < len(value) <= SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES:
+            raise ValueError(
+                f"env holds 1 to {SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES} variables, not {len(value)}"
+            )
+        for name, item in value.items():
+            if not _EXEC_ENV_NAME.fullmatch(name):
+                raise ValueError(
+                    f"an env name must be {ENVIRONMENT_SECRET_ENV_PREFIX}<NAME> in capitals"
+                )
+            if len(item) > SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS or "\x00" in item:
+                raise ValueError("an env value is too long or holds a NUL byte")
+        return value
 
     @model_validator(mode="after")
     def _items_bounded(self) -> ExecRequest:

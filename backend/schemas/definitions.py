@@ -108,7 +108,8 @@ class DefinitionRequires(BaseModel):
         ge=1,
         description=(
             "The definition format version. A service reads 1; a workspace reads 1, 2 when "
-            "a tool has a live view, 3 when it has helper files and 4 when it has daemons."
+            "a tool has a live view, 3 when it has helper files, 4 when it has daemons and 5 when "
+            "a tool takes a secret input (x-collhive-secret)."
         ),
     )
     context_api: int | None = Field(
