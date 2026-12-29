@@ -182,7 +182,8 @@ alembic downgrade -1                         # Rollback one step
 **Commit hook vs CI (lint and format):**
 
 ```bash
-npm run format     # every formatter, whole repo: ruff format + import order, biome format, trailing whitespace, end of file
+npm run format     # every formatter, whole repo: ruff format + import order, biome format + import order, trailing whitespace, end of file
+npm run fix        # format, then the safe auto-fixes (ruff check --fix, biome check --write); run before lint
 npm run lint       # every CI check, whole repo (CI's required Lint job runs exactly this)
 ```
 

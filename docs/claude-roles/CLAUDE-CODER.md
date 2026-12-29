@@ -76,7 +76,7 @@ A segment-level `not-found.tsx` is necessary but not sufficient for "catch every
 
 ### Run `biome --write` on the files you changed, never on a directory
 
-`biome format --write packages …` reformats every file biome formats, including ones you never touched. `packages/brand/src/tokens.css` is excluded in `biome.json` (the brand tests parse it line by line), so neither the commit hook nor CI's `biome ci` touches it; a whitespace-only reflow of it, from an older biome setup, passed the hook but failed `turbo test`. Pass biome the exact paths you edited, and check `git diff --stat origin/master` for files you didn't mean to change before committing.
+`biome check --write --linter-enabled=false packages …` reformats every file biome formats, including ones you never touched. `packages/brand/src/tokens.css` is excluded in `biome.json` (the brand tests parse it line by line), so neither the commit hook nor CI's `biome ci` touches it; a whitespace-only reflow of it, from an older biome setup, passed the hook but failed `turbo test`. Pass biome the exact paths you edited, and check `git diff --stat origin/master` for files you didn't mean to change before committing.
 
 ### Duplication report (jscpd)
 
@@ -357,7 +357,7 @@ You own the tests for the code you write. Backend = pytest (`backend/tests/`); f
 ### Running them
 
 - **Dev loop:** run the single file you're editing — `pytest backend/tests/integration/<file>.py -v`. Cheap, fast, iterate until green.
-- **Before reporting done:** run the broader suite once to catch cross-test regressions, then `npm run lint` (every CI check over the whole repo; `npm run format` first fixes what a formatter would change).
+- **Before reporting done:** run the broader suite once to catch cross-test regressions, then `npm run lint` (every CI check over the whole repo; `npm run format` first fixes what a formatter would change, `npm run fix` also applies the safe auto-fixes of lint findings).
 - **Use the test database you were assigned.** The integration suite reads `TEST_DATABASE_URL_ASYNC` (default `postgresql+asyncpg:///collhive_test` — a database that no longer exists locally, on purpose: an unconfigured run fails fast rather than colliding; see the push section). When your dispatch names a database, export **BOTH** URLs for **every** pytest invocation — the suite uses two: `TEST_DATABASE_URL` (sync/psycopg2, used by the fixture's `DROP SCHEMA`) and `TEST_DATABASE_URL_ASYNC` (asyncpg, used by the fixture's own in-process `alembic upgrade head` and by the tests; the alembic CLI does NOT read it, see below). ⚠️ **Set both, always**: with only one set, the fixture drops the schema through one URL and migrates through the other — since the shared default no longer exists that now fails fast with `database "collhive_test" does not exist` (before 2026-09-05 it silently wrecked the shared database for everybody, verified the hard way on 2026-08-27); with only the sync URL set, your own database is left schema-less — re-run `DATABASE_URL=postgresql+asyncpg:///<it> alembic upgrade head` against it. Export both:
   ```bash
   export TEST_DATABASE_URL=postgresql+psycopg2:///collhive_test_b
@@ -596,5 +596,5 @@ Work is tracked as **GitHub issues**, not in-repo task files. You'll be dispatch
 ## General
 
 - Run `ruff check --fix` and `ruff format` on any Python file you touch before reporting done.
-- Run `npm run format` (or `npx biome format --write <files>`) on any TS/TSX file you touch before reporting done, then `npm run lint`: biome's lint rules run in CI, not on commit.
+- Run `npm run format` (or `npx biome check --write --linter-enabled=false <files>`) on any TS/TSX file you touch before reporting done, then `npm run lint`: biome's lint rules run in CI, not on commit.
 - Do not skip pre-commit hooks, and run `npm run lint` before reporting done (the hook only formats; CI's Lint job runs every check).

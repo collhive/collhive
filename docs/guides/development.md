@@ -34,7 +34,7 @@ make install
 # (e.g. `pydantic[email]` via fastmcp-slim) as unpinned requirements.
 #
 # `.venv/bin/pre-commit install` wires the git commit hook, which only
-# FORMATS (ruff format and import order, biome format, trailing whitespace,
+# FORMATS (ruff format and import order, biome format and import order, trailing whitespace,
 # end of file): it rewrites files and never fails a commit on a rule.
 # CI's required Lint job runs every check, formatting included, so a commit
 # made with --no-verify is caught on the pull request:
@@ -42,6 +42,8 @@ make install
 #                    import boundaries, the house rules, YAML/JSON syntax,
 #                    merge markers, debug statements, test file names)
 #   npm run format   every formatter over the whole repo
+#   npm run fix      format, then the safe auto-fixes of lint findings
+#                    (ruff check --fix, biome check --write)
 # A push runs no tests: CI runs
 # the full suites, and its required checks (Type sync, Lock sync, Build,
 # Lint, JS tests, the backend Test job and the others) decide whether a pull

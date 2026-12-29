@@ -152,7 +152,7 @@ more headroom than `--color-error` for the nested-wash case.
 switches: nothing in either selects the light values yet. No app
 redeclares a `--color-*` token or hard-codes a brand hex value (nor, in
 `apps/mobile`, a brand `rgb()` triple): `scripts/check-brand-copies.mjs`
-(`npm run lint:brand-copies`; a pre-commit hook and a CI Lint step, exercised
+(`npm run lint:brand-copies`; part of `npm run lint`, run by CI's Lint job, exercised
 by `packages/brand/src/no-hand-copies.test.ts`) fails on any, with a short
 reasoned allowlist (`scripts/check-brand-copies.allowlist.json`: the
 tenant `primary_color` seed and the stored automation path colours). JSON

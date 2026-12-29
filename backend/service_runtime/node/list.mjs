@@ -13,9 +13,10 @@
 // report to stdout as its LAST line (CollHive's backend parses the last non-empty
 // line, so a stray line before it is harmless). Nothing here imports
 // CollHive's backend.
-import { fileURLToPath } from "node:url";
-import fs from "node:fs";
+
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loadHooks, loadTools } from "./tools.mjs";
 
 const RUNTIME = "node";

@@ -32,12 +32,13 @@
 // stdin pipe only: never argv, the environment or a file name. The child runs
 // with a private 0700 temp directory as HOME and TMPDIR. Nothing here imports
 // CollHive's backend.
-import { fileURLToPath } from "node:url";
+
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { loadHooks, loadTools } from "./tools.mjs";
 
 const CHILD_FLAG = "--collhive-run-child";
@@ -137,7 +138,9 @@ function scrub(value) {
     } else if (Array.isArray(item)) {
       const list = new Array(item.length).fill(null);
       put(parent, slot, list);
-      for (const [i, child] of item.entries()) stack.push([child, list, i]);
+      item.forEach((child, i) => {
+        stack.push([child, list, i]);
+      });
     } else if (item && typeof item === "object") {
       const out = {};
       put(parent, slot, out);

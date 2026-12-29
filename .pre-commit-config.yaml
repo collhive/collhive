@@ -1,7 +1,7 @@
 # Pre-commit hooks configuration
 #
 # THE COMMIT HOOK ONLY FORMATS. It rewrites files (ruff format, import order,
-# biome format, trailing whitespace, end of file) and never blocks a commit on
+# biome format and import order, trailing whitespace, end of file) and never blocks a commit on
 # a rule. Every check lives in CI's required Lint job, formatting included, so
 # a commit made without the hook (`--no-verify`, a clone without `pre-commit
 # install`) is caught on the PR.
@@ -39,7 +39,7 @@ repos:
     rev: v0.16.5
     hooks:
       # Import order only (rule I). The other rules are CI's `ruff check`.
-      - id: ruff
+      - id: ruff-check
         args: [--fix, --select, I]
         stages: [pre-commit]
       - id: ruff-format
@@ -48,15 +48,18 @@ repos:
   # ============================================================================
   # JavaScript/TypeScript: Biome formatter
   # ============================================================================
-  # Formatting only: no lint rules, so nothing here can block a commit. The
-  # lint half is `biome ci` (npm run lint:biome), run by CI.
+  # Formatting and import order only (`--linter-enabled=false`): no lint rules,
+  # so nothing here can block a commit. The lint half is `biome ci` (npm run
+  # lint:biome), run by CI.
   - repo: local
     hooks:
       - id: biome-format
-        name: biome format
-        entry: npx biome format --write --no-errors-on-unmatched
+        name: biome format and import order
+        entry: npx biome check --write --linter-enabled=false --no-errors-on-unmatched
         language: system
-        files: "\\.(?:js|jsx|ts|tsx|json|css)$"
+        # No `files:`: biome's own `files.includes` in biome.json decides what it
+        # handles, so this hook and `biome ci` in CI see the same files (.mjs,
+        # .cjs, .mts, .jsonc and .css included).
         types: [file]
         exclude: "^(packages/types/generated/|packages/types/schema/|node_modules/|dist/|\\.next)"
         stages: [pre-commit]
