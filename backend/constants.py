@@ -3145,7 +3145,8 @@ DEFINITION_HELPERS_DIR = "helpers"
 # 4 is a workspace with daemons (see "workspace daemons" below).
 # 5 is a workspace with a site allowlist (`network_allowlist`).
 # 6 is a workspace with a tool that takes a secret input (``x-collhive-secret``).
-DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
+# 7 is a workspace with `settings` (see "definition settings" below).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
@@ -3165,6 +3166,10 @@ WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA = 6
 # is limited to): a definition with one declares at least this, so an older CollHive lists it as
 # needing an update instead of failing on an unknown field; one that requires less is refused.
 WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA = 5
+# The first definition format with a workspace's `settings`: a workspace that declares some
+# declares at least this, so an older CollHive says "needs a newer CollHive"; one that requires
+# less is refused at import. A service needs context API SERVICE_SETTINGS_MIN_CONTEXT_API.
+WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA = 7
 # The definition format versions a SERVICE may declare.
 SERVICE_DEFINITION_SCHEMA_VERSIONS = (1,)
 # The most an upload may be, compressed (the request body).
@@ -3386,7 +3391,10 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # 7: adds secret inputs: a tool parameter the author marks as secret receives the value the employee
 # typed in an ``ask_user`` secret question (never the model), and ``context.secret_origin(name)``
 # says the site the employee named; the shims report it.
-SERVICE_CONTEXT_API_VERSION = 7
+# 8: adds definition settings: ``context.settings["NAME"]`` holds the value an admin set in Studio
+# for a setting the definition declares (a boolean, an integer, a number, a string or a list);
+# a declared secret setting stays in ``context.secrets``. The shims report it.
+SERVICE_CONTEXT_API_VERSION = 8
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3409,12 +3417,15 @@ SERVICE_HELPERS_MIN_CONTEXT_API = 6
 # The first context API with secret inputs: a service definition whose tool declares one must
 # require at least this (refused at import otherwise).
 SERVICE_SECRET_MIN_CONTEXT_API = 7
+# The first context API with definition settings: a service definition with `settings` must
+# require at least this (refused at import otherwise).
+SERVICE_SETTINGS_MIN_CONTEXT_API = 8
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6, 7)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6, 7, 8)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"
@@ -4059,6 +4070,34 @@ WORKSPACE_TAKES_SECRETS_NOTICE = (
     "The command tool, file writing and helpers are off because this workspace takes secrets."
 )
 USER_CHOICE_EXPIRY_SECONDS = 24 * 60 * 60
+
+# --- definition settings --------------------------------------------------------------------
+#
+# A definition (a workspace or a service) declares `settings`: named values an admin sets in
+# Studio and every call gets. Names are those of a secret (`SERVICE_SECRET_NAME_PATTERN`).
+DEFINITION_SETTINGS_MAX = 32
+DEFINITION_SECRET_SETTINGS_MAX = 16
+DEFINITION_SETTING_LABEL_MAX_CHARS = 80
+DEFINITION_SETTING_HELP_MAX_CHARS = 300
+DEFINITION_SETTING_CHOICES_MIN = 2
+DEFINITION_SETTING_CHOICES_MAX = 20
+DEFINITION_SETTING_CHOICE_MAX_CHARS = 80
+DEFINITION_SETTING_TEXT_MAX_CHARS = 1000
+DEFINITION_SETTING_LIST_ITEMS_MAX = 50
+DEFINITION_SETTING_LIST_ITEM_MAX_CHARS = 200
+# A workspace's ordinary setting reaches each call's (and each daemon's) environment as
+# COLLHIVE_SETTING_<NAME>.
+DEFINITION_SETTING_ENV_PREFIX = "COLLHIVE_SETTING_"
+# The most environment variables an exec request may carry, and the most bytes in all.
+SANDBOX_RUNNER_EXEC_ENV_MAX = 64
+SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES = 64 * 1024
+# The key a workspace's secret settings take in the stdin object a declared tool reads.
+ENVIRONMENT_STDIN_SECRETS_KEY = "secrets"
+# What the model is told when a required setting is not set (the call is refused before dispatch).
+DEFINITION_SETTING_MISSING_MESSAGE = (
+    "This tool needs an administrator to set {labels} in Studio before it can be used. "
+    "Tell the user."
+)
 
 # Decisions 2026-10-31: "Ask before running". A tool that asks pauses
 # the turn on a card; no answer within this many seconds counts as Decline (the
