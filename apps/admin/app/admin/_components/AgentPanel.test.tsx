@@ -16,6 +16,7 @@ const mockAgent = {
   turns: [],
   isStreaming: false,
   ready: true,
+  connection: "open",
   send: mockSend,
   reset: vi.fn(),
   respondConfirm: vi.fn(),
@@ -70,6 +71,7 @@ beforeEach(() => {
   mockSend.mockReset();
   mockSend.mockReturnValue(true);
   mockAgent.ready = true;
+  mockAgent.connection = "open";
   mockGetMe.mockReset();
   mockToken = "dev";
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -167,5 +169,34 @@ describe("AgentPanel — the composer before the panel is ready", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(mockSend).toHaveBeenCalledTimes(1);
     expect(box.value).toBe("hello");
+  });
+});
+
+describe("AgentPanel — connection lost and Reset", () => {
+  it("shows a notice when the connection is lost for good, and none otherwise", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockAgent.ready = false;
+    mockAgent.connection = "connecting";
+    const { rerender } = render(<AgentPanel />);
+    await act(async () => {});
+    expect(screen.queryByText("Not connected. Reload the page.")).toBeNull();
+    mockAgent.connection = "lost";
+    rerender(<AgentPanel />);
+    expect(screen.getByText("Not connected. Reload the page.")).toBeTruthy();
+  });
+
+  it("disables Reset until the panel is ready", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockAgent.ready = false;
+    const { rerender } = render(<AgentPanel />);
+    await act(async () => {});
+    expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    mockAgent.ready = true;
+    rerender(<AgentPanel />);
+    expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
   });
 });

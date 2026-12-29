@@ -114,7 +114,9 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeWebSocket);
   mockRouter.push.mockReset();
   fetchStub.mockReset();
-  fetchStub.mockResolvedValue(
+  // A fresh Response per call: a body can be read once, and a second history
+  // load must not get an already-used one.
+  fetchStub.mockImplementation(async () =>
     jsonResponse({ id: "conv-1", created_at: new Date().toISOString(), messages: [] })
   );
   localStorage.setItem("collhive_token", "test-admin-token");
@@ -555,7 +557,7 @@ describe("useAdminAgent history reload on a token change", () => {
     expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
   });
 
-  it("keeps a turn that is streaming when the token is refreshed", async () => {
+  it("ends a turn that was streaming when the token is refreshed as an error, and frees the composer", async () => {
     const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
       wrapper,
     });
@@ -565,11 +567,121 @@ describe("useAdminAgent history reload on a token change", () => {
     act(() => {
       result.current.agent.send("in flight", {});
     });
+    expect(result.current.agent.isStreaming).toBe(true);
     act(() => result.current.auth.setToken("refreshed-token"));
     await waitFor(() =>
       expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
     );
     await act(async () => {});
-    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["in flight"]);
+    // The saved copy (empty here) must not wipe the turn the admin just made.
+    const turns = result.current.agent.turns;
+    expect(turns.map((t) => t.userText)).toEqual(["in flight"]);
+    expect(turns[0].status).toBe("error");
+    expect(turns[0].errorDetail).toBe("Connection lost before the answer finished");
+    expect(result.current.agent.isStreaming).toBe(false);
+
+    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
+    act(() => ws2?.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    let accepted = false;
+    act(() => {
+      accepted = result.current.agent.send("again", {});
+    });
+    expect(accepted).toBe(true);
+  });
+});
+
+describe("useAdminAgent connection state", () => {
+  it("is connecting, then open, and lost after a close that never reconnects (4001)", async () => {
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    expect(result.current.connection).toBe("connecting");
+    act(() => ws.simulateOpen());
+    expect(result.current.connection).toBe("open");
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 4001 });
+    });
+    expect(result.current.connection).toBe("lost");
+    expect(result.current.ready).toBe(false);
+  });
+
+  it("goes back to connecting on a transport drop and is lost once the retries are used up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { result } = renderHook(() => useAdminAgent(), { wrapper });
+      let ws = await waitForAuthenticatedSocket();
+      act(() => ws.simulateOpen());
+      // Five retries are allowed; each drop before the socket opens uses one.
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          ws.readyState = FakeWebSocket.CLOSED;
+          ws.onclose?.({ code: 1006 });
+        });
+        expect(result.current.connection).toBe("connecting");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20000);
+        });
+        ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+      }
+      act(() => {
+        ws.readyState = FakeWebSocket.CLOSED;
+        ws.onclose?.({ code: 1006 });
+      });
+      expect(result.current.connection).toBe("lost");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a streaming turn as an error when the socket closes", async () => {
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      result.current.send("hello", {});
+    });
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 1006 });
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.turns[0].status).toBe("error");
+  });
+});
+
+describe("useAdminAgent reset during the first history load", () => {
+  it("does not bring the cleared conversation back when the load lands after a reset", async () => {
+    let resolveHistory: (r: Response) => void = () => {};
+    fetchStub.mockReturnValueOnce(new Promise<Response>((res) => (resolveHistory = res)));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    await waitForAuthenticatedSocket();
+    fetchStub.mockImplementation(async () => new Response(null, { status: 204 }));
+    await act(async () => {
+      await result.current.reset();
+    });
+    await act(async () => {
+      resolveHistory(
+        jsonResponse({
+          id: "c",
+          created_at: "2026-01-01T00:00:00Z",
+          messages: [
+            {
+              id: "m1",
+              sequence: 1,
+              role: "user",
+              content: "old",
+              agent_actions: null,
+              draft_data: null,
+              trace_events: null,
+              files: [],
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        })
+      );
+    });
+    expect(result.current.turns).toEqual([]);
   });
 });
