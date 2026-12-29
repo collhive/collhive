@@ -1,4 +1,5 @@
 import { execSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { NextConfig } from "next";
 
@@ -10,20 +11,33 @@ const decodeEntities = require.resolve("decode-named-character-reference");
 
 // Which build this is. The service worker's cache name and its script URL carry it, so a new
 // release's worker replaces the old one and deletes its caches. The release image takes it from
-// the RELEASE_COMMIT build argument, a checkout from git; with neither it is "dev".
+// the RELEASE_COMMIT build argument, a checkout from git; a build with neither (a source build in
+// a context without .git) gets a fresh random id, so every build is a new one. It is kept in
+// BUILD_ID so the build's worker processes, which inherit the environment, agree on it; Next's
+// own build id is the same value.
 function resolveBuildId(): string {
-  const fromEnv = process.env.RELEASE_COMMIT?.trim();
-  if (fromEnv) return fromEnv.slice(0, 12);
-  try {
-    const sha = execSync("git rev-parse --short=12 HEAD", { stdio: ["ignore", "pipe", "ignore"] });
-    return sha.toString().trim() || "dev";
-  } catch {
-    return "dev";
+  const known = process.env.BUILD_ID?.trim();
+  if (known) return known;
+  let id = process.env.RELEASE_COMMIT?.trim().slice(0, 12) ?? "";
+  if (!id) {
+    try {
+      const sha = execSync("git rev-parse --short=12 HEAD", {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      id = sha.toString().trim();
+    } catch {
+      id = "";
+    }
   }
+  if (!id) id = randomBytes(6).toString("hex");
+  process.env.BUILD_ID = id;
+  return id;
 }
+const buildId = resolveBuildId();
 
 const nextConfig: NextConfig = {
-  env: { NEXT_PUBLIC_BUILD_ID: resolveBuildId() },
+  env: { NEXT_PUBLIC_BUILD_ID: buildId },
+  generateBuildId: async () => buildId,
   webpack(config) {
     config.resolve.alias = {
       ...config.resolve.alias,

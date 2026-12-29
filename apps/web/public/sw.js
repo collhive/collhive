@@ -61,6 +61,8 @@
     }
     if (url.origin !== origin) return "network";
     if (request.headers.get("Authorization")) return "network";
+    // A partial-content request is answered by the network, never from a stored whole file.
+    if (request.headers.get("Range")) return "network";
     const upgrade = request.headers.get("Upgrade");
     if (upgrade && upgrade.toLowerCase() === "websocket") return "network";
     if (url.pathname.indexOf(STATIC_PREFIX) === 0) return "static";
@@ -73,6 +75,7 @@
     return (
       !!response &&
       response.status === 200 &&
+      !response.redirected &&
       response.type !== "opaque" &&
       response.type !== "opaqueredirect" &&
       response.type !== "error"

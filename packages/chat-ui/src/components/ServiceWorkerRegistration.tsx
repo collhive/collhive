@@ -12,11 +12,12 @@ interface Props {
  * Registers the app's service worker, once, from the root layout. It does so only in a
  * production build and only on https or localhost (see `shouldRegisterServiceWorker`).
  *
- * When a new release's worker takes over, the page it is showing was built for the old
- * release, and its next lazy chunk may no longer exist. The page then reloads once, but
- * never while someone is looking at it (a turn may be running): it reloads when the tab is
- * hidden, and until then shows a quiet "Updated" note with a Reload button. A first
- * install, which also claims the page, is not an update and never reloads.
+ * When a worker takes control, its script URL's `?v=` says which release it is. A page built for
+ * that same release is current (the first load after a release: the old worker controlled it,
+ * the new one claims it) and shows nothing. Only a page built for another release is stale (its
+ * next lazy chunk may no longer exist): it shows a quiet "Updated. Reload" note. It never
+ * reloads by itself, so unsaved edits and a running turn are safe; the employee clicks the
+ * note, or the next navigation loads the new build anyway.
  */
 export default function ServiceWorkerRegistration({ buildId }: Props) {
   const [updated, setUpdated] = useState(false);
@@ -33,36 +34,25 @@ export default function ServiceWorkerRegistration({ buildId }: Props) {
       return;
     }
     const container = navigator.serviceWorker;
-    const hadController = container.controller !== null;
-    let waitingForHidden = false;
-    let reloaded = false;
 
-    function reloadOnce() {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
-    }
     function onControllerChange() {
-      if (!hadController) return;
-      if (document.visibilityState === "hidden") {
-        reloadOnce();
+      const script = container.controller?.scriptURL;
+      if (!script) return;
+      let released: string | null = null;
+      try {
+        released = new URL(script).searchParams.get("v");
+      } catch {
         return;
       }
-      waitingForHidden = true;
-      setUpdated(true);
-    }
-    function onVisibilityChange() {
-      if (waitingForHidden && document.visibilityState === "hidden") reloadOnce();
+      if (released !== null && released !== buildId) setUpdated(true);
     }
 
     container.addEventListener("controllerchange", onControllerChange);
-    document.addEventListener("visibilitychange", onVisibilityChange);
     container.register(serviceWorkerUrl(buildId), { scope: "/" }).catch(() => {
       // Installing is a convenience; the app works the same without the worker.
     });
     return () => {
       container.removeEventListener("controllerchange", onControllerChange);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [buildId]);
 

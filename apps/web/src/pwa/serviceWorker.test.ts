@@ -99,6 +99,11 @@ describe("classify", () => {
     ["an attachment download", req("/api/conversations/1/attachments/2/download"), "network"],
     ["a page's data fetch", req("/some/page"), "network"],
     ["the auth callback", req("/auth/callback?code=1", { mode: "navigate" }), "navigate"],
+    [
+      "a Range request for a hashed asset",
+      req("/_next/static/media/v.mp4", { headers: { Range: "bytes=0-99" } }),
+      "network",
+    ],
     ["a POST", req("/_next/static/x.js", { method: "POST" }), "network"],
     ["a WebSocket upgrade", req("/ws/chat", { headers: { Upgrade: "websocket" } }), "network"],
     ["the offline page itself", req("/offline.html"), "network"],
@@ -129,6 +134,15 @@ describe("static assets", () => {
     expect(await second.text()).toBe("chunk");
     expect(fetched).toBe(1);
     expect(caches.urls()).toEqual([`${ORIGIN}/_next/static/chunks/a.js`]);
+  });
+
+  it("does not store a redirected 200", async () => {
+    const caches = new FakeCaches();
+    const request = new Request(`${ORIGIN}/_next/static/chunks/moved.js`);
+    const redirected = new Response("x", { status: 200 });
+    Object.defineProperty(redirected, "redirected", { value: true });
+    await core.serveStatic(request, caches, NAME, async () => redirected);
+    expect(caches.urls()).toEqual([]);
   });
 
   it("does not store an error response", async () => {

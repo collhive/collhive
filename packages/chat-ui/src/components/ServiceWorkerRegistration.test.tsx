@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ServiceWorkerRegistration from "./ServiceWorkerRegistration";
 
 class FakeContainer extends EventTarget {
-  controller: object | null = null;
+  controller: { scriptURL: string } | null = null;
   register = vi.fn(async (_url: string, _options?: unknown) => ({}));
 }
 
@@ -71,54 +71,66 @@ describe("registration", () => {
   });
 });
 
-describe("a new release takes over", () => {
-  function setVisibility(state: "visible" | "hidden") {
-    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
-  }
-  afterEach(() => setVisibility("visible"));
-
-  it("the first install claiming the page is not an update: no reload, no note", () => {
-    render(<ServiceWorkerRegistration buildId="b1" />);
+describe("a worker takes control", () => {
+  function takeControl(version: string | null) {
+    container.controller = {
+      scriptURL:
+        version === null
+          ? "https://chat.example.com/sw.js"
+          : `https://chat.example.com/sw.js?v=${version}`,
+    };
     act(() => {
       container.dispatchEvent(new Event("controllerchange"));
     });
-    expect(reload).not.toHaveBeenCalled();
+  }
+
+  it("the first load after a release is current: the new worker claims a page built for it, and nothing shows", () => {
+    container.controller = { scriptURL: "https://chat.example.com/sw.js?v=old" };
+    render(<ServiceWorkerRegistration buildId="b2" />);
+    takeControl("b2");
     expect(screen.queryByRole("status")).toBeNull();
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it("while the page is visible, shows a quiet note instead of reloading", () => {
-    container.controller = {};
-    render(<ServiceWorkerRegistration buildId="b2" />);
-    act(() => {
-      container.dispatchEvent(new Event("controllerchange"));
-    });
-    expect(reload).not.toHaveBeenCalled();
+  it("a stale page shows the quiet note and reloads only when it is clicked", () => {
+    render(<ServiceWorkerRegistration buildId="b1" />);
+    takeControl("b2");
     expect(screen.getByRole("status").textContent).toContain("Updated");
+    expect(reload).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("reloads once when the tab is hidden after the note", () => {
-    container.controller = {};
-    render(<ServiceWorkerRegistration buildId="b2" />);
-    act(() => {
-      container.dispatchEvent(new Event("controllerchange"));
-    });
-    setVisibility("hidden");
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(reload).toHaveBeenCalledTimes(1);
+  it("never reloads when the tab is hidden", () => {
+    render(<ServiceWorkerRegistration buildId="b1" />);
+    takeControl("b2");
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      takeControl("b3");
+    } finally {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    }
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it("reloads at once when the update lands while the tab is hidden", () => {
-    container.controller = {};
-    setVisibility("hidden");
-    render(<ServiceWorkerRegistration buildId="b2" />);
+  it("a second controller change in the same page life is judged on its own", () => {
+    render(<ServiceWorkerRegistration buildId="b1" />);
+    takeControl("b1");
+    expect(screen.queryByRole("status")).toBeNull();
+    takeControl("b2");
+    expect(screen.getByRole("status")).toBeTruthy();
+  });
+
+  it("ignores a change with no controller or a script URL with no version", () => {
+    render(<ServiceWorkerRegistration buildId="b1" />);
+    container.controller = null;
     act(() => {
       container.dispatchEvent(new Event("controllerchange"));
     });
-    expect(reload).toHaveBeenCalledTimes(1);
+    takeControl(null);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
