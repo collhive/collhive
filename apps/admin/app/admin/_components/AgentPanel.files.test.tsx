@@ -11,6 +11,7 @@ const mockDownload = vi.fn();
 const mockAgent = {
   turns: [] as AdminTurn[],
   isStreaming: false,
+  ready: true,
   send: mockSend,
   reset: vi.fn(),
   respondConfirm: vi.fn(),
@@ -72,6 +73,8 @@ function type(text: string) {
 
 beforeEach(() => {
   mockSend.mockReset();
+  mockSend.mockReturnValue(true);
+  mockAgent.ready = true;
   mockDownload.mockReset();
   mockUpload.mockReset();
   mockDiscard.mockReset().mockResolvedValue(undefined);

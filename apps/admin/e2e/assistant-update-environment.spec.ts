@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
+import { askAssistant } from "./fixtures/assistant";
 import { loginAsDevAdmin } from "./fixtures/login";
 import { pointAdminAgentModelAtMockLlm } from "./fixtures/mockLlm";
 
@@ -42,9 +43,7 @@ test.describe("the open environment page shows the assistant's change", () => {
       await page.goto(`/admin/tools/environments/${created.id}`);
       await expect(page.getByLabel("Display name", { exact: true })).toHaveValue(name);
 
-      const textarea = page.getByPlaceholder("Ask the assistant…");
-      await textarea.fill(`Rename the environment "${name}" to "${renamed}".`);
-      await textarea.press("Enter");
+      await askAssistant(page, `Rename the environment "${name}" to "${renamed}".`);
 
       const approveButton = page.getByRole("button", { name: "Approve" });
       await expect(approveButton).toBeVisible({ timeout: 15000 });

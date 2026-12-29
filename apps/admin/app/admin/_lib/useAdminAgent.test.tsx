@@ -133,6 +133,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("hello assistant", { detailed: true });
@@ -174,6 +175,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("list the blocks", {});
@@ -222,6 +224,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("what tools exist?", { detailed: true });
@@ -251,6 +254,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("delete the foo skill", {});
@@ -300,6 +304,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("boom", {});
@@ -318,6 +323,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     const chip = {
       id: "f1",
@@ -346,6 +352,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
     act(() => {
       result.current.send("export it", {});
     });
@@ -428,6 +435,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
     act(() => {
       result.current.send("export it", {});
     });
@@ -449,5 +457,52 @@ describe("useAdminAgent WebSocket transport", () => {
     expect(turn?.status).toBe("error");
     expect(turn?.files?.map((f) => f.id)).toEqual(["f1"]);
     expect(turn?.userFiles).toBeUndefined();
+  });
+});
+
+describe("useAdminAgent readiness", () => {
+  it("is ready only once the socket is open and the history has loaded; a send before that does nothing", async () => {
+    let resolveHistory: (r: Response) => void = () => {};
+    fetchStub.mockReturnValue(new Promise<Response>((res) => (resolveHistory = res)));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    expect(result.current.ready).toBe(false);
+
+    // Socket open, history still loading: not ready, the prompt is declined.
+    act(() => ws.simulateOpen());
+    expect(result.current.ready).toBe(false);
+    let accepted = true;
+    act(() => {
+      accepted = result.current.send("too early", {});
+    });
+    expect(accepted).toBe(false);
+    expect(result.current.turns).toHaveLength(0);
+    expect(ws.sent).toHaveLength(0);
+
+    await act(async () => {
+      resolveHistory(jsonResponse({ id: "c", created_at: "2026-01-01T00:00:00Z", messages: [] }));
+    });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    act(() => {
+      accepted = result.current.send("on time", {});
+    });
+    expect(accepted).toBe(true);
+    expect(result.current.turns.map((t) => t.userText)).toEqual(["on time"]);
+    expect(ws.sent).toHaveLength(1);
+  });
+
+  it("is ready after a failed history load, and not ready while the socket is closed", async () => {
+    fetchStub.mockRejectedValue(new Error("network"));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 1006 });
+    });
+    expect(result.current.ready).toBe(false);
   });
 });
