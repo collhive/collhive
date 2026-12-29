@@ -16,8 +16,7 @@ the repo's actual `.importlinter` config — not a reimplementation of its
 import-graph logic — so this test fails if the tool itself, the config, or
 the codebase's actual import shape ever regresses. `npm run lint:imports`
 runs the identical command by hand; this is its pytest-visible twin so CI's
-`pytest backend/tests` catches a regression too, not only the (JS-toolchain)
-pre-commit hook.
+`pytest backend/tests` catches a regression too, not only CI's Lint job.
 """
 
 from __future__ import annotations

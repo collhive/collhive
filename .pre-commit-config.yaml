@@ -1,172 +1,98 @@
 # Pre-commit hooks configuration
 #
-# Fast checks only (ruff, biome, import contracts, licence and house-rule scripts,
-# whitespace/YAML/JSON hygiene): seconds, run on `git commit`. There are no
-# push-time hooks: the test suites run in CI, whose required checks are the
-# merge gate. For fast local test feedback run the specific test file
-# directly (see docs/claude-roles/CLAUDE-CODER.md's "Dev loop" note).
+# THE COMMIT HOOK ONLY FORMATS. It rewrites files (ruff format, import order,
+# biome format and import order, trailing whitespace, end of file) and never blocks a commit on
+# a rule. Every check lives in CI's required Lint job, formatting included, so
+# a commit made without the hook (`--no-verify`, a clone without `pre-commit
+# install`) is caught on the PR.
+#
+# The hooks marked `stages: [manual]` are the file checks CI runs over the whole
+# repo (`npm run lint:files`, i.e. `pre-commit run --all-files --hook-stage
+# manual`): YAML/JSON syntax, merge-conflict markers, debug statements, test
+# file naming, and the two fixers above in check mode (a file they would change
+# fails the run). They are listed here, not in a second config, so each check
+# has ONE definition and one set of file patterns. A hook with `manual` in its
+# stages never runs on `git commit`.
+#
+# Every other check (ruff check, biome lint, import boundaries, the house-rule
+# scripts) is an npm script; `npm run lint` runs all of them and CI's Lint job
+# runs that same command. `npm run format` runs every formatter by hand.
+#
+# There are no push-time hooks: the test suites run in CI, whose required
+# checks are the merge gate. For fast local test feedback run the specific test
+# file directly (see docs/claude-roles/CLAUDE-CODER.md's "Dev loop" note).
 # Documentation: https://pre-commit.com
 # Install: pre-commit install   (`make install` already does)
-# Manual run: pre-commit run --all-files
+# Manual run of the commit hooks: pre-commit run --all-files
 
 repos:
   # ============================================================================
-  # Python: Ruff Linter & Formatter
+  # Python: Ruff formatter and import order
   # ============================================================================
-  # Ruff: Fast Python linter + formatter (written in Rust)
-  # Docs: https://docs.astral.sh/ruff/
   # `rev` must track the `ruff` version pinned in backend/requirements-dev.lock
-  # — pre-commit fetches its own ruff from this GitHub repo,
-  # independent of the venv, so nothing enforces the pair mechanically. When
-  # bumping ruff in pyproject.toml's [dependency-groups].dev, regenerate the
-  # locks (./backend/compile-lock.sh) and update this `rev` to match in the
+  # (CI's `ruff check` / `ruff format --check` run the lock's ruff, this hook
+  # runs its own from this repo, so nothing enforces the pair mechanically).
+  # When bumping ruff in pyproject.toml's [dependency-groups].dev, regenerate
+  # the locks (./backend/compile-lock.sh) and update this `rev` to match in the
   # same change.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.5
     hooks:
-      # Ruff linter: detects style issues, unused imports, type errors
-      # --fix: Auto-fix common issues (unused imports, sorting, formatting)
-      - id: ruff
-        args: [--fix]
-      # Ruff formatter: standardizes code formatting (like Black)
+      # Import order only (rule I). The other rules are CI's `ruff check`.
+      - id: ruff-check
+        args: [--fix, --select, I]
+        stages: [pre-commit]
       - id: ruff-format
+        stages: [pre-commit]
 
   # ============================================================================
-  # Python: import boundary contracts
+  # JavaScript/TypeScript: Biome formatter
   # ============================================================================
-  # import-linter, config in .importlinter: backend.automations must not
-  # import backend.api/backend.main/backend.worker; backend.api must not
-  # import backend.worker. Fast (no servers, no DB) — runs on the commit
-  # stage. `npm run lint:imports` is the same command by hand; see
-  # docs/claude-roles/CLAUDE-CODER.md for the rule this enforces
-  # ("new loops register with a role" / the package-boundary rationale).
+  # Formatting and import order only (`--linter-enabled=false`): no lint rules,
+  # so nothing here can block a commit. The lint half is `biome ci` (npm run
+  # lint:biome), run by CI.
   - repo: local
     hooks:
-      - id: lint-imports
-        name: import boundary contracts (import-linter)
-        entry: lint-imports --config .importlinter
+      - id: biome-format
+        name: biome format and import order
+        entry: npx biome check --write --linter-enabled=false --no-errors-on-unmatched
         language: system
-        files: "^backend/.*\\.py$"
-        pass_filenames: false
-
-  # ============================================================================
-  # Python: service-layer rule
-  # ============================================================================
-  # `scripts/check-db-access.py --strict` is the same check CI's lint job runs:
-  # no runtime `sqlalchemy` / `backend.db.*` import outside backend/services/,
-  # backend/db/, backend/bus/ and backend/tests/. Runs on the commit stage like
-  # the neighbouring lint hooks (a sub-second AST scan, no servers, no DB), so a
-  # violation fails locally even while CI is dark; before this nothing local
-  # ran it (`npm run lint:db-access` only reports).
-  - repo: local
-    hooks:
-      - id: check-db-access
-        name: service-layer rule (no sqlalchemy outside backend/services)
-        entry: python3 scripts/check-db-access.py --strict
-        language: system
-        files: "^(backend/.*\\.py|scripts/check-db-access\\.py)$"
-        pass_filenames: false
-
-  # Every dependency CollHive ships must carry a licence AGPL-3.0 can include
-  # (CollHive is AGPL-3.0-only, decision 2026-12-10). Runs only when a lock or
-  # the script changes; CI's Type sync job runs it against the runtime lock.
-  - repo: local
-    hooks:
-      - id: check-licences
-        name: dependency licences (AGPL-3.0 compatible)
-        entry: .venv/bin/python scripts/check-licences.py
-        language: system
-        files: "^(backend/requirements(-dev)?\\.lock|package-lock\\.json|scripts/check-licences\\.py)$"
-        pass_filenames: false
-
-  # ============================================================================
-  # JavaScript/TypeScript: Biome
-  # ============================================================================
-  # Biome: Ultra-fast unified linter, formatter, and bundler (written in Rust)
-  # --write: Auto-fix linting errors and format code
-  # Docs: https://biomejs.dev/
-  - repo: local
-    hooks:
-      - id: biome
-        name: biome check and format
-        entry: npx biome check --write --no-errors-on-unmatched
-        language: system
-        files: "\\.(?:js|jsx|ts|tsx|json|md)$"
+        # No `files:`: biome's own `files.includes` in biome.json decides what it
+        # handles, so this hook and `biome ci` in CI see the same files (.mjs,
+        # .cjs, .mts, .jsonc and .css included).
         types: [file]
         exclude: "^(packages/types/generated/|packages/types/schema/|node_modules/|dist/|\\.next)"
-      - id: check-single-component
-        name: one React component per .tsx file
-        entry: node scripts/check-single-component.mjs
-        language: system
-        files: "\\.tsx$"
-        pass_filenames: false
-      - id: check-colors
-        name: apps/admin colour tokens (no raw slate/white/hex/rgba)
-        entry: node apps/admin/scripts/check-colors.cjs
-        language: system
-        # Whole apps/admin tree (e2e/node_modules/.next/.turbo/test-results
-        # excluded, matching check-colors.cjs's own SKIP_DIRS), every
-        # colour-bearing extension the script scans — widened from
-        # `^apps/admin/(app|lib)/.*\.tsx?$` (that
-        # narrower pattern meant editing check-colors.cjs/
-        # check-colors.allowlist.json ITSELF, or any file under
-        # components/hooks/test-support, never re-ran this hook at all).
-        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/).*\.(ts|tsx|css|cjs|mjs|js)$'
-        pass_filenames: false
-      - id: check-brand-copies
-        name: no hand copies of packages/brand tokens (--color-* redeclared, brand hex/rgb literals)
-        entry: node scripts/check-brand-copies.mjs
-        language: system
-        # Any colour-bearing source under apps/ or packages/ (the script walks
-        # the whole tree itself and skips packages/brand, tests, e2e and build
-        # output), plus the script, its allowlist and the token file it reads
-        # brand values from.
-        files: '^((apps|packages)/.*\.(css|ts|tsx|js|jsx|cjs|mjs)|scripts/check-brand-copies\..*)$'
-        pass_filenames: false
-      - id: check-no-dialog-inputs
-        name: epic guard — no dialog (ConfirmModal/role="dialog") with typed input
-        entry: node apps/admin/scripts/check-no-dialog-inputs.cjs
-        language: system
-        # Same tree/skip-dirs as check-colors above (.tsx only — JSX
-        # doesn't appear in this repo's .ts files); the script itself
-        # walks the whole apps/admin/*.tsx tree regardless of which
-        # specific files changed, so pass_filenames is irrelevant here
-        # too, but the `files` pattern still gates WHETHER this hook
-        # runs at all on a given commit.
-        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/|scripts/).*\.tsx$'
-        pass_filenames: false
-      - id: check-radius
-        name: apps/admin sharp corners (no rounded-{sm,md,lg,xl,2xl,3xl}/-full outside the allowlist)
-        entry: node apps/admin/scripts/check-radius.cjs
-        language: system
-        # Same tree/skip-dirs as check-colors above, .tsx only (same
-        # reason as check-no-dialog-inputs: Tailwind class strings live
-        # in JSX, not .ts files).
-        files: '^apps/admin/(?!e2e/|node_modules/|\.next/|\.turbo/|test-results/|scripts/).*\.tsx$'
-        pass_filenames: false
+        stages: [pre-commit]
 
   # ============================================================================
-  # General: File & Merge Conflict Checks
+  # General: whitespace fixers (commit + CI check) and file checks (CI only)
   # ============================================================================
-  # Standard pre-commit hooks for common issues
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0
     hooks:
-      # Remove trailing whitespace
+      # The two fixers rewrite the file on commit. In the manual stage CI runs
+      # them over the whole repo and any file they change fails the job.
       - id: trailing-whitespace
-      # Ensure files end with a newline
+        stages: [pre-commit, manual]
       - id: end-of-file-fixer
-      # Validate YAML syntax
+        stages: [pre-commit, manual]
+      # Checks, CI only.
       - id: check-yaml
-      # Validate JSON syntax
+        stages: [manual]
       - id: check-json
-      # Detect merge conflict markers
+        stages: [manual]
       - id: check-merge-conflict
-      # Catch leftover debug print/pdb statements
+        # Without this flag the hook only fires while a merge is in progress;
+        # with it, it looks for the markers in every file, as CI needs.
+        args: [--assume-in-merge]
+        stages: [manual]
+      # Leftover debug print/pdb statements
       - id: debug-statements
-      # Enforce test file naming convention: test_*.py or *_test.py
+        stages: [manual]
+      # Test file naming convention: test_*.py
       - id: name-tests-test
         args: [--pytest-test-first]
         # conftest.py is not a test file; backend/tests/fixtures/ holds shared
         # test helpers (no_own_session.py, persona_access.py), not tests.
         exclude: "^backend/tests/(conftest\\.py|fixtures/)"
+        stages: [manual]

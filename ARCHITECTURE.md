@@ -4437,8 +4437,8 @@ Fixed two ways, both required:
 
 ### Import contracts
 
-`.importlinter` (checked by `npm run lint:imports` → `lint-imports`, a
-pre-commit hook, fast stage) enforces two `forbidden`-type
+`.importlinter` (checked by `npm run lint:imports` → `lint-imports`, part of
+`npm run lint` and CI's Lint job) enforces two `forbidden`-type
 contracts that keep a future `core`/`api`/`worker` package split a
 mechanical move, should it ever be wanted (not currently planned):
 
