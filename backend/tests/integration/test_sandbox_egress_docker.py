@@ -142,9 +142,11 @@ if _SKIP_REASON is not None:
 _HOST_NAME = "lan-target.test"
 
 # `host:port` and `ip:port` entries (a destination that may be private) are a SERVICE's: a
-# workspace's rule names public hosts only and the runner refuses such an entry. proxy_env sets
-# HTTP_PROXY in the sandbox, which these tests speak to the proxy through.
-SERVICE_SANDBOX = {"max_concurrent_calls": 1, "proxy_env": True}
+# workspace's rule names public hosts only and the runner refuses such an entry. A service
+# sandbox has NO proxy variables in its environment (a call reaches the proxy through the
+# proxychains config the runner writes, by the proxy's address on the sandbox's network):
+# `Egress.bash` gives the scripts that same address as HTTP_PROXY, as an IP literal.
+SERVICE_SANDBOX = {"max_concurrent_calls": 1}
 
 
 def _host_lan_ip() -> str | None:
@@ -183,6 +185,7 @@ class Egress:
         self.service: SandboxService | None = None
         self.now = time.time()
         self.sandboxes: list[str] = []
+        self.proxy_urls: dict[str, str] = {}
         self.extra_containers: list[str] = []
         self.extra_networks: list[str] = []
 
@@ -205,10 +208,18 @@ class Egress:
             )
         )
         self.sandboxes.append(info.sandbox_id)
+        if service is not None:
+            # The proxy's address on this sandbox's network, the one the runner wrote into the
+            # sandbox's proxychains config.
+            network = (await self.inspect(info.sandbox_id))["HostConfig"]["NetworkMode"]
+            proxy_ip = await self.ip_on(self.proxy_name, network)
+            self.proxy_urls[info.sandbox_id] = f"http://{proxy_ip}:{_PROXY_PORT}"
         return info.sandbox_id
 
     async def bash(self, sandbox_id: str, script: str, *args: str, timeout: float = 30):
         assert self.service is not None
+        if sandbox_id in self.proxy_urls:
+            script = f"export HTTP_PROXY={self.proxy_urls[sandbox_id]}\n{script}"
         return await self.service.exec(sandbox_id, ["bash", "-c", script, "bash", *args], timeout)
 
     async def inspect(self, container: str) -> dict:
@@ -636,6 +647,21 @@ async def _proxy_decisions(egress: Egress) -> list[dict]:
     ]
 
 
+async def _require_listed_reachable(egress: Egress, sandbox_id: str, target: str) -> None:
+    """The listed destination answers through the proxy, or the test says why not. It SKIPS only
+    when the proxy allowed the tunnel and could not connect (502/504: this host does not let a
+    container reach its own address); anything else, an empty or unexpected answer included,
+    FAILS with what came back (the sandbox did not reach the proxy, or the rule refused it)."""
+    control = await egress.bash(sandbox_id, _PROXY_REQUEST, "10.0.0.1:443")
+    assert control.stdout == "HTTP/1.1 403 Forbidden", f"no answer from the proxy: {control}"
+    answer = await egress.bash(sandbox_id, _PROXY_REQUEST, target)
+    if answer.stdout.startswith("HTTP/1.1 200"):
+        return
+    if answer.stdout.startswith(("HTTP/1.1 502", "HTTP/1.1 504")):
+        pytest.skip(f"this host does not let a container reach its own address: {answer}")
+    pytest.fail(f"the listed destination {target} was not reached through the proxy: {answer}")
+
+
 async def _docker_network_target(egress: Egress, port: int = 7777) -> tuple[str, str]:
     """A TCP echo server in a container on a Docker network the proxy is
     connected to (CollHive's own Postgres, in the product): its DNS alias and
@@ -703,9 +729,8 @@ async def test_an_allowlist_sandbox_reaches_only_its_listed_destinations(egress)
 
         # 1. A listed host:port on a private address: the tunnel opens and the
         #    far end answers (non-HTTP bytes through the CONNECT).
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         listed = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
-        if "200" not in listed.stdout:
-            pytest.skip(f"this host does not let a container reach its own address: {listed}")
         assert listed.stdout == "HTTP/1.1 200 Connection Established ECHO:hi", listed
 
         # 2. The same host, a port nobody listed.
@@ -818,9 +843,7 @@ async def test_a_lost_rules_file_refuses_everything_until_the_sweep_rebuilds_it(
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
             service=SERVICE_SANDBOX,
         )
-        first = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
-        if "200" not in first.stdout:
-            pytest.skip(f"this host does not let a container reach its own address: {first}")
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         egress.rules_file.unlink()
         lost = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
         assert lost.stdout == "HTTP/1.1 503 Service Unavailable", lost
@@ -842,7 +865,11 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends proxych
 # proxychains4 (an LD_PRELOAD connect shim) through the proxy at an IP
 # literal, as the spike did: remote DNS, strict chain. $1 = host, $2 = port.
 _PROXYCHAINS_CALL = (
-    "hp=${HTTP_PROXY#http://}; ip=$(getent hosts ${hp%:*} | cut -d' ' -f1)\n"
+    "hp=${HTTP_PROXY#http://}\n"
+    'case "${hp%:*}" in\n'
+    '*[!0-9.]*) ip=$(getent hosts ${hp%:*} | cut -d" " -f1);;\n'
+    "*) ip=${hp%:*};;\n"
+    "esac\n"
     "cat > /tmp/pc.conf <<C\n"
     "strict_chain\nproxy_dns\nremote_dns_subnet 224\ntcp_read_time_out 8000\n"
     "tcp_connect_time_out 8000\n[ProxyList]\nhttp $ip ${hp##*:}\nC\n"
@@ -887,9 +914,8 @@ async def test_proxychains_reaches_a_listed_tcp_service_and_nothing_else(egress_
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
             service=SERVICE_SANDBOX,
         )
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         listed = await egress.bash(sandbox_id, _PROXYCHAINS_CALL, _HOST_NAME, str(host_port))
-        if listed.stdout.strip().startswith("FAILED"):
-            pytest.skip(f"this host does not let a container reach its own address: {listed}")
         assert listed.stdout.strip() == "ECHO:hi", listed
         for host, port in (
             (_HOST_NAME, str(host_port + 1)),
