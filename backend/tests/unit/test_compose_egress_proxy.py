@@ -74,3 +74,34 @@ def test_the_image_creates_the_rules_directory_owned_by_the_runner_user():
     dockerfile = (_COMPOSE.parent / "backend" / "Dockerfile").read_text()
     directory = str(PurePosixPath(EGRESS_RULES_FILE).parent)
     assert f"mkdir -p {directory} && chown collhive:collhive {directory}" in dockerfile
+
+
+def test_the_refusal_report_volume_is_written_by_the_proxy_and_read_only_on_the_runner():
+    """The proxy's report of refused hosts lives on its own named volume at the fixed
+    path (backend/constants.py EGRESS_REPORTS_FILE's directory): read-write on the proxy,
+    read-only on the runner, on no other service."""
+    from pathlib import PurePosixPath
+
+    from backend.constants import EGRESS_REPORTS_FILE
+
+    compose = _compose()
+    directory = str(PurePosixPath(EGRESS_REPORTS_FILE).parent)
+    assert "egress_reports" in compose["volumes"]
+    users = {
+        name: [v for v in service.get("volumes", []) if v.startswith("egress_reports:")]
+        for name, service in compose["services"].items()
+    }
+    assert {name: mounts for name, mounts in users.items() if mounts} == {
+        "sandbox-runner": [f"egress_reports:{directory}:ro"],
+        "egress-proxy": [f"egress_reports:{directory}"],
+    }
+
+
+def test_the_image_creates_the_report_directory_owned_by_the_proxy_user():
+    from pathlib import PurePosixPath
+
+    from backend.constants import EGRESS_REPORTS_FILE
+
+    dockerfile = (_COMPOSE.parent / "backend" / "Dockerfile").read_text()
+    directory = str(PurePosixPath(EGRESS_REPORTS_FILE).parent)
+    assert f"mkdir -p {directory} && chown collhive:collhive {directory}" in dockerfile

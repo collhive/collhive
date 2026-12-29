@@ -2874,6 +2874,22 @@ EGRESS_RULES_FILE_VERSION = 1
 # The most entries one allowlist rule may carry, and the longest entry.
 EGRESS_RULE_MAX_ENTRIES = 64
 EGRESS_RULE_ENTRY_MAX_LENGTH = 270
+# What the egress proxy reports back about the destinations it refused, for the rules that carry
+# a `report_key` (a workspace with a site allowlist): ONE JSON file on its own volume
+# (`docker-compose.prod.yml`: `egress_reports`, read-write on the proxy, read-only on the sandbox
+# runner, which serves it at `GET /egress/refusals`). A fixed path, deliberately not an env var.
+# See `backend/egress_proxy/refusal_report.py`.
+EGRESS_REPORTS_FILE = "/run/collhive-egress-reports/refusals.json"
+EGRESS_REPORTS_FILE_VERSION = 1
+# The most hosts counted per report key (the oldest `last_seen` is dropped past it), the most keys
+# (the key with the oldest activity is dropped), the file's hard size cap (the oldest hosts go
+# first) and how often a changed report is written.
+EGRESS_REPORT_MAX_HOSTS = 200
+EGRESS_REPORT_MAX_KEYS = 64
+EGRESS_REPORTS_FILE_MAX_BYTES = 2 * 1024 * 1024
+EGRESS_REPORT_FLUSH_SECONDS = 10.0
+# The sandbox runner's own reading of the file: it serves at most this much.
+EGRESS_REPORTS_READ_MAX_BYTES = EGRESS_REPORTS_FILE_MAX_BYTES
 # The Docker network label holding a sandbox network's rule (compact JSON):
 # what the runner rebuilds the rules file from after a restart.
 ENVIRONMENT_LABEL_EGRESS_RULE = "collhive.egress_rule"
@@ -3850,7 +3866,7 @@ ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX = 1000
 EGRESS_RULES_FILE_DENIED_NETWORKS_BUDGET = 4096
 EGRESS_RULES_FILE_MAX_BYTES = (
     ENVIRONMENT_MAX_SANDBOXES_TOTAL_MAX
-    * (EGRESS_RULE_MAX_ENTRIES * (EGRESS_RULE_ENTRY_MAX_LENGTH + 3) + 100)
+    * (EGRESS_RULE_MAX_ENTRIES * (EGRESS_RULE_ENTRY_MAX_LENGTH + 3) + 200)
     + EGRESS_RULES_FILE_DENIED_NETWORKS_BUDGET * 48
     + 1024
 )

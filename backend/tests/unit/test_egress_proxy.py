@@ -31,6 +31,7 @@ from backend.constants import (
     EGRESS_PROXY_MAX_CONNECTIONS_PER_SOURCE,
 )
 from backend.egress_proxy.proxy import ConnectionLog, EgressProxy, ProxyLimits
+from backend.egress_proxy.refusal_report import RefusalReport
 from backend.egress_proxy.rules import port_allowed, public_address, public_addresses
 from backend.egress_proxy.rules_file import RulesDocument
 from backend.egress_proxy.sandbox_rules import public_web_rule
@@ -250,6 +251,7 @@ async def _proxy(
     connector: Connector,
     *,
     rules: StaticRules | None = None,
+    report: RefusalReport | None = None,
     **limits: float | int,
 ) -> AsyncIterator[tuple[EgressProxy, int]]:
     proxy = EgressProxy(
@@ -257,6 +259,7 @@ async def _proxy(
         connector=connector,
         limits=ProxyLimits(**limits),
         rules=rules or public_web_for_loopback(),
+        report=report,
     )
     server = await proxy.start("127.0.0.1", 0)
     try:

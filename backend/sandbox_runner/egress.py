@@ -56,6 +56,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping
 from ipaddress import IPv4Network
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -63,6 +64,7 @@ from backend.constants import (
     EGRESS_MIN_DOCKER_ENGINE_VERSION,
     EGRESS_PROXY_ALIAS,
     EGRESS_PROXY_CONTAINER_LABEL,
+    EGRESS_REPORTS_READ_MAX_BYTES,
     ENV_EGRESS_PROXY_CONTAINER,
     ENV_ENVIRONMENT_SANDBOX_NETWORK_POOL,
     ENVIRONMENT_LABEL_CREATED_AT,
@@ -587,3 +589,25 @@ class SandboxNetworks:
             if await self.close(key):
                 removed.append(key)
         return removed
+
+
+#: The report `GET /egress/refusals` answers when the proxy has written none.
+EMPTY_REFUSAL_REPORT = b'{"version":1,"refusals":{}}'
+
+
+def read_refusal_report(path: Path) -> bytes:
+    """The proxy's refusal report file as it is, or the empty report when it is missing,
+    unreadable or over `EGRESS_REPORTS_READ_MAX_BYTES` (the proxy caps it; a bigger one is not
+    its). Not interpreted: the backend parses it."""
+    try:
+        with open(path, "rb") as handle:
+            content = handle.read(EGRESS_REPORTS_READ_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return EMPTY_REFUSAL_REPORT
+    except OSError as exc:
+        logger.warning("the egress refusal report could not be read (%s)", exc.strerror or exc)
+        return EMPTY_REFUSAL_REPORT
+    if len(content) > EGRESS_REPORTS_READ_MAX_BYTES:
+        logger.warning("the egress refusal report is over its size cap; ignoring it")
+        return EMPTY_REFUSAL_REPORT
+    return content or EMPTY_REFUSAL_REPORT
