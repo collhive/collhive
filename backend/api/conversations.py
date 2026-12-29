@@ -49,6 +49,7 @@ from backend.schemas.conversations import (
     ActiveTurnChoiceOut,
     ActiveTurnOut,
     ActiveTurnQuestionOut,
+    AnswerCheckOut,
     BranchFromAnswerRequest,
     BranchFromRunRequest,
     BranchFromRunResult,
@@ -72,10 +73,10 @@ from backend.schemas.conversations import (
     UserChoiceSecretOut,
 )
 from backend.schemas.usage import ConversationUsageOut
+from backend.services import answer_checks, message_secrets, prompt_history, save_as_suggestion
 from backend.services import attachment_uploads as uploads
 from backend.services import conversation_groups as groups_svc
 from backend.services import conversations as svc
-from backend.services import message_secrets, prompt_history, save_as_suggestion
 from backend.services.active_turns import read_live_turn
 from backend.services.actor import Actor
 from backend.services.chat_turn import conversation_files_allowed
@@ -250,6 +251,32 @@ async def branch_from_answer(
     except ConflictError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, e.detail or str(e)) from e
     return BranchFromRunResult(conversation_id=new_id, title=title)
+
+
+@router.post("/{conversation_id}/messages/{message_id}/answer-check", response_model=AnswerCheckOut)
+async def check_answer(
+    conversation_id: UUID,
+    message_id: UUID,
+    actor: Actor = Depends(get_current_user_dual),
+) -> AnswerCheckOut:
+    """Run the Answer check of one answer (a second model reviews it) and return its result.
+
+    404 for a conversation that is not the caller's and for a message that is not in it
+    (indistinguishable). 409 with ``detail.code`` ``check_not_available``, ``check_already_done``,
+    ``check_running`` or ``check_no_model`` when no check may start; 502 when the reviewing
+    model gave nothing usable (nothing is stored; the button is offered again)."""
+    try:
+        return await answer_checks.check_answer(
+            actor, conversation_id, message_id, visibility_of(actor)
+        )
+    except NotFoundError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+    except ConflictError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, e.detail or str(e)) from e
+    except answer_checks.AnswerCheckFailedError as e:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, {"code": "check_failed", "message": str(e)}
+        ) from e
 
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)

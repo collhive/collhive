@@ -14,7 +14,11 @@ answer, in its own ordered list; there is no workspace-wide setting and no fallb
   cascades). Unlike the persona's own list it may be empty: empty means the persona offers no
   check.
 
-Downgrade drops the table (every persona's check list goes with it).
+* ``message_answer_checks``: the check of one answer - one row per message, a claim
+  (``running``) and then the verdict (``done``), its JSON sealed with the owner's key like the
+  message text; cascades with the message.
+
+Downgrade drops both tables (every persona's check list and every stored verdict go with them).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ branch_labels = None
 depends_on = None
 
 _ENTRIES = "persona_check_model_entries"
+_CHECKS = "message_answer_checks"
 
 
 def upgrade() -> None:
@@ -64,6 +69,43 @@ def upgrade() -> None:
     op.create_index(f"ix_{_ENTRIES}_model_id", _ENTRIES, ["model_id"])
     op.create_index(f"ix_{_ENTRIES}_chain_id", _ENTRIES, ["chain_id"])
 
+    op.create_table(
+        _CHECKS,
+        sa.Column(
+            "message_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("messages.id", ondelete="CASCADE"),
+            primary_key=True,
+        ),
+        sa.Column(
+            "user_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("status", sa.Text(), nullable=False),
+        sa.Column("claim_token", UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "claimed_at",
+            sa.TIMESTAMP(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
+        sa.Column("result", sa.LargeBinary(), nullable=True),
+        sa.Column("model", sa.Text(), nullable=True),
+        sa.Column("audit_event_id", UUID(as_uuid=True), nullable=True),
+        sa.Column(
+            "created_at",
+            sa.TIMESTAMP(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
+        sa.CheckConstraint("status IN ('running', 'done')", name=f"ck_{_CHECKS}_status"),
+        sa.CheckConstraint("(status = 'done') = (result IS NOT NULL)", name=f"ck_{_CHECKS}_result"),
+    )
+    op.create_index(f"ix_{_CHECKS}_user_id", _CHECKS, ["user_id"])
+
 
 def downgrade() -> None:
+    op.drop_table(_CHECKS)
     op.drop_table(_ENTRIES)

@@ -17,6 +17,7 @@ from backend.db.models.conversations import (  # noqa: F401
     Conversation,
     ConversationPersona,
     Message,
+    MessageAnswerCheck,
 )
 from backend.db.models.credentials import (  # noqa: F401
     LlmProviderCredential,

@@ -2551,6 +2551,65 @@
         }
       }
     },
+    "/api/conversations/{conversation_id}/messages/{message_id}/answer-check": {
+      "post": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Check Answer",
+        "description": "Run the Answer check of one answer (a second model reviews it) and return its result.\n\n404 for a conversation that is not the caller's and for a message that is not in it\n(indistinguishable). 409 with ``detail.code`` ``check_not_available``, ``check_already_done``,\n``check_running`` or ``check_no_model`` when no check may start; 502 when the reviewing\nmodel gave nothing usable (nothing is stored; the button is offered again).",
+        "operationId": "check_answer_api_conversations__conversation_id__messages__message_id__answer_check_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Message Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}": {
       "get": {
         "tags": [
@@ -18569,6 +18628,93 @@
         "title": "AlwaysOnToolResponse",
         "description": "A tool the Built-in tab lists but an admin cannot attach or configure:\nit is offered automatically (``read_more``)."
       },
+      "AnswerCheckIssueOut": {
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "minor",
+              "major",
+              "critical"
+            ],
+            "title": "Severity"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "problem": {
+            "type": "string",
+            "title": "Problem"
+          },
+          "quote_matched": {
+            "type": "boolean",
+            "title": "Quote Matched",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "severity",
+          "quote",
+          "problem"
+        ],
+        "title": "AnswerCheckIssueOut",
+        "description": "One problem the Answer check found in an answer."
+      },
+      "AnswerCheckOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "available",
+              "running",
+              "done"
+            ],
+            "title": "State"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "holds_up",
+                  "doubts",
+                  "likely_wrong"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerCheckIssueOut"
+            },
+            "type": "array",
+            "title": "Issues",
+            "default": []
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "AnswerCheckOut",
+        "description": "The state of an answer's Answer check, for the thread under the answer.\n\n``available``: the button is offered. ``running``: a check is in progress (the client\nreads again until it changes). ``done``: ``verdict`` and ``issues`` are the stored\nresult and ``usage`` what the check used (by the viewer's Show-usage boxes).\nNull on a message that offers no check."
+      },
       "ArgvGroup": {
         "properties": {
           "when": {
@@ -30441,6 +30587,16 @@
             "type": "boolean",
             "title": "Summary Note",
             "default": false
+          },
+          "answer_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnswerCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

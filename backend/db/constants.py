@@ -425,6 +425,14 @@ class TraceEventType(StrEnum):
     AUTOMATION_RENAMED = "automation_renamed"
 
 
+class AnswerCheckStatus(StrEnum):
+    """``message_answer_checks.status``: a check in progress (the claim) or finished (the
+    verdict is stored)."""
+
+    RUNNING = "running"
+    DONE = "done"
+
+
 class TurnStatus(StrEnum):
     """A chat turn's explicit state on its prompt (``messages.turn_status``;
     The prompt is stored and waits for
@@ -1127,6 +1135,7 @@ class TraceActor(StrEnum):
     title_generator — the conversation title's model call (its retries send
                    no `recovery` frame)
     summariser   — the rolling summary's model call
+    answer_checker — the Answer check's model call
     """
 
     SUPERVISOR = "supervisor"
@@ -1136,6 +1145,7 @@ class TraceActor(StrEnum):
     AUTOMATION = "automation"
     TITLE_GENERATOR = "title_generator"
     SUMMARISER = "summariser"
+    ANSWER_CHECKER = "answer_checker"
 
 
 class AutomationBlockKind(StrEnum):
