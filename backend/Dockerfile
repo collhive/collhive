@@ -73,7 +73,7 @@ FROM python:3.13-slim AS runtime
 # have free, and which is NOT guaranteed stable across a base-image bump.
 # Pinning it here makes "chown -R 10001:10001 <dir>" a stable, documented,
 # one-time operator step (DEPLOYMENT.md's install + upgrade sections,
-# update.sh) instead of a moving target.
+# collhive.sh) instead of a moving target.
 RUN groupadd --system --gid 10001 collhive && \
     useradd --system --uid 10001 --gid collhive --home-dir /app --shell /usr/sbin/nologin collhive
 

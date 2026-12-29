@@ -53,8 +53,8 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-production}
       PUBLIC_URL: ${PUBLIC_URL:-https://${DOMAIN:?Set DOMAIN in .env}}
       # Bare hostnames, passed through in addition to PUBLIC_URL above -- docker-entrypoint.sh compares these two directly and
-      # refuses to start if they're equal, the SAME failure update.sh's own preflight
-      # catches before an UPGRADE, but a fresh `docker compose up` never runs update.sh at
+      # refuses to start if they're equal, the SAME failure collhive.sh update's own preflight
+      # catches before an UPGRADE, but a fresh `docker compose up` never runs collhive.sh at
       # all. Deliberately empty-default (`:-`, not `:?`) rather than required: a
       # caddy-less "Replacing Caddy with an existing ingress" topology may not set
       # ADMIN_DOMAIN at all, and the entrypoint's own check treats "either unset" as
@@ -329,7 +329,7 @@ services:
   #   docker compose up -d
   #
   # (`--profile chat-runners up -d --scale chat-runner=3` works for a one-off, but
-  # is NOT remembered: update.sh reads COMPOSE_PROFILES and CHAT_RUNNER_REPLICAS.)
+  # is NOT remembered: collhive.sh update reads COMPOSE_PROFILES and CHAT_RUNNER_REPLICAS.)
   #
   # Same image, `PROCESS_ROLE=worker` with `WORKER_ROLES=chat` (this process runs
   # chat turns and nothing else, no HTTP). It needs everything a turn needs - the
@@ -349,7 +349,7 @@ services:
       backend:
         condition: service_started
     command: ["python", "-m", "backend.worker"]
-    # How many replicas `docker compose up` (and update.sh) keeps - persisted in
+    # How many replicas `docker compose up` (and collhive.sh update) keeps - persisted in
     # .env as CHAT_RUNNER_REPLICAS, so an upgrade does not drop back to one.
     deploy:
       replicas: ${CHAT_RUNNER_REPLICAS:-1}

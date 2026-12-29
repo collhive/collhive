@@ -16,7 +16,7 @@ We will acknowledge the report, work on the fix in a private advisory, and credi
 
 ## Supported versions
 
-Fixes go into the latest release. Upgrade with `./update.sh` (see [DEPLOYMENT.md](DEPLOYMENT.md)).
+Fixes go into the latest release. Upgrade with `./collhive.sh update` (an install that predates `collhive.sh` first downloads it from the release page and checks it against `SHA256SUMS`; see [DEPLOYMENT.md](DEPLOYMENT.md)).
 
 ## What counts
 

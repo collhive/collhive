@@ -11,7 +11,7 @@
           "health"
         ],
         "summary": "Health",
-        "description": "The platform's health.\n\n``probe=liveness`` (the container healthcheck and ``update.sh``'s upgrade\ngate) judges the PROCESS only: the database and the bus. The default also\nreports ``chat_runner`` - no runner alive, or chat\nturns waiting too long - which drives ``degraded`` and the dashboard pill but\nis informational for the container: a web replica is not broken because no\nrunner is up, and an upgrade must not wait on (or fail for) one. It also reports\n``sandbox_runners``: ``down`` when an enabled sandbox runner that records\nuse failed its last health check - informational in the same way.",
+        "description": "The platform's health.\n\n``probe=liveness`` (the container healthcheck and ``collhive.sh update``'s upgrade\ngate) judges the PROCESS only: the database and the bus. The default also\nreports ``chat_runner`` - no runner alive, or chat\nturns waiting too long - which drives ``degraded`` and the dashboard pill but\nis informational for the container: a web replica is not broken because no\nrunner is up, and an upgrade must not wait on (or fail for) one. It also reports\n``sandbox_runners``: ``down`` when an enabled sandbox runner that records\nuse failed its last health check - informational in the same way.",
         "operationId": "health_api_health_get",
         "parameters": [
           {

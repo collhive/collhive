@@ -77,7 +77,7 @@ A manual "Run now" click and an inbound automation webhook both execute **on the
 
 ### Chat runners
 
-A chat turn is never run by the process that received the prompt. It is stored as queued, and a chat runner claims it and runs it. `all` mode has one runner in-process, with `CHAT_RUNNER_CONCURRENCY` (default 32) slots. For more capacity, add runner containers: the shipped compose file has a `chat-runner` service in the `chat-runners` profile, a `worker` with `WORKER_ROLES=chat`. Turn it on in `.env`, so `update.sh` keeps it on every upgrade:
+A chat turn is never run by the process that received the prompt. It is stored as queued, and a chat runner claims it and runs it. `all` mode has one runner in-process, with `CHAT_RUNNER_CONCURRENCY` (default 32) slots. For more capacity, add runner containers: the shipped compose file has a `chat-runner` service in the `chat-runners` profile, a `worker` with `WORKER_ROLES=chat`. Turn it on in `.env`, so `collhive.sh update` keeps it on every upgrade:
 
 ```bash
 COMPOSE_PROFILES=chat-runners      # chat-runners,environments when both
@@ -284,7 +284,7 @@ The run lock has to be released on the exact connection that acquired it (a data
 | `CHAT_RUNNER_CONCURRENCY` | 32 | How many chat turns one chat runner runs at once (its slots). |
 | `CHAT_RUNNER_POLL_SECONDS` | 3 seconds | How often a chat runner looks at the queue without a wake-up. |
 | `CHAT_QUEUE_STALL_SECONDS` | 60 seconds | `/api/health`'s `chat_runner` check is down when a turn a runner could take has waited longer than this. |
-| `COMPOSE_PROFILES`, `CHAT_RUNNER_REPLICAS` | unset, 1 | Compose-level, in `.env`: turn on the `chat-runners` (and `environments`) profile, and how many `chat-runner` containers to keep. `update.sh` reads both. |
+| `COMPOSE_PROFILES`, `CHAT_RUNNER_REPLICAS` | unset, 1 | Compose-level, in `.env`: turn on the `chat-runners` (and `environments`) profile, and how many `chat-runner` containers to keep. `collhive.sh update` reads both. |
 | `BUS_DATABASE_URL` | unset (`DATABASE_URL`) | A direct Postgres URL for the live bus's LISTEN connection, needed only when `DATABASE_URL` goes through PgBouncer in transaction mode. See [DEPLOYMENT.md, "The live bus"](../../DEPLOYMENT.md#the-live-bus). |
 | `WORKER_SCHEMA_WAIT_RETRIES` | 60 | How many times a `worker` retries waiting for the schema to reach the migration head before giving up; see "Migrations" below. |
 | `WORKER_SCHEMA_WAIT_POLL_SECONDS` | 5 seconds | How long a `worker` sleeps between those retries. 60 × 5s = 5 minutes by default. |
