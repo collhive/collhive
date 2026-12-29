@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
@@ -116,12 +117,14 @@ class FollowUpAsker:
         return streamed(fn)
 
 
-async def _drive(runner, session_factory, user, conv, asker, world) -> tuple[Viewer, Viewer]:
+async def _drive(
+    runner, session_factory, user, conv, asker, world, frame=None
+) -> tuple[Viewer, Viewer]:
     """The whole turn: ask, type the secret, approve every tool card. Returns the last viewer."""
     p1, p2 = patched(asker, world)
     asked = Viewer()
     with p1, p2:
-        start(runner, session_factory, user, conv.id, asked)
+        start(runner, session_factory, user, conv.id, asked, frame)
         card = await until_prompt(runner, asked, "user_choice_prompt")
         viewer = Viewer()
         assert await give_secret(runner, user, card, viewer)
@@ -467,3 +470,164 @@ async def test_a_fresh_value_survives_the_housekeeping_pass(session_factory, run
         await turn_secrets.expire()
         assert await turn_secrets.count(conv.id, prompt.id, user.id) == 1
         await finish(runner)
+
+
+@pytest.mark.asyncio
+async def test_no_debug_payload_holds_the_value(session_factory, runner):
+    from backend.activity.tracked_model import TrackedModel
+    from backend.tests.integration.test_paused_turns import PROMPT
+
+    world, user, conv = await secret_world(session_factory)
+    async with session_factory() as s:  # the per-user DEBUG grant
+        await s.execute(text("UPDATE users SET debug_enabled = true WHERE id = :i"), {"i": user.id})
+        await s.commit()
+    user.debug_enabled = True
+    asker = FollowUpAsker("read_file", {"path": "state.txt"})
+
+    def exec_result(argv):
+        for sid in world.runner.files:
+            world.runner.put(sid, "/work/state.txt", f"saved {PASSWORD}".encode())
+        return ExecResponse(outcome="completed", exit_code=0, stdout=f"hi {PASSWORD}", stderr="")
+
+    world.runner.exec_result = exec_result
+    frame = {"message": PROMPT, "conversation_id": str(conv.id), "debug": True}
+    plain_model = asker.model
+    asker.model = lambda: TrackedModel(plain_model())  # builds the llm_request_payload
+    asked, last = await _drive(runner, session_factory, user, conv, asker, world, frame)
+    records = await every_record(session_factory)
+    frames = json.dumps([f for v in (asked, last) for f in v.frames], default=str)
+    assert "llm_request_payload" in records + frames  # the debug payloads were produced
+    assert not holds(records) and not holds(frames) and not holds("\n".join(asker.seen))
+
+
+# --- the age pass of expire never undoes a clear or a newer seal -------------------------------
+
+
+async def _paused_with_two_values(session_factory, runner):
+    from datetime import UTC, datetime, timedelta
+
+    from backend.db.models.conversations import Message
+    from backend.services.turn_secrets import TurnSecret
+
+    world, user, conv = await secret_world(session_factory)
+    p1, p2 = patched(SignsIn(), world)
+    viewer = Viewer()
+    stack = ExitStack()
+    stack.enter_context(p1)
+    stack.enter_context(p2)
+    start(runner, session_factory, user, conv.id, viewer)
+    card = await until_prompt(runner, viewer, "user_choice_prompt")
+    v2 = Viewer()
+    assert await give_secret(runner, user, card, v2)
+    await until_prompt(runner, v2, "tool_confirm_prompt")
+    prompt = await prompt_row(session_factory, conv.id)
+    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    new = datetime.now(UTC).isoformat()
+    async with session_factory() as s:
+        blob = await turn_secrets._seal(
+            s,
+            [
+                TurnSecret(1, "OLDVALUE-1", "sign_in", "x", None, "c1", old),
+                TurnSecret(2, "FRESHVALUE-2", "sign_in", "x", None, "c2", new),
+            ],
+            user.id,
+        )
+        await s.execute(
+            text("UPDATE messages SET secret_answers = :b WHERE id = :i"),
+            {"b": blob, "i": prompt.id},
+        )
+        await s.commit()
+    del Message
+    return stack, user, conv, prompt
+
+
+@pytest.mark.asyncio
+async def test_expire_does_not_write_back_a_value_cleared_meanwhile(session_factory, runner):
+    stack, user, conv, prompt = await _paused_with_two_values(session_factory, runner)
+    real_open = turn_secrets._open
+    state = {"done": False}
+
+    async def racing_open(db, blob, owner):
+        if not state["done"]:
+            state["done"] = True
+            await turn_secrets.clear(prompt.id)  # the turn ends right now
+        return await real_open(db, blob, owner)
+
+    try:
+        with patch.object(turn_secrets, "_open", racing_open):
+            await turn_secrets.expire()
+        row = await prompt_row(session_factory, conv.id)
+        assert row.secret_answers is None
+        await finish(runner)
+    finally:
+        stack.close()
+
+
+@pytest.mark.asyncio
+async def test_expire_does_not_overwrite_a_newer_seal(session_factory, runner):
+    stack, user, conv, prompt = await _paused_with_two_values(session_factory, runner)
+    real_open = turn_secrets._open
+    state = {"done": False}
+
+    async def racing_open(db, blob, owner):
+        if not state["done"]:
+            state["done"] = True
+            async with session_factory() as s:  # another answer seals a third value meanwhile
+                await turn_secrets.seal_in(
+                    s,
+                    conv.id,
+                    prompt.id,
+                    user.id,
+                    value="THIRDVALUE-3",
+                    tool="sign_in",
+                    server_id="x",
+                    origin=None,
+                    call_id="c3",
+                )
+                await s.commit()
+        return await real_open(db, blob, owner)
+
+    try:
+        with patch.object(turn_secrets, "_open", racing_open):
+            await turn_secrets.expire()
+        held = await turn_secrets.read(conv.id, prompt.id, user.id)
+        assert "THIRDVALUE-3" in [s.value for s in held.values()]
+        await finish(runner)
+    finally:
+        stack.close()
+
+
+# --- a workspace update that offers exec marks its live sessions ------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_offers_exec_again_marks_the_live_sessions(session_factory, runner):
+    world, user, conv = await secret_world(session_factory)
+    await _secret_turn(runner, session_factory, user, conv, SignsIn(), world)
+    async with session_factory() as s:
+        admin = await make_user(s, is_admin=True)
+        await s.commit()
+    env_id = world.environment.id
+
+    async def flags():
+        async with session_factory() as s:
+            return list(
+                (
+                    await s.execute(
+                        text(
+                            "SELECT offered_model_code FROM environment_sessions "
+                            "WHERE environment_id = :e AND status <> 'ended'"
+                        ),
+                        {"e": env_id},
+                    )
+                ).scalars()
+            )
+
+    assert await flags() == [False]
+    # Exec on is refused while a tool takes a secret; dropping the secret tool is what offers it.
+    await environments_svc.update_execution_environment(
+        make_actor(admin),
+        env_id,
+        ExecutionEnvironmentPatch(exec_tool_enabled=True, tools=[plain_sign_in()]),
+    )
+    assert await flags() == [True]

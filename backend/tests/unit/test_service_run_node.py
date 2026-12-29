@@ -548,3 +548,16 @@ def test_context_secrets_serialises_to_names_only(tmp_path):
     assert "sk-live-123456" not in json.dumps(doc)
     # Spreading copies the enumerable values: the shim's scrub is what keeps them out.
     assert "sk-live-123456" not in doc["result"]["spread"]
+
+
+def test_a_typed_value_of_any_length_is_scrubbed_from_logs_and_the_result(tmp_path):
+    source = """
+    import { tool } from "collhive";
+    export const sign = tool({ description: "Sign." }, (context) => {
+      context.log("the code is 42");
+      return { echoed: "code 42 / 4%202" };
+    });
+    """
+    doc, _, _ = _run(tmp_path, source, "sign", context={**CTX, "typed_values": ["42"]})
+    assert doc["ok"] is True
+    assert "42" not in json.dumps(doc) and "[redacted]" in json.dumps(doc)

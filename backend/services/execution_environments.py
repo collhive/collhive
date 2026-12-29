@@ -62,7 +62,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.constants import ENVIRONMENT_DELETE_IMAGE_CLEANUP_TIMEOUT_SECONDS, EnvironmentGpu
@@ -70,10 +70,15 @@ from backend.db.constants import (
     AdminActionStatus,
     AdminActionType,
     EnvironmentSessionEndReason,
+    EnvironmentSessionStatus,
     McpServerKind,
 )
 from backend.db.models.configuration import McpServer, Skill, SkillTool
-from backend.db.models.environments import EnvironmentTool, ExecutionEnvironment
+from backend.db.models.environments import (
+    EnvironmentSession,
+    EnvironmentTool,
+    ExecutionEnvironment,
+)
 from backend.environments import helper_files as helper_rules
 from backend.environments.image import definition_image_hash
 from backend.environments.manifest import environment_manifest, takes_secrets
@@ -640,9 +645,10 @@ async def update_execution_environment(
         )
         # The workspace now takes secrets and did not: its live sessions may hold code the model
         # ran in them, so they end and the next one starts clean (after the commit, below).
-        became_secret = not takes_secrets(stored_schemas) and takes_secrets(
+        takes_after = takes_secrets(
             [t.input_schema for t in body.tools] if body.tools is not None else stored_schemas
         )
+        became_secret = not takes_secrets(stored_schemas) and takes_after
 
         hash_before = definition_image_hash(environment)
         helper_files_before = helper_rules.audit_summary(environment.helper_files or [])
@@ -753,6 +759,17 @@ async def update_execution_environment(
             server.manifest_refreshed_at = now
         server.updated_at = now
         environment.updated_at = now
+        if not takes_after:
+            # The manifest now offers exec / write_file: a live session may be (or become) one the
+            # model runs code in, so it never gets a secret later - same transaction as the save.
+            await db.execute(
+                update(EnvironmentSession)
+                .where(
+                    EnvironmentSession.environment_id == environment_id,
+                    EnvironmentSession.status != EnvironmentSessionStatus.ENDED.value,
+                )
+                .values(offered_model_code=True)
+            )
         build_id = None
         if definition_image_hash(environment) != hash_before or moved:
             build_id = (await queue_build(db, environment, actor.id)).id

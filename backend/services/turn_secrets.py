@@ -240,11 +240,13 @@ async def expire() -> int:
                 logger.warning("A turn's typed secrets cannot be read", exc_info=True)
                 kept, every = [], [None]
             if len(kept) != len(every):
-                await db.execute(
+                # Conditional on the blob read above: a turn that ended (cleared) or a newer seal
+                # in the meantime changes it, and then nothing is written back.
+                rewritten = await db.execute(
                     sa.update(Message)
-                    .where(Message.id == prompt_id)
+                    .where(Message.id == prompt_id, Message.secret_answers == blob)
                     .values(secret_answers=await _seal(db, kept, owner))
                 )
-                cleared += 1
+                cleared += rewritten.rowcount or 0
         await db.commit()
         return cleared

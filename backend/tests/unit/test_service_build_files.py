@@ -29,7 +29,7 @@ BASE = "debian:trixie-slim"
 # Print them with: image_hash(BASE, ["jq"], python_enabled=True, pip_packages=["requests==2.32.3"],
 # service_runtime_version=SERVICE_RUNTIME_VERSION) (python) and the node call in the test below.
 _PYTHON_SERVICE_HASH = "2b1a74ee66db5592428a1a46dba656e33f341490160bf69c3e3c9aa4e4a70d9b"
-_NODE_SERVICE_HASH = "0c00026a95aa2cbaf783e9ad8768d536825c7edf9e695641c878216dc47984ec"
+_NODE_SERVICE_HASH = "10a5c74ab7884003e417e154a9d6d0616b4cfee4d85c1909b141605e475c854d"
 
 _counter = iter(range(1, 10_000))
 

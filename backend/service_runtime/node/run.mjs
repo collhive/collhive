@@ -558,9 +558,12 @@ function secretsOf(raw) {
   if (raw && typeof raw.secrets === "object" && raw.secrets) {
     for (const value of Object.values(raw.secrets)) if (typeof value === "string" && value) own.push(value);
   }
+  // What the employee typed for THIS call (secret parameters): scrubbed whatever its length.
+  const typed = raw && Array.isArray(raw.typed_values) ? raw.typed_values.filter((v) => typeof v === "string" && v) : [];
   const found = [...plain, ...own, ...plain.map(encodeURIComponent), ...own.map(encodeURIComponent)];
   if (cred && cred.scheme === "basic" && plain.length) found.push(Buffer.from(plain[0]).toString("base64"));
-  return [...new Set(found.filter((v) => v.length >= MIN_SECRET_CHARS))].sort((a, b) => b.length - a.length);
+  const kept = found.filter((v) => v.length >= MIN_SECRET_CHARS);
+  return [...new Set([...kept, ...typed, ...typed.map(encodeURIComponent)])].sort((a, b) => b.length - a.length);
 }
 
 const SCALARS = {
