@@ -161,8 +161,9 @@ class World:
             call_id=call_id,
         )
 
-    async def pid(self, sandbox_id: str) -> int:
-        return int((await self.sh(sandbox_id, "cat /work/daemon.pid")).stdout.strip())
+    async def pid(self, sandbox_id: str, service: SandboxService | None = None) -> int:
+        out = await self.sh(sandbox_id, "cat /work/daemon.pid", service=service)
+        return int(out.stdout.strip())
 
     async def generations(self, sandbox_id: str, service: SandboxService | None = None) -> dict:
         out = await self.sh(sandbox_id, f'printf %s "${ENVIRONMENT_DAEMONS_ENV}"', service=service)
@@ -413,8 +414,10 @@ async def test_a_restarted_runner_restarts_the_daemons_and_keeps_work(world):
         assert told.stdout.strip() == "survives"
         assert told.daemons_restarted == ["web"]
         # The old process is gone and a new one wrote its pid.
-        assert await world.pid(sandbox_id) != old_pid
-        gone = await world.sh(sandbox_id, f"[ -d /proc/{old_pid} ] && echo alive || echo gone")
+        assert await world.pid(sandbox_id, service=fresh) != old_pid
+        gone = await world.sh(
+            sandbox_id, f"[ -d /proc/{old_pid} ] && echo alive || echo gone", service=fresh
+        )
         assert gone.stdout.strip() == "gone"
     finally:
         with contextlib.suppress(Exception):
