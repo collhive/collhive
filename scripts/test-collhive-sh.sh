@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/test-update-sh.sh — exercises update.sh
-# end to end with --dry-run and --assets-dir, against fake deployment
+# scripts/test-collhive-sh.sh — exercises collhive.sh (`update`, and `install`) and the
+# update.sh stand-in end to end with --dry-run and --assets-dir, against fake deployment
 # directories and a stub docker/curl on PATH (a shell function recording every call). No
 # bats dependency, plain bash -- each test is a function; a PASS/FAIL tally prints at the
 # end and the script exits 1 if anything failed.
@@ -17,9 +17,11 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-UPDATE_SH="$REPO_ROOT/update.sh"
+COLLHIVE_SH="$REPO_ROOT/collhive.sh"
+STANDIN_SH="$REPO_ROOT/update.sh"
 
-[[ -f "$UPDATE_SH" ]] || { echo "FATAL: $UPDATE_SH not found" >&2; exit 1; }
+[[ -f "$COLLHIVE_SH" ]] || { echo "FATAL: $COLLHIVE_SH not found" >&2; exit 1; }
+[[ -f "$STANDIN_SH" ]] || { echo "FATAL: $STANDIN_SH not found" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -555,6 +557,10 @@ cat > "$FIXTURES/assets-v1/update.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "FIXTURE-UPDATE-SH-v1"
 EOF
+cat > "$FIXTURES/assets-v1/collhive.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "FIXTURE-COLLHIVE-SH-v1"
+EOF
 
 cp -r "$FIXTURES/assets-v1/." "$FIXTURES/assets-v2/"
 sed -i 's/collhive-backend:1.0.0/collhive-backend:2.0.0/' "$FIXTURES/assets-v2/docker-compose.yml"
@@ -580,6 +586,10 @@ cat > "$FIXTURES/assets-v2/update.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "FIXTURE-UPDATE-SH-v2"
 EOF
+cat > "$FIXTURES/assets-v2/collhive.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "FIXTURE-COLLHIVE-SH-v2"
+EOF
 
 # A more realistic Caddyfile shape (two reverse_proxy lines per site block, matching the
 # real Caddyfile) than assets-v1/v2's above, purely for
@@ -591,9 +601,11 @@ mkdir -p "$FIXTURES/rp-v1" "$FIXTURES/rp-v2"
 cp "$FIXTURES/assets-v1/docker-compose.yml" "$FIXTURES/rp-v1/docker-compose.yml"
 cp "$FIXTURES/assets-v1/env.example" "$FIXTURES/rp-v1/env.example"
 cp "$FIXTURES/assets-v1/update.sh" "$FIXTURES/rp-v1/update.sh"
+cp "$FIXTURES/assets-v1/collhive.sh" "$FIXTURES/rp-v1/collhive.sh"
 cp "$FIXTURES/assets-v2/docker-compose.yml" "$FIXTURES/rp-v2/docker-compose.yml"
 cp "$FIXTURES/assets-v2/env.example" "$FIXTURES/rp-v2/env.example"
 cp "$FIXTURES/assets-v2/update.sh" "$FIXTURES/rp-v2/update.sh"
+cp "$FIXTURES/assets-v2/collhive.sh" "$FIXTURES/rp-v2/collhive.sh"
 cat > "$FIXTURES/rp-v1/Caddyfile" <<'EOF'
 chat.example.com {
 	reverse_proxy /api/* backend:8000
@@ -614,6 +626,14 @@ admin.example.com {
 	reverse_proxy admin:3000
 }
 EOF
+
+# Every fixture release carries a SHA256SUMS over its assets, like a real release, so the
+# checksum step runs (and passes) in every case; a test that wants a release without one, or
+# with a wrong one, rewrites it itself.
+write_sums() {  # $1 = a directory holding the five assets
+  (cd "$1" && sha256sum docker-compose.yml Caddyfile env.example update.sh collhive.sh > SHA256SUMS)
+}
+for fixture in assets-v1 assets-v2 rp-v1 rp-v2; do write_sums "$FIXTURES/$fixture"; done
 
 # --- deployment-dir + stub-dir scaffolding --------------------------------------------------
 
@@ -642,14 +662,15 @@ seed_release() {
   local tag="$1" fixture_dir="$2"
   mkdir -p "$RELEASE_STUB_DIR/releases/$tag"
   local name
-  for name in docker-compose.yml Caddyfile env.example update.sh; do
+  for name in docker-compose.yml Caddyfile env.example update.sh collhive.sh SHA256SUMS; do
     [[ -f "$fixture_dir/$name" ]] && cp "$fixture_dir/$name" "$RELEASE_STUB_DIR/releases/$tag/$name"
   done
 }
 
 # Populates a deploy dir with .env / docker-compose.yml (backend image tag $2) / Caddyfile
-# ($3, default a stock one) / a copy of the REAL update.sh (never the repo original -- a
-# successful non-dry-run self-update must never be able to touch the committed file). Also
+# ($3, default a stock one) / copies of the REAL collhive.sh and the update.sh stand-in
+# (never the repo originals -- a successful non-dry-run self-update must never be able to
+# touch a committed file). Also
 # seeds a matching RELEASE_STUB_DIR "previous release" fixture for v$2 (no-sidecar path
 # fetches the CURRENTLY-installed release's own Caddyfile to compare against) -- a test
 # that wants to exercise "unresolvable" or "genuinely customised relative to that baseline"
@@ -681,14 +702,17 @@ EOF
   else
     cp "$FIXTURES/assets-v1/Caddyfile" "$dir/Caddyfile"
   fi
-  cp "$UPDATE_SH" "$dir/update.sh"
-  chmod +x "$dir/update.sh"
+  cp "$COLLHIVE_SH" "$dir/collhive.sh"
+  cp "$STANDIN_SH" "$dir/update.sh"
+  chmod +x "$dir/collhive.sh" "$dir/update.sh"
 
   mkdir -p "$RELEASE_STUB_DIR/releases/v$backend_tag"
   cp "$dir/Caddyfile" "$RELEASE_STUB_DIR/releases/v$backend_tag/Caddyfile"
 }
 
-# Runs the deploy dir's OWN update.sh copy (never the repo original) with the given args,
+# Runs the deploy dir's OWN copy (never the repo original) with the given args -- through
+# `./collhive.sh update` when ENTRY_MODE=collhive, through the `./update.sh` stand-in when
+# ENTRY_MODE=standin (the whole update suite runs once in each mode) --
 # capturing combined stdout+stderr into $OUT and the exit code into $CODE.
 # Leading KEY=VALUE arguments (before the first real update.sh arg) are exported ONLY for
 # this one invocation's subshell -- never mutating this harness's own environment -- so a
@@ -705,20 +729,26 @@ run_update() {
     shift
   done
   if [[ ${#envs[@]} -gt 0 ]]; then
-    OUT="$(cd "$dir" && env "${envs[@]}" ./update.sh "$@" 2>&1)"
+    OUT="$(cd "$dir" && env "${envs[@]}" "${ENTRY_CMD[@]}" "$@" 2>&1 </dev/null)"
   else
-    OUT="$(cd "$dir" && ./update.sh "$@" 2>&1)"
+    OUT="$(cd "$dir" && "${ENTRY_CMD[@]}" "$@" 2>&1 </dev/null)"
   fi
   CODE=$?
 }
 
+# ENTRY_MODE / ENTRY_CMD: how run_update starts the script under test (set by the loop at
+# the bottom). ENTRY_LABEL prefixes each case's name in the output.
+ENTRY_MODE="collhive"
+ENTRY_CMD=(./collhive.sh update)
+ENTRY_LABEL=""
+
 run_test() {
-  CURRENT_TEST="$1"
+  CURRENT_TEST="${ENTRY_LABEL}$1"
   local before_fail=$FAIL_COUNT
   "$1"
   if [[ $FAIL_COUNT -eq $before_fail ]]; then
     PASS_COUNT=$((PASS_COUNT + 1))
-    printf 'PASS: %s\n' "$1"
+    printf 'PASS: %s\n' "$CURRENT_TEST"
   fi
 }
 
@@ -1064,8 +1094,9 @@ postgres
   assert_contains "$OUT" "ambiguous site definition: chat.example.com" "should surface caddy's OWN log excerpt, not just the backend's"
   assert_contains "$OUT" "UPDATE FAILED. To roll back:" "must count as a health failure -- same rollback block as any other"
   local content
-  content=$(cat "$dir/update.sh")
+  content=$(cat "$dir/update.sh" "$dir/collhive.sh")
   assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+  assert_not_contains "$content" "FIXTURE-COLLHIVE-SH" "collhive.sh must NOT self-update on failure"
 }
 
 test_caddy_running_after_up_passes() {
@@ -1787,8 +1818,9 @@ test_health_failure_prints_logs_and_rollback() {
   assert_contains "$OUT" "RuntimeError: Cannot add the personas.name uniqueness index" "should surface the backend's own log tail (migration refusal)"
   assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
   local content
-  content=$(cat "$dir/update.sh")
+  content=$(cat "$dir/update.sh" "$dir/collhive.sh")
   assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+  assert_not_contains "$content" "FIXTURE-COLLHIVE-SH" "collhive.sh must NOT self-update on failure"
 }
 
 test_downgrade_refused_by_default() {
@@ -1826,6 +1858,7 @@ test_self_update_only_on_success() {
 
   assert_eq "$CODE" "0" "exit code"
   assert_file_contains "$dir/update.sh" "FIXTURE-UPDATE-SH-v2" "update.sh should have been replaced with the fetched copy on success"
+  assert_file_contains "$dir/collhive.sh" "FIXTURE-COLLHIVE-SH-v2" "collhive.sh should have been replaced with the fetched copy on success"
 }
 
 test_dry_run_touches_nothing() {
@@ -1837,7 +1870,7 @@ test_dry_run_touches_nothing() {
   local before_compose before_caddy before_update_sh
   before_compose=$(cksum < "$dir/docker-compose.yml")
   before_caddy=$(cksum < "$dir/Caddyfile")
-  before_update_sh=$(cksum < "$dir/update.sh")
+  before_update_sh=$(cat "$dir/update.sh" "$dir/collhive.sh" | cksum)
 
   run_update "$dir" --dry-run
 
@@ -1845,7 +1878,7 @@ test_dry_run_touches_nothing() {
   assert_contains "$OUT" "[dry-run]" "should print dry-run notes"
   assert_eq "$(cksum < "$dir/docker-compose.yml")" "$before_compose" "dry-run must not touch the compose file"
   assert_eq "$(cksum < "$dir/Caddyfile")" "$before_caddy" "dry-run must not touch the Caddyfile"
-  assert_eq "$(cksum < "$dir/update.sh")" "$before_update_sh" "dry-run must not self-update"
+  assert_eq "$(cat "$dir/update.sh" "$dir/collhive.sh" | cksum)" "$before_update_sh" "dry-run must not self-update"
   assert_no_glob_match "$dir/docker-compose.yml.bak.*" "dry-run must not create any .bak file"
   assert_file_absent "$dir/backups" "dry-run must not create a backups dir"
   assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" "dry-run must never actually run docker compose up"
@@ -1870,8 +1903,9 @@ test_dry_run_with_assets_dir_previews_real_diff() {
 test_missing_required_files_preflight() {
   new_case; local dir="$CASE_DEPLOY_DIR"
   mkdir -p "$dir"
-  cp "$UPDATE_SH" "$dir/update.sh"
-  chmod +x "$dir/update.sh"
+  cp "$COLLHIVE_SH" "$dir/collhive.sh"
+  cp "$STANDIN_SH" "$dir/update.sh"
+  chmod +x "$dir/collhive.sh" "$dir/update.sh"
   # No docker-compose.yml, no .env, no Caddyfile.
 
   run_update "$dir"
@@ -2087,82 +2121,94 @@ test_missing_postgres_and_caddy_services_real_run() {
   assert_contains "$OUT" "Now running 2.0.0" "the update should complete"
 }
 
-run_test test_resolve_prod_version
-run_test test_resolve_qa_version
-run_test test_resolve_explicit_version_no_release_lookup
-run_test test_runs_without_gh_or_token_and_sends_no_authorization
-run_test test_api_rate_limit_gets_one_clear_message
-run_test test_api_429_gets_the_rate_limit_message
-run_test test_api_403_without_exhausted_quota_is_a_generic_failure
-run_test test_already_current_exit_0_no_side_effects
-run_test test_already_current_but_crash_looping_does_not_short_circuit
-run_test test_force_reinstalls_even_when_current
-run_test test_backup_taken_by_default
-run_test test_no_backup_flag_skips_dump
-run_test test_stopped_stack_starts_postgres_for_backup
-run_test test_postgres_fails_to_start_dies_cleanly
-run_test test_no_backup_flag_with_stopped_stack_proceeds_without_starting_postgres
-run_test test_running_stack_backup_does_not_start_postgres_regression
-run_test test_equal_domains_die_at_preflight_nothing_touched
-run_test test_caddy_restarting_after_up_is_a_health_failure
-run_test test_caddy_running_after_up_passes
-run_test test_no_caddy_service_skips_caddy_check
-run_test test_compose_override_file_is_picked_up
-run_test test_empty_domain_dies_when_caddy_in_compose
-run_test test_empty_domains_ok_when_no_caddy_service
-run_test test_equal_domains_die_even_without_caddy_service
-run_test test_domains_equal_case_insensitively_die
-run_test test_domain_with_scheme_dies_hostnames_only
-run_test test_domain_with_port_dies_hostnames_only
-run_test test_caddy_deliberately_stopped_before_update_skips_gate
-run_test test_caddy_new_service_never_starting_still_fails
-run_test test_postgres_started_but_never_healthy_dies_with_message
-run_test test_external_postgres_topology_gets_accurate_remedy
-run_test test_postgres_in_compose_survives_slow_multiline_services
-run_test test_env_key_warning
-run_test test_caddyfile_unchanged_gets_replaced
-run_test test_caddyfile_first_run_unresolvable_previous_release_stops
-run_test test_caddyfile_customisation_message_shows_reverse_proxy_diff
-run_test test_caddyfile_customised_is_kept_and_stops
-run_test test_caddyfile_written_in_place_and_reloaded
-run_test test_probe_via_caddy_failure_is_advisory_by_default
-run_test test_strict_probe_makes_probe_failure_fatal
-run_test test_pull_then_up_with_remove_orphans
-run_test test_blob_dir_chown_succeeds_directly
-run_test test_blob_dir_falls_back_to_sudo_when_plain_chown_fails
-run_test test_blob_dir_stops_before_up_when_chown_and_sudo_both_fail
-run_test test_blob_dir_respects_custom_blob_data_path
-run_test test_blob_dir_step_is_previewed_not_executed_in_dry_run
-run_test test_pull_failure_triggers_rollback
-run_test test_up_failure_triggers_rollback
-run_test test_rollback_block_ordering_and_stamped_names
-run_test test_assets_dir_skips_pull
-run_test test_health_degraded_then_ok
-run_test test_health_extends_on_migration_in_progress
-run_test test_health_failure_prints_logs_and_rollback
-run_test test_downgrade_refused_by_default
-run_test test_downgrade_allowed_with_flag
-run_test test_self_update_only_on_success
-run_test test_dry_run_touches_nothing
-run_test test_dry_run_with_assets_dir_previews_real_diff
-run_test test_missing_required_files_preflight
-run_test test_env_example_asset_renamed_by_github_is_found
-run_test test_missing_required_asset_dies_loudly
-run_test test_accept_caddyfile_installs_when_unresolvable
-run_test test_unresolvable_caddyfile_names_missing_asset_reason
-run_test test_reverse_proxy_diff_ignores_line_number_shifts
-run_test test_downgrade_guard_skip_is_logged_for_non_semver
-run_test test_health_gate_asks_for_the_liveness_probe_not_the_chat_runner_check
-run_test test_enabled_compose_profiles_are_passed_and_their_services_verified
-run_test test_a_missing_profile_service_fails_the_update
+run_update_tests() {
+  run_test test_resolve_prod_version
+  run_test test_resolve_qa_version
+  run_test test_resolve_explicit_version_no_release_lookup
+  run_test test_runs_without_gh_or_token_and_sends_no_authorization
+  run_test test_api_rate_limit_gets_one_clear_message
+  run_test test_api_429_gets_the_rate_limit_message
+  run_test test_api_403_without_exhausted_quota_is_a_generic_failure
+  run_test test_already_current_exit_0_no_side_effects
+  run_test test_already_current_but_crash_looping_does_not_short_circuit
+  run_test test_force_reinstalls_even_when_current
+  run_test test_backup_taken_by_default
+  run_test test_no_backup_flag_skips_dump
+  run_test test_stopped_stack_starts_postgres_for_backup
+  run_test test_postgres_fails_to_start_dies_cleanly
+  run_test test_no_backup_flag_with_stopped_stack_proceeds_without_starting_postgres
+  run_test test_running_stack_backup_does_not_start_postgres_regression
+  run_test test_equal_domains_die_at_preflight_nothing_touched
+  run_test test_caddy_restarting_after_up_is_a_health_failure
+  run_test test_caddy_running_after_up_passes
+  run_test test_no_caddy_service_skips_caddy_check
+  run_test test_compose_override_file_is_picked_up
+  run_test test_empty_domain_dies_when_caddy_in_compose
+  run_test test_empty_domains_ok_when_no_caddy_service
+  run_test test_equal_domains_die_even_without_caddy_service
+  run_test test_domains_equal_case_insensitively_die
+  run_test test_domain_with_scheme_dies_hostnames_only
+  run_test test_domain_with_port_dies_hostnames_only
+  run_test test_caddy_deliberately_stopped_before_update_skips_gate
+  run_test test_caddy_new_service_never_starting_still_fails
+  run_test test_postgres_started_but_never_healthy_dies_with_message
+  run_test test_external_postgres_topology_gets_accurate_remedy
+  run_test test_postgres_in_compose_survives_slow_multiline_services
+  run_test test_env_key_warning
+  run_test test_caddyfile_unchanged_gets_replaced
+  run_test test_caddyfile_first_run_unresolvable_previous_release_stops
+  run_test test_caddyfile_customisation_message_shows_reverse_proxy_diff
+  run_test test_caddyfile_customised_is_kept_and_stops
+  run_test test_caddyfile_written_in_place_and_reloaded
+  run_test test_probe_via_caddy_failure_is_advisory_by_default
+  run_test test_strict_probe_makes_probe_failure_fatal
+  run_test test_pull_then_up_with_remove_orphans
+  run_test test_blob_dir_chown_succeeds_directly
+  run_test test_blob_dir_falls_back_to_sudo_when_plain_chown_fails
+  run_test test_blob_dir_stops_before_up_when_chown_and_sudo_both_fail
+  run_test test_blob_dir_respects_custom_blob_data_path
+  run_test test_blob_dir_step_is_previewed_not_executed_in_dry_run
+  run_test test_pull_failure_triggers_rollback
+  run_test test_up_failure_triggers_rollback
+  run_test test_rollback_block_ordering_and_stamped_names
+  run_test test_assets_dir_skips_pull
+  run_test test_health_degraded_then_ok
+  run_test test_health_extends_on_migration_in_progress
+  run_test test_health_failure_prints_logs_and_rollback
+  run_test test_downgrade_refused_by_default
+  run_test test_downgrade_allowed_with_flag
+  run_test test_self_update_only_on_success
+  run_test test_dry_run_touches_nothing
+  run_test test_dry_run_with_assets_dir_previews_real_diff
+  run_test test_missing_required_files_preflight
+  run_test test_env_example_asset_renamed_by_github_is_found
+  run_test test_missing_required_asset_dies_loudly
+  run_test test_accept_caddyfile_installs_when_unresolvable
+  run_test test_unresolvable_caddyfile_names_missing_asset_reason
+  run_test test_reverse_proxy_diff_ignores_line_number_shifts
+  run_test test_downgrade_guard_skip_is_logged_for_non_semver
+  run_test test_health_gate_asks_for_the_liveness_probe_not_the_chat_runner_check
+  run_test test_enabled_compose_profiles_are_passed_and_their_services_verified
+  run_test test_a_missing_profile_service_fails_the_update
 
-run_test test_missing_backend_service_does_not_abort_or_short_circuit
-run_test test_missing_postgres_service_dry_run
-run_test test_missing_caddy_service_dry_run
-run_test test_missing_postgres_and_caddy_services_dry_run
-run_test test_missing_postgres_service_real_run
-run_test test_missing_caddy_service_real_run
-run_test test_missing_postgres_and_caddy_services_real_run
+  run_test test_missing_backend_service_does_not_abort_or_short_circuit
+  run_test test_missing_postgres_service_dry_run
+  run_test test_missing_caddy_service_dry_run
+  run_test test_missing_postgres_and_caddy_services_dry_run
+  run_test test_missing_postgres_service_real_run
+  run_test test_missing_caddy_service_real_run
+  run_test test_missing_postgres_and_caddy_services_real_run
+}
+
+for ENTRY_MODE in collhive standin; do
+  if [[ "$ENTRY_MODE" == collhive ]]; then
+    ENTRY_CMD=(./collhive.sh update); ENTRY_LABEL="[collhive update] "
+  else
+    ENTRY_CMD=(./update.sh); ENTRY_LABEL="[update.sh stand-in] "
+  fi
+  run_update_tests
+done
+
 echo
 echo "================================================================"
 printf '%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"

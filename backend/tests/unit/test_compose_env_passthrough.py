@@ -470,11 +470,11 @@ def test_the_chat_runner_replica_count_is_persisted_in_env_not_a_scale_flag():
 
 
 def test_every_container_and_the_upgrade_gate_use_the_liveness_probe_not_the_runner_check():
-    """The container healthcheck and update.sh judge the
+    """The container healthcheck and collhive.sh update judge the
     process (database + bus); the chat_runner check is informational."""
     probe = "api/health?probe=liveness"
     compose = yaml.safe_load(_COMPOSE_PROD.read_text())
     assert probe in " ".join(compose["services"]["backend"]["healthcheck"]["test"])
     assert probe in (_REPO_ROOT / "backend/Dockerfile").read_text()
-    assert probe in (_REPO_ROOT / "update.sh").read_text()
+    assert probe in (_REPO_ROOT / "collhive.sh").read_text()
     assert probe in (_REPO_ROOT / ".github/workflows/ci.yml").read_text()

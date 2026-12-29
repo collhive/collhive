@@ -301,32 +301,32 @@ jobs:
         run: .venv/bin/pytest -n auto --dist loadfile backend/tests/ -v
 
   # ---------------------------------------------------------------------------
-  # update.sh — fast, stub-only checks that
-  # need no Docker daemon and no live GitHub access (scripts/test-update-sh.sh fakes
+  # collhive.sh and the update.sh stand-in — fast, stub-only checks that
+  # need no Docker daemon and no live GitHub access (scripts/test-collhive-sh.sh fakes
   # docker/curl as recording shell scripts on PATH), so unlike the docker-build
   # job's real --assets-dir smoke below, this runs as an ordinary, ACTIVE CI job on
   # every push/PR — not gated behind docker-build's paths-filter, so a change
-  # to update.sh itself is always exercised here.
+  # to either script itself is always exercised here.
   # ---------------------------------------------------------------------------
-  update-sh:
-    name: update.sh checks
+  collhive-sh:
+    name: collhive.sh checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: bash -n
-        run: bash -n update.sh scripts/test-update-sh.sh
+        run: bash -n collhive.sh update.sh scripts/test-collhive-sh.sh
 
       - name: shellcheck
         run: |
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck update.sh scripts/test-update-sh.sh
+            shellcheck collhive.sh update.sh scripts/test-collhive-sh.sh
           else
             echo "::warning::shellcheck not found on this runner -- bash -n above still ran."
           fi
 
       - name: Run the stubbed test harness
-        run: ./scripts/test-update-sh.sh
+        run: ./scripts/test-collhive-sh.sh
 
   # ---------------------------------------------------------------------------
   # Docker image builds — build (never push) all three
@@ -373,8 +373,9 @@ jobs:
               - 'package*.json'
               - 'backend/requirements*.lock'
               - 'docker-compose*.yml'
+              - 'collhive.sh'
               - 'update.sh'
-              - 'scripts/test-update-sh.sh'
+              - 'scripts/test-collhive-sh.sh'
 
       - name: Set up Docker Buildx
         if: steps.changes.outputs.docker == 'true'
@@ -387,7 +388,7 @@ jobs:
           context: .
           file: backend/Dockerfile
           push: false
-          # Loaded (not just built) and tagged, unlike admin/web below: the update.sh smoke
+          # Loaded (not just built) and tagged, unlike admin/web below: the collhive.sh update smoke
           # further down needs a real, runnable local image to bring up -- see that step's
           # own header comment for why admin/web don't need the same treatment.
           load: true
@@ -416,36 +417,36 @@ jobs:
           cache-to: type=gha,mode=max,scope=web
 
       # -----------------------------------------------------------------------
-      # update.sh smoke: exercise the REAL script -- `--dry-run`
+      # collhive.sh update smoke: exercise the REAL script -- `--dry-run`
       # first, then a real, non-dry-run upgrade -- against a REAL, just-built
       # backend image and a REAL Postgres, using `--assets-dir` (skips GitHub
-      # and the registry entirely; see update.sh's own header comment). Scoped
+      # and the registry entirely; see collhive.sh's own header comment). Scoped
       # to postgres+backend, not the full five-service production topology:
       # admin/web need a build-time BACKEND_URL this job doesn't set (they're
       # built above purely to catch a dead COPY path, per this job's original
       # purpose) and caddy needs real DNS/ACME -- neither is anything
-      # update.sh's own logic (resolve → backup → install → pull-skip → up →
+      # collhive.sh update's own logic (resolve → backup → install → pull-skip → up →
       # health-poll → self-update) actually exercises against a real image;
       # the backend is the one service its health polling and pg_dump backup
       # step really touch.
       #
-      # scripts/test-update-sh.sh's stubbed-docker suite covers update.sh's
+      # scripts/test-collhive-sh.sh's stubbed-docker suite covers collhive.sh's
       # logic; this step is the one thing that suite cannot cover, since it
       # stubs docker rather than running it.
       # -----------------------------------------------------------------------
-      - name: update.sh smoke -- set up a scoped-down deployment dir
+      - name: collhive.sh update smoke -- set up a scoped-down deployment dir
         if: steps.changes.outputs.docker == 'true'
         run: |
           set -euo pipefail
           mkdir -p /tmp/update-smoke/assets /tmp/update-smoke/deploy
 
-          # The release assets update.sh --assets-dir reads. docker-compose.yml here is
+          # The release assets collhive.sh update --assets-dir reads. docker-compose.yml here is
           # deliberately NOT the real production compose (that's postgres+backend+admin+web+
           # caddy) -- see the job step header above for why this smoke only stands up
-          # postgres+backend. Caddyfile and env.example (the asset name update.sh's own
+          # postgres+backend. Caddyfile and env.example (the asset name collhive.sh's own
           # ASSET_NAMES expects -- GitHub renames a leading-dot filename on upload)
-          # are copied from the repo root unmodified: update.sh's fetch_assets requires all
-          # four asset names to be present (it doesn't know this smoke is scoped down), but
+          # are copied from the repo root unmodified: collhive.sh's fetch_assets requires all
+          # the asset names to be present (it doesn't know this smoke is scoped down), but
           # nothing in this trimmed compose actually uses env.example's own content.
           cat > /tmp/update-smoke/assets/docker-compose.yml <<'EOF'
           services:
@@ -474,19 +475,22 @@ jobs:
                 WEB_SESSION_SIGNING_KEY: ci-smoke-signing-key-not-for-production-use-only
               volumes:
                 # As docker-compose.prod.yml: the entrypoint refuses to start without a
-                # writable /data/blobs. update.sh creates ./data/blobs and chowns it to the
+                # writable /data/blobs. collhive.sh creates ./data/blobs and chowns it to the
                 # container user (10001) before `up`.
                 - ${BLOB_DATA_PATH:-./data/blobs}:/data/blobs
           EOF
           cp Caddyfile /tmp/update-smoke/assets/Caddyfile
           cp .env.example /tmp/update-smoke/assets/env.example
-          cp update.sh /tmp/update-smoke/assets/update.sh
+          cp update.sh collhive.sh /tmp/update-smoke/assets/
+          # The release's checksum list, as release-qa.yml writes it: collhive.sh checks every
+          # asset against it before using it.
+          (cd /tmp/update-smoke/assets && sha256sum docker-compose.yml Caddyfile env.example update.sh collhive.sh > SHA256SUMS)
 
-          # The fake deployment dir update.sh runs from. Its OWN docker-compose.yml starts
+          # The fake deployment dir collhive.sh runs from. Its OWN docker-compose.yml starts
           # out with a distinct (older) backend tag so the install step has something real
           # to replace. No sidecar is seeded here on purpose: --assets-dir can never resolve
           # a Caddyfile baseline over GitHub (it's offline by design), so a first run against
-          # a deployment update.sh has never managed before always needs --accept-caddyfile
+          # a deployment collhive.sh has never managed before always needs --accept-caddyfile
           # -- exercised for real below, on both the dry-run preview and
           # the real run, the same way a genuine first --assets-dir upgrade would use it.
           cat > /tmp/update-smoke/deploy/docker-compose.yml <<'EOF'
@@ -496,29 +500,29 @@ jobs:
           EOF
           cp Caddyfile /tmp/update-smoke/deploy/Caddyfile
           printf 'POSTGRES_USER=collhive\nPOSTGRES_DB=collhive\n' > /tmp/update-smoke/deploy/.env
-          cp update.sh /tmp/update-smoke/deploy/update.sh
-          chmod +x /tmp/update-smoke/deploy/update.sh
+          cp update.sh collhive.sh /tmp/update-smoke/deploy/
+          chmod +x /tmp/update-smoke/deploy/update.sh /tmp/update-smoke/deploy/collhive.sh
 
-      - name: update.sh smoke -- --dry-run (no docker/network side effects)
+      - name: collhive.sh update smoke -- --dry-run (no docker/network side effects)
         if: steps.changes.outputs.docker == 'true'
         working-directory: /tmp/update-smoke/deploy
         # --no-backup, as in the real run below: the smoke deployment's compose file
         # has no postgres service, so the pre-update dump would refuse to run.
-        run: ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --dry-run --no-backup
+        run: ./collhive.sh update 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --dry-run --no-backup
 
-      - name: update.sh smoke -- real run against the just-built backend image
+      - name: collhive.sh update smoke -- real run against the just-built backend image
         if: steps.changes.outputs.docker == 'true'
         working-directory: /tmp/update-smoke/deploy
         run: |
           set -euo pipefail
-          # A shorter poll window than the 600s production default -- see update.sh's own
+          # A shorter poll window than the 600s production default -- see collhive.sh's own
           # HEALTH_MAX_SECONDS/HEALTH_POLL_INTERVAL_SECONDS comment. 120s at 2s intervals is
           # generous for a cold `alembic upgrade head` against a fresh, just-`pg_isready`
           # Postgres on a GitHub-hosted runner.
           HEALTH_MAX_SECONDS=120 HEALTH_POLL_INTERVAL_SECONDS=2 \
-            ./update.sh 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --no-backup
+            ./collhive.sh update 9.9.9 --assets-dir /tmp/update-smoke/assets --accept-caddyfile --no-backup
 
-      - name: update.sh smoke -- verify the backend actually reports healthy
+      - name: collhive.sh update smoke -- verify the backend actually reports healthy
         if: steps.changes.outputs.docker == 'true'
         working-directory: /tmp/update-smoke/deploy
         run: |
@@ -527,6 +531,6 @@ jobs:
             "import json,urllib.request,sys; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health?probe=liveness', timeout=3))['status'] == 'ok' else 1)"
           docker compose -f docker-compose.yml down -v
 
-      - name: update.sh smoke -- teardown
+      - name: collhive.sh update smoke -- teardown
         if: always() && steps.changes.outputs.docker == 'true'
         run: docker compose -f /tmp/update-smoke/deploy/docker-compose.yml down -v --remove-orphans || true
