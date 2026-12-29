@@ -178,60 +178,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
+      - name: Install Node dependencies
+        run: npm ci
+
       - name: Install uv
         run: pip install uv
 
-      - name: Create venv and install ruff from the dev lock
+      - name: Create venv and install the dev lock
         run: |
           python -m venv .venv
           uv pip sync --require-hashes backend/requirements-dev.lock --python .venv/bin/python
-        # Was `pip install ruff>=0.9.0` — an unpinned, unhashed install that
-        # re-resolved to whatever was latest on the day CI ran (this had already drifted from both the venv's pinned
-        # ruff AND .pre-commit-config.yaml's `rev`). Syncing the dev lock
-        # gives CI the exact same ruff version as local dev and pre-commit's
-        # `rev` (kept in sync by hand — see the comment in
-        # .pre-commit-config.yaml and in pyproject.toml's dev group).
+        # The dev lock gives CI the exact ruff, import-linter and pre-commit the
+        # venv has locally. ruff here must equal `rev` of ruff-pre-commit in
+        # .pre-commit-config.yaml (kept in sync by hand, see the comment there).
 
-      - name: Ruff check
-        run: .venv/bin/ruff check backend/
-
-      - name: Ruff format check
-        run: .venv/bin/ruff format --check backend/
-
-      - name: Admin colour tokens
-        run: node apps/admin/scripts/check-colors.cjs
-        # No raw text-white/bg-white/--color-slate/hex/rgba/hsl()/Tailwind-
-        # default-palette colour under the WHOLE apps/admin tree (app,
-        # lib, components, hooks, test-support, root config files — e2e
-        # and this script's own directory are the two exclusions; see
-        # check-colors.cjs's own header comment) — every colour must come
-        # from a packages/brand token. Widened from just apps/admin/app
-        # and apps/admin/lib after that narrower
-        # scope missed a real violation in apps/admin/components. Pure
-        # node:fs/node:path, no npm install needed. `npm run lint:colors`
-        # (root or apps/admin) is the same command by hand.
-
-      - name: No hand copies of the brand tokens
-        run: node scripts/check-brand-copies.mjs
-        # packages/brand is the one token source: no app redeclares a
-        # --color-* custom property or hard-codes a brand hex (or, in
-        # apps/mobile, a brand rgb() triple). Pure node:fs, no npm install
-        # needed; `npm run lint:brand-copies` is the same command by hand.
-
-      - name: DB-access layering
-        run: python3 scripts/check-db-access.py --strict
-        # `sqlalchemy`/`backend.db.*` may only be imported under backend/services,
-        # backend/db, and backend/tests — see the script's own docstring. This
-        # was deliberately report-only (always exit 0) while the pre-existing
-        # violators (89 at the start) were migrated domain by domain, so
-        # that failing the build early wouldn't make `--no-verify` routine.
-        # The count has reached zero, so the gate goes live here in the
-        # same slice that reached zero — no venv, no database, just
-        # like the other checks in this job.
+      - name: Every check
+        run: npm run lint
+        # THE gate for formatting and rules. The commit hook only formats, so a
+        # commit that skipped it is caught here. `npm run lint` (scripts/lint.sh)
+        # is the same command by hand and runs every check even when one fails:
+        #   ruff check (all rules) and ruff format --check
+        #   biome format + lint, check mode
+        #   import-linter contracts, the service-layer rule (check-db-access --strict)
+        #   the house rules: single component, colours, brand copies, no dialog
+        #     inputs, radius
+        #   `pre-commit run --all-files --hook-stage manual`: trailing whitespace
+        #     and end of file (a file they would change fails), YAML and JSON
+        #     syntax, merge-conflict markers, debug statements, test file naming
+        # Dependency licences run in Type sync, not here.
 
   # ---------------------------------------------------------------------------
   # Code-health reports: duplication (jscpd) and dead code (knip, vulture).

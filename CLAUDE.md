@@ -179,6 +179,15 @@ alembic revision --autogenerate -m "desc"    # Create new migration
 alembic downgrade -1                         # Rollback one step
 ```
 
+**Commit hook vs CI (lint and format):**
+
+```bash
+npm run format     # every formatter, whole repo: ruff format + import order, biome format, trailing whitespace, end of file
+npm run lint       # every CI check, whole repo (CI's required Lint job runs exactly this)
+```
+
+The git commit hook (`.pre-commit-config.yaml`) only formats and never fails a commit on a rule. CI's Lint job runs every check, formatting included: `ruff check` (all rules) and `ruff format --check`, `biome ci` (format + lint), `lint-imports`, `check-db-access --strict`, the house-rule scripts (single component, colours, brand copies, no dialog inputs, radius) and `pre-commit run --all-files --hook-stage manual` (whitespace and end of file in check mode, YAML/JSON syntax, merge markers, debug statements, test file names). A commit made with `--no-verify` is caught there. Run `npm run lint` before reporting a change done. Dependency licences are checked in the Type sync job.
+
 **Type sync (CI gate):**
 
 ```bash
@@ -204,9 +213,9 @@ uv pip sync --require-hashes backend/requirements.lock       # runtime only
 uv pip sync --require-hashes backend/requirements-dev.lock   # + dev tooling
 ```
 
-CI's "Lock sync" job (`.github/workflows/ci.yml`) regenerates both locks and fails the build if either differs from the committed one — the pip-side equivalent of `npm ci` failing on a lock/manifest mismatch. **Never hand-edit either `backend/requirements*.lock`** — both carry a generated-file header saying so. Bumping `ruff`'s version in `pyproject.toml`'s dev group does not change what the git pre-commit hook runs — pre-commit fetches its own `ruff` from the `ruff-pre-commit` GitHub repo at `.pre-commit-config.yaml`'s pinned `rev`, independently of this lock, so the two must be bumped together by hand (each file carries a comment pointing at the other).
+CI's "Lock sync" job (`.github/workflows/ci.yml`) regenerates both locks and fails the build if either differs from the committed one — the pip-side equivalent of `npm ci` failing on a lock/manifest mismatch. **Never hand-edit either `backend/requirements*.lock`** — both carry a generated-file header saying so. Bumping `ruff`'s version in `pyproject.toml`'s dev group does not change what the git commit hook formats with — pre-commit fetches its own `ruff` from the `ruff-pre-commit` GitHub repo at `.pre-commit-config.yaml`'s pinned `rev`, independently of this lock (which is what CI's `ruff check` and `ruff format --check` run), so the two must be bumped together by hand (each file carries a comment pointing at the other).
 
-Every shipped dependency must carry a licence AGPL-3.0 can include: `scripts/check-licences.py` reads the licence of each package in `backend/requirements.lock` and each non-dev package in `package-lock.json`, and fails naming any it cannot allow or read (pre-commit when a lock changes; CI's Type sync job, against the runtime lock). CollHive is AGPL-3.0-only (decision 2026-12-10); a dependency under GPL-2.0-only, SSPL, BSL or a non-commercial licence cannot ship.
+Every shipped dependency must carry a licence AGPL-3.0 can include: `scripts/check-licences.py` reads the licence of each package in `backend/requirements.lock` and each non-dev package in `package-lock.json`, and fails naming any it cannot allow or read (CI's Type sync job, against the runtime lock). CollHive is AGPL-3.0-only (decision 2026-12-10); a dependency under GPL-2.0-only, SSPL, BSL or a non-commercial licence cannot ship.
 
 A scheduled weekly job to auto-refresh the locks (Dependabot-style, so pinning doesn't rot into a years-old tree) is a deliberate follow-up, not yet built.
 

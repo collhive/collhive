@@ -45,11 +45,11 @@ export-openapi:
 definition-schema:  # regenerate backend/definitions/definition.v1.json from the Pydantic models
 	.venv/bin/python3 -m backend.definitions.schema
 
-lint:
-	ruff check backend/
+lint:  # every CI check (see scripts/lint.sh)
+	npm run lint
 
-format:
-	ruff format backend/
+format:  # every formatter
+	npm run format
 
 update:
 	git pull
