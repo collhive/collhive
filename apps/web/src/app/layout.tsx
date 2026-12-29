@@ -9,6 +9,9 @@ import "./globals.css";
 // Installable app: the icons and Apple home-screen tags, and an edge-to-edge viewport
 // (`viewport-fit=cover`; the safe-area padding is on <body>, see `.chat-safe-area`).
 // The manifest link comes from app/manifest.ts. The <title> stays the tenant's display name.
+// Pages that sign someone in. The worker is installed on the page they land on afterwards.
+const SIGN_IN_PATHS = ["/login", "/setup", "/signed-out"];
+
 export const metadata: Metadata = appHeadMetadata("chat");
 export const viewport: Viewport = appViewport();
 
@@ -38,7 +41,10 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         }}
       >
         {children}
-        <ServiceWorkerRegistration buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? "dev"} />
+        <ServiceWorkerRegistration
+          buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? "dev"}
+          skipPathPrefixes={SIGN_IN_PATHS}
+        />
       </body>
     </html>
   );

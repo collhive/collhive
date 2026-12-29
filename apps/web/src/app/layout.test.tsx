@@ -89,3 +89,11 @@ describe("RootLayout as an installable app", () => {
     expect(html).not.toContain('name="viewport"');
   });
 });
+
+describe("RootLayout worker registration", () => {
+  it("skips the sign-in pages", async () => {
+    const tree = await RootLayout({ children: <main>chat</main> });
+    const html = JSON.stringify(tree, (_k, v) => (typeof v === "function" ? undefined : v));
+    expect(html).toContain('"skipPathPrefixes":["/login","/setup","/signed-out"]');
+  });
+});

@@ -132,8 +132,15 @@ export function shouldRegisterServiceWorker(env: {
   production: boolean;
   protocol: string;
   hostname: string;
+  /** The page's path, and the path prefixes where the worker is not registered (see below). */
+  pathname?: string;
+  skipPathPrefixes?: readonly string[];
 }): boolean {
   if (!env.production) return false;
+  // A page that exists to sign someone in is a fresh visit by someone with no worker yet: the
+  // worker is installed on the page they land on after signing in, so it never slows the form.
+  const path = env.pathname ?? "";
+  if (env.skipPathPrefixes?.some((p) => path === p || path.startsWith(`${p}/`))) return false;
   if (env.protocol === "https:") return true;
   return (
     env.protocol === "http:" &&

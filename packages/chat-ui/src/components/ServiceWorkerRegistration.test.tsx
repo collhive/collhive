@@ -89,6 +89,30 @@ describe("registration", () => {
     expect(container.register).toHaveBeenCalledTimes(1);
   });
 
+  it("does not register on a sign-in page, so the form is never competing with the worker", () => {
+    vi.stubGlobal("location", {
+      protocol: "https:",
+      hostname: "chat.example.com",
+      pathname: "/login",
+      reload,
+    });
+    render(<ServiceWorkerRegistration buildId="b1" skipPathPrefixes={["/login", "/setup"]} />);
+    goIdle();
+    expect(container.register).not.toHaveBeenCalled();
+  });
+
+  it("registers on the page after sign-in", () => {
+    vi.stubGlobal("location", {
+      protocol: "https:",
+      hostname: "chat.example.com",
+      pathname: "/",
+      reload,
+    });
+    render(<ServiceWorkerRegistration buildId="b1" skipPathPrefixes={["/login", "/setup"]} />);
+    goIdle();
+    expect(container.register).toHaveBeenCalledTimes(1);
+  });
+
   it("does nothing in a browser without service workers", () => {
     Reflect.deleteProperty(navigator, "serviceWorker");
     expect(() => render(<ServiceWorkerRegistration buildId="b1" />)).not.toThrow();

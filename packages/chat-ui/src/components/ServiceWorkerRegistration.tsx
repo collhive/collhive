@@ -6,6 +6,8 @@ import { useEffect, useState } from "react";
 interface Props {
   /** The build this page came from; the worker's script URL and cache name carry it. */
   buildId: string;
+  /** Path prefixes of sign-in pages, where the worker is not registered (it is, once signed in). */
+  skipPathPrefixes?: readonly string[];
 }
 
 /**
@@ -19,7 +21,7 @@ interface Props {
  * reloads by itself, so unsaved edits and a running turn are safe; the employee clicks the
  * note, or the next navigation loads the new build anyway.
  */
-export default function ServiceWorkerRegistration({ buildId }: Props) {
+export default function ServiceWorkerRegistration({ buildId, skipPathPrefixes }: Props) {
   const [updated, setUpdated] = useState(false);
 
   useEffect(() => {
@@ -28,6 +30,8 @@ export default function ServiceWorkerRegistration({ buildId }: Props) {
         production: process.env.NODE_ENV === "production",
         protocol: window.location.protocol,
         hostname: window.location.hostname,
+        pathname: window.location.pathname,
+        skipPathPrefixes,
       }) ||
       !("serviceWorker" in navigator)
     ) {
@@ -72,7 +76,7 @@ export default function ServiceWorkerRegistration({ buildId }: Props) {
       window.removeEventListener("load", whenIdle);
       container.removeEventListener("controllerchange", onControllerChange);
     };
-  }, [buildId]);
+  }, [buildId, skipPathPrefixes]);
 
   if (!updated) return null;
   return (

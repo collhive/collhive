@@ -110,6 +110,25 @@ describe("shouldRegisterServiceWorker", () => {
     expect(shouldRegisterServiceWorker(env)).toBe(expected);
   });
 
+  it.each([
+    ["/login", false],
+    ["/login/", false],
+    ["/setup/abc-123", false],
+    ["/signed-out", false],
+    ["/", true],
+    ["/loginx", true],
+  ])("with sign-in prefixes, %s registers: %s", (pathname, expected) => {
+    expect(
+      shouldRegisterServiceWorker({
+        production: true,
+        protocol: "https:",
+        hostname: "chat.example.com",
+        pathname,
+        skipPathPrefixes: ["/login", "/setup", "/signed-out"],
+      })
+    ).toBe(expected);
+  });
+
   it("puts the build id on the script URL", () => {
     expect(serviceWorkerUrl("a1b2")).toBe("/sw.js?v=a1b2");
   });
