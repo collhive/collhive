@@ -17,6 +17,7 @@ import { HelperFilesCard } from "../../_components/HelperFilesCard";
 import { RunsOnField } from "../../_components/RunsOnField";
 import { useRetainedUpdate } from "../../_components/useRetainedUpdate";
 import { DeleteEnvironmentModal } from "../_components/DeleteEnvironmentModal";
+import { EnvironmentBlockedSitesCard } from "../_components/EnvironmentBlockedSitesCard";
 import { EnvironmentForm } from "../_components/EnvironmentForm";
 import { EnvironmentHelpers } from "../_components/EnvironmentHelpers";
 import { EnvironmentImageStatusSlot } from "../_components/EnvironmentImageStatusSlot";
@@ -202,6 +203,18 @@ export function EnvironmentEditPageInner({ environmentId }: { environmentId: str
         }
         helpersSlot={
           <>
+            <EnvironmentBlockedSitesCard
+              environment={environment}
+              reloadSignal={helpersTick}
+              onSaved={(saved) => {
+                setEnvironment(saved);
+                if (dirtyRef.current) {
+                  setStaleNotice(true);
+                } else {
+                  setReloadTick((t) => t + 1);
+                }
+              }}
+            />
             <HelperFilesCard
               kind="workspace"
               id={environment.id}

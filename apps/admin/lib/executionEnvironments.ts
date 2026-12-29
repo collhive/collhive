@@ -15,6 +15,7 @@ import {
   validateDaemons,
 } from "@/lib/environmentDaemons";
 import { type FileDraft, fileBodyOf, fileDraftOf, validateFiles } from "@/lib/environmentFiles";
+import { canonicalSites, checkSiteEntry, ENVIRONMENT_MAX_SITES } from "@/lib/networkAllowlist";
 import { GPU_REFUSAL_CODES, gpuKindOf } from "@/lib/sandboxGpus";
 import {
   type EnvironmentSizeBody,
@@ -261,6 +262,9 @@ export interface EnvironmentDraft {
   // Background processes started with every session's sandbox.
   daemons: DaemonDraft[];
   internetAccess: boolean;
+  // With internet access on: limited to `sites` (true) or the whole public web (false).
+  sitesOnly: boolean;
+  sites: PackageDraft[];
   execToolEnabled: boolean;
   idleTimeout: string;
   maxLifetime: string;
@@ -399,6 +403,8 @@ export const EMPTY_ENVIRONMENT_DRAFT: () => EnvironmentDraft = () => ({
   files: [],
   daemons: [],
   internetAccess: false,
+  sitesOnly: false,
+  sites: [],
   execToolEnabled: false,
   idleTimeout: String(DEFAULT_ENVIRONMENT_IDLE_TIMEOUT_SECONDS),
   maxLifetime: String(DEFAULT_ENVIRONMENT_MAX_LIFETIME_SECONDS),
@@ -511,6 +517,8 @@ export function environmentDraftOf(env: ExecutionEnvironmentResponse): Environme
     files: (env.files ?? []).map(fileDraftOf),
     daemons: (env.daemons ?? []).map(daemonDraftOf),
     internetAccess: env.internet_access,
+    sitesOnly: env.network_allowlist != null,
+    sites: (env.network_allowlist ?? []).map((s) => newPackage(s)),
     execToolEnabled: env.exec_tool_enabled,
     idleTimeout: String(env.idle_timeout_seconds),
     maxLifetime: String(env.max_lifetime_seconds),
@@ -770,6 +778,7 @@ export function carryDraftKeys(next: EnvironmentDraft, prev: EnvironmentDraft): 
     npmPackages: keep(next.npmPackages, prev.npmPackages),
     files: keep(next.files, prev.files),
     daemons: keep(next.daemons, prev.daemons),
+    sites: keep(next.sites, prev.sites),
     tools: keep(next.tools, prev.tools).map((t, i) => {
       const before = prev.tools[i];
       if (!before) return t;
@@ -1129,6 +1138,17 @@ export function validateEnvironmentDraft(
   );
   if (streamBytes) errors.stream_max_frame_bytes = streamBytes;
   Object.assign(errors, environmentSizeErrors(draft, stored));
+  if (draft.internetAccess && draft.sitesOnly) {
+    if (draft.sites.length === 0) {
+      errors.network_allowlist = "Add at least one site, or allow the whole public web.";
+    } else if (draft.sites.length > ENVIRONMENT_MAX_SITES) {
+      errors.network_allowlist = `At most ${ENVIRONMENT_MAX_SITES} sites.`;
+    }
+    draft.sites.forEach((s, j) => {
+      const checked = checkSiteEntry(s.value);
+      if (checked.error) errors[`network_allowlist[${j}]`] = checked.error;
+    });
+  }
 
   if (draft.tools.length > ENVIRONMENT_MAX_TOOLS) {
     errors.tools = `At most ${ENVIRONMENT_MAX_TOOLS} tools.`;
@@ -1207,6 +1227,11 @@ export function environmentBodyOf(
     files: draft.files.map(fileBodyOf),
     daemons: draft.daemons.map(daemonBodyOf),
     internet_access: draft.internetAccess,
+    // null is the whole public web (and, on an edit, removes a list).
+    network_allowlist:
+      draft.internetAccess && draft.sitesOnly
+        ? canonicalSites(draft.sites.map((s) => s.value))
+        : null,
     exec_tool_enabled: draft.execToolEnabled,
     idle_timeout_seconds: Number(draft.idleTimeout),
     max_lifetime_seconds: Number(draft.maxLifetime),
@@ -1261,6 +1286,10 @@ const REFUSAL_CODES: readonly ExecutionEnvironmentRefusal["code"][] = [
   "helper_max_bytes_out_of_range",
   "stream_max_fps_out_of_range",
   "stream_max_frame_bytes_out_of_range",
+  "network_allowlist_empty",
+  "too_many_network_allowlist_entries",
+  "network_allowlist_invalid",
+  "network_allowlist_without_internet",
   "too_many_tools",
   "tool_name_invalid",
   "tool_name_reserved",
@@ -1306,6 +1335,7 @@ const TOP_FIELDS = new Set([
   "memory_mib",
   "work_mib",
   "gpu",
+  "network_allowlist",
   "tools",
 ]);
 const TOOL_FIELDS = new Set([
@@ -1325,6 +1355,8 @@ export function formPathOf(field: string, draft: EnvironmentDraft): string | nul
   if (pkg) return Number(pkg[1]) < draft.packages.length ? field : null;
   const pip = /^pip_packages\[(\d+)\]$/.exec(field);
   if (pip) return Number(pip[1]) < draft.pipPackages.length ? field : null;
+  const site = /^network_allowlist\[(\d+)\]$/.exec(field);
+  if (site) return Number(site[1]) < draft.sites.length ? field : null;
   const npm = /^npm_packages\[(\d+)\]$/.exec(field);
   if (npm) return Number(npm[1]) < draft.npmPackages.length ? field : null;
   const file = /^files\[(\d+)\]\.(url|sha256|path|unpack|strip_components)$/.exec(field);

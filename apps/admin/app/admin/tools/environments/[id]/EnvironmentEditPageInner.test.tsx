@@ -357,6 +357,7 @@ describe("EnvironmentEditPageInner", () => {
       files: [],
       daemons: [],
       internet_access: false,
+      network_allowlist: null,
       exec_tool_enabled: true,
       idle_timeout_seconds: 900,
       max_lifetime_seconds: 7200,

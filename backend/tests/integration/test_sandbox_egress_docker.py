@@ -159,11 +159,15 @@ def _host_lan_ip() -> str | None:
 class Egress:
     """One test's world: the egress network, the proxy, the runner service."""
 
-    def __init__(self, docker: aiodocker.Docker, tag: str, rules_dir: Path) -> None:
+    def __init__(
+        self, docker: aiodocker.Docker, tag: str, rules_dir: Path, reports_dir: Path
+    ) -> None:
         self.docker = docker
         self.tag = tag
         self.rules_dir = rules_dir
         self.rules_file = rules_dir / "rules.json"
+        self.reports_dir = reports_dir
+        self.reports_file = reports_dir / "refusals.json"
         self.python_binds: list[str] = []
         self.python_env: dict[str, str] = {}
         self.egress_network = f"collhive-test-egress-{tag}"
@@ -238,7 +242,11 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
     # (mkdtemp is 0700: the proxy runs as another uid).
     rules_dir = Path(tempfile.mkdtemp(prefix="collhive-test-egress-rules-"))
     rules_dir.chmod(0o755)
-    world = Egress(docker, uuid.uuid4().hex[:10], rules_dir)
+    # Where the proxy writes its refusal report (read-write there, the runner reads it): a
+    # directory the proxy's uid can write to.
+    reports_dir = Path(tempfile.mkdtemp(prefix="collhive-test-egress-reports-"))
+    reports_dir.chmod(0o777)
+    world = Egress(docker, uuid.uuid4().hex[:10], rules_dir, reports_dir)
     mounts = _host_python_mounts()
     assert mounts is not None
     binds, python_env = mounts
@@ -277,7 +285,11 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
                     "CapDrop": ["ALL"],
                     "SecurityOpt": ["no-new-privileges"],
                     "Tmpfs": {"/tmp": "rw,nosuid,nodev,size=16m"},
-                    "Binds": [*binds, f"{rules_dir}:/run/collhive-egress:ro"],
+                    "Binds": [
+                        *binds,
+                        f"{rules_dir}:/run/collhive-egress:ro",
+                        f"{reports_dir}:/run/collhive-egress-reports",
+                    ],
                     # A name for the host's own private address: a target OFF
                     # every Docker network, as a service on the LAN is.
                     "ExtraHosts": [f"{_HOST_NAME}:{lan_ip}"] if lan_ip else [],
@@ -304,6 +316,7 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
                 proxy_url=f"http://egress-proxy:{_PROXY_PORT}",
                 pool=IPv4Network("10.213.0.0/16"),
                 rules_file=world.rules_file,
+                reports_file=world.reports_file,
             ),
             clock=lambda: world.now,
         )
@@ -332,6 +345,7 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
             await docker.images.delete(world.image)
         await docker.close()
         shutil.rmtree(rules_dir, ignore_errors=True)
+        shutil.rmtree(reports_dir, ignore_errors=True)
 
 
 def _sandbox_networks(networks: list[dict]) -> list[dict]:
@@ -738,6 +752,52 @@ async def test_a_public_web_sandbox_is_unchanged_and_refuses_listed_style_target
     port = await egress.bash(sandbox_id, _TUNNEL, "example.com:5432")
     assert port.stdout == "HTTP/1.1 403 Forbidden"
     assert ip_network(subnet).prefixlen == 29
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_site_list_refuses_other_hosts_and_reports_them(egress):
+    """A workspace (an environment sandbox) with a site list: its rule is public-only and carries
+    the workspace's report key; a host off the list is refused and shows up in the report the
+    runner serves, a listed one that resolves inside a Docker or LAN network is still refused and
+    never counted (it is on the list), and the real internet is reached for a listed host only
+    when online."""
+    sandbox_id = await egress.create(
+        internet_access=True,
+        egress={"kind": "allowlist", "entries": ["example.com", "*.example.net", _HOST_NAME]},
+    )
+    [(_subnet, rule)] = json.loads(egress.rules_file.read_text())["rules"].items()
+    assert rule["kind"] == "allowlist" and rule["public_only"] is True
+    assert rule["report_key"] == egress.env_id
+    assert sorted(rule["entries"]) == sorted(["example.com", "*.example.net", _HOST_NAME])
+
+    for target in ("unlisted.example.org:443", "a.b.example.net:443", "example.com:5432"):
+        refused = await egress.bash(sandbox_id, _TUNNEL, target)
+        assert refused.stdout == "HTTP/1.1 403 Forbidden", (target, refused)
+    # A name on the list that resolves to a private address is refused by the public-only rule.
+    if _host_lan_ip() is not None:
+        private = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:443")
+        assert private.stdout == "HTTP/1.1 403 Forbidden", private
+    # An IP literal is never a workspace destination.
+    literal = await egress.bash(sandbox_id, _TUNNEL, "93.184.216.34:443")
+    assert literal.stdout == "HTTP/1.1 403 Forbidden", literal
+
+    # The proxy writes its report at most every few seconds, only when something changed.
+    deadline = time.monotonic() + 40
+    hosts: dict = {}
+    while time.monotonic() < deadline:
+        report = await egress.service.egress_refusals()
+        hosts = report.refusals.get(egress.env_id, {})
+        if "unlisted.example.org" in hosts and "a.b.example.net" in hosts:
+            break
+        await asyncio.sleep(1)
+    assert hosts["unlisted.example.org"].count == 1
+    assert hosts["a.b.example.net"].count == 1
+    # Only the refused host names: not the listed one, not a port refusal, not an address.
+    assert set(hosts) == {"unlisted.example.org", "a.b.example.net"}, hosts
+
+    online = await egress.bash(sandbox_id, _TUNNEL, "example.com:443")
+    if online.stdout != "HTTP/1.1 200 Connection Established":
+        pytest.skip(f"offline, or example.com unreachable from here: {online.stdout!r}")
 
 
 @pytest.mark.asyncio
