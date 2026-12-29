@@ -1,5 +1,6 @@
 "use client";
 
+import { clearAppCaches } from "@collhive/brand/pwa";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 const TOKEN_KEY = "collhive_token";
@@ -103,6 +104,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearToken = useCallback(() => {
+    // The installed app's service worker keeps nothing of the user's, but a sign-out (or a 401)
+    // still leaves no cache of the worker's behind. The worker stays registered.
+    void clearAppCaches();
     localStorage.removeItem(TOKEN_KEY);
     tokenRef.current = null;
     setTokenState(null);

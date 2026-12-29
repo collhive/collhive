@@ -665,7 +665,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
         {/* ── Agent Panel ───────────────────────────────────────── */}
         <div
-          className="fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
+          className="admin-agent-panel fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
           style={{
             width: agentWidth,
             background: "var(--color-chrome)",

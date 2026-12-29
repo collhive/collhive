@@ -1,4 +1,6 @@
-import type { Metadata } from "next";
+import { appHeadMetadata, appViewport } from "@collhive/brand/pwa";
+import ServiceWorkerRegistration from "@collhive/chat-ui/src/components/ServiceWorkerRegistration";
+import type { Metadata, Viewport } from "next";
 import { AuthProvider } from "@/lib/auth";
 import { OidcProvider } from "@/lib/oidc";
 import { themeInitScript } from "@/lib/theme";
@@ -7,7 +9,12 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "CollHive Studio",
   description: "CollHive Studio: set up and run the CollHive AI platform",
+  ...appHeadMetadata("studio"),
 };
+
+// Installable app: edge to edge (`viewport-fit=cover`); the safe-area padding is on
+// `.admin-frame` and the assistant panel (globals.css).
+export const viewport: Viewport = appViewport();
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -35,6 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AuthProvider>
           <OidcProvider>{children}</OidcProvider>
         </AuthProvider>
+        <ServiceWorkerRegistration buildId={process.env.NEXT_PUBLIC_BUILD_ID ?? "dev"} />
       </body>
     </html>
   );

@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import path from "node:path";
 import type { NextConfig } from "next";
 
@@ -7,7 +8,22 @@ import type { NextConfig } from "next";
 // worker threw on load. Point both bundlers at its table-based (node) build.
 const decodeEntities = require.resolve("decode-named-character-reference");
 
+// Which build this is. The service worker's cache name and its script URL carry it, so a new
+// release's worker replaces the old one and deletes its caches. The release image takes it from
+// the RELEASE_COMMIT build argument, a checkout from git; with neither it is "dev".
+function resolveBuildId(): string {
+  const fromEnv = process.env.RELEASE_COMMIT?.trim();
+  if (fromEnv) return fromEnv.slice(0, 12);
+  try {
+    const sha = execSync("git rev-parse --short=12 HEAD", { stdio: ["ignore", "pipe", "ignore"] });
+    return sha.toString().trim() || "dev";
+  } catch {
+    return "dev";
+  }
+}
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_BUILD_ID: resolveBuildId() },
   webpack(config) {
     config.resolve.alias = {
       ...config.resolve.alias,
@@ -34,6 +50,19 @@ const nextConfig: NextConfig = {
   // (see Next.js docs on outputFileTracingRoot for monorepos).
   outputFileTracingRoot: path.join(__dirname, "../../"),
   transpilePackages: ["@collhive/brand", "@collhive/chat-ui", "@collhive/types"],
+  async headers() {
+    return [
+      {
+        // The worker script is never cached by the browser's HTTP cache, so a new release's
+        // worker is seen on the next navigation.
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "no-cache" },
+          { key: "Content-Type", value: "application/javascript; charset=utf-8" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     const backendUrl = process.env.BACKEND_URL ?? "http://localhost:8000";
     return [

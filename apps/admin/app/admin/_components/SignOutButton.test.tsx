@@ -86,6 +86,28 @@ describe("SignOutButton", () => {
     );
   });
 
+  describe("installed app", () => {
+    it("deletes every cache the service worker made before leaving, on either path", async () => {
+      const names = new Set(["collhive-app-abc", "collhive-app-old"]);
+      vi.stubGlobal("caches", {
+        keys: async () => [...names],
+        delete: async (n: string) => names.delete(n),
+      });
+      try {
+        renderButton("dev");
+        await act(async () => {
+          await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+        });
+        expect(names.size).toBe(0);
+        expect(mockPush).toHaveBeenCalledWith("/admin/login");
+      } finally {
+        vi.unstubAllGlobals();
+        // The module-level fetch stub is one of the globals just restored.
+        vi.stubGlobal("fetch", fetchStub);
+      }
+    });
+  });
+
   describe("dev / no-OIDC path", () => {
     it("calls clearToken and navigates to /admin/login when token is dev-bypass sentinel, WITHOUT revoking a server session", async () => {
       mockIsOidcEnabled = false;

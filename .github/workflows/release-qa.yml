@@ -163,6 +163,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             BACKEND_URL=${{ env.BACKEND_URL }}
+            RELEASE_COMMIT=${{ github.sha }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:${{ steps.validate.outputs.version }}
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:qa
@@ -179,6 +180,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             BACKEND_URL=${{ env.BACKEND_URL }}
+            RELEASE_COMMIT=${{ github.sha }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:${{ steps.validate.outputs.version }}
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:qa
