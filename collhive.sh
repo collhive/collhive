@@ -74,6 +74,27 @@ OPTIONAL_ASSET_NAMES=(collhive.sh)
 # without it (an older one) is installed with a warning, so downgrades within policy work.
 CHECKSUMS_FILE="SHA256SUMS"
 
+# --- install's machine requirements ---
+# Thresholds, with the reason for each. Overridable by environment purely so the harness and
+# the CI install job (which builds three images first, so has less free disk than a fresh
+# host) can move them; a real install never sets them.
+#  - Memory: Postgres, the backend (its chat runner runs in-process), the two Next.js servers
+#    and Caddy all run at once, and chat turns, uploads and sandboxes need room on top of
+#    that. Under 2 GB the stack cannot be expected to start reliably (stop); under 4 GB it
+#    runs but is tight (warn). These are sizing estimates, not measurements.
+#  - Disk: three images, then Postgres, attachments (data/blobs) and the pre-update dumps
+#    grow from there, and a pull during an update holds the old and the new images at once.
+#    10 GB free is a conservative floor to start with.
+MIN_MEMORY_MB_STOP="${MIN_MEMORY_MB_STOP:-2048}"
+MIN_MEMORY_MB_WARN="${MIN_MEMORY_MB_WARN:-4096}"
+MIN_DISK_GB="${MIN_DISK_GB:-10}"
+# The oldest Docker Compose v2 this script accepts. A conservative floor, not a measured
+# one: docker-compose.prod.yml uses profiles, `depends_on` with `condition`, `deploy.replicas`
+# and `${VAR:?}`/`${VAR:-}` interpolation, and the scripts use `ps --format`, `up
+# --remove-orphans` and `logs --no-color --tail`; all of that is in the Compose v2 releases
+# from 2.20 (September 2023) on, which is also what every current Docker Engine package ships.
+MIN_COMPOSE_VERSION="2.20.0"
+
 # GitHub rewrites a leading-dot asset filename on upload: an asset uploaded as
 # `.env.example` comes back named `default.env.example`. release-qa.yml uploads it as `env.example` (no leading dot)
 # specifically to dodge this going forward, but this script stays tolerant of a release
@@ -94,7 +115,14 @@ CADDYFILE_SIDECAR=".caddyfile-installed-by-update.sh"
 # registry access.
 ASSETS_DIR="${ASSETS_DIR:-}"
 
+# The terminal every question is asked on (`install`'s wizard, `update`'s interactive mode).
+# Always the controlling terminal, never stdin, so `bash collhive.sh install` works from a
+# pipe too. Overridable by environment purely so the harness can prove --non-interactive
+# never opens it.
+PROMPT_TTY="${PROMPT_TTY:-/dev/tty}"
+
 DRY_RUN=false
+YES=false
 NO_BACKUP=false
 FORCE=false
 QA_MODE=false
@@ -116,6 +144,18 @@ CADDYFILE_CUSTOMISED_REASON=""
 # print_rollback() so its "up -d postgres" line can say that's a no-op when that's already
 # the case.
 POSTGRES_STARTED_FOR_BACKUP=false
+# Set by `install` only, when it may ask for a sudo password: lets _ensure_blob_dir_ownership
+# try a plain `sudo` after `sudo -n` (which never prompts) failed. Always false for `update`,
+# which must never block waiting for a password.
+SUDO_INTERACTIVE=false
+# Interactive `update` (see interactive_update_begin): the target release's metadata it
+# already fetched for the notes, whether the assets were already downloaded, and whether the
+# new-settings step already covered env.example's new keys (so install_assets does not warn
+# about them a second time).
+RELEASE_JSON_CACHE=""
+ASSETS_PREFETCHED=false
+NEW_SETTINGS_OFFERED=false
+
 log() { printf '[collhive] %s\n' "$*" >&2; }
 die() { printf '[collhive] ERROR: %s\n' "$*" >&2; exit 1; }
 # Every line a --dry-run would otherwise print as it previews a step goes through this.
@@ -272,6 +312,11 @@ _ensure_blob_dir_ownership() {
     return 0
   fi
 
+  if $SUDO_INTERACTIVE && sudo chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir"; then
+    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} via sudo (the backend container's fixed uid/gid)."
+    return 0
+  fi
+
   log "ERROR: $blob_dir is not owned by ${BLOB_UID}:${BLOB_GID} (the backend's fixed, non-root uid/gid) and this script could not fix it itself -- plain chown failed (not root) and passwordless sudo isn't available either. Refusing to start the stack with the wrong owner rather than falling back to a world-writable directory."
   log "Run this yourself, then re-run $0 update:"
   log "  sudo chown -R ${BLOB_UID}:${BLOB_GID} $abs_dir"
@@ -296,6 +341,8 @@ Options:
                        --allow-downgrade below.
   --no-backup          Skip the pre-update pg_dump.
   --dry-run            Print every command this would run, without running it.
+  --yes                Never ask. In a terminal this runs as it would without one: no
+                        questions, the defaults, no new settings added to .env.
   --force              Reinstall even if already on the target version.
   --allow-downgrade    Allow installing a version OLDER than what's currently running
                         (refused by default — migrations only ever run forward, so an
@@ -320,6 +367,12 @@ Options:
                         no release to resolve "latest"/"--qa" against. (offline / CI)
   -h, --help            Show this help.
 
+Interactive mode:
+  With a terminal on both stdin and stdout (and neither --yes nor --dry-run), the update
+  first shows the running and the target version and the release notes, asks "Update to
+  X?", and offers each setting the release added to env.example that .env lacks (Enter
+  keeps the default). Any other run -- cron, CI, a pipe, --yes, --dry-run -- asks nothing.
+
 GitHub:
   The repository and its releases are public: this script needs no GitHub account, token
   or CLI, only curl and jq. It reads GitHub's unauthenticated API, which allows 60
@@ -332,6 +385,7 @@ parse_update_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) DRY_RUN=true; shift ;;
+      --yes) YES=true; shift ;;
       --no-backup) NO_BACKUP=true; shift ;;
       --force) FORCE=true; shift ;;
       --qa) QA_MODE=true; shift ;;
@@ -735,8 +789,12 @@ fetch_assets() {
 
   require_curl_jq
   local release_json name asset_url
-  release_json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag") \
-    || github_api_die $? "Failed to fetch release $tag metadata from the GitHub API."
+  # The interactive step already read this release's metadata (for its notes); reuse it.
+  release_json="$RELEASE_JSON_CACHE"
+  if [[ -z "$release_json" ]]; then
+    release_json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag") \
+      || github_api_die $? "Failed to fetch release $tag metadata from the GitHub API."
+  fi
   for name in docker-compose.yml Caddyfile update.sh; do
     asset_url=$(printf '%s' "$release_json" | jq -r --arg n "$name" '.assets[] | select(.name==$n) | .browser_download_url')
     [[ -n "$asset_url" && "$asset_url" != "null" ]] || die "Release $tag has no asset named $name."
@@ -858,6 +916,125 @@ warn_new_env_keys() {
   done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$example" | sed 's/=$//')
 }
 
+# --- interactive update -----------------------------------------------------------------------
+
+# A secret-looking setting: its value is read without echo and never shown back.
+_is_secret_setting() {
+  [[ "$1" =~ (KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE) ]]
+}
+
+# The comment lines directly above KEY= in env.example $1 (a blank line ends a block), with
+# their leading "# " removed.
+_env_comment_block() {
+  awk -v k="$2" '
+    /^#/ { blk = blk $0 "\n"; next }
+    /^[[:space:]]*$/ { blk = ""; next }
+    { if (index($0, k "=") == 1) { printf "%s", blk; exit } blk = "" }
+  ' "$1" | sed -E 's/^# ?//'
+}
+
+# Appends KEY=value to .env atomically (a temp file in this folder, then mv), keeping .env's
+# mode (0600 by default). A value that .env's own syntax would misread (leading/trailing
+# space, " #") is single-quoted.
+_append_env_var() {
+  local key="$1" value="$2" tmp mode
+  if _needs_env_quoting "$value"; then
+    value="'${value}'"
+  fi
+  mode=$(stat -c %a .env 2>/dev/null || echo 600)
+  tmp=$(mktemp ./.env.XXXXXX)
+  cat .env > "$tmp"
+  if [[ -s "$tmp" && -n "$(tail -c1 "$tmp")" ]]; then
+    printf '\n' >> "$tmp"
+  fi
+  printf '%s=%s\n' "$key" "$value" >> "$tmp"
+  chmod "$mode" "$tmp"
+  mv "$tmp" .env
+}
+
+_needs_env_quoting() {
+  [[ "$1" =~ ^[[:space:]]|[[:space:]]$|[[:space:]]# ]]
+}
+
+# Shows the running and the target version and the target release's notes (the first 40
+# lines of its GitHub release body), then asks "Update to X?". Before any change.
+interactive_update_begin() {
+  local current="$1" notes=""
+  if [[ -n "$ASSETS_DIR" ]]; then
+    notes="(release notes are not available with --assets-dir)"
+  elif RELEASE_JSON_CACHE=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/v${TARGET_VERSION}" 2>/dev/null); then
+    notes=$(printf '%s' "$RELEASE_JSON_CACHE" | jq -r '.body // ""' 2>/dev/null | head -n 40 || true)
+    [[ -n "$notes" ]] || notes="(this release has no notes)"
+  else
+    RELEASE_JSON_CACHE=""
+    notes="(could not read the release notes from GitHub)"
+  fi
+  {
+    printf '\n'
+    printf '  Running:  %s\n' "$current"
+    printf '  Target:   %s\n' "$TARGET_VERSION"
+    printf '\nRelease notes for v%s (first 40 lines):\n\n%s\n\n' "$TARGET_VERSION" "$notes"
+  } >"$PROMPT_TTY"
+  if ! _ask_yes_no "Update to ${TARGET_VERSION}?" no; then
+    log "Cancelled -- nothing was changed."
+    exit 0
+  fi
+}
+
+# For each KEY= in the release's env.example $1 that .env lacks (the keys warn_new_env_keys
+# would list): shows its comment block and default and asks for a value. Enter keeps the
+# default; the value is appended to .env, or nothing is added when the default is unset.
+# Secrets are read without echo and never shown back.
+offer_new_settings() {
+  local example="$1" key default value block secret
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    if grep -q "^${key}=" .env 2>/dev/null; then
+      continue
+    fi
+    default=$(grep -E "^${key}=" "$example" | head -n1 | cut -d= -f2-)
+    default="${default%$'\r'}"
+    secret=false
+    if _is_secret_setting "$key"; then secret=true; fi
+    block=$(_env_comment_block "$example" "$key")
+    {
+      printf '\nNew setting in this release: %s\n' "$key"
+      if [[ -n "$block" ]]; then printf '%s\n' "$block"; fi
+      if [[ -z "$default" ]]; then
+        printf 'Default: (unset)\n'
+      elif $secret; then
+        printf 'Default: (a secret -- not shown)\n'
+      else
+        printf 'Default: %s\n' "$default"
+      fi
+    } >"$PROMPT_TTY"
+    while true; do
+      printf '%s [Enter keeps the default]: ' "$key" >"$PROMPT_TTY"
+      value=""
+      if $secret; then
+        IFS= read -rs value <"$PROMPT_TTY" || die "No answer could be read from the terminal ($PROMPT_TTY)."
+        printf '\n' >"$PROMPT_TTY"
+      else
+        IFS= read -r value <"$PROMPT_TTY" || die "No answer could be read from the terminal ($PROMPT_TTY)."
+      fi
+      value="${value%$'\r'}"
+      [[ -n "$value" ]] || value="$default"
+      if [[ "$value" == *"'"* ]] && _needs_env_quoting "$value"; then
+        printf 'That value cannot be written safely (a quote plus spaces or " #"); try another.\n' >"$PROMPT_TTY"
+        continue
+      fi
+      break
+    done
+    if [[ -n "$value" ]]; then
+      _append_env_var "$key" "$value"
+      log "Added $key to .env."
+    else
+      log "$key left unset (its default)."
+    fi
+  done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$example" | sed 's/=$//')
+  NEW_SETTINGS_OFFERED=true
+}
+
 # Is the operator's CURRENT Caddyfile customised (e.g. `tls internal` for "Internal / no
 # public DNS") relative to what update.sh should treat as its own baseline?
 #
@@ -961,7 +1138,7 @@ install_assets() {
   run "write the new $CADDY_FILE in place (cat >, preserving the inode Caddy's bind mount is attached to)" -- _write_caddyfile_in_place "$src/$CADDY_FILE"
   run "cp $CADDY_FILE $CADDYFILE_SIDECAR" -- cp "$CADDY_FILE" "$CADDYFILE_SIDECAR"
 
-  if [[ -f "$src/$ENV_EXAMPLE" ]]; then
+  if [[ -f "$src/$ENV_EXAMPLE" ]] && ! $NEW_SETTINGS_OFFERED; then
     warn_new_env_keys "$src/$ENV_EXAMPLE"
   fi
 }
@@ -1467,13 +1644,29 @@ cmd_update() {
     exit 0
   fi
 
+  # Interactive mode: stdin and stdout are both terminals, and neither --yes nor --dry-run
+  # is given -- whatever release is targeted. Anything else (cron, CI, a pipe) runs exactly
+  # as it always did, with no question asked.
+  if ! $YES && ! $DRY_RUN && [[ -t 0 && -t 1 ]]; then
+    interactive_update_begin "$current"
+    # The new settings come from the target's env.example, so its files are fetched (and
+    # checked) now, still before anything is changed.
+    fetch_assets "$TMP_DIR"
+    ASSETS_PREFETCHED=true
+    if [[ -f "$TMP_DIR/$ENV_EXAMPLE" ]]; then
+      offer_new_settings "$TMP_DIR/$ENV_EXAMPLE"
+    fi
+  fi
+
   if $NO_BACKUP; then
     log "--no-backup: skipping the pre-update dump."
   else
     do_backup "$postgres_state"
   fi
 
-  fetch_assets "$TMP_DIR"
+  if ! $ASSETS_PREFETCHED; then
+    fetch_assets "$TMP_DIR"
+  fi
   install_assets "$TMP_DIR"
 
   if ! do_pull_and_up; then
@@ -1506,6 +1699,707 @@ cmd_update() {
   self_update "$TMP_DIR"
 }
 
+# =============================================================================================
+# collhive.sh install — the wizard for a fresh install of the default setup (bundled Postgres,
+# Caddy with automatic HTTPS, optionally the sandbox runner). Linux only; it never installs
+# Docker. Reuses update's run()/dry-run discipline, fetch_assets (checksums included),
+# _ensure_blob_dir_ownership, do_pull_and_up, wait_for_health and check_caddy_after_up.
+# =============================================================================================
+
+# Test seam for the memory check (see above).
+PROC_MEMINFO="${PROC_MEMINFO:-/proc/meminfo}"
+DEFAULT_INSTALL_DIR="/opt/collhive"
+DOCKER_INSTALL_URL="https://docs.docker.com/engine/install/"
+COMPOSE_INSTALL_URL="https://docs.docker.com/compose/install/linux/"
+# The sandbox runner's address inside the compose network, and the profile that starts it.
+# `chat-runners` (dedicated chat runner containers) is not needed by the default setup: the
+# backend always runs one chat runner in-process (.env.example, "Opt-in compose profiles").
+SANDBOX_RUNNER_INTERNAL_URL="http://sandbox-runner:8100"
+SANDBOX_COMPOSE_PROFILE="environments"
+KEYS_FILE_NAME="collhive-keys.txt"
+# How long to look for the setup link in the backend's log after it is healthy: the seed
+# writes it at startup, before the backend answers, so the first look normally finds it.
+SETUP_LINK_WAIT_SECONDS="${SETUP_LINK_WAIT_SECONDS:-30}"
+SETUP_LINK_POLL_INTERVAL_SECONDS="${SETUP_LINK_POLL_INTERVAL_SECONDS:-2}"
+_require_positive_interval "SETUP_LINK_POLL_INTERVAL_SECONDS" "$SETUP_LINK_POLL_INTERVAL_SECONDS"
+
+# The answers. Each starts from the flag or environment variable of the same bare name.
+INSTALL_DIR="${INSTALL_DIR:-}"
+ANSWER_DOMAIN="${DOMAIN:-}"
+ANSWER_ADMIN_DOMAIN="${ADMIN_DOMAIN:-}"
+ANSWER_ACME_EMAIL="${ACME_EMAIL:-}"
+ANSWER_ADMIN_EMAIL="${BOOTSTRAP_ADMIN_EMAIL:-}"
+SANDBOX_ANSWER=""   # "" = not given, yes | no
+NON_INTERACTIVE=false
+ASSUME_YES=false
+# The secrets: generated into these variables, then written to files only. Never printed,
+# logged, or passed in another command's argv.
+SECRET_MESSAGE_KEY=""
+SECRET_PGCRYPTO_KEY=""
+SECRET_WEB_SESSION_KEY=""
+SECRET_POSTGRES_PASSWORD=""
+SECRET_RUNNER_TOKEN=""
+DOCKER_GID_VALUE=""
+SAVE_KEYS_FILE=true
+INSTALL_STACK_STARTED=false
+INSTALL_DIR_CREATED=false
+
+usage_install() {
+  cat <<'EOF'
+Usage: collhive.sh install [options]
+
+Sets up a new CollHive deployment: checks this machine, asks where to install and a few
+questions, writes .env, downloads the release's files, starts the stack and prints the
+first admin's one-time setup link. Linux with Docker Engine and Compose v2; it never
+installs Docker. The default setup only: bundled Postgres, Caddy with automatic HTTPS,
+and optionally the sandbox runner.
+
+Every question has a flag, and an environment variable of the same bare name where one is
+listed; a question with an answer given is not asked.
+
+Options:
+  --dir PATH             Install folder (env INSTALL_DIR). Asked, suggesting /opt/collhive.
+  --domain HOST          Chat domain (env DOMAIN).
+  --admin-domain HOST    Studio (admin portal) domain (env ADMIN_DOMAIN); differs from --domain.
+  --acme-email EMAIL     Email for the certificates (env ACME_EMAIL).
+  --admin-email EMAIL    The first admin's email (env BOOTSTRAP_ADMIN_EMAIL).
+  --sandbox-runner       Turn on the sandbox runner for workspaces.
+  --no-sandbox-runner    Leave it off (the default).
+  --qa                   Install the latest QA (prerelease) release instead of the latest
+                         production one.
+  --version X.Y.Z        Install this release (no leading v). Not with --qa.
+  --yes                  Accept the key-custody step without typing "yes" (needed with
+                         --non-interactive).
+  --non-interactive      Never ask: every answer comes from flags or the environment, and
+                         the first missing one is named and stops the run.
+  --dry-run              Print every action, touching nothing.
+  --assets-dir DIR       Take docker-compose.yml, Caddyfile, env.example, update.sh,
+                         collhive.sh (and SHA256SUMS) from DIR instead of GitHub, and skip
+                         `docker compose pull`. Requires --version. (offline / CI)
+  -h, --help             Show this help.
+EOF
+}
+
+parse_install_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dir|--domain|--admin-domain|--acme-email|--admin-email|--version|--assets-dir)
+        [[ $# -ge 2 ]] || die "$1 requires a value"
+        _set_install_option "$1" "$2"
+        shift 2
+        ;;
+      --dir=*|--domain=*|--admin-domain=*|--acme-email=*|--admin-email=*|--version=*|--assets-dir=*)
+        _set_install_option "${1%%=*}" "${1#*=}"
+        shift
+        ;;
+      --sandbox-runner) SANDBOX_ANSWER=yes; shift ;;
+      --no-sandbox-runner) SANDBOX_ANSWER=no; shift ;;
+      --qa) QA_MODE=true; shift ;;
+      --yes) ASSUME_YES=true; shift ;;
+      --non-interactive) NON_INTERACTIVE=true; shift ;;
+      --dry-run) DRY_RUN=true; shift ;;
+      -h|--help) usage_install; exit 0 ;;
+      *) die "Unknown option: $1 (see collhive.sh install --help)" ;;
+    esac
+  done
+  if $QA_MODE && [[ -n "$VERSION_ARG" ]]; then
+    die "--qa and --version are mutually exclusive."
+  fi
+  if [[ -n "$VERSION_ARG" ]] && ! looks_like_semver "$VERSION_ARG"; then
+    die "--version must look like X.Y.Z, with no leading v (got '$VERSION_ARG')."
+  fi
+  if [[ -n "$ASSETS_DIR" && -z "$VERSION_ARG" ]]; then
+    die "--assets-dir requires --version X.Y.Z -- there is no GitHub release to resolve \"latest\"/\"--qa\" against."
+  fi
+}
+
+_set_install_option() {
+  case "$1" in
+    --dir) INSTALL_DIR="$2" ;;
+    --domain) ANSWER_DOMAIN="$2" ;;
+    --admin-domain) ANSWER_ADMIN_DOMAIN="$2" ;;
+    --acme-email) ANSWER_ACME_EMAIL="$2" ;;
+    --admin-email) ANSWER_ADMIN_EMAIL="$2" ;;
+    --version) VERSION_ARG="${2#v}" ;;
+    --assets-dir) ASSETS_DIR="$2" ;;
+  esac
+}
+
+# --- preflight ----------------------------------------------------------------------------
+
+# Prints the available memory in MB (MemTotal), or nothing if it can't be read.
+_memory_mb() {
+  local kb
+  kb=$(awk '/^MemTotal:/ {print $2; exit}' "$PROC_MEMINFO" 2>/dev/null || true)
+  [[ "$kb" =~ ^[0-9]+$ ]] || return 0
+  printf '%s' "$((kb / 1024))"
+}
+
+# Prints the process holding TCP port $1 as "name" or "" when it can't be told, and returns
+# 0 when the port is in use. Reads `ss -ltn` (or `netstat`) output.
+_port_holder() {
+  local port="$1" out line
+  if command -v ss >/dev/null 2>&1; then
+    out=$(ss -ltnp 2>/dev/null || ss -ltn 2>/dev/null || true)
+  elif command -v netstat >/dev/null 2>&1; then
+    out=$(netstat -ltnp 2>/dev/null || netstat -ltn 2>/dev/null || true)
+  else
+    return 1
+  fi
+  line=$(awk -v p=":${port}\$" '$4 ~ p {print; exit}' <<<"$out")
+  [[ -n "$line" ]] || return 1
+  # ss: users:(("nginx",pid=1,fd=6)); netstat: 123/nginx
+  if [[ "$line" == *'users:(("'* ]]; then
+    printf '%s' "$line" | sed -E 's/.*users:\(\("([^"]*)".*/\1/'
+  elif [[ "$line" =~ [0-9]+/([^[:space:]]+)[[:space:]]*$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+  return 0
+}
+
+# Every check here stops the wizard with one line saying what failed and how to fix it.
+install_preflight_machine() {
+  local os tool
+  os=$(uname -s 2>/dev/null || echo unknown)
+  [[ "$os" == "Linux" ]] || die "collhive.sh install supports Linux only (this is $os). Run it on a Linux host with Docker Engine and Compose v2."
+
+  for tool in curl openssl sha256sum jq; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed -- install it with your package manager (for example: sudo apt-get install $tool) and run this again."
+  done
+
+  command -v docker >/dev/null 2>&1 || die "Docker is not installed. Install Docker Engine (this script never installs it): $DOCKER_INSTALL_URL"
+  local info_err="$TMP_DIR/docker-info.err"
+  if ! docker info >/dev/null 2>"$info_err"; then
+    if grep -qi 'permission denied' "$info_err"; then
+      die "The current user cannot use Docker (permission denied on its socket). Add yourself to the docker group (sudo usermod -aG docker \"\$USER\", then log out and in again), or run this script with sudo."
+    fi
+    die "The Docker daemon does not answer ('docker info' failed). Start it (for example: sudo systemctl start docker) and run this again."
+  fi
+  local compose_version
+  compose_version=$(docker compose version --short 2>/dev/null || docker compose version 2>/dev/null || true)
+  [[ -n "$compose_version" ]] || die "Docker Compose v2 is not available ('docker compose version' failed). Install the Compose plugin (v${MIN_COMPOSE_VERSION} or newer): $COMPOSE_INSTALL_URL"
+  # `docker compose version` prints "Docker Compose version v2.27.0"; --short prints "2.27.0".
+  compose_version=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$compose_version" | head -n1 || true)
+  if [[ -z "$compose_version" ]]; then
+    log "WARNING: could not read the Docker Compose version -- going on, but v${MIN_COMPOSE_VERSION} or newer is needed."
+  elif semver_lt "$compose_version" "$MIN_COMPOSE_VERSION"; then
+    die "Docker Compose $compose_version is too old (this needs v${MIN_COMPOSE_VERSION} or newer, and Compose v2, not the old docker-compose). Upgrade it: $COMPOSE_INSTALL_URL"
+  fi
+
+  local mem_mb
+  mem_mb=$(_memory_mb)
+  if [[ -z "$mem_mb" ]]; then
+    log "WARNING: could not read this machine's memory from $PROC_MEMINFO -- skipping that check."
+  elif ((mem_mb < MIN_MEMORY_MB_STOP)); then
+    die "This machine has ${mem_mb} MB of memory; CollHive needs at least ${MIN_MEMORY_MB_STOP} MB (4 GB or more is recommended). Use a bigger machine."
+  elif ((mem_mb < MIN_MEMORY_MB_WARN)); then
+    log "WARNING: this machine has ${mem_mb} MB of memory; 4 GB or more is recommended, and chat turns or sandboxes may run short."
+  fi
+
+  local port holder
+  for port in 80 443; do
+    if holder=$(_port_holder "$port"); then
+      die "Port $port is already in use${holder:+ by $holder} -- Caddy needs ports 80 and 443 for its certificates. Stop that service, or use an installation with your own proxy (see DEPLOYMENT.md)."
+    fi
+  done
+  if ! command -v ss >/dev/null 2>&1 && ! command -v netstat >/dev/null 2>&1; then
+    log "WARNING: neither ss nor netstat is installed -- could not check that ports 80 and 443 are free."
+  fi
+
+  log "Machine checks passed: Linux, Docker and Compose ${compose_version:-?}, ${mem_mb:-?} MB memory, ports 80 and 443 free."
+}
+
+# The free space, in whole GB, of the filesystem $1 will live on (its nearest existing parent).
+_free_disk_gb() {
+  local path="$1" kb
+  while [[ ! -e "$path" && "$path" != "/" ]]; do path=$(dirname "$path"); done
+  kb=$(df -Pk "$path" 2>/dev/null | awk 'NR==2 {print $4}')
+  [[ "$kb" =~ ^[0-9]+$ ]] || return 0
+  printf '%s' "$((kb / 1024 / 1024))"
+}
+
+# --- questions ----------------------------------------------------------------------------
+
+# Asks on the terminal. $1 = prompt text, $2 = default shown and used on Enter (may be
+# empty). Sets REPLY_VALUE. Never reads stdin, so a pipe can't answer it.
+_ask() {
+  local prompt="$1" default="${2:-}" shown=""
+  [[ -z "$default" ]] || shown=" [$default]"
+  printf '%s%s: ' "$prompt" "$shown" >"$PROMPT_TTY"
+  REPLY_VALUE=""
+  IFS= read -r REPLY_VALUE <"$PROMPT_TTY" || die "No answer could be read from the terminal ($PROMPT_TTY)."
+  REPLY_VALUE="${REPLY_VALUE%$'\r'}"
+  [[ -n "$REPLY_VALUE" ]] || REPLY_VALUE="$default"
+}
+
+# A yes/no question. $1 = prompt, $2 = default (yes|no). Returns 0 for yes.
+_ask_yes_no() {
+  local prompt="$1" default="$2" hint="[y/N]"
+  [[ "$default" == yes ]] && hint="[Y/n]"
+  while true; do
+    _ask "$prompt $hint" ""
+    case "$(printf '%s' "$REPLY_VALUE" | tr '[:upper:]' '[:lower:]')" in
+      y|yes) return 0 ;;
+      n|no) return 1 ;;
+      "") if [[ "$default" == yes ]]; then return 0; else return 1; fi ;;
+      *) printf 'Please answer y or n.\n' >"$PROMPT_TTY" ;;
+    esac
+  done
+}
+
+# Lowercases and strips a trailing root-zone dot.
+_norm_host() {
+  local h="${1%.}"
+  printf '%s' "$h" | tr '[:upper:]' '[:lower:]'
+}
+
+valid_hostname() {
+  local h="$1"
+  ((${#h} <= 253)) || return 1
+  [[ "$h" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+# A basic email shape, limited to characters that are safe in .env and in a Caddyfile.
+valid_email() {
+  [[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]
+}
+
+# Collects one answer. $1 = variable to set, $2 = the flag's name (for messages), $3 = the
+# validator function, $4 = prompt text, $5 = what is wrong when the validator says no, $6 =
+# an optional default. The variable may already hold a flag/env value: validated, never asked.
+_collect() {
+  local var="$1" flag="$2" validator="$3" prompt="$4" problem="$5" default="${6:-}"
+  local current="${!var}"
+  if [[ -n "$current" ]]; then
+    "$validator" "$current" || die "$flag: $problem (got '$current')."
+    return 0
+  fi
+  if $NON_INTERACTIVE; then
+    die "Missing answer: $flag is required with --non-interactive."
+  fi
+  while true; do
+    _ask "$prompt" "$default"
+    if [[ -n "$REPLY_VALUE" ]] && "$validator" "$REPLY_VALUE"; then
+      printf -v "$var" '%s' "$REPLY_VALUE"
+      return 0
+    fi
+    printf '%s\n' "That does not work: $problem." >"$PROMPT_TTY"
+  done
+}
+
+_any_dir() { [[ -n "$1" ]]; }
+
+# Warns (never stops) when a domain does not resolve to this host's public address.
+check_dns_points_here() {
+  local public_ip="" host addr found
+  public_ip=$(curl -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null || true)
+  if [[ ! "$public_ip" =~ ^[0-9.]+$ && ! "$public_ip" =~ ^[0-9A-Fa-f:]+$ ]]; then
+    log "Could not find this host's public address -- skipping the DNS check. Make sure both domains point here before Caddy asks for certificates."
+    return 0
+  fi
+  for host in "$ANSWER_DOMAIN" "$ANSWER_ADMIN_DOMAIN"; do
+    found=$(getent hosts "$host" 2>/dev/null | awk '{print $1}' || true)
+    if [[ -z "$found" ]]; then
+      log "WARNING: $host does not resolve yet -- certificates will fail until DNS points it at this host ($public_ip)."
+      continue
+    fi
+    local match=false
+    for addr in $found; do
+      [[ "$addr" == "$public_ip" ]] && match=true
+    done
+    if $match; then
+      log "$host resolves to this host ($public_ip)."
+    else
+      log "WARNING: $host resolves to $(printf '%s' "$found" | head -n1), not to this host ($public_ip) -- certificates will fail until DNS points here."
+    fi
+  done
+}
+
+install_collect_answers() {
+  # The folder
+  _collect INSTALL_DIR "--dir" _any_dir "Where should CollHive be installed?" "that is not a folder" "$DEFAULT_INSTALL_DIR"
+  INSTALL_DIR="${INSTALL_DIR/#\~/$HOME}"
+  INSTALL_DIR=$(realpath -m "$INSTALL_DIR")
+  local entry
+  for entry in .env docker-compose.yml data; do
+    if [[ -e "$INSTALL_DIR/$entry" ]]; then
+      die "$INSTALL_DIR already holds $entry -- this looks like an existing install. To update it, run: cd $INSTALL_DIR && ./collhive.sh update. To start clean instead, delete the folder (this deletes its data) and run install again."
+    fi
+  done
+  [[ ! -e "$INSTALL_DIR" || -d "$INSTALL_DIR" ]] || die "$INSTALL_DIR exists and is not a folder."
+  local free_gb
+  free_gb=$(_free_disk_gb "$INSTALL_DIR")
+  if [[ -n "$free_gb" ]] && ((free_gb < MIN_DISK_GB)); then
+    die "Only ${free_gb} GB are free where $INSTALL_DIR would live; CollHive needs at least ${MIN_DISK_GB} GB. Free some space or choose another folder (--dir)."
+  fi
+
+  # The domains
+  _collect ANSWER_DOMAIN "--domain" valid_hostname "Chat domain (for example chat.example.com)" "it must be a hostname such as chat.example.com, with no scheme or port"
+  ANSWER_DOMAIN=$(_norm_host "$ANSWER_DOMAIN")
+  local admin_given=false
+  [[ -z "$ANSWER_ADMIN_DOMAIN" ]] || admin_given=true
+  while true; do
+    _collect ANSWER_ADMIN_DOMAIN "--admin-domain" valid_hostname "Studio (admin) domain (for example admin.example.com)" "it must be a hostname such as admin.example.com, with no scheme or port"
+    ANSWER_ADMIN_DOMAIN=$(_norm_host "$ANSWER_ADMIN_DOMAIN")
+    if [[ "$ANSWER_ADMIN_DOMAIN" != "$ANSWER_DOMAIN" ]]; then
+      break
+    fi
+    if $NON_INTERACTIVE || $admin_given; then
+      die "The chat domain and the Studio domain must be two different hostnames (both are $ANSWER_DOMAIN)."
+    fi
+    printf 'The Studio domain must differ from the chat domain (%s).\n' "$ANSWER_DOMAIN" >"$PROMPT_TTY"
+    ANSWER_ADMIN_DOMAIN=""
+  done
+  check_dns_points_here
+
+  # The emails
+  _collect ANSWER_ACME_EMAIL "--acme-email" valid_email "Email for the certificates (Let's Encrypt notices)" "it must look like name@example.com"
+  _collect ANSWER_ADMIN_EMAIL "--admin-email" valid_email "Email of the first admin (they get the setup link)" "it must look like name@example.com"
+
+  # The sandbox runner
+  if [[ -z "$SANDBOX_ANSWER" ]]; then
+    if $NON_INTERACTIVE; then
+      SANDBOX_ANSWER=no
+    elif _ask_yes_no "Turn on the sandbox runner for workspaces (code execution; needs access to the Docker socket)?" no; then
+      SANDBOX_ANSWER=yes
+    else
+      SANDBOX_ANSWER=no
+    fi
+  fi
+  if [[ "$SANDBOX_ANSWER" == yes ]]; then
+    DOCKER_GID_VALUE=$(getent group docker 2>/dev/null | cut -d: -f3 || true)
+    [[ "$DOCKER_GID_VALUE" =~ ^[0-9]+$ ]] || die "The sandbox runner needs the host's docker group id, and this host has no docker group (getent group docker). Create it with Docker's install, or answer no to the sandbox runner."
+  fi
+
+  # Key custody must be accepted before anything is written; with --non-interactive that
+  # means --yes, and a missing one is named like any other missing answer.
+  if $NON_INTERACTIVE && ! $ASSUME_YES; then
+    die "Missing answer: --yes is required with --non-interactive (it accepts the key-custody step: the encryption keys can never be changed, and losing them loses the data)."
+  fi
+
+  resolve_version
+}
+
+print_install_summary() {
+  local release="${TARGET_VERSION:-<resolved at install time>}"
+  $QA_MODE && release="$release (QA)"
+  cat <<EOF
+
+About to install CollHive $release:
+
+  Folder:          $INSTALL_DIR
+  Chat domain:     $ANSWER_DOMAIN
+  Studio domain:   $ANSWER_ADMIN_DOMAIN
+  Certificates:    $ANSWER_ACME_EMAIL
+  First admin:     $ANSWER_ADMIN_EMAIL
+  Sandbox runner:  $SANDBOX_ANSWER
+
+EOF
+}
+
+# --- secrets ------------------------------------------------------------------------------
+
+generate_secrets() {
+  # `openssl rand` prints to this function's own command substitution: the values live in
+  # shell variables from here on and reach files only through builtins (printf), never argv.
+  SECRET_MESSAGE_KEY=$(openssl rand -hex 32) || die "openssl could not generate a key."
+  SECRET_PGCRYPTO_KEY=$(openssl rand -hex 32) || die "openssl could not generate a key."
+  SECRET_WEB_SESSION_KEY=$(openssl rand -hex 32) || die "openssl could not generate a key."
+  SECRET_POSTGRES_PASSWORD=$(openssl rand -hex 24) || die "openssl could not generate a password."
+  if [[ "$SANDBOX_ANSWER" == yes ]]; then
+    SECRET_RUNNER_TOKEN=$(openssl rand -hex 32) || die "openssl could not generate a token."
+  fi
+}
+
+key_custody_step() {
+  cat >&2 <<'EOF'
+
+KEY CUSTODY -- please read.
+  Two keys are about to be generated: MESSAGE_ENCRYPTION_KEY and PGCRYPTO_KEY.
+  They can NEVER be changed afterwards. If they are lost, every stored message and every
+  saved credential is lost with them, and no backup of the database can bring it back.
+  They go into .env. Keep a copy somewhere that is not this server (a password manager or
+  a secrets vault).
+
+EOF
+  if $ASSUME_YES; then
+    log "--yes: key custody accepted."
+  else
+    _ask "Type yes to confirm you understand" ""
+    [[ "$(printf '%s' "$REPLY_VALUE" | tr '[:upper:]' '[:lower:]')" == "yes" ]] \
+      || die "Key custody was not accepted -- nothing was installed."
+  fi
+  if $NON_INTERACTIVE; then
+    SAVE_KEYS_FILE=true
+  elif _ask_yes_no "Save a copy of the keys to $INSTALL_DIR/$KEYS_FILE_NAME (readable by you only)?" yes; then
+    SAVE_KEYS_FILE=true
+  else
+    SAVE_KEYS_FILE=false
+  fi
+}
+
+# --- the folder and its files -------------------------------------------------------------
+
+# Creates $INSTALL_DIR owned by the current user. `sudo` only when the parent isn't ours to
+# write to, and it says so.
+_create_install_dir() {
+  if mkdir -p "$INSTALL_DIR" 2>/dev/null && [[ -w "$INSTALL_DIR" ]]; then
+    return 0
+  fi
+  log "Creating $INSTALL_DIR needs elevated rights (its parent folder is not yours): running sudo mkdir, then chown to $(id -un)."
+  sudo mkdir -p "$INSTALL_DIR" || die "Could not create $INSTALL_DIR. Create it yourself and give it to your user (sudo mkdir -p $INSTALL_DIR && sudo chown $(id -un): $INSTALL_DIR), then run this again."
+  sudo chown "$(id -u):$(id -g)" "$INSTALL_DIR" || die "Could not give $INSTALL_DIR to your user (sudo chown $(id -un): $INSTALL_DIR)."
+}
+
+# The value the wizard sets for an env.example key, or fails (status 1) if it owns no such key.
+_owned_env_value() {
+  case "$1" in
+    DOMAIN) printf '%s' "$ANSWER_DOMAIN" ;;
+    ADMIN_DOMAIN) printf '%s' "$ANSWER_ADMIN_DOMAIN" ;;
+    ACME_EMAIL) printf '%s' "$ANSWER_ACME_EMAIL" ;;
+    BOOTSTRAP_ADMIN_EMAIL) printf '%s' "$ANSWER_ADMIN_EMAIL" ;;
+    POSTGRES_PASSWORD) printf '%s' "$SECRET_POSTGRES_PASSWORD" ;;
+    PGCRYPTO_KEY) printf '%s' "$SECRET_PGCRYPTO_KEY" ;;
+    MESSAGE_ENCRYPTION_KEY) printf '%s' "$SECRET_MESSAGE_KEY" ;;
+    WEB_SESSION_SIGNING_KEY) printf '%s' "$SECRET_WEB_SESSION_KEY" ;;
+    COMPOSE_PROFILES|DOCKER_GID|SANDBOX_RUNNER_URL|SANDBOX_RUNNER_TOKEN)
+      # Only with the sandbox runner on.
+      [[ "$SANDBOX_ANSWER" == yes ]] || return 1
+      case "$1" in
+        COMPOSE_PROFILES) printf '%s' "$SANDBOX_COMPOSE_PROFILE" ;;
+        DOCKER_GID) printf '%s' "$DOCKER_GID_VALUE" ;;
+        SANDBOX_RUNNER_URL) printf '%s' "$SANDBOX_RUNNER_INTERNAL_URL" ;;
+        SANDBOX_RUNNER_TOKEN) printf '%s' "$SECRET_RUNNER_TOKEN" ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# The keys the wizard owns, in the order they are checked and appended.
+OWNED_ENV_KEYS=(DOMAIN ADMIN_DOMAIN ACME_EMAIL BOOTSTRAP_ADMIN_EMAIL POSTGRES_PASSWORD PGCRYPTO_KEY MESSAGE_ENCRYPTION_KEY WEB_SESSION_SIGNING_KEY COMPOSE_PROFILES DOCKER_GID SANDBOX_RUNNER_URL SANDBOX_RUNNER_TOKEN)
+
+# Writes $2 (a new .env) from the release's env.example $1: only the lines the wizard owns
+# are set (a commented example line is uncommented where it is the key's first appearance),
+# every other line stays as the example has it. Only builtins touch the values, so no secret
+# ever appears in an argv. A key the example has no line for is appended at the end.
+_write_env_file() {
+  local example="$1" dest="$2" line key value emitted=" " k
+  : > "$dest"
+  chmod 0600 "$dest"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    key=""
+    if [[ "$line" =~ ^(#[[:space:]]?)?([A-Z][A-Z0-9_]*)= ]]; then
+      key="${BASH_REMATCH[2]}"
+      # An uncommented line is the key's own; a commented one only counts for the keys the
+      # example ships commented out (a `# DOMAIN=` in prose must not be taken for the real one).
+      if [[ -n "${BASH_REMATCH[1]}" ]]; then
+        case "$key" in
+          BOOTSTRAP_ADMIN_EMAIL|COMPOSE_PROFILES|DOCKER_GID|SANDBOX_RUNNER_URL|SANDBOX_RUNNER_TOKEN) ;;
+          *) key="" ;;
+        esac
+      fi
+    fi
+    if [[ -n "$key" && "$emitted" != *" $key "* ]] && value=$(_owned_env_value "$key"); then
+      printf '%s=%s\n' "$key" "$value" >> "$dest"
+      emitted+="$key "
+    else
+      printf '%s\n' "$line" >> "$dest"
+    fi
+  done < "$example"
+  for k in "${OWNED_ENV_KEYS[@]}"; do
+    if [[ "$emitted" != *" $k "* ]] && value=$(_owned_env_value "$k"); then
+      printf '%s=%s\n' "$k" "$value" >> "$dest"
+    fi
+  done
+}
+
+# Writes .env into the install folder: a temp file in the folder (mode 0600), then mv.
+write_env() {
+  local example="$1" tmp
+  tmp=$(mktemp "$INSTALL_DIR/.env.XXXXXX")
+  _write_env_file "$example" "$tmp"
+  mv "$tmp" "$INSTALL_DIR/.env"
+}
+
+# Re-reads every key the wizard set with the script's own read_env_var: a value that does
+# not come back would mean update and the compose file read something else than was meant.
+verify_env_written() {
+  local k want got
+  for k in "${OWNED_ENV_KEYS[@]}"; do
+    want=$(_owned_env_value "$k") || continue
+    got=$(read_env_var "$k")
+    [[ "$got" == "$want" ]] || die ".env was written, but $k does not read back as set (the example's line for it may have an unexpected shape). Nothing was started; fix .env or delete $INSTALL_DIR and run install again."
+  done
+  [[ "$(stat -c %a .env)" == "600" ]] || die ".env is not mode 0600."
+}
+
+write_keys_file() {
+  local dest="$INSTALL_DIR/$KEYS_FILE_NAME"
+  ( umask 077
+    {
+      printf '# CollHive key custody copy -- MOVE THIS FILE OFF THIS SERVER and keep it safe.\n'
+      printf '# These two keys can never be changed; losing them loses every stored message and credential.\n'
+      printf 'MESSAGE_ENCRYPTION_KEY=%s\n' "$SECRET_MESSAGE_KEY"
+      printf 'PGCRYPTO_KEY=%s\n' "$SECRET_PGCRYPTO_KEY"
+    } > "$dest" )
+  chmod 0600 "$dest"
+}
+
+# Moves the verified release files into the install folder and records the Caddyfile as
+# the baseline the update's customisation guard compares against.
+install_release_files() {
+  local src="$1" f
+  for f in docker-compose.yml Caddyfile env.example; do
+    cp "$src/$f" "$INSTALL_DIR/$f"
+  done
+  for f in collhive.sh update.sh; do
+    [[ -f "$src/$f" ]] || continue
+    cp "$src/$f" "$INSTALL_DIR/$f"
+    chmod +x "$INSTALL_DIR/$f"
+  done
+  cp "$INSTALL_DIR/$CADDY_FILE" "$INSTALL_DIR/$CADDYFILE_SIDECAR"
+}
+
+# --- after the stack is up ----------------------------------------------------------------
+
+# The one-time line the bootstrap admin seed writes (backend/db/seed.py, seed_bootstrap_admin):
+#   BOOTSTRAP ADMIN SETUP LINK (one-time, use it to set the admin password): <url> [email=...
+# `docker compose logs` prefixes it with the service name and the log is JSON, so the link is
+# matched up to the first space or quote.
+find_setup_link() {
+  compose logs --no-color backend 2>/dev/null \
+    | grep -F 'BOOTSTRAP ADMIN SETUP LINK' \
+    | sed -nE 's/.*use it to set the admin password\): (https?:\/\/[^ "\\]+\/setup\/[A-Za-z0-9_-]+).*/\1/p' \
+    | tail -n1 || true
+}
+
+wait_for_setup_link() {
+  local start=$SECONDS deadline=$((SECONDS + SETUP_LINK_WAIT_SECONDS)) link=""
+  while true; do
+    link=$(find_setup_link)
+    [[ -z "$link" ]] || { printf '%s' "$link"; return 0; }
+    ((SECONDS < deadline)) || break
+    sleep "$SETUP_LINK_POLL_INTERVAL_SECONDS"
+  done
+  log "No setup link found in the backend's log after $((SECONDS - start))s."
+  return 1
+}
+
+print_install_result() {
+  local link="$1"
+  cat <<EOF
+
+================================================================================
+CollHive is running.
+
+  Chat:    https://$ANSWER_DOMAIN
+  Studio:  https://$ANSWER_ADMIN_DOMAIN
+EOF
+  if [[ -n "$link" ]]; then
+    cat <<EOF
+
+  Setup link for $ANSWER_ADMIN_EMAIL (one-time -- open it now to set the admin password):
+    $link
+  (read from the backend's log: docker compose logs backend)
+EOF
+  else
+    cat <<EOF
+
+  The setup link was not found in the backend's log. Get a new one with:
+    cd $INSTALL_DIR && docker compose exec backend python -m backend.cli bootstrap-admin --email $ANSWER_ADMIN_EMAIL
+EOF
+  fi
+  cat <<EOF
+
+Next steps:
+  1. Sign in at the Studio with the setup link above and set the admin password.
+  2. Set up single sign-on in Studio: System -> Identity & SSO.
+  3. Add definition sources in Studio, to import environments and services.
+
+Updates: cd $INSTALL_DIR && ./collhive.sh update
+================================================================================
+EOF
+}
+
+_install_exit() {
+  local rc=$?
+  [[ -z "$TMP_DIR" ]] || rm -rf "$TMP_DIR"
+  if ((rc != 0)) && ! $DRY_RUN && $INSTALL_DIR_CREATED; then
+    {
+      printf '\n'
+      if $INSTALL_STACK_STARTED; then
+        printf '[collhive] The install did not finish. Nothing was deleted; the stack is left as it is in %s.\n' "$INSTALL_DIR"
+        printf '[collhive] See what went wrong:  cd %s && docker compose -f %s logs --tail=100\n' "$INSTALL_DIR" "$COMPOSE_FILE"
+      else
+        printf '[collhive] The install did not finish. Nothing was deleted; %s is left as it is.\n' "$INSTALL_DIR"
+      fi
+      printf '[collhive] To start clean, delete %s (this deletes its data) and run install again; to carry on with the files that are there, use: cd %s && ./collhive.sh update\n' "$INSTALL_DIR" "$INSTALL_DIR"
+    } >&2
+  fi
+}
+
+cmd_install() {
+  parse_install_args "$@"
+  TMP_DIR=$(mktemp -d)
+  trap _install_exit EXIT
+  STAMP="$(date +%Y%m%d-%H%M%S)"
+
+  if ! $NON_INTERACTIVE && ! { : <"$PROMPT_TTY"; } 2>/dev/null; then
+    die "No terminal to ask on ($PROMPT_TTY is not available). Run this from a terminal, or pass every answer as a flag with --non-interactive."
+  fi
+
+  install_preflight_machine
+  install_collect_answers
+
+  print_install_summary
+  if ! $NON_INTERACTIVE; then
+    _ask_yes_no "Continue?" yes || { log "Cancelled -- nothing was changed."; exit 0; }
+  fi
+
+  # Download and check the release's files first: a bad download or checksum stops here with
+  # nothing created.
+  fetch_assets "$TMP_DIR"
+
+  generate_secrets
+  key_custody_step
+
+  if $DRY_RUN; then
+    dryrun_note "mkdir -p $INSTALL_DIR  # (sudo mkdir + chown to you only if its parent isn't yours)"
+  else
+    _create_install_dir
+    INSTALL_DIR_CREATED=true
+  fi
+  if $SAVE_KEYS_FILE; then
+    run "write $INSTALL_DIR/$KEYS_FILE_NAME (mode 0600) with MESSAGE_ENCRYPTION_KEY and PGCRYPTO_KEY -- move it off this server" -- write_keys_file
+  fi
+  run "write $INSTALL_DIR/.env from the release's env.example (mode 0600): the domains, the emails, the keys, the Postgres password${SANDBOX_ANSWER:+, the sandbox runner ($SANDBOX_ANSWER)}" -- write_env "$TMP_DIR/$ENV_EXAMPLE"
+  run "copy docker-compose.yml, Caddyfile, env.example, collhive.sh and update.sh into $INSTALL_DIR" -- install_release_files "$TMP_DIR"
+
+  if ! $DRY_RUN; then
+    cd "$INSTALL_DIR"
+    verify_env_written
+    if ! $NON_INTERACTIVE; then
+      SUDO_INTERACTIVE=true
+      log "The attachment folder data/blobs must be owned by uid ${BLOB_UID}:${BLOB_GID}, the backend container's own user; setting that may ask for your sudo password."
+    fi
+  fi
+
+  do_pull_and_up || die "docker compose pull/up failed -- see the output above."
+  INSTALL_STACK_STARTED=true
+
+  wait_for_health || die "The backend did not become healthy. See its log: cd $INSTALL_DIR && docker compose -f $COMPOSE_FILE logs --tail=100 backend"
+  check_caddy_after_up "" || die "Caddy is not running -- see the likely causes above."
+
+  local link=""
+  if $DRY_RUN; then
+    dryrun_note "docker compose logs --no-color backend  # looked at for up to ${SETUP_LINK_WAIT_SECONDS}s for the one-time line 'BOOTSTRAP ADMIN SETUP LINK (...): <url>'"
+  else
+    link=$(wait_for_setup_link) || link=""
+  fi
+  print_install_result "$link"
+}
+
 # --- the subcommands ---------------------------------------------------------------------
 
 usage() {
@@ -1513,11 +2407,15 @@ usage() {
 Usage: collhive.sh <command> [options]
 
 Commands:
+  install    Set up a new deployment: checks this machine, asks a few questions, writes
+             .env, starts the stack and prints the first admin's setup link.
   update     Upgrade a running deployment to a newer release.
   help       This text. `collhive.sh <command> --help` shows a command's options.
 
   --version  The release this script was shipped with.
+
 EOF
+  usage_install
   printf '\n'
   usage_update
 }
@@ -1525,6 +2423,7 @@ EOF
 main() {
   local cmd="${1:-}"
   case "$cmd" in
+    install) shift; cmd_install "$@" ;;
     update) shift; cmd_update "$@" ;;
     help|-h|--help) usage ;;
     --version) printf 'collhive.sh %s\n' "$COLLHIVE_SH_VERSION" ;;

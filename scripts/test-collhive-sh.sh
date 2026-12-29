@@ -152,6 +152,14 @@ dir="${DOCKER_STUB_DIR:?DOCKER_STUB_DIR not set}"
 mkdir -p "$dir"
 printf '%s\n' "$*" >> "$dir/calls.log"
 
+# `docker info` (the install preflight): fails when $dir/info-fail exists, printing that
+# file's text on stderr, like the real client's "permission denied ..." / "Cannot connect".
+if [[ "${1:-}" == "info" ]]; then
+  if [[ -f "$dir/info-fail" ]]; then cat "$dir/info-fail" >&2; exit 1; fi
+  printf 'Server Version: 26.1.5\n'
+  exit 0
+fi
+
 if [[ "${1:-}" == "compose" ]]; then
   shift
   compose_file=""
@@ -172,7 +180,14 @@ if [[ "${1:-}" == "compose" ]]; then
     shift 2
   done
   case "${1:-}" in
-    version) exit 0 ;;
+    version)
+      # `compose version [--short]`: $dir/compose-version holds what it reports (default
+      # 2.27.0); $dir/compose-missing makes it fail, like a host without the plugin.
+      [[ -f "$dir/compose-missing" ]] && exit 1
+      v="2.27.0"; [[ -f "$dir/compose-version" ]] && v="$(cat "$dir/compose-version")"
+      if [[ "${2:-}" == "--short" ]]; then printf '%s\n' "$v"; else printf 'Docker Compose version v%s\n' "$v"; fi
+      exit 0
+      ;;
     down) exit 0 ;;
     ps)
       shift
@@ -439,7 +454,21 @@ case "$url" in
       n="$(basename "$f")"
       assets+="{\"name\": \"$n\", \"browser_download_url\": \"https://github.com/download/$tag/$n\"},"
     done
-    api_reply 200 "{\"assets\": [${assets%,}]}"
+    # The release's notes (its GitHub body): $rel/notes/<tag>, when a test sets them.
+    body=""
+    if [[ -f "$rel/notes/$tag" ]]; then body="$(jq -Rs . < "$rel/notes/$tag")"; else body='""'; fi
+    api_reply 200 "{\"assets\": [${assets%,}], \"body\": $body}"
+    ;;
+  https://github.com/collhive/collhive/releases/download/*)
+    # The update.sh stand-in's own download of collhive.sh / SHA256SUMS: .../download/<tag>/<name>
+    path="${url#https://github.com/collhive/collhive/releases/download/}"
+    [[ -f "$rel/releases/$path" ]] || exit 22
+    cp "$rel/releases/$path" "$out"
+    ;;
+  https://api.ipify.org*)
+    # This host's public address, for install's DNS check; absent = the lookup fails.
+    [[ -f "$dir/public-ip" ]] || exit 22
+    cat "$dir/public-ip"
     ;;
   https://github.com/download/*)
     path="${url#https://github.com/download/}"
@@ -489,6 +518,56 @@ printf 'sudo %s
 exit 0
 STUB
 chmod +x "$FAKE_BIN/sudo"
+
+# Fake `uname`, `df`, `ss` and `getent` -- what `collhive.sh install` reads about the host.
+# Each logs its argv to $MISC_STUB_DIR/calls.log (so a test can prove no secret ever reaches
+# one) and answers from files in that directory:
+#   os            what `uname -s` prints (default Linux)
+#   df-avail-kb   the "Available" column of `df -Pk` (default 50000000)
+#   ss-output     the lines `ss -ltn[p]` prints after its header (default none: nothing listens)
+#   hosts         lines "<name> <address>" for `getent hosts <name>`
+#   docker-gid    the docker group's id for `getent group docker` (default: no such group)
+cat > "$FAKE_BIN/uname" <<'STUB'
+#!/usr/bin/env bash
+dir="${MISC_STUB_DIR:?}"; mkdir -p "$dir"; printf 'uname %s\n' "$*" >> "$dir/calls.log"
+if [[ "${1:-}" == "-s" ]]; then
+  if [[ -f "$dir/os" ]]; then cat "$dir/os"; else echo Linux; fi
+  exit 0
+fi
+exec /usr/bin/uname "$@"
+STUB
+cat > "$FAKE_BIN/df" <<'STUB'
+#!/usr/bin/env bash
+dir="${MISC_STUB_DIR:?}"; mkdir -p "$dir"; printf 'df %s\n' "$*" >> "$dir/calls.log"
+kb=50000000; [[ -f "$dir/df-avail-kb" ]] && kb="$(cat "$dir/df-avail-kb")"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/fake 100000000 1000 %s 1%% /\n' "$kb"
+STUB
+cat > "$FAKE_BIN/ss" <<'STUB'
+#!/usr/bin/env bash
+dir="${MISC_STUB_DIR:?}"; mkdir -p "$dir"; printf 'ss %s\n' "$*" >> "$dir/calls.log"
+printf 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n'
+[[ -f "$dir/ss-output" ]] && cat "$dir/ss-output"
+exit 0
+STUB
+cat > "$FAKE_BIN/getent" <<'STUB'
+#!/usr/bin/env bash
+dir="${MISC_STUB_DIR:?}"; mkdir -p "$dir"; printf 'getent %s\n' "$*" >> "$dir/calls.log"
+case "${1:-}" in
+  hosts)
+    [[ -f "$dir/hosts" ]] || exit 2
+    line="$(grep -E "^${2:-} " "$dir/hosts" | head -n1)" || true
+    [[ -n "$line" ]] || exit 2
+    printf '%s  %s\n' "${line#* }" "$2"
+    ;;
+  group)
+    [[ -f "$dir/docker-gid" ]] || exit 2
+    printf 'docker:x:%s:\n' "$(cat "$dir/docker-gid")"
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$FAKE_BIN/uname" "$FAKE_BIN/df" "$FAKE_BIN/ss" "$FAKE_BIN/getent"
 
 export PATH="$FAKE_BIN:$PATH"
 
@@ -650,7 +729,13 @@ new_case() {
   export RELEASE_STUB_DIR="$case_dir/release-stub"
   export CURL_STUB_DIR="$case_dir/curl-stub"
   export CHOWN_STUB_DIR="$case_dir/chown-stub"
-  mkdir -p "$DOCKER_STUB_DIR" "$RELEASE_STUB_DIR" "$CURL_STUB_DIR" "$RELEASE_STUB_DIR/releases" "$CHOWN_STUB_DIR"
+  export MISC_STUB_DIR="$case_dir/misc-stub"
+  # The memory `install` reads (default 16 GB), and the terminal it would ask on (none: the
+  # cases that need one say so; --non-interactive must never open it).
+  export PROC_MEMINFO="$case_dir/meminfo"
+  export PROMPT_TTY="/nonexistent/tty"
+  mkdir -p "$DOCKER_STUB_DIR" "$RELEASE_STUB_DIR" "$CURL_STUB_DIR" "$RELEASE_STUB_DIR/releases" "$CHOWN_STUB_DIR" "$MISC_STUB_DIR" "$RELEASE_STUB_DIR/notes"
+  printf 'MemTotal:       16777216 kB\nMemFree:         1000000 kB\n' > "$PROC_MEMINFO"
   CASE_DEPLOY_DIR="$case_dir/deploy"
 }
 
@@ -746,6 +831,8 @@ run_test() {
   CURRENT_TEST="${ENTRY_LABEL}$1"
   local before_fail=$FAIL_COUNT
   "$1"
+  # TEST_DUMP=<case name>: print what that case's last run printed (for reading the real output).
+  if [[ -n "${TEST_DUMP:-}" && "$1" == "$TEST_DUMP" ]]; then printf -- '--- output of %s ---\n%s\n---\n' "$1" "${OUT:-}"; fi
   if [[ $FAIL_COUNT -eq $before_fail ]]; then
     PASS_COUNT=$((PASS_COUNT + 1))
     printf 'PASS: %s\n' "$CURRENT_TEST"
@@ -2121,6 +2208,738 @@ test_missing_postgres_and_caddy_services_real_run() {
   assert_contains "$OUT" "Now running 2.0.0" "the update should complete"
 }
 
+# =============================================================================================
+# collhive.sh install, the checksum and interactive-update cases, the stand-in's own cases
+# (each runs once, not once per entry mode)
+# =============================================================================================
+
+# --- fixtures for these cases ------------------------------------------------------------
+
+# What a release carries, for install: the repo's real env.example and the real scripts.
+INSTALL_ASSETS="$FIXTURES/install-assets"
+mkdir -p "$INSTALL_ASSETS"
+cp "$FIXTURES/assets-v2/docker-compose.yml" "$FIXTURES/assets-v2/Caddyfile" "$INSTALL_ASSETS/"
+cp "$REPO_ROOT/.env.example" "$INSTALL_ASSETS/env.example"
+cp "$COLLHIVE_SH" "$INSTALL_ASSETS/collhive.sh"
+cp "$STANDIN_SH" "$INSTALL_ASSETS/update.sh"
+write_sums "$INSTALL_ASSETS"
+
+# A release that adds three settings to env.example: one with a default, one unset, one secret.
+mkdir -p "$FIXTURES/assets-v3"
+cp "$FIXTURES/assets-v2/." "$FIXTURES/assets-v3/" -r
+sed -i 's/collhive-backend:2.0.0/collhive-backend:3.0.0/' "$FIXTURES/assets-v3/docker-compose.yml"
+cat > "$FIXTURES/assets-v3/env.example" <<'EOF'
+DOMAIN=chat.example.com
+ADMIN_DOMAIN=admin.example.com
+PGCRYPTO_KEY=
+
+# How many widgets one user may keep.
+# Counted per workspace.
+NEW_FEATURE_LIMIT=25
+
+# Optional display name for the widget board.
+NEW_FEATURE_NAME=
+
+# Token the widget service signs with.
+NEW_SERVICE_TOKEN=
+EOF
+write_sums "$FIXTURES/assets-v3"
+
+# The line the bootstrap admin seed writes, as `docker compose logs` shows it (JSON log).
+SETUP_LINK_URL="https://chat.acme.test/setup/Zk3-_abcDEF0123456789xyz"
+seed_install_logs() {
+  printf 'backend-1  | {"ts": "2026-12-29T10:00:00.000", "level": "INFO", "logger": "backend.db.seed", "msg": "BOOTSTRAP ADMIN SETUP LINK (one-time, use it to set the admin password): %s [email=boss@example.com] (the same token also works at <Studio origin>/admin/setup/Zk3-_abcDEF0123456789xyz — sign in at Studio once the password is set)"}\n' "$SETUP_LINK_URL" > "$DOCKER_STUB_DIR/logs-content"
+}
+
+# STD_ARGS: a complete, valid non-interactive answer set for the install at $1.
+std_args() {
+  STD_ARGS=(--non-interactive --yes --dir "$1" --domain chat.acme.test --admin-domain admin.acme.test
+    --acme-email ops@example.com --admin-email boss@example.com
+    --assets-dir "$INSTALL_ASSETS" --version 9.9.9)
+}
+
+# Runs `collhive.sh install` (the repo's own copy) with the given args; leading KEY=VALUE
+# arguments go to this one run's environment only.
+run_install() {
+  local -a envs=()
+  while [[ $# -gt 0 && "$1" == *=* ]]; do envs+=("$1"); shift; done
+  OUT="$(cd "$WORK" && env "${envs[@]}" bash "$COLLHIVE_SH" install "$@" 2>&1 </dev/null)"
+  CODE=$?
+}
+
+# A fake terminal: runs "$@" under `script` with $1 fed to it as typed input (printf %b
+# escapes), so stdin AND stdout are real terminals and /dev/tty answers. Output (CRs
+# stripped) goes to $OUT, the exit status to $CODE.
+run_tty() {
+  local answers="$1"; shift
+  local cmd=""
+  local a
+  for a in "$@"; do cmd+="$(printf '%q ' "$a")"; done
+  # TTY_NOECHO=1: turn the terminal's echo off first and feed the input a second later, so
+  # nothing the test types is echoed back -- what is left in $OUT is the script's own output.
+  if [[ -n "${TTY_NOECHO:-}" ]]; then
+    OUT="$(cd "$WORK" && { sleep 1; printf '%b' "$answers"; } | PROMPT_TTY=/dev/tty timeout 120 script -qec "stty -echo; $cmd" /dev/null 2>&1)"
+  else
+    OUT="$(cd "$WORK" && printf '%b' "$answers" | PROMPT_TTY=/dev/tty timeout 120 script -qec "$cmd" /dev/null 2>&1)"
+  fi
+  CODE=$?
+  OUT="${OUT//$'\r'/}"
+}
+
+# A PATH that lacks the given commands, to stand in for a host that does not have them: the
+# harness's stubs plus every command the scripts need, minus the named ones.
+path_without() {
+  local dir="$WORK/path-without-$*" cmd
+  dir="${dir// /-}"
+  rm -rf "$dir"; mkdir -p "$dir"
+  for cmd in bash env mktemp date grep sed awk cat tr head tail cut dirname basename readlink realpath rm mv cp chmod mkdir stat id sleep sha256sum openssl jq curl timeout wc sort comm ls cmp diff paste tee xargs true false printf find; do
+    [[ " $* " == *" $cmd "* ]] && continue
+    command -v "$cmd" >/dev/null 2>&1 && ln -sf "$(command -v "$cmd")" "$dir/$cmd"
+  done
+  local f
+  for f in "$FAKE_BIN"/*; do
+    [[ " $* " == *" $(basename "$f") "* ]] && continue
+    ln -sf "$f" "$dir/$(basename "$f")"
+  done
+  printf '%s' "$dir"
+}
+
+env_value() {  # $1 = file, $2 = key
+  grep -E "^$2=" "$1" | tail -n1 | cut -d= -f2-
+}
+
+# No secret value may be in what the run printed, nor in any stub command's recorded argv.
+assert_no_secret_leaks() {  # $1 = the install folder
+  local key v
+  for key in MESSAGE_ENCRYPTION_KEY PGCRYPTO_KEY WEB_SESSION_SIGNING_KEY POSTGRES_PASSWORD SANDBOX_RUNNER_TOKEN; do
+    v="$(env_value "$1/.env" "$key")"
+    [[ ${#v} -ge 24 ]] || continue
+    assert_not_contains "$OUT" "$v" "the output must not show $key"
+    local hits
+    hits="$(grep -rlF -- "$v" "$DOCKER_STUB_DIR" "$CURL_STUB_DIR" "$CHOWN_STUB_DIR" "$MISC_STUB_DIR" "$RELEASE_STUB_DIR" 2>/dev/null || true)"
+    assert_eq "$hits" "" "no stub command may have been given $key in its argv"
+  done
+}
+
+# --- install: preflight ------------------------------------------------------------------
+
+test_install_not_linux() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo Darwin > "$MISC_STUB_DIR/os"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure on a non-Linux host"
+  assert_contains "$OUT" "supports Linux only (this is Darwin)" "names the OS"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_no_docker() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  OUT="$(cd "$WORK" && PATH="$(path_without docker)" bash "$COLLHIVE_SH" install "${STD_ARGS[@]}" 2>&1 </dev/null)"; CODE=$?
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with no docker"
+  assert_contains "$OUT" "Docker is not installed" "says docker is missing"
+  assert_contains "$OUT" "docs.docker.com/engine/install" "links Docker's install guide"
+}
+
+test_install_docker_permission_denied() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" > "$DOCKER_STUB_DIR/info-fail"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure without docker access"
+  assert_contains "$OUT" "cannot use Docker" "says the user cannot reach docker"
+  assert_contains "$OUT" "docker group" "names the docker group"
+  assert_contains "$OUT" "sudo" "mentions running with sudo"
+}
+
+test_install_docker_daemon_down() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" > "$DOCKER_STUB_DIR/info-fail"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with the daemon down"
+  assert_contains "$OUT" "daemon does not answer" "says the daemon is down"
+}
+
+test_install_compose_v1_refused() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo "1.29.2" > "$DOCKER_STUB_DIR/compose-version"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with Compose v1"
+  assert_contains "$OUT" "Compose 1.29.2 is too old" "names the old version"
+}
+
+test_install_compose_plugin_missing() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  : > "$DOCKER_STUB_DIR/compose-missing"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with no Compose plugin"
+  assert_contains "$OUT" "Docker Compose v2 is not available" "says Compose is missing"
+}
+
+test_install_ports_busy_names_the_process() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  printf 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=812,fd=6))\n' > "$MISC_STUB_DIR/ss-output"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with port 80 busy"
+  assert_contains "$OUT" "Port 80 is already in use by nginx" "names the port and the process"
+  printf 'LISTEN 0 511 [::]:443 [::]:*\n' > "$MISC_STUB_DIR/ss-output"
+  run_install "${STD_ARGS[@]}"
+  assert_contains "$OUT" "Port 443 is already in use" "port 443 too, without a process name when ss shows none"
+}
+
+test_install_low_memory_stops_and_warns() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  printf 'MemTotal:       1048576 kB\n' > "$PROC_MEMINFO"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with 1 GB of memory"
+  assert_contains "$OUT" "has 1024 MB of memory" "states the memory"
+  assert_file_absent "$dir" "nothing is created"
+  # Between the two thresholds it warns and goes on.
+  new_case; dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  printf 'MemTotal:       3145728 kB\n' > "$PROC_MEMINFO"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "3 GB only warns"
+  assert_contains "$OUT" "WARNING: this machine has 3072 MB of memory" "the warning"
+}
+
+test_install_low_disk_stops() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo 5000000 > "$MISC_STUB_DIR/df-avail-kb"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with 4 GB free"
+  assert_contains "$OUT" "Only 4 GB are free" "states the free space"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_missing_tool() {
+  local tool
+  for tool in curl openssl sha256sum jq; do
+    new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+    OUT="$(cd "$WORK" && PATH="$(path_without "$tool")" bash "$COLLHIVE_SH" install "${STD_ARGS[@]}" 2>&1 </dev/null)"; CODE=$?
+    [[ "$CODE" -ne 0 ]] || fail "expected a failure without $tool"
+    assert_contains "$OUT" "$tool is not installed" "names the missing tool $tool"
+  done
+}
+
+# --- install: the questions --------------------------------------------------------------
+
+test_install_same_domain_twice() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  run_install "${STD_ARGS[@]}" --admin-domain CHAT.acme.test
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with the same domain twice"
+  assert_contains "$OUT" "two different hostnames" "says they must differ (case-insensitively)"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_invalid_hostname_and_email() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  local bad
+  for bad in "https://chat.acme.test" "chat.acme.test:8443" "-bad.example.com" "localhost" "a_b.example.com" "1.2.3.4"; do
+    run_install "${STD_ARGS[@]}" --domain "$bad"
+    [[ "$CODE" -ne 0 ]] || fail "expected '$bad' to be refused as a domain"
+    assert_contains "$OUT" "--domain: it must be a hostname" "names the flag for '$bad'"
+  done
+  for bad in "nobody" "a@b" "a b@example.com" "x@y@example.com"; do
+    run_install "${STD_ARGS[@]}" --admin-email "$bad"
+    [[ "$CODE" -ne 0 ]] || fail "expected '$bad' to be refused as an email"
+    assert_contains "$OUT" "--admin-email: it must look like" "names the flag for '$bad'"
+  done
+  run_install "${STD_ARGS[@]}" --acme-email "nope"
+  assert_contains "$OUT" "--acme-email: it must look like" "the certificate email too"
+}
+
+test_install_existing_folder_refused() {
+  local entry
+  for entry in .env docker-compose.yml data; do
+    new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+    mkdir -p "$dir"
+    if [[ "$entry" == data ]]; then mkdir "$dir/data"; else : > "$dir/$entry"; fi
+    run_install "${STD_ARGS[@]}"
+    [[ "$CODE" -ne 0 ]] || fail "expected a folder holding $entry to be refused"
+    assert_contains "$OUT" "already holds $entry" "names $entry"
+    assert_contains "$OUT" "collhive.sh update" "points at update"
+    assert_contains "$OUT" "delete the folder" "says how to start clean"
+  done
+}
+
+test_install_non_interactive_names_each_missing_answer() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"
+  local -a all=(--dir "$dir" --domain chat.acme.test --admin-domain admin.acme.test --acme-email ops@example.com --admin-email boss@example.com --yes)
+  local -a flags=(--dir --domain --admin-domain --acme-email --admin-email --yes)
+  local i j want
+  for ((i = 0; i < ${#flags[@]}; i++)); do
+    local -a args=(--non-interactive --assets-dir "$INSTALL_ASSETS" --version 9.9.9)
+    for ((j = 0; j < ${#flags[@]}; j++)); do
+      ((j == i)) && continue
+      if [[ "${flags[$j]}" == --yes ]]; then args+=(--yes); else args+=("${flags[$j]}" "$(printf '%s\n' "${all[@]}" | sed -n "$((2 * j + 2))p")"); fi
+    done
+    run_install PROMPT_TTY=/nonexistent/tty "${args[@]}"
+    [[ "$CODE" -ne 0 ]] || fail "expected a failure without ${flags[$i]}"
+    want="Missing answer: ${flags[$i]} is required"
+    assert_contains "$OUT" "$want" "names ${flags[$i]} as missing"
+  done
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_non_interactive_never_opens_the_terminal() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install PROMPT_TTY=/nonexistent/tty "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "a full non-interactive install needs no terminal"
+}
+
+test_install_interactive_without_a_terminal_says_so() {
+  new_case
+  run_install PROMPT_TTY=/nonexistent/tty --dir "$WORK/case-$CASE_N/inst"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with no terminal to ask on"
+  assert_contains "$OUT" "No terminal to ask on" "says why"
+}
+
+# --- install: a full run -----------------------------------------------------------------
+
+test_install_writes_env_and_leaves_the_rest_alone() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_exists "$dir/.env" ".env"
+  assert_eq "$(stat -c %a "$dir/.env")" "600" ".env mode"
+  assert_eq "$(env_value "$dir/.env" DOMAIN)" "chat.acme.test" "DOMAIN"
+  assert_eq "$(env_value "$dir/.env" ADMIN_DOMAIN)" "admin.acme.test" "ADMIN_DOMAIN"
+  assert_eq "$(env_value "$dir/.env" ACME_EMAIL)" "ops@example.com" "ACME_EMAIL"
+  assert_eq "$(env_value "$dir/.env" BOOTSTRAP_ADMIN_EMAIL)" "boss@example.com" "BOOTSTRAP_ADMIN_EMAIL (uncommented)"
+  [[ "$(env_value "$dir/.env" MESSAGE_ENCRYPTION_KEY)" =~ ^[0-9a-f]{64}$ ]] || fail "MESSAGE_ENCRYPTION_KEY is not 64 hex characters"
+  [[ "$(env_value "$dir/.env" PGCRYPTO_KEY)" =~ ^[0-9a-f]{64}$ ]] || fail "PGCRYPTO_KEY is not 64 hex characters"
+  [[ "$(env_value "$dir/.env" WEB_SESSION_SIGNING_KEY)" =~ ^[0-9a-f]{64}$ ]] || fail "WEB_SESSION_SIGNING_KEY is not 64 hex characters"
+  [[ "$(env_value "$dir/.env" POSTGRES_PASSWORD)" =~ ^[0-9a-f]{48}$ ]] || fail "POSTGRES_PASSWORD is not 48 hex characters"
+  assert_not_contains "$(cat "$dir/.env")" "changeme-generate-a-real-password" "the example password is replaced"
+  # Every other line is the example's own: only the eight owned lines differ.
+  local changed
+  changed="$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^<' || true)"
+  assert_eq "$changed" "8" "only the eight owned lines changed"
+  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^>' || true)" "8" "and eight lines took their place"
+  assert_eq "$(env_value "$dir/.env" ENVIRONMENT)" "production" "an untouched line"
+  grep -q '^COMPOSE_PROFILES=' "$dir/.env" && fail "no sandbox: COMPOSE_PROFILES must stay commented"
+  # The files, the folder and the next steps.
+  local f
+  for f in docker-compose.yml Caddyfile env.example collhive.sh update.sh .caddyfile-installed-by-update.sh; do
+    assert_file_exists "$dir/$f" "$f installed"
+  done
+  [[ -x "$dir/collhive.sh" && -x "$dir/update.sh" ]] || fail "collhive.sh and update.sh must be executable"
+  assert_contains "$OUT" "$SETUP_LINK_URL" "the setup link is printed"
+  assert_contains "$OUT" "https://chat.acme.test" "the chat URL"
+  assert_contains "$OUT" "https://admin.acme.test" "the Studio URL"
+  assert_contains "$OUT" "Identity & SSO" "the SSO next step"
+  assert_contains "$OUT" "definition sources" "the definition-sources next step"
+  assert_contains "$OUT" "docker compose logs backend" "says where the link comes from"
+  # The stack was started the way update starts it.
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "up -d"
+  assert_file_contains "$CHOWN_STUB_DIR/calls.log" "chown 10001:10001" "the blob folder's ownership"
+  [[ -d "$dir/data/blobs" ]] || fail "data/blobs: the attachment folder was not created"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "--assets-dir skips the pull"
+  assert_no_secret_leaks "$dir"
+}
+
+test_install_keys_file() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_eq "$(stat -c %a "$dir/collhive-keys.txt")" "600" "keys file mode"
+  assert_eq "$(stat -c %U "$dir/collhive-keys.txt")" "$(id -un)" "keys file owner"
+  assert_eq "$(env_value "$dir/collhive-keys.txt" MESSAGE_ENCRYPTION_KEY)" "$(env_value "$dir/.env" MESSAGE_ENCRYPTION_KEY)" "same message key as .env"
+  assert_eq "$(env_value "$dir/collhive-keys.txt" PGCRYPTO_KEY)" "$(env_value "$dir/.env" PGCRYPTO_KEY)" "same pgcrypto key as .env"
+  assert_file_contains "$dir/collhive-keys.txt" "MOVE THIS FILE OFF THIS SERVER" "says to move it off the server"
+  assert_contains "$OUT" "KEY CUSTODY" "the custody warning is shown"
+  assert_contains "$OUT" "can NEVER be changed" "and says why"
+}
+
+test_install_sandbox_runner() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  echo 998 > "$MISC_STUB_DIR/docker-gid"
+  printf 'sandbox-runner\negress-proxy\n' > "$DOCKER_STUB_DIR/running-services"
+  run_install "${STD_ARGS[@]}" --sandbox-runner
+  assert_eq "$CODE" "0" "exit code"
+  assert_eq "$(env_value "$dir/.env" COMPOSE_PROFILES)" "environments" "COMPOSE_PROFILES"
+  assert_eq "$(env_value "$dir/.env" DOCKER_GID)" "998" "DOCKER_GID is the host's docker group"
+  assert_eq "$(env_value "$dir/.env" SANDBOX_RUNNER_URL)" "http://sandbox-runner:8100" "the runner's address"
+  [[ "$(env_value "$dir/.env" SANDBOX_RUNNER_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || fail "SANDBOX_RUNNER_TOKEN is not generated"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" "--profile environments" "the profile is passed to compose"
+  assert_eq "$(diff "$INSTALL_ASSETS/env.example" "$dir/.env" | grep -c '^<' || true)" "12" "eight plus four sandbox lines"
+  assert_no_secret_leaks "$dir"
+}
+
+test_install_sandbox_runner_without_docker_group_stops() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  run_install "${STD_ARGS[@]}" --sandbox-runner
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure with no docker group"
+  assert_contains "$OUT" "no docker group" "says why"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_dry_run_creates_nothing() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  run_install "${STD_ARGS[@]}" --dry-run
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_absent "$dir" "no folder"
+  assert_contains "$OUT" "[dry-run] write $dir/.env" "previews the .env"
+  assert_contains "$OUT" "[dry-run] docker compose -f docker-compose.yml up -d" "previews the start"
+  local calls=""
+  [[ -f "$DOCKER_STUB_DIR/calls.log" ]] && calls="$(cat "$DOCKER_STUB_DIR/calls.log")"
+  assert_not_contains "$calls" " up " "no docker call that changes state: up"
+  assert_not_contains "$calls" " pull" "no docker call that changes state: pull"
+  assert_file_absent "$CHOWN_STUB_DIR/calls.log" "no chown"
+}
+
+test_install_checksum_mismatch_stops_before_env() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  local bad="$WORK/case-$CASE_N/bad-assets"
+  cp -r "$INSTALL_ASSETS" "$bad"
+  echo "# tampered" >> "$bad/docker-compose.yml"
+  run_install "${STD_ARGS[@]/$INSTALL_ASSETS/$bad}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure on a checksum mismatch"
+  assert_contains "$OUT" "Checksum mismatch" "says so"
+  assert_contains "$OUT" "docker-compose.yml" "names the file"
+  assert_file_absent "$dir" "no folder, no .env"
+  # A missing entry stops too.
+  grep -v ' env.example$' "$INSTALL_ASSETS/SHA256SUMS" > "$bad/SHA256SUMS"
+  cp "$INSTALL_ASSETS/docker-compose.yml" "$bad/docker-compose.yml"
+  run_install "${STD_ARGS[@]/$INSTALL_ASSETS/$bad}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure on a missing checksum entry"
+  assert_contains "$OUT" "has no entry for env.example" "names the missing entry"
+  assert_file_absent "$dir" "still nothing created"
+}
+
+test_install_setup_link_missing_prints_the_fallback() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  run_install SETUP_LINK_WAIT_SECONDS=1 SETUP_LINK_POLL_INTERVAL_SECONDS=0.1 "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "the install itself still succeeds"
+  assert_contains "$OUT" "No setup link found in the backend's log" "says it looked"
+  assert_contains "$OUT" "python -m backend.cli bootstrap-admin --email boss@example.com" "prints the command for a new link"
+}
+
+test_install_failure_after_start_leaves_the_folder_and_a_rerun_refuses() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo degraded > "$DOCKER_STUB_DIR/health-sequence"
+  run_install HEALTH_MAX_SECONDS=1 "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure when the backend never gets healthy"
+  assert_contains "$OUT" "did not become healthy" "says what failed"
+  assert_contains "$OUT" "docker compose -f docker-compose.yml logs --tail=100" "prints the command for the logs"
+  assert_contains "$OUT" "Nothing was deleted" "says nothing was deleted"
+  assert_file_exists "$dir/.env" "the folder and its .env stay"
+  run_install "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "a re-run must refuse"
+  assert_contains "$OUT" "already holds .env" "refuses because .env exists"
+  assert_contains "$OUT" "delete the folder" "says to delete it for a clean start"
+  assert_contains "$OUT" "collhive.sh update" "or to use update"
+}
+
+test_install_dns_check() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  echo 203.0.113.9 > "$CURL_STUB_DIR/public-ip"
+  printf 'chat.acme.test 203.0.113.9\nadmin.acme.test 198.51.100.7\n' > "$MISC_STUB_DIR/hosts"
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "a DNS mismatch is a warning, not a stop"
+  assert_contains "$OUT" "chat.acme.test resolves to this host (203.0.113.9)" "the matching domain"
+  assert_contains "$OUT" "WARNING: admin.acme.test resolves to 198.51.100.7, not to this host (203.0.113.9) -- certificates will fail until DNS points here" "the mismatch"
+  # Not resolving at all, and no public address to compare with.
+  new_case; dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  echo 203.0.113.9 > "$CURL_STUB_DIR/public-ip"
+  run_install "${STD_ARGS[@]}"
+  assert_contains "$OUT" "WARNING: chat.acme.test does not resolve yet" "an unresolvable domain"
+  new_case; dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "no public address: still goes on"
+  assert_contains "$OUT" "skipping the DNS check" "skips the check with a note"
+}
+
+test_install_through_github_release() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; seed_install_logs
+  seed_release v9.9.9 "$INSTALL_ASSETS"
+  printf 'v9.9.9\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_install --non-interactive --yes --dir "$dir" --domain chat.acme.test --admin-domain admin.acme.test --acme-email ops@example.com --admin-email boss@example.com
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Verified 5 files against SHA256SUMS" "the downloads were checked"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/latest" "the latest production release was resolved"
+  assert_file_contains "$DOCKER_STUB_DIR/calls.log" " pull" "images are pulled"
+  assert_file_exists "$dir/collhive.sh" "collhive.sh copied into the folder"
+  # --qa resolves through the prerelease list.
+  new_case; dir="$WORK/case-$CASE_N/inst"; seed_install_logs
+  seed_release v9.9.9 "$INSTALL_ASSETS"
+  printf 'v9.9.9\n' > "$RELEASE_STUB_DIR/qa-tag"
+  run_install --non-interactive --yes --qa --dir "$dir" --domain chat.acme.test --admin-domain admin.acme.test --acme-email ops@example.com --admin-email boss@example.com
+  assert_eq "$CODE" "0" "--qa exit code"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "per_page" "--qa uses the release list"
+}
+
+test_install_interactive_wizard() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; seed_install_logs
+  # dir, chat domain, studio domain (same first: refused, then a different one), the
+  # certificate email, the admin email, no sandbox runner, continue, key custody, save keys.
+  run_tty "$dir\nchat.acme.test\nchat.acme.test\nadmin.acme.test\nops@example.com\nboss@example.com\nn\ny\nyes\ny\n" \
+    bash "$COLLHIVE_SH" install --assets-dir "$INSTALL_ASSETS" --version 9.9.9
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Studio domain must differ from the chat domain" "re-asks a repeated domain"
+  assert_contains "$OUT" "About to install CollHive 9.9.9" "shows the summary"
+  assert_contains "$OUT" "KEY CUSTODY" "shows the custody warning"
+  assert_eq "$(env_value "$dir/.env" ADMIN_DOMAIN)" "admin.acme.test" "the answers reach .env"
+  assert_file_exists "$dir/collhive-keys.txt" "the keys file was accepted"
+  assert_contains "$OUT" "$SETUP_LINK_URL" "the setup link is printed"
+  assert_no_secret_leaks "$dir"
+}
+
+test_install_interactive_declined_custody_changes_nothing() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"
+  run_tty "$dir\nchat.acme.test\nadmin.acme.test\nops@example.com\nboss@example.com\nn\ny\nno\n" \
+    bash "$COLLHIVE_SH" install --assets-dir "$INSTALL_ASSETS" --version 9.9.9
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure when key custody is not accepted"
+  assert_contains "$OUT" "Key custody was not accepted" "says so"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_install_interactive_declined_continue_changes_nothing() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"
+  run_tty "$dir\nchat.acme.test\nadmin.acme.test\nops@example.com\nboss@example.com\nn\nn\n" \
+    bash "$COLLHIVE_SH" install --assets-dir "$INSTALL_ASSETS" --version 9.9.9
+  assert_eq "$CODE" "0" "declining is not an error"
+  assert_contains "$OUT" "Cancelled" "says so"
+  assert_file_absent "$dir" "nothing is created"
+}
+
+test_help_and_version() {
+  new_case
+  OUT="$(bash "$COLLHIVE_SH" --help 2>&1)"; assert_eq "$?" "0" "--help exit"
+  assert_contains "$OUT" "collhive.sh install" "--help covers install"
+  assert_contains "$OUT" "collhive.sh update" "--help covers update"
+  local help_out="$OUT"
+  OUT="$(bash "$COLLHIVE_SH" help 2>&1)"; assert_eq "$OUT" "$help_out" "help == --help"
+  OUT="$(bash "$COLLHIVE_SH" --version 2>&1)"; assert_eq "$OUT" "collhive.sh unreleased" "an unstamped checkout"
+  sed 's/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION="1.4.0"/' "$COLLHIVE_SH" > "$WORK/stamped.sh"
+  OUT="$(bash "$WORK/stamped.sh" --version 2>&1)"; assert_eq "$OUT" "collhive.sh 1.4.0" "the stamped version"
+  OUT="$(bash "$COLLHIVE_SH" bogus 2>&1)"; CODE=$?
+  [[ "$CODE" -ne 0 ]] || fail "an unknown command must fail"
+}
+
+# --- update: checksums -------------------------------------------------------------------
+
+test_update_checksum_mismatch_stops() {
+  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  local bad="$WORK/case-$CASE_N/bad"; cp -r "$FIXTURES/assets-v2" "$bad"
+  echo "# tampered" >> "$bad/docker-compose.yml"
+  run_update "$dir" 2.0.0 --assets-dir "$bad" --no-backup
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure on a checksum mismatch"
+  assert_contains "$OUT" "Checksum mismatch" "says so"
+  assert_contains "$(cat "$dir/docker-compose.yml")" "collhive-backend:1.0.0" "the compose file is untouched"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" " up " "nothing was started"
+}
+
+test_update_release_without_sha256sums_warns_and_goes_on() {
+  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo ok > "$DOCKER_STUB_DIR/health-sequence"
+  local old="$WORK/case-$CASE_N/old"; cp -r "$FIXTURES/assets-v2" "$old"; rm "$old/SHA256SUMS"
+  run_update "$dir" 2.0.0 --assets-dir "$old" --no-backup
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "WARNING: this release publishes no SHA256SUMS" "warns"
+  assert_contains "$OUT" "Now running 2.0.0" "and goes on"
+  # The same through the GitHub path.
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  echo ok > "$DOCKER_STUB_DIR/health-sequence"
+  seed_release v2.0.0 "$FIXTURES/assets-v2"; rm "$RELEASE_STUB_DIR/releases/v2.0.0/SHA256SUMS"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_update "$dir" --no-backup
+  assert_eq "$CODE" "0" "exit code (GitHub path)"
+  assert_contains "$OUT" "WARNING: this release publishes no SHA256SUMS" "warns (GitHub path)"
+}
+
+test_update_checksum_mismatch_stops_on_the_github_path() {
+  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
+  seed_release v2.0.0 "$FIXTURES/assets-v2"
+  echo "# tampered" >> "$RELEASE_STUB_DIR/releases/v2.0.0/Caddyfile"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_update "$dir" --no-backup
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure on a checksum mismatch"
+  assert_contains "$OUT" "Checksum mismatch" "says so"
+  assert_contains "$OUT" "Caddyfile" "names the file"
+}
+
+# --- update: interactive mode ------------------------------------------------------------
+
+# Seeds a deployment on 1.0.0 whose target 3.0.0 adds three settings (assets-v3), with the
+# release notes of 3.0.0 on the GitHub stub.
+seed_interactive_update() {
+  new_case; IDIR="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$IDIR" "1.0.0"; cp "$IDIR/Caddyfile" "$IDIR/.caddyfile-installed-by-update.sh"
+  chmod 600 "$IDIR/.env"
+  echo ok > "$DOCKER_STUB_DIR/health-sequence"
+  seed_release v3.0.0 "$FIXTURES/assets-v3"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/qa-tag"
+  { echo "## v3.0.0 - what is new"; for i in $(seq 1 45); do echo "note line $i"; done; } > "$RELEASE_STUB_DIR/notes/v3.0.0"
+}
+
+test_update_interactive_offers_each_new_setting() {
+  seed_interactive_update
+  # Confirm; NEW_FEATURE_LIMIT: Enter (keeps 25); NEW_FEATURE_NAME: a value; NEW_SERVICE_TOKEN: a secret.
+  TTY_NOECHO=1 run_tty "y\n\nWidget Board\ns3cr3t-value-123\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Running:  1.0.0" "shows the running version"
+  assert_contains "$OUT" "Target:   3.0.0" "shows the target"
+  assert_contains "$OUT" "note line 38" "shows the notes"
+  assert_not_contains "$OUT" "note line 41" "but only the first 40 lines"
+  assert_contains "$OUT" "Update to 3.0.0?" "asks to confirm"
+  assert_contains "$OUT" "How many widgets one user may keep." "shows the comment block"
+  assert_contains "$OUT" "Counted per workspace." "all of it"
+  assert_contains "$OUT" "Default: 25" "and the default"
+  assert_eq "$(env_value "$IDIR/.env" NEW_FEATURE_LIMIT)" "25" "Enter keeps the default (written explicitly)"
+  assert_eq "$(env_value "$IDIR/.env" NEW_FEATURE_NAME)" "Widget Board" "a typed value is appended"
+  assert_eq "$(env_value "$IDIR/.env" NEW_SERVICE_TOKEN)" "s3cr3t-value-123" "a secret is appended too"
+  assert_not_contains "$OUT" "s3cr3t-value-123" "but never shown back"
+  assert_eq "$(stat -c %a "$IDIR/.env")" "600" ".env keeps mode 0600"
+  assert_eq "$(env_value "$IDIR/.env" PGCRYPTO_KEY)" "already-set-in-env" "existing lines are untouched"
+  assert_contains "$OUT" "Now running 3.0.0" "then the normal update runs"
+  assert_not_contains "$OUT" "New variable in this release's env.example" "no second warning for keys just offered"
+}
+
+test_update_interactive_unset_default_adds_nothing() {
+  seed_interactive_update
+  run_tty "y\n\n\n\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "0" "exit code"
+  assert_eq "$(env_value "$IDIR/.env" NEW_FEATURE_LIMIT)" "25" "a non-empty default is written"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_NAME" "an unset default adds nothing"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_SERVICE_TOKEN" "an unset secret adds nothing"
+}
+
+test_update_interactive_declined_changes_nothing() {
+  seed_interactive_update
+  run_tty "n\n" bash -c "cd '$IDIR' && ./collhive.sh update"
+  assert_eq "$CODE" "0" "declining is not an error"
+  assert_contains "$OUT" "Cancelled -- nothing was changed" "says so"
+  assert_contains "$(cat "$IDIR/docker-compose.yml")" "collhive-backend:1.0.0" "the compose file is untouched"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_LIMIT" ".env is untouched"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" " up " "nothing was started"
+}
+
+test_update_interactive_for_qa_and_a_version() {
+  seed_interactive_update
+  run_tty "n\n" bash -c "cd '$IDIR' && ./collhive.sh update --qa"
+  assert_contains "$OUT" "Update to 3.0.0?" "--qa is interactive"
+  run_tty "n\n" bash -c "cd '$IDIR' && ./collhive.sh update 3.0.0"
+  assert_contains "$OUT" "Update to 3.0.0?" "a version is interactive"
+  run_tty "n\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup --force"
+  assert_contains "$OUT" "Update to 3.0.0?" "other flags do not change whether it asks"
+  run_tty "n\n" bash -c "cd '$IDIR' && ./update.sh --qa"
+  assert_contains "$OUT" "Update to 3.0.0?" "the update.sh stand-in is interactive too"
+}
+
+test_update_not_interactive_with_yes_dry_run_or_no_terminal() {
+  seed_interactive_update
+  local norm='s/\[[0-9]+s\/[0-9]+s\]/[Ns\/Ms]/g;s#/tmp/tmp\.[A-Za-z0-9]+#<tmp>#g'
+  # The baseline: no terminal at all.
+  OUT="$(cd "$IDIR" && ./collhive.sh update --no-backup 2>&1 </dev/null)"; CODE=$?
+  assert_eq "$CODE" "0" "no terminal: exit code"
+  assert_not_contains "$OUT" "Update to" "no terminal: no question"
+  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEW_FEATURE_LIMIT" "no terminal: the old warning"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_LIMIT" "no terminal: .env untouched"
+  local baseline; baseline="$(printf '%s' "$OUT" | sed -E "$norm" | grep -v "^\[collhive\] \(Verified\|collhive.sh\|update.sh\)")"
+  # --yes on a real terminal: today's output, nothing asked.
+  seed_interactive_update
+  run_tty "" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup --yes"
+  assert_eq "$CODE" "0" "--yes: exit code"
+  assert_not_contains "$OUT" "Update to" "--yes: no question"
+  assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_LIMIT" "--yes: adds no new settings"
+  local yes_out; yes_out="$(printf '%s' "$OUT" | sed -E "$norm" | grep -v "^\[collhive\] \(Verified\|collhive.sh\|update.sh\)")"
+  assert_eq "$yes_out" "$baseline" "--yes: the same output as a run without a terminal"
+  # --dry-run on a real terminal.
+  seed_interactive_update
+  run_tty "" bash -c "cd '$IDIR' && ./collhive.sh update --dry-run"
+  assert_eq "$CODE" "0" "--dry-run: exit code"
+  assert_not_contains "$OUT" "Update to" "--dry-run: no question"
+  # A cron-like run: stdin from /dev/null never waits for input.
+  seed_interactive_update
+  OUT="$(cd "$IDIR" && timeout 60 ./collhive.sh update --no-backup 2>&1 </dev/null)"; CODE=$?
+  assert_eq "$CODE" "0" "cron-like: exit code (it never waited)"
+  # stdin a terminal but stdout a pipe: still not interactive.
+  seed_interactive_update
+  OUT="$(cd "$IDIR" && printf '' | PROMPT_TTY=/dev/tty timeout 60 script -qec "./collhive.sh update --no-backup | cat" /dev/null 2>&1)"; CODE=$?
+  assert_not_contains "$OUT" "Update to" "stdout not a terminal: no question"
+}
+
+# --- the update.sh stand-in --------------------------------------------------------------
+
+test_standin_fetches_collhive_sh_when_missing() {
+  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
+  sed 's/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION="9.9.9"/' "$STANDIN_SH" > "$dir/update.sh"; chmod +x "$dir/update.sh"
+  mkdir -p "$RELEASE_STUB_DIR/releases/v9.9.9"
+  printf '#!/usr/bin/env bash\necho "FETCHED-COLLHIVE-SH args: $*"\n' > "$RELEASE_STUB_DIR/releases/v9.9.9/collhive.sh"
+  (cd "$RELEASE_STUB_DIR/releases/v9.9.9" && sha256sum collhive.sh > SHA256SUMS)
+  OUT="$(cd "$dir" && ./update.sh --qa --no-backup 2>&1 </dev/null)"; CODE=$?
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "FETCHED-COLLHIVE-SH args: update --qa --no-backup" "runs the fetched script with update and every flag"
+  assert_file_exists "$dir/collhive.sh" "kept next to update.sh"
+  [[ -x "$dir/collhive.sh" ]] || fail "the fetched collhive.sh must be executable"
+  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/download/v9.9.9/collhive.sh" "fetched from its own release"
+}
+
+test_standin_refuses_a_collhive_sh_that_fails_the_checksum() {
+  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
+  sed 's/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION="9.9.9"/' "$STANDIN_SH" > "$dir/update.sh"; chmod +x "$dir/update.sh"
+  mkdir -p "$RELEASE_STUB_DIR/releases/v9.9.9"
+  printf '#!/usr/bin/env bash\necho EVIL\n' > "$RELEASE_STUB_DIR/releases/v9.9.9/collhive.sh"
+  printf '%064d  collhive.sh\n' 0 > "$RELEASE_STUB_DIR/releases/v9.9.9/SHA256SUMS"
+  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
+  [[ "$CODE" -ne 0 ]] || fail "expected a refusal"
+  assert_contains "$OUT" "does not match SHA256SUMS" "says why"
+  assert_not_contains "$OUT" "EVIL" "never ran it"
+  assert_file_absent "$dir/collhive.sh" "and did not keep it"
+  # A release with no entry for it.
+  : > "$RELEASE_STUB_DIR/releases/v9.9.9/SHA256SUMS"
+  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
+  [[ "$CODE" -ne 0 ]] || fail "expected a refusal without an entry"
+  assert_contains "$OUT" "has no entry for collhive.sh" "says why"
+}
+
+test_standin_unstamped_without_collhive_sh_says_how_to_get_it() {
+  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
+  cp "$STANDIN_SH" "$dir/update.sh"
+  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure"
+  assert_contains "$OUT" "releases/latest/download/collhive.sh" "points at the download"
+}
+
+run_extra_tests() {
+  ENTRY_LABEL=""
+  local t
+  for t in \
+    test_help_and_version \
+    test_install_not_linux test_install_no_docker test_install_docker_permission_denied \
+    test_install_docker_daemon_down test_install_compose_v1_refused test_install_compose_plugin_missing \
+    test_install_ports_busy_names_the_process test_install_low_memory_stops_and_warns \
+    test_install_low_disk_stops test_install_missing_tool \
+    test_install_same_domain_twice test_install_invalid_hostname_and_email \
+    test_install_existing_folder_refused test_install_non_interactive_names_each_missing_answer \
+    test_install_non_interactive_never_opens_the_terminal test_install_interactive_without_a_terminal_says_so \
+    test_install_writes_env_and_leaves_the_rest_alone test_install_keys_file \
+    test_install_sandbox_runner test_install_sandbox_runner_without_docker_group_stops \
+    test_install_dry_run_creates_nothing test_install_checksum_mismatch_stops_before_env \
+    test_install_setup_link_missing_prints_the_fallback \
+    test_install_failure_after_start_leaves_the_folder_and_a_rerun_refuses \
+    test_install_dns_check test_install_through_github_release \
+    test_install_interactive_wizard test_install_interactive_declined_custody_changes_nothing \
+    test_install_interactive_declined_continue_changes_nothing \
+    test_update_checksum_mismatch_stops test_update_release_without_sha256sums_warns_and_goes_on \
+    test_update_checksum_mismatch_stops_on_the_github_path \
+    test_update_interactive_offers_each_new_setting test_update_interactive_unset_default_adds_nothing \
+    test_update_interactive_declined_changes_nothing test_update_interactive_for_qa_and_a_version \
+    test_update_not_interactive_with_yes_dry_run_or_no_terminal \
+    test_standin_fetches_collhive_sh_when_missing test_standin_refuses_a_collhive_sh_that_fails_the_checksum \
+    test_standin_unstamped_without_collhive_sh_says_how_to_get_it; do
+    run_test "$t"
+  done
+}
+
+
 run_update_tests() {
   run_test test_resolve_prod_version
   run_test test_resolve_qa_version
@@ -2200,7 +3019,10 @@ run_update_tests() {
   run_test test_missing_postgres_and_caddy_services_real_run
 }
 
+# TEST_ONLY_EXTRA=1 skips the update suite (both entry modes) and runs only the install,
+# checksum, interactive and stand-in cases -- a shortcut while working on those.
 for ENTRY_MODE in collhive standin; do
+  [[ -z "${TEST_ONLY_EXTRA:-}" ]] || break
   if [[ "$ENTRY_MODE" == collhive ]]; then
     ENTRY_CMD=(./collhive.sh update); ENTRY_LABEL="[collhive update] "
   else
@@ -2208,6 +3030,8 @@ for ENTRY_MODE in collhive standin; do
   fi
   run_update_tests
 done
+
+run_extra_tests
 
 echo
 echo "================================================================"
