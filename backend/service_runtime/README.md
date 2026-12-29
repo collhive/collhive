@@ -29,11 +29,46 @@ A service may carry text **helper files** next to its code (the definition's `he
 - **Node.js:** import them relative to the entry file: `import { x } from "./helper.mjs"`. A helper written as CommonJS is loaded with `require("./helper.cjs")`.
 - A helper is text only (UTF-8): at most 32 files, 256 KiB each, 1 MiB in all. A `stdio_mcp` service takes none.
 
+## Secret inputs: a password the model never sees
+
+A tool may take a **secret**: a password or a one-time code the employee types into a masked field, so the model never reads it. The model asks the employee (`ask_user` with a `secret` question naming your tool), gets a placeholder (`secret:N`), and passes exactly that as the input. CollHive swaps in the real value when it calls your tool, and replaces any exact copy of it in your tool's result with `[secret]`. The value lasts only for the turn it was asked in. It needs `requires.context_api: 7` (a service) or `requires.definition_schema: 5` (a workspace); an older CollHive says "needs a newer CollHive".
+
+- **Declare it.** In a service, mark the parameter with the `Secret` type (Python) or `secret("description")` (Node):
+
+  ```python
+  from collhive import tool, Secret
+
+
+  @tool
+  def sign_in(context, username: str, password: Secret):
+      """Sign in to the portal."""
+      origin = context.secret_origin("password")  # the site it was asked for, or None
+  ```
+
+  ```js
+  import { tool, secret } from "collhive";
+  export const signIn = tool({
+    description: "Sign in to the portal.",
+    parameters: { username: "string", password: secret("The account password.") },
+  }, (args, context) => { const origin = context.secretOrigin("password"); /* ... */ });
+  ```
+
+  In a workspace tool, put `"x-collhive-secret": true` on a string property of the tool's `input_schema`. A secret is a plain string (no `enum`, `pattern`, default or length rule the model could use to guess it), at most 2 per tool, and never a `{placeholder}` or a group's `when` in `argv_template`.
+- **Read it.** A **service** gets the real value as the parameter. A **workspace tool** reads one JSON object from **stdin**, and nothing else carries it (not argv, not the environment, not a file):
+
+  ```json
+  {"collhive_stdin": 1, "inputs": {"password": {"value": "...", "origin": "https://example.com"}}}
+  ```
+
+  A tool that takes no secret gets empty stdin, as always.
+- **Your tool, not CollHive, checks where the value is used.** CollHive passes the origin it was told and nothing more: a browser tool should compare the page's origin with it before typing, and type only into the field it was meant for. **Never echo the value.** The scrub replaces only exact copies; a base64, URL-encoded or line-split copy is not caught. The site the value is typed into sees it.
+- **A workspace that takes secrets offers no model-written code.** Such a workspace keeps its `exec` tool off (turning it on is refused), has no `write_file`, and keeps no helpers, so nothing the assistant wrote runs beside a secret. `read_file`, `import_attachment` and the session tools stay; their output is scrubbed.
+
 ## `context` API reference (v2)
 
 > The Studio Assistant writes services from a restatement of this table and of the launch spec's placeholders (`_CODE_RULES` and `_STDIO_RULES` in `backend/admin_agent/tools/services_write.py`). `backend/tests/unit/test_assistant_service_authoring_prompt.py` reads this file and fails when a `context.*` member or a placeholder is added here that those texts do not name - update them in the same change.
 
-Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below; it changes nothing the code sees through `context` by itself. **Version 5** adds the read-only `context.streaming` (see "Live view"). **Version 6** adds [helper files](#helper-files). A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
+Python (`context`) and Node (`context`, camelCase). Version 1 is the tools, `context`, credentials, secrets and files. **Version 2** adds the persistent data folder (`COLLHIVE_DATA_DIR`, the definition's `storage` block) and the `forget_user` hook. **Version 3** adds [daemons](#daemons) (the definition's `daemons` block); it changes nothing the code sees through `context`, because daemons are run by the sandbox runner from outside, so the shims keep reporting `context_api: 2` and the extraction still accepts a listing of 1 from an image built before the upgrade. **Version 4** adds the [live view](#live-view) (the definition's `stream` block), see below; it changes nothing the code sees through `context` by itself. **Version 5** adds the read-only `context.streaming` (see "Live view"). **Version 6** adds [helper files](#helper-files). **Version 7** adds [secret inputs](#secret-inputs-a-password-the-model-never-sees). A definition that uses a feature older CollHives cannot handle must raise `requires.context_api` (a service) or `definition_schema`, so that an older CollHive says "needs a newer CollHive" instead of failing on an unknown field; a service definition with a `storage` block that requires less than 2 is refused at import. A service that uses none of the v2 additions is unchanged.
 
 | Python | Node | What |
 |---|---|---|
@@ -229,7 +264,7 @@ stream:
   daemon_safe: false         # see below
 ```
 
-- **Sending a picture or a status line.** Inside a tool that streams, call `context.stream_frame(jpeg_bytes)` (Node `context.streamFrame(buffer)`) for a picture and `context.stream_text("Opening the page")` (`streamText`) for a one-line status (cut at 300 characters, control characters become spaces). A frame must be a JPEG (its first bytes are checked). The shims report `context_api: 6`.
+- **Sending a picture or a status line.** Inside a tool that streams, call `context.stream_frame(jpeg_bytes)` (Node `context.streamFrame(buffer)`) for a picture and `context.stream_text("Opening the page")` (`streamText`) for a one-line status (cut at 300 characters, control characters become spaces). A frame must be a JPEG (its first bytes are checked). The shims report `context_api: 7`.
 
 - **Knowing whether this call may stream.** `context.streaming` (Python and Node, introduced in context API 5) is `True` when this call has a live-view channel, that is, whenever the tool may stream, **even when nobody is watching** (a Try it, an automation run or an unwatched chat call all read `True`). It is `False` when the tool has no live view, the admin switched it off, or the channel could not start. It is set before your tool runs, is the same for the whole call and is read-only (assigning to it raises in Python and in strict-mode Node). Check it before work that exists only for the live view (taking screenshots, encoding frames); when it is false, `stream_frame` and `stream_text` would do nothing anyway. A stdio MCP service has no `context`. Code that reads the flag directly (`context.streaming` in Python and Node) must declare `context_api: 5`, so an older CollHive says "needs a newer CollHive" instead of failing with a missing attribute. Code that falls back when the flag is missing (Python `getattr(context, "streaming", None)`, Node `context.streaming ?? true` or `'streaming' in context`) may keep its older `context_api` and still imports on an older CollHive; there it should assume the call may stream, since `stream_frame` and `stream_text` do nothing when nothing streams. An export declares `context_api: 5` whenever the code mentions `.streaming`, comments included; that over-declares for code with a fallback, and is harmless.
 
