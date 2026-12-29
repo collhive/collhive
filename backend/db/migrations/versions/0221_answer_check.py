@@ -17,6 +17,11 @@ answer, in its own ordered list; there is no workspace-wide setting and no fallb
 * ``message_answer_checks``: the check of one answer - one row per message, a claim
   (``running``) and then the verdict (``done``), its JSON sealed with the owner's key like the
   message text; cascades with the message.
+* ``audit_tool_calls.answer_check_message_id`` UUID NULL (no FK: append-only): set in the same
+  INSERT on the row an Answer check writes, so no reader ever sees the row without its marker.
+  Readers of "the prompt's attempts" and the audit statistics leave such rows out.
+* ``messages.copied_answer_status`` also accepts ``not_checkable`` (a branch copy of a reply the
+  check never reviews).
 
 Downgrade drops both tables (every persona's check list and every stored verdict go with them).
 """
@@ -34,6 +39,8 @@ depends_on = None
 
 _ENTRIES = "persona_check_model_entries"
 _CHECKS = "message_answer_checks"
+_AUDIT = "audit_tool_calls"
+_COPIED_CHECK = "ck_messages_copied_answer_status"
 
 
 def upgrade() -> None:
@@ -104,8 +111,28 @@ def upgrade() -> None:
         sa.CheckConstraint("(status = 'done') = (result IS NOT NULL)", name=f"ck_{_CHECKS}_result"),
     )
     op.create_index(f"ix_{_CHECKS}_user_id", _CHECKS, ["user_id"])
+    op.add_column(_AUDIT, sa.Column("answer_check_message_id", UUID(as_uuid=True), nullable=True))
+    op.drop_constraint(_COPIED_CHECK, "messages", type_="check")
+    op.create_check_constraint(
+        _COPIED_CHECK,
+        "messages",
+        "copied_answer_status IS NULL OR copied_answer_status IN "
+        "('error', 'clarification', 'not_checkable')",
+    )
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    op.execute(
+        "UPDATE messages SET copied_answer_status = NULL WHERE copied_answer_status = 'not_checkable'"
+    )
+    op.drop_constraint(_COPIED_CHECK, "messages", type_="check")
+    op.create_check_constraint(
+        _COPIED_CHECK,
+        "messages",
+        "copied_answer_status IS NULL OR copied_answer_status IN ('error', 'clarification')",
+    )
+    op.drop_column(_AUDIT, "answer_check_message_id")
+    del bind
     op.drop_table(_CHECKS)
     op.drop_table(_ENTRIES)

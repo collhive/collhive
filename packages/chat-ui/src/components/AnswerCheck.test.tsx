@@ -166,4 +166,19 @@ describe("AnswerCheck", () => {
     await userEvent.click(screen.getByRole("button", { name: "Answer check: Likely wrong" }));
     expect(screen.getByTestId("usage-line")).toBeTruthy();
   });
+
+  it("reads the state again when the answer's text changes (a Continue)", async () => {
+    const onRead = vi.fn().mockResolvedValue({ state: "available", issues: [] });
+    const props = {
+      messageId: "m1",
+      initial: undefined,
+      onCheck: vi.fn(),
+      onRead,
+      getAnswerRoot: () => null,
+    };
+    const { rerender } = render(<AnswerCheck {...props} version={10} />);
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+    rerender(<AnswerCheck {...props} version={25} />);
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(2));
+  });
 });

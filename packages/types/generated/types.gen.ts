@@ -943,6 +943,10 @@ export type AuditEventResponse = {
      */
     user_role: string;
     /**
+     * Answer Check Message Id
+     */
+    answer_check_message_id?: string | null;
+    /**
      * Skill Group
      */
     skill_group: string | null;

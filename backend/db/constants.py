@@ -490,6 +490,9 @@ class CopiedAnswerStatus(StrEnum):
 
     ERROR = "error"
     CLARIFICATION = "clarification"
+    # A reply the Answer check never reviews (a policy-blocked or skill-unavailable reply
+    # of the source): drawn as an ordinary reply, branchable, but offers no check.
+    NOT_CHECKABLE = "not_checkable"
 
 
 class CutOffReason(StrEnum):

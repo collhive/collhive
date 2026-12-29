@@ -320,7 +320,8 @@ function hydratedTurn(
     toolResultsCompacted:
       !isError && assistantMsg?.tool_results_compacted === true ? true : undefined,
     usage: !isError ? (assistantMsg?.usage ?? undefined) : undefined,
-    answerCheck: !isError && assistantMsg ? (assistantMsg.answer_check ?? null) : undefined,
+    // An error reply offers no check: null, so a reload never reads it.
+    answerCheck: assistantMsg ? (isError ? null : (assistantMsg.answer_check ?? null)) : undefined,
     messageId: assistantMsg?.id ?? null,
     userFiles: toTurnFiles(userMsg?.files),
     userAttachments:
@@ -2250,6 +2251,9 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                   // so far plus the Continue's own (merged by the server); a
                   // frame with none (the user may see none) keeps the turn's.
                   usage: frame.usage ?? t.usage,
+                  // The text changed (a Continue lengthened it, the server dropped the
+                  // verdict that reviewed the shorter one): the bubble reads its state again.
+                  answerCheck: undefined,
                   messageId: frame.message_id ?? t.messageId ?? null,
                   userMessageId: frame.user_message_id ?? t.userMessageId ?? null,
                   retryable:

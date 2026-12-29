@@ -42,6 +42,8 @@ interface Props {
   onCheck: (messageId: string) => Promise<AnswerCheckOut>;
   /** Reads the answer's state (null: it offers no check). */
   onRead: (messageId: string) => Promise<AnswerCheckOut | null>;
+  /** Changes when the answer's text does (a Continue): the state is read again. */
+  version?: number;
   /** The element holding the rendered answer, for the quote highlight. */
   getAnswerRoot: () => HTMLElement | null;
 }
@@ -52,7 +54,14 @@ interface Props {
  * down) that opens the list of issues. Drawn only where the server says a check is available
  * or has a result. A check that was running at load is read again until it settles.
  */
-export default function AnswerCheck({ messageId, initial, onCheck, onRead, getAnswerRoot }: Props) {
+export default function AnswerCheck({
+  messageId,
+  initial,
+  version,
+  onCheck,
+  onRead,
+  getAnswerRoot,
+}: Props) {
   const [state, setState] = useState<AnswerCheckOut | null | undefined>(initial);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -66,7 +75,8 @@ export default function AnswerCheck({ messageId, initial, onCheck, onRead, getAn
   const panelRef = useRef<HTMLElement>(null);
   const [activeQuote, setActiveQuote] = useState<number | null>(null);
 
-  // An answer streamed in this session: read its state once.
+  // An answer streamed in this session (or whose text changed): read its state once.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` re-runs the read when the text changes
   useEffect(() => {
     if (initial !== undefined) return;
     let live = true;
@@ -77,7 +87,7 @@ export default function AnswerCheck({ messageId, initial, onCheck, onRead, getAn
     return () => {
       live = false;
     };
-  }, [initial, messageId]);
+  }, [initial, messageId, version]);
 
   // A running check (another tab, or before a reload): read until it changes.
   const running = state?.state === "running";

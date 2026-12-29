@@ -763,6 +763,7 @@ export default function MessageBubble({
                 <AnswerCheck
                   messageId={checkMessageId}
                   initial={turn.answerCheck}
+                  version={turn.responseText.length}
                   onCheck={onCheckAnswer}
                   onRead={onReadAnswerCheck}
                   getAnswerRoot={() =>

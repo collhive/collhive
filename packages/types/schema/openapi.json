@@ -18912,6 +18912,18 @@
             "type": "string",
             "title": "User Role"
           },
+          "answer_check_message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Check Message Id"
+          },
           "skill_group": {
             "anyOf": [
               {

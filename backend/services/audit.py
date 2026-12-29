@@ -881,6 +881,9 @@ async def query_audit_stats(query: StatsQuery) -> StatsResult:
         .where(
             AuditEvent.timestamp >= start,
             AuditEvent.timestamp < end,
+            # An Answer check's row is not a turn of a persona or a call of a skill: the
+            # statistics leave it out (the audit log still lists it, marked as a check).
+            AuditEvent.answer_check_message_id.is_(None),
         )
     )
 
