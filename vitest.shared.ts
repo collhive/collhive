@@ -64,8 +64,8 @@ export const sharedPoolOptions = {
 // Per-test budget for the jsdom component suites. Vitest's 5 s
 // default is calibrated for an idle machine: the sociable ChatScreen /
 // Automations tests render the whole real tree and drive it with userEvent,
-// taking 0.5-1.5 s alone but 5x+ that when the pre-push hook runs turbo's
-// packages next to the backend suite and other agents' work. The slow ones
+// taking 0.5-1.5 s alone but 5x+ that under load (a full suite beside
+// other work). The slow ones
 // differed on every run (4 different files in 4 runs under load), so this is
 // a budget problem, not one bad test. 20 s still fails a genuine hang in
 // well under a minute; assertion-level waits keep their own (1 s) defaults.

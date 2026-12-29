@@ -9,7 +9,6 @@
 # Install: pre-commit install   (`make install` already does)
 # Manual run: pre-commit run --all-files
 
-
 repos:
   # ============================================================================
   # Python: Ruff Linter & Formatter
@@ -38,8 +37,8 @@ repos:
   # import-linter, config in .importlinter: backend.automations must not
   # import backend.api/backend.main/backend.worker; backend.api must not
   # import backend.worker. Fast (no servers, no DB) — runs on the commit
-  # stage. `npm run lint:imports` is the
-  # same command by hand; see docs/claude-roles/CLAUDE-CODER.md for the rule this enforces
+  # stage. `npm run lint:imports` is the same command by hand; see
+  # docs/claude-roles/CLAUDE-CODER.md for the rule this enforces
   # ("new loops register with a role" / the package-boundary rationale).
   - repo: local
     hooks:

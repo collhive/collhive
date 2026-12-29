@@ -38,7 +38,8 @@ make install
 # under a few seconds) run on `git commit`. A push runs no tests: CI runs
 # the full suites, and its required checks (Type sync, Lock sync, Build,
 # Lint, JS tests, the backend Test job and the others) decide whether a pull
-# request can merge. For a full local run use `make test`.
+# request can merge. For a full local run use `make test`; it does not include
+# `npm run typecheck:e2e`, the one CI check it leaves out.
 #
 # A clone that installed an earlier version of the hook has a
 # `.git/hooks/pre-push` script left over. It finds no hooks for that stage

@@ -5,8 +5,8 @@ import { defineConfig, devices } from "@playwright/test";
  * portal's harness) as closely as the two apps' auth models
  * allow — same one-worker/no-parallel-files posture, same `globalSetup`
  * reachability-first-fail-fast shape, same status: NOT wired into
- * `turbo test` or the pre-commit/pre-push hooks (beyond the `tsc-e2e`
- * typecheck-only gate — see `.pre-commit-config.yaml`); it runs in CI as its own
+ * `turbo test` or the pre-commit hooks (CI's `JS tests` job runs the e2e
+ * typecheck, `npm run typecheck:e2e`, only); it runs in CI as its own
  * non-blocking workflow (`.github/workflows/e2e.yml`). Run it by hand:
  *
  *   npm run test:e2e --workspace apps/web

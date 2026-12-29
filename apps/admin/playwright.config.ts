@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 /**
  * Browser-level e2e harness for the admin portal. Scoped to `apps/admin`. It runs in CI
  * as its own non-blocking workflow (`.github/workflows/e2e.yml`), and is NOT part of
- * `turbo test` or the pre-commit/pre-push hooks. Run it by hand:
+ * `turbo test` or the pre-commit hooks (its typecheck, `npm run typecheck:e2e`, runs in CI's
+ * `JS tests` job). Run it by hand:
  *
  *   npm run test:e2e --workspace apps/admin
  *
