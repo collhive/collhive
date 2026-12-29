@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from backend.environments.definition_settings import SettingDeclaration
 
@@ -76,7 +76,7 @@ class SettingsPatch(BaseModel):
 class SettingSecretBody(BaseModel):
     """``PUT .../secrets/{name}``: the value of a secret setting. Write-only."""
 
-    value: str = Field(repr=False)
+    value: SecretStr
 
 
 class SettingSecretStatus(BaseModel):

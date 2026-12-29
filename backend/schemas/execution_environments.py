@@ -422,6 +422,8 @@ class ExecutionEnvironmentResponse(BaseModel):
     daemons: list[WorkspaceDaemonDefinition] = []
     # The settings the workspace declares (the values are read from `.../settings`).
     settings: list[SettingDeclaration] = []
+    # A required setting is not set yet: the tools cannot be used until an admin sets it.
+    needs_setup: bool = False
     internet_access: bool
     # null = the whole public web; a list = only these hosts (canonical form).
     network_allowlist: list[str] | None = None

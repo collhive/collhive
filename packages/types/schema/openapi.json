@@ -10285,6 +10285,281 @@
         }
       }
     },
+    "/api/admin/tools/{kind}/{record_id}/settings": {
+      "get": {
+        "tags": [
+          "admin-definition-settings"
+        ],
+        "summary": "Get Settings",
+        "description": "The declared settings with each one's value (a secret: only whether it is set).",
+        "operationId": "get_settings_api_admin_tools__kind___record_id__settings_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "environments",
+                "services"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin-definition-settings"
+        ],
+        "summary": "Patch Settings",
+        "description": "Set ordinary settings (null: back to the default); effective on the next call.",
+        "operationId": "patch_settings_api_admin_tools__kind___record_id__settings_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "environments",
+                "services"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/{kind}/{record_id}/settings/secrets/{name}": {
+      "put": {
+        "tags": [
+          "admin-definition-settings"
+        ],
+        "summary": "Put Setting Secret",
+        "description": "Set or replace a secret setting. Write-only: the value is in no response.",
+        "operationId": "put_setting_secret_api_admin_tools__kind___record_id__settings_secrets__name__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "environments",
+                "services"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingSecretBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingSecretStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-definition-settings"
+        ],
+        "summary": "Delete Setting Secret",
+        "description": "Clear a secret setting's value.",
+        "operationId": "delete_setting_secret_api_admin_tools__kind___record_id__settings_secrets__name__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "environments",
+                "services"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/definitions/catalog": {
       "get": {
         "tags": [
@@ -21227,6 +21502,54 @@
         "type": "object",
         "title": "Body_import_openapi_api_admin_tools_api_wrappers_import_openapi_post"
       },
+      "BooleanSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "boolean",
+            "title": "Type"
+          },
+          "default": {
+            "type": "boolean",
+            "title": "Default"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "default"
+        ],
+        "title": "BooleanSetting"
+      },
       "BranchFromAnswerRequest": {
         "properties": {
           "message_id": {
@@ -21977,6 +22300,66 @@
           "cap"
         ],
         "title": "ChatSlotsOut"
+      },
+      "ChoiceSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "choice",
+            "title": "Type"
+          },
+          "choices": {
+            "items": {
+              "type": "string",
+              "maxLength": 80,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 2,
+            "title": "Choices"
+          },
+          "default": {
+            "type": "string",
+            "title": "Default"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "choices",
+          "default"
+        ],
+        "title": "ChoiceSetting"
       },
       "ConnectionOut": {
         "properties": {
@@ -23501,6 +23884,14 @@
             "title": "Secrets",
             "default": []
           },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/DefinitionSettingNeed"
+            },
+            "type": "array",
+            "title": "Settings",
+            "default": []
+          },
           "tools": {
             "items": {
               "type": "string"
@@ -23851,6 +24242,11 @@
                   "secret_value_invalid",
                   "secret_value_too_large",
                   "too_many_secrets",
+                  "setting_value_invalid",
+                  "setting_unknown",
+                  "setting_is_secret",
+                  "setting_not_secret",
+                  "settings_declaration_invalid",
                   "launch_spec_invalid",
                   "launch_package_required",
                   "launch_package_not_pinned",
@@ -23938,6 +24334,16 @@
                   "secret_input_in_argv",
                   "too_many_secret_inputs",
                   "workspace_takes_secrets",
+                  "secret_name_invalid",
+                  "secret_value_required",
+                  "secret_value_invalid",
+                  "secret_value_too_large",
+                  "too_many_secrets",
+                  "setting_value_invalid",
+                  "setting_unknown",
+                  "setting_is_secret",
+                  "setting_not_secret",
+                  "settings_declaration_invalid",
                   "argv_template_invalid",
                   "argv_program_templated",
                   "argv_placeholder_unknown",
@@ -23996,7 +24402,7 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Definition Schema",
-            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret)."
+            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist, 6 when a tool takes a secret input (x-collhive-secret) and 7 when it declares settings."
           },
           "context_api": {
             "anyOf": [
@@ -24019,6 +24425,35 @@
         ],
         "title": "DefinitionRequires",
         "description": "What the importing CollHive must support."
+      },
+      "DefinitionSettingNeed": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type"
+        ],
+        "title": "DefinitionSettingNeed",
+        "description": "One declared setting in a definition's needs."
       },
       "DefinitionSettingsRequest": {
         "properties": {
@@ -27195,6 +27630,55 @@
             "title": "Daemons",
             "default": []
           },
+          "settings": {
+            "anyOf": [
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BooleanSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IntegerSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NumberSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChoiceSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TextSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ListSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SecretSetting"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "type",
+                    "mapping": {
+                      "boolean": "#/components/schemas/BooleanSetting",
+                      "choice": "#/components/schemas/ChoiceSetting",
+                      "integer": "#/components/schemas/IntegerSetting",
+                      "list": "#/components/schemas/ListSetting",
+                      "number": "#/components/schemas/NumberSetting",
+                      "secret": "#/components/schemas/SecretSetting",
+                      "text": "#/components/schemas/TextSetting"
+                    }
+                  }
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
           "internet_access": {
             "type": "boolean",
             "title": "Internet Access",
@@ -27477,6 +27961,55 @@
             ],
             "title": "Daemons"
           },
+          "settings": {
+            "anyOf": [
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BooleanSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IntegerSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NumberSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChoiceSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TextSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ListSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SecretSetting"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "type",
+                    "mapping": {
+                      "boolean": "#/components/schemas/BooleanSetting",
+                      "choice": "#/components/schemas/ChoiceSetting",
+                      "integer": "#/components/schemas/IntegerSetting",
+                      "list": "#/components/schemas/ListSetting",
+                      "number": "#/components/schemas/NumberSetting",
+                      "secret": "#/components/schemas/SecretSetting",
+                      "text": "#/components/schemas/TextSetting"
+                    }
+                  }
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
           "internet_access": {
             "anyOf": [
               {
@@ -27667,6 +28200,16 @@
               "secret_input_in_argv",
               "too_many_secret_inputs",
               "workspace_takes_secrets",
+              "secret_name_invalid",
+              "secret_value_required",
+              "secret_value_invalid",
+              "secret_value_too_large",
+              "too_many_secrets",
+              "setting_value_invalid",
+              "setting_unknown",
+              "setting_is_secret",
+              "setting_not_secret",
+              "settings_declaration_invalid",
               "argv_template_invalid",
               "argv_program_templated",
               "argv_placeholder_unknown",
@@ -27852,6 +28395,53 @@
             "type": "array",
             "title": "Daemons",
             "default": []
+          },
+          "settings": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BooleanSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/IntegerSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/NumberSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ChoiceSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/TextSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ListSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/SecretSetting"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "boolean": "#/components/schemas/BooleanSetting",
+                  "choice": "#/components/schemas/ChoiceSetting",
+                  "integer": "#/components/schemas/IntegerSetting",
+                  "list": "#/components/schemas/ListSetting",
+                  "number": "#/components/schemas/NumberSetting",
+                  "secret": "#/components/schemas/SecretSetting",
+                  "text": "#/components/schemas/TextSetting"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Settings",
+            "default": []
+          },
+          "needs_setup": {
+            "type": "boolean",
+            "title": "Needs Setup",
+            "default": false
           },
           "internet_access": {
             "type": "boolean",
@@ -28798,6 +29388,76 @@
         "title": "InstanceUpdateRequest",
         "description": "Body for ``PATCH /api/automations/blueprints/{id}/instance`` \u2014 the caller's\nown instance-scoped twin of ``AutomationUpdate``, for a blueprint the caller merely ENABLED\nrather than authored. All fields optional; provide only what changes.\n\nUnlike ``AutomationUpdate`` (which is reachable only for a blueprint the\ncaller themselves authored, and freely rewrites the shared blueprint\nSTEP rows alongside the instance), every write this schema drives lands\nONLY on the caller's own ``automation_instances``/\n``automation_instance_steps`` rows \u2014 it NEVER touches ``automations``/\n``automation_steps`` (the shared definition), because a shared blueprint\nmay have N other enablers whose instances must not be corrupted by one\ncaller's edit.\n\n- ``enabled``  \u2014 mirrors ``AutomationUpdate.enabled``: True on a\n                 DISABLED instance sets status=active and recomputes\n                 every trigger instance-step's next_run_at; False sets\n                 status=disabled and clears every trigger instance-\n                 step's next_run_at. **Not** the route for recovering\n                 an ``error`` instance: the\n                 code guards on ``not instance.enabled``, which is\n                 already True for an errored instance (the runner\n                 leaves ``enabled=True`` on error \u2014 only ``status``\n                 moves to ``error``), so ``enabled: true`` against an\n                 errored instance is a no-op here. Use\n                 ``POST .../instance/resume`` instead.\n- ``params``   \u2014 step_id -> the FULL REPLACEMENT params for that\n                 step's ``automation_instance_steps`` row (not merged\n                 with the existing value). Validated against that\n                 step's own block.parameter_schema 'required' list AND\n                 'properties' key set (an undeclared key is 400),\n                 exactly like ``BlueprintEnableRequest.params`` at\n                 enable time. A step id absent from this map is left\n                 untouched.\n- ``schedule`` \u2014 mirrors ``AutomationUpdate.schedule``: replaces every\n                 TRIGGER step's instance-step params with the new\n                 schedule and recomputes its next_run_at. Independent\n                 of ``params`` \u2014 a trigger step named in BOTH is\n                 resolved by ``schedule`` (processed second).\n- ``display_name`` \u2014 the caller's OWN name for this\n                 automation, stored on the instance row only (the shared\n                 blueprint's name is never touched). Omit to leave it;\n                 ``null`` or a blank string clears it, and the\n                 blueprint's name returns. Unique among the caller's\n                 automations (409 on a clash)."
       },
+      "IntegerSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "integer",
+            "title": "Type"
+          },
+          "default": {
+            "type": "integer",
+            "title": "Default"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "default"
+        ],
+        "title": "IntegerSetting"
+      },
       "LatestTestResult": {
         "properties": {
           "status": {
@@ -28844,6 +29504,72 @@
           "is_stale"
         ],
         "title": "LatestTestResult"
+      },
+      "ListSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "list",
+            "title": "Type"
+          },
+          "default": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Default"
+          },
+          "max_items": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Items",
+            "default": 50
+          },
+          "max_length": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Max Length",
+            "description": "The most characters one item may have.",
+            "default": 200
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "default"
+        ],
+        "title": "ListSetting"
       },
       "LiveViewOpenRequest": {
         "properties": {
@@ -31843,6 +32569,89 @@
         ],
         "title": "NativeLogoutResponse",
         "description": "Returned by POST /api/auth/native/logout.\n\n``idp_logout_url`` is the IdP end-session URL the caller should open in a\nbrowser sheet to terminate the SSO session, or ``None`` when OIDC is not\nconfigured / the discovery document lacks ``end_session_endpoint`` / any\nother error (logout is never blocked)."
+      },
+      "NumberSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "number",
+            "title": "Type"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Default"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "default"
+        ],
+        "title": "NumberSetting"
       },
       "OAuthConsentClaimRefusal": {
         "properties": {
@@ -35346,6 +36155,55 @@
         "title": "SecretItemOut",
         "type": "object"
       },
+      "SecretSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "secret",
+            "title": "Type"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "description": "The tool cannot work until an admin sets the secret.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type"
+        ],
+        "title": "SecretSetting"
+      },
       "SecretValueOut": {
         "properties": {
           "id": {
@@ -36596,6 +37454,55 @@
             ],
             "title": "Daemons"
           },
+          "settings": {
+            "anyOf": [
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BooleanSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IntegerSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NumberSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChoiceSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TextSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ListSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SecretSetting"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "type",
+                    "mapping": {
+                      "boolean": "#/components/schemas/BooleanSetting",
+                      "choice": "#/components/schemas/ChoiceSetting",
+                      "integer": "#/components/schemas/IntegerSetting",
+                      "list": "#/components/schemas/ListSetting",
+                      "number": "#/components/schemas/NumberSetting",
+                      "secret": "#/components/schemas/SecretSetting",
+                      "text": "#/components/schemas/TextSetting"
+                    }
+                  }
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
           "stream": {
             "anyOf": [
               {
@@ -37393,6 +38300,55 @@
             ],
             "title": "Daemons"
           },
+          "settings": {
+            "anyOf": [
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BooleanSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IntegerSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NumberSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChoiceSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TextSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ListSetting"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SecretSetting"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "type",
+                    "mapping": {
+                      "boolean": "#/components/schemas/BooleanSetting",
+                      "choice": "#/components/schemas/ChoiceSetting",
+                      "integer": "#/components/schemas/IntegerSetting",
+                      "list": "#/components/schemas/ListSetting",
+                      "number": "#/components/schemas/NumberSetting",
+                      "secret": "#/components/schemas/SecretSetting",
+                      "text": "#/components/schemas/TextSetting"
+                    }
+                  }
+                },
+                "type": "array",
+                "maxItems": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
           "stream": {
             "anyOf": [
               {
@@ -37771,6 +38727,11 @@
               "secret_value_invalid",
               "secret_value_too_large",
               "too_many_secrets",
+              "setting_value_invalid",
+              "setting_unknown",
+              "setting_is_secret",
+              "setting_not_secret",
+              "settings_declaration_invalid",
               "launch_spec_invalid",
               "launch_package_required",
               "launch_package_not_pinned",
@@ -38053,6 +39014,53 @@
               }
             ],
             "title": "Daemons"
+          },
+          "settings": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BooleanSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/IntegerSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/NumberSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ChoiceSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/TextSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ListSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/SecretSetting"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "boolean": "#/components/schemas/BooleanSetting",
+                  "choice": "#/components/schemas/ChoiceSetting",
+                  "integer": "#/components/schemas/IntegerSetting",
+                  "list": "#/components/schemas/ListSetting",
+                  "number": "#/components/schemas/NumberSetting",
+                  "secret": "#/components/schemas/SecretSetting",
+                  "text": "#/components/schemas/TextSetting"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Settings",
+            "default": []
+          },
+          "needs_setup": {
+            "type": "boolean",
+            "title": "Needs Setup",
+            "default": false
           },
           "stream": {
             "anyOf": [
@@ -38598,6 +39606,48 @@
               }
             ],
             "title": "Daemons"
+          },
+          "settings": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/BooleanSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/IntegerSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/NumberSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ChoiceSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/TextSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/ListSetting"
+                },
+                {
+                  "$ref": "#/components/schemas/SecretSetting"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "boolean": "#/components/schemas/BooleanSetting",
+                  "choice": "#/components/schemas/ChoiceSetting",
+                  "integer": "#/components/schemas/IntegerSetting",
+                  "list": "#/components/schemas/ListSetting",
+                  "number": "#/components/schemas/NumberSetting",
+                  "secret": "#/components/schemas/SecretSetting",
+                  "text": "#/components/schemas/TextSetting"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Settings",
+            "default": []
           },
           "stream": {
             "anyOf": [
@@ -39711,6 +40761,231 @@
         ],
         "title": "SetMyCredentialRequest",
         "description": "Body for ``PUT /api/me/tokens/{mcp_server_id}``.\n\nBody-only, deliberately \u2014 the credential must never appear in a URL,\nwhich would land it in access/exception logs and browser history."
+      },
+      "SettingNotice": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "reason",
+          "created_at"
+        ],
+        "title": "SettingNotice",
+        "description": "A setting an update reset to its default because its value no longer fit."
+      },
+      "SettingSecretBody": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "format": "password",
+            "title": "Value",
+            "writeOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "SettingSecretBody",
+        "description": "``PUT .../secrets/{name}``: the value of a secret setting. Write-only."
+      },
+      "SettingSecretStatus": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "updated_at"
+        ],
+        "title": "SettingSecretStatus",
+        "description": "What the API says of a secret after setting it: that it is set, and when."
+      },
+      "SettingView": {
+        "properties": {
+          "declaration": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BooleanSetting"
+              },
+              {
+                "$ref": "#/components/schemas/IntegerSetting"
+              },
+              {
+                "$ref": "#/components/schemas/NumberSetting"
+              },
+              {
+                "$ref": "#/components/schemas/ChoiceSetting"
+              },
+              {
+                "$ref": "#/components/schemas/TextSetting"
+              },
+              {
+                "$ref": "#/components/schemas/ListSetting"
+              },
+              {
+                "$ref": "#/components/schemas/SecretSetting"
+              }
+            ],
+            "title": "Declaration",
+            "discriminator": {
+              "propertyName": "type",
+              "mapping": {
+                "boolean": "#/components/schemas/BooleanSetting",
+                "choice": "#/components/schemas/ChoiceSetting",
+                "integer": "#/components/schemas/IntegerSetting",
+                "list": "#/components/schemas/ListSetting",
+                "number": "#/components/schemas/NumberSetting",
+                "secret": "#/components/schemas/SecretSetting",
+                "text": "#/components/schemas/TextSetting"
+              }
+            }
+          },
+          "value": {
+            "title": "Value"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed",
+            "default": false
+          },
+          "is_set": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Set"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "needs_setup": {
+            "type": "boolean",
+            "title": "Needs Setup",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "declaration"
+        ],
+        "title": "SettingView",
+        "description": "One declared setting, as Studio shows it."
+      },
+      "SettingsPatch": {
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Values"
+          },
+          "dismiss_notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dismiss Notices",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "SettingsPatch",
+        "description": "``PATCH``: set ordinary settings (a name maps to its new value; null resets it to the\ndefault), and dismiss the notices of an update's resets."
+      },
+      "SettingsResponse": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "environment",
+              "service"
+            ],
+            "title": "Kind"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/SettingView"
+            },
+            "type": "array",
+            "title": "Settings"
+          },
+          "needs_setup": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Needs Setup"
+          },
+          "notices": {
+            "items": {
+              "$ref": "#/components/schemas/SettingNotice"
+            },
+            "type": "array",
+            "title": "Notices",
+            "default": []
+          },
+          "undeclared_secrets": {
+            "items": {
+              "$ref": "#/components/schemas/UndeclaredSecret"
+            },
+            "type": "array",
+            "title": "Undeclared Secrets",
+            "default": []
+          },
+          "has_daemons": {
+            "type": "boolean",
+            "title": "Has Daemons",
+            "default": false
+          },
+          "takes_secrets": {
+            "type": "boolean",
+            "title": "Takes Secrets",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "settings",
+          "needs_setup"
+        ],
+        "title": "SettingsResponse",
+        "description": "``GET /api/admin/tools/{environments|services}/{id}/settings``."
       },
       "SetupLinkResult": {
         "properties": {
@@ -41641,6 +42916,67 @@
         ],
         "title": "TestSummary"
       },
+      "TextSetting": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "title": "Name",
+            "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>'])."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Shown in Studio."
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help",
+            "description": "Plain text under the field in Studio."
+          },
+          "type": {
+            "type": "string",
+            "const": "text",
+            "title": "Type"
+          },
+          "default": {
+            "type": "string",
+            "title": "Default"
+          },
+          "max_length": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Max Length",
+            "default": 1000
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "description": "The tool cannot work until an admin sets a value (the default is empty).",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "default"
+        ],
+        "title": "TextSetting"
+      },
       "ThinkingBudgetSupport": {
         "type": "string",
         "enum": [
@@ -42247,6 +43583,26 @@
           "connections_held"
         ],
         "title": "TurnOut"
+      },
+      "UndeclaredSecret": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "updated_at"
+        ],
+        "title": "UndeclaredSecret",
+        "description": "A service secret the definition does not declare: it keeps working."
       },
       "UpdateAvailable": {
         "properties": {

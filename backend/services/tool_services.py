@@ -139,6 +139,7 @@ from backend.schemas.tool_services import (
     ServiceToolResponse,
 )
 from backend.services import (
+    definition_settings,
     environment_builds,
     sandbox_runners,
     sandbox_sizes,
@@ -650,6 +651,7 @@ async def _full_response(db: AsyncSession, server: McpServer, service: Service) 
     response.runner_id = service.runner_id
     response.runner = refs[service.runner_id]
     _set_pending_forgets(response, (await service_forget.pending_for_services(db, [service.id])))
+    response.needs_setup = bool(await definition_settings.needs_setup_ids([service.id]))
     return response
 
 
@@ -702,6 +704,9 @@ async def list_services() -> list[ServiceResponse]:
         pending = await service_forget.pending_for_services(db, [s.id for s in services])
         for response in responses:
             _set_pending_forgets(response, pending)
+        waiting = await definition_settings.needs_setup_ids([r.id for r in responses])
+        for response in responses:
+            response.needs_setup = response.id in waiting
         return responses
 
 
@@ -1453,6 +1458,10 @@ async def update_service(
             raise_on_display_name_conflict(e)
         await db.refresh(server)
         await db.refresh(service)
+        if "settings" in changes:
+            # Values are kept by name; one that no longer fits the new declaration falls back to
+            # its default (its row deleted, audited, flagged once on the card).
+            await definition_settings.reconcile(actor, service_id)
 
         payload: dict[str, Any] = {
             "service_id": str(service_id),

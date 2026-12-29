@@ -463,6 +463,8 @@ class ServiceResponse(BaseModel):
     daemons: list[ServiceDaemonDefinition] | None = None
     # The settings the DRAFT declares (the values are read from `.../settings`).
     settings: list[SettingDeclaration] = []
+    # A required setting is not set yet: the tools cannot be used until an admin sets it.
+    needs_setup: bool = False
     # The live view: the DRAFT's definition (tools, kinds), the limits and the daemon statement.
     # Per tool, ``tools[].streams`` says whether it streams now.
     stream: ServiceStreamDefinition | None = None

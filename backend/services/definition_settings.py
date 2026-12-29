@@ -58,6 +58,7 @@ from backend.telemetry.writer import write_admin_action
 
 _NOT_FOUND = "Workspace or service not found"
 _TABLES = ["definition_setting_values"]
+_KINDS = {"environment": McpServerKind.ENVIRONMENT, "service": McpServerKind.SERVICE}
 
 
 @dataclass(frozen=True)
@@ -100,9 +101,13 @@ def _refusal(kind: str, code: str, field_: str, message: str) -> ValidationError
     )
 
 
-async def _target(db: Any, server_id: UUID, *, draft: bool = False) -> _Target:
+async def _target(
+    db: Any, server_id: UUID, *, draft: bool = False, kind: str | None = None
+) -> _Target:
     server = await db.get(McpServer, server_id)
     if server is None:
+        raise NotFoundError(_NOT_FOUND)
+    if kind is not None and server.kind != _KINDS[kind]:
         raise NotFoundError(_NOT_FOUND)
     if server.kind == McpServerKind.ENVIRONMENT:
         environment = await db.get(ExecutionEnvironment, server_id)
@@ -149,11 +154,11 @@ async def _secret_statuses(db: Any, target: _Target) -> list[SecretStatus]:
 # --- the read model ---------------------------------------------------------------------------
 
 
-async def get_settings(server_id: UUID) -> SettingsResponse:
+async def get_settings(server_id: UUID, kind: str | None = None) -> SettingsResponse:
     """The declaration with every setting's value and state: the card Studio draws.
     ``NotFoundError`` (404). A secret is only ever "set" or not."""
     async with session() as db:
-        target = await _target(db, server_id)
+        target = await _target(db, server_id, kind=kind)
         declaration = target.declaration
         stored = await _stored_values(db, server_id)
         statuses = {s.name: s for s in await _secret_statuses(db, target)}
@@ -238,14 +243,16 @@ def _audit(
     )
 
 
-async def update_settings(actor: Actor, server_id: UUID, body: SettingsPatch) -> SettingsResponse:
+async def update_settings(
+    actor: Actor, server_id: UUID, body: SettingsPatch, kind: str | None = None
+) -> SettingsResponse:
     """Set (or, with null, reset to the default) ordinary settings, and dismiss notices.
     Values are checked against the declaration: ``ValidationError`` (422) naming the setting and
     the limit, with nothing written. Audited per changed value (``definition_setting_changed``:
     the name, the old and the new value); a value that equals the default is stored as no row."""
     changed: list[tuple[str, Any, Any]] = []
     async with session() as db:
-        target = await _target(db, server_id)
+        target = await _target(db, server_id, kind=kind)
         by_name = {s.name: s for s in target.declaration}
         stored = await _stored_values(db, server_id)
         checked: dict[str, Any] = {}
@@ -322,7 +329,7 @@ async def update_settings(actor: Actor, server_id: UUID, body: SettingsPatch) ->
             {"server_id": str(server_id), "name": name, "old": old, "new": new},
             kind,
         )
-    return await get_settings(server_id)
+    return await get_settings(server_id, kind)
 
 
 def _now():  # noqa: ANN202 - a SQL expression
@@ -331,11 +338,13 @@ def _now():  # noqa: ANN202 - a SQL expression
     return func.now()
 
 
-async def set_secret(actor: Actor, server_id: UUID, name: str, value: str) -> SecretStatus:
+async def set_secret(
+    actor: Actor, server_id: UUID, name: str, value: str, kind: str | None = None
+) -> SecretStatus:
     """Set the value of a secret setting the definition declares (write-only; audited by name
     only: ``environment_secret_set`` / ``service_secret_set``)."""
     async with session() as db:
-        target = await _target(db, server_id)
+        target = await _target(db, server_id, kind=kind)
     if name not in rules.secret_names(target.declaration):
         raise _refusal(
             target.kind,
@@ -349,10 +358,10 @@ async def set_secret(actor: Actor, server_id: UUID, name: str, value: str) -> Se
     return status
 
 
-async def clear_secret(actor: Actor, server_id: UUID, name: str) -> None:
+async def clear_secret(actor: Actor, server_id: UUID, name: str, kind: str | None = None) -> None:
     """Clear a secret setting's value. ``NotFoundError`` (404) when it is not set."""
     async with session() as db:
-        target = await _target(db, server_id)
+        target = await _target(db, server_id, kind=kind)
     if name not in rules.secret_names(target.declaration):
         raise _refusal(
             target.kind,

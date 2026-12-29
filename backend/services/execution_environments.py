@@ -393,6 +393,7 @@ async def _full_response(
     refs = await sandbox_runners.runner_refs(db, [environment.runner_id])
     response.runner_id = environment.runner_id
     response.runner = refs[environment.runner_id]
+    response.needs_setup = bool(await definition_settings.needs_setup_ids([environment.id]))
     return response
 
 
@@ -437,6 +438,9 @@ async def list_execution_environments() -> list[ExecutionEnvironmentResponse]:
             response.update_available = updates.get(response.id)
             response.runner_id = env.runner_id
             response.runner = refs[env.runner_id]
+        waiting = await definition_settings.needs_setup_ids([r.id for r in responses])
+        for response in responses:
+            response.needs_setup = response.id in waiting
         return responses
 
 

@@ -21,6 +21,7 @@ SECRET_SHAPED = re.compile(
 #: The tools that take a secret value, and the field.
 DECLARED = {
     "set_service_secret": ("value",),
+    "set_definition_secret": ("value",),
     "set_definition_source_token": ("token",),
     "create_definition_source": ("token",),
     "update_definition_source": ("token",),

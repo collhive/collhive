@@ -583,6 +583,15 @@ DEFINITION_REFUSAL_RESPONSES: dict[int | str, dict[str, object]] = {
 }
 
 
+class DefinitionSettingNeed(BaseModel):
+    """One declared setting in a definition's needs."""
+
+    name: str
+    label: str
+    type: str
+    required: bool = False
+
+
 class DefinitionNeeds(BaseModel):
     """What importing the definition asks of the admin and the host: shown in the
     preview, read from the definition."""
@@ -624,6 +633,10 @@ class DefinitionNeeds(BaseModel):
     # none | per_user | shared: whose credential a sign-in uses.
     credential_scope: str | None = None
     secrets: list[str] = []
+    # The settings the definition declares: each one's name, label and type, and whether an admin
+    # must set it before a call works ("Needs setup"). Values and secrets are set after the
+    # import, in Studio.
+    settings: list[DefinitionSettingNeed] = []
     # A workspace's declared tools. A service's are read from its code after the build.
     tools: list[str] = []
     tools_read_from_code: bool = False

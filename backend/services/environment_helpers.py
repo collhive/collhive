@@ -177,7 +177,14 @@ async def environment_takes_secrets(environment_id: UUID) -> bool:
             .scalars()
             .all()
         )
-    return takes_secrets(schemas)
+        declared = (
+            await db.execute(
+                select(ExecutionEnvironment.settings).where(
+                    ExecutionEnvironment.id == environment_id
+                )
+            )
+        ).scalar_one_or_none()
+    return takes_secrets(schemas, declared)
 
 
 async def resolve_environment(

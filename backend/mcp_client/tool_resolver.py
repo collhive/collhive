@@ -98,6 +98,7 @@ async def resolve_server_manifest(
             display_name=server.display_name,
             exec_tool_enabled=environment.exec_tool_enabled,
             tools=tools,
+            settings=environment.settings,
         )
 
     if server.kind == McpServerKind.BUILTIN:
