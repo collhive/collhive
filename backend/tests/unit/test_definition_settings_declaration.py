@@ -221,3 +221,80 @@ def test_a_declaration_is_part_of_the_hash_and_a_change_to_it_moves_it():
     assert hashed != base
     assert hashed != image_hash("debian:trixie-slim", ["curl"], settings=two)
     assert hashed == image_hash("debian:trixie-slim", ["curl"], settings=one)
+
+
+# --- the size of what a call's environment may hold ----------------------------------------------
+
+
+def text_entry(name: str, max_length: int) -> dict[str, Any]:
+    return {"name": name, "label": name, "type": "text", "default": "", "max_length": max_length}
+
+
+def declared_bytes(items: list[Any]) -> int:
+    return ds.worst_case_env_bytes(items)
+
+
+def test_the_worst_case_environment_is_counted_at_each_types_largest_value():
+    items = accepted(
+        entry(name="B", type="boolean", default=False),
+        text_entry("T", 10),
+        entry(name="C", type="choice", default="a", choices=["a", "€€"]),
+        entry(name="L", type="list", default=[], max_items=2, max_length=5),
+        entry(name="S", type="secret"),
+    )
+    prefix = len("COLLHIVE_SETTING_") + 1
+    assert declared_bytes(items) == (
+        (prefix + 1 + 5)  # B
+        + (prefix + 1 + 40)  # T: four bytes a character
+        + (prefix + 1 + 6)  # C: the longest choice in UTF-8
+        + (prefix + 1 + 2 + 2 * (5 * 4 + 3))  # L: a JSON array
+    )
+
+
+def test_a_declaration_whose_worst_case_is_over_the_budget_is_refused_and_one_at_it_is_not():
+    budget = ds.DEFINITION_SETTINGS_ENV_BUDGET_BYTES
+    each = len("COLLHIVE_SETTING_") + 1 + 1  # a one-letter name, and the "="
+    # One text whose worst case lands exactly on the budget (max_length is at most 1000, so
+    # use enough 1000-character ones: 4000 bytes each).
+    names = [chr(ord("A") + i) for i in range(12)]
+    ok = [text_entry(n, 1000) for n in names]  # 12 x 4019 = 48228 <= 49152
+    assert declared_bytes(accepted(*ok)) == 12 * (each + 4000)
+    assert 12 * (each + 4000) <= budget
+    over = ok + [text_entry("M", 1000)]
+    message = refused(*over)
+    assert "over the limit of 49152" in message and "bytes of a call's environment" in message
+
+
+def test_a_default_list_alone_fits_and_a_second_one_does_not():
+    one = entry(name="A", type="list", default=[])
+    assert accepted(one)
+    assert "over the limit" in refused(
+        one, entry(name="B", type="list", default=[]), entry(name="C", type="list", default=[])
+    )
+
+
+def test_a_list_item_cannot_hold_a_control_character():
+    assert "control character" in refused(entry(type="list", default=["a\tb"]))
+    setting = accepted(entry(type="list", default=[]))[0]
+    with pytest.raises(ds.SettingValueError, match="control character"):
+        ds.check_value(setting, ["fine", "bad\nline"])
+
+
+def test_a_whole_number_of_a_number_setting_is_an_int_in_the_env_and_in_the_typed_value():
+    setting = accepted(entry(name="RATE", type="number", default=1))[0]
+    assert ds.check_value(setting, 5.0) == 5 and isinstance(ds.check_value(setting, 5.0), int)
+    declaration = [setting]
+    for stored in ({"RATE": 5.0}, {"RATE": 5}):
+        assert ds.environment_for(declaration, ds.effective_values(declaration, stored)) == {
+            "COLLHIVE_SETTING_RATE": "5"
+        }
+        typed = ds.typed_values(declaration, stored)
+        assert typed == {"RATE": 5} and isinstance(typed["RATE"], int)
+    assert ds.environment_for(declaration, {"RATE": 0.25}) == {"COLLHIVE_SETTING_RATE": "0.25"}
+
+
+def test_needs_setup_reads_the_value_a_call_would_get_not_the_raw_stored_one():
+    setting = accepted(entry(name="HOST", type="text", default="", required=True, max_length=5))[0]
+    # Stored text that no longer fits (longer than max_length) is read as the default: empty.
+    assert [s.name for s in ds.needs_setup([setting], {"HOST": "far-too-long"}, [])] == ["HOST"]
+    assert ds.needs_setup([setting], {"HOST": "ok"}, []) == []

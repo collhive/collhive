@@ -1,6 +1,6 @@
 "use client";
 
-import type { SettingsResponse } from "@collhive/types";
+import type { SettingsResponse, SettingView } from "@collhive/types";
 import { useCallback, useEffect, useState } from "react";
 import { Btn } from "@/app/admin/_components/Btn";
 import { Card } from "@/app/admin/_components/Card";
@@ -20,6 +20,12 @@ import {
 import { serviceErrorText } from "@/lib/services";
 import { DefinitionSecretField } from "./DefinitionSecretField";
 import { DefinitionSettingField } from "./DefinitionSettingField";
+
+function draftsOf(view: SettingsResponse): Record<string, SettingDraft> {
+  return Object.fromEntries(
+    [...view.settings, ...(view.draft_settings ?? [])].map((s) => [s.declaration.name, draftOf(s)])
+  );
+}
 
 /**
  * The "Settings" card of a workspace or a service: the values the definition declares, set here
@@ -46,7 +52,7 @@ export function DefinitionSettingsCard({
   const load = useCallback(async () => {
     const next = await client.admin.getDefinitionSettings(kind, recordId);
     setView(next);
-    setDrafts(Object.fromEntries(next.settings.map((s) => [s.declaration.name, draftOf(s)])));
+    setDrafts(draftsOf(next));
   }, [client, kind, recordId]);
 
   useEffect(() => {
@@ -60,9 +66,11 @@ export function DefinitionSettingsCard({
       </p>
     ) : null;
   }
-  if (!Array.isArray(view.settings) || view.settings.length === 0) return null;
+  const draftOnly = view.draft_settings ?? [];
+  if (!Array.isArray(view.settings) || view.settings.length + draftOnly.length === 0) return null;
 
-  const ordinary = view.settings.filter((s) => !isSecret(s));
+  const all = [...view.settings, ...draftOnly];
+  const ordinary = all.filter((s) => !isSecret(s));
   const errors = Object.fromEntries(
     ordinary.map((s) => [s.declaration.name, draftError(s, drafts[s.declaration.name] ?? "")])
   );
@@ -75,16 +83,36 @@ export function DefinitionSettingsCard({
     setError(null);
     try {
       const next = await client.admin.patchDefinitionSettings(kind, recordId, {
-        values: buildPatch(view.settings, drafts),
+        values: buildPatch(all, drafts),
       });
       setView(next);
-      setDrafts(Object.fromEntries(next.settings.map((s) => [s.declaration.name, draftOf(s)])));
+      setDrafts(draftsOf(next));
       onChanged?.();
     } catch (e) {
       setError(serviceErrorText(e, "Failed to save the settings"));
     } finally {
       setSaving(false);
     }
+  }
+
+  function renderSetting(setting: SettingView) {
+    return isSecret(setting) ? (
+      <DefinitionSecretField
+        key={setting.declaration.name}
+        kind={kind}
+        recordId={recordId}
+        setting={setting}
+        onChanged={() => refresh().catch(() => {})}
+      />
+    ) : (
+      <DefinitionSettingField
+        key={setting.declaration.name}
+        setting={setting}
+        draft={drafts[setting.declaration.name] ?? ""}
+        error={errors[setting.declaration.name]}
+        onChange={(draft) => setDrafts((prev) => ({ ...prev, [setting.declaration.name]: draft }))}
+      />
+    );
   }
 
   async function refresh() {
@@ -138,27 +166,19 @@ export function DefinitionSettingsCard({
             </Btn>
           </div>
         ))}
-        {view.settings.map((setting) =>
-          isSecret(setting) ? (
-            <DefinitionSecretField
-              key={setting.declaration.name}
-              kind={kind}
-              recordId={recordId}
-              setting={setting}
-              onChanged={() => refresh().catch(() => {})}
-            />
-          ) : (
-            <DefinitionSettingField
-              key={setting.declaration.name}
-              setting={setting}
-              draft={drafts[setting.declaration.name] ?? ""}
-              error={errors[setting.declaration.name]}
-              onChange={(draft) =>
-                setDrafts((prev) => ({ ...prev, [setting.declaration.name]: draft }))
-              }
-            />
-          )
-        )}
+        {view.settings.map(renderSetting)}
+        {draftOnly.length > 0 ? (
+          <div className="flex flex-col gap-3" data-agent-id="definition-settings-draft">
+            <p className="text-xs font-medium" style={{ color: "var(--color-text-muted)" }}>
+              Declared by the draft
+            </p>
+            <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              Employees' calls ignore these until the draft is published; set them now so the new
+              version works at once.
+            </p>
+            {draftOnly.map(renderSetting)}
+          </div>
+        ) : null}
         {error ? (
           <p role="alert" className="text-xs" style={{ color: "var(--color-error)" }}>
             {error}

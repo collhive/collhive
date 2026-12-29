@@ -142,7 +142,7 @@ export function defaultText(declaration: SettingDeclaration): string | undefined
 }
 
 export const DAEMON_NOTE =
-  "Background processes (daemons) read their values when they start, so they pick up a change on the next session or after a Stop.";
+  "Background processes (daemons) read their values when they start, so they pick up a change in the next session; a Stop does not re-read them.";
 
 export const SERVICE_DAEMON_NOTE =
   "Background processes (daemons) read their values when they start, so they pick up a change when the service's container next starts. A daemon never receives a secret setting.";

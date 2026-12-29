@@ -20,6 +20,10 @@ from sqlalchemy import select
 
 from backend.db.constants import AdminActionType
 from backend.db.models.governance import AdminAction, AuditToolCallStep
+from backend.sandbox_runner.client import (
+    SandboxDaemonNotReadyClientError,
+    SandboxRunnerRequestError,
+)
 from backend.sandbox_runner.schemas import ExecResponse
 from backend.schemas.definition_settings import SettingsPatch
 from backend.schemas.execution_environments import (
@@ -256,6 +260,28 @@ async def test_a_secret_setting_travels_on_stdin_only_and_is_scrubbed_from_the_o
         assert all(TOKEN not in json.dumps(a.confirmed_payload or {}) for a in actions)
         [set_row] = [a for a in actions if a.action_type == AdminActionType.ENVIRONMENT_SECRET_SET]
         assert set_row.confirmed_payload["name"] == "API_KEY"
+    finally:
+        await w.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_secret_a_daemon_or_the_runner_prints_never_reaches_the_model_text():
+    w = await world([SECRET], exec_tool_enabled=False)
+    try:
+        await settings_svc.set_secret(admin_of(w), w.env.id, "API_KEY", TOKEN, kind="environment")
+        w.runner.exec_error = SandboxDaemonNotReadyClientError(
+            f"daemon browser not ready (key {TOKEN})",
+            daemon="browser",
+            state="starting",
+            log_tail=f"connecting with key={TOKEN}\nrefused\n",
+            states={"browser": "starting"},
+        )
+        returned = text_of(await one_call(w))
+        assert "refused" in returned  # the useful part of the log still reaches the model
+        assert TOKEN not in returned and "[secret API_KEY]" in returned
+        w.runner.exec_error = SandboxRunnerRequestError(400, f"bad request {TOKEN}")
+        returned = text_of(await one_call(w))
+        assert TOKEN not in returned
     finally:
         await w.engine.dispose()
 

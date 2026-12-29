@@ -13943,6 +13943,10 @@ export type SettingsResponse = {
      */
     settings: Array<SettingView>;
     /**
+     * Draft Settings
+     */
+    draft_settings?: Array<SettingView>;
+    /**
      * Needs Setup
      */
     needs_setup: Array<string>;

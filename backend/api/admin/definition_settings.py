@@ -81,3 +81,5 @@ async def delete_setting_secret(kind: Kind, record_id: UUID, name: str, admin: A
         await definition_settings.clear_secret(admin, record_id, name, _KIND[kind])
     except NotFoundError as exc:
         raise _not_found(exc) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.http_detail) from exc

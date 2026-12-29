@@ -858,7 +858,7 @@ class SandboxService:
                 d.model_dump_json(exclude_none=True, by_alias=False) for d in workspace_daemons
             ),
             daemon_uids=tuple(daemon_uids),
-            daemon_stdin=bool(request.daemon_stdin),
+            daemon_stdin=bool(request.daemon_stdin or request.daemon_env),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -931,6 +931,7 @@ class SandboxService:
                 daemon_uids,
                 self._backend(sandbox_id),
                 stdin=base64.b64decode(request.daemon_stdin) if request.daemon_stdin else None,
+                settings_env=request.daemon_env,
             )
         if daemons:
             # After the sandbox (and its proxychains config) exist: a detached exec per daemon,

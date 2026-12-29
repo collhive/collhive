@@ -53,6 +53,9 @@ class SettingsResponse(BaseModel):
     # In declared order. For a workspace the live declaration; for a service the published
     # version's (the draft's when nothing is published yet).
     settings: list[SettingView]
+    # A service only: the settings the DRAFT declares and the published version does not, which an
+    # admin may set before publishing (employees' calls ignore them until then).
+    draft_settings: list[SettingView] = []
     # The names of the required settings that are not set.
     needs_setup: list[str]
     notices: list[SettingNotice] = []

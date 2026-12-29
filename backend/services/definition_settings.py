@@ -30,6 +30,10 @@ from uuid import UUID
 
 from sqlalchemy import delete, select
 
+from backend.constants import (
+    DEFINITION_SETTINGS_STDIN_HEADROOM_BYTES,
+    SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES,
+)
 from backend.db.constants import AdminActionStatus, AdminActionType, McpServerKind
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import (
@@ -39,6 +43,7 @@ from backend.db.models.environments import (
 )
 from backend.db.models.services import Service, ServiceRevision
 from backend.environments import definition_settings as rules
+from backend.environments import secret_inputs
 from backend.environments.definition_settings import SettingValueError
 from backend.schemas.definition_settings import (
     SettingNotice,
@@ -89,10 +94,27 @@ class _Target:
     raw: list[dict[str, Any]]
     runtime: str | None = None
     has_daemons: bool = False
+    #: A service's DRAFT declaration when it differs from the published one's (else None): what
+    #: an admin may also set values for before it is published.
+    draft_raw: list[dict[str, Any]] | None = None
 
     @property
     def declaration(self) -> list[Any]:
         return rules.parse_declaration(self.raw)
+
+    @property
+    def draft_only(self) -> list[Any]:
+        """The draft's settings whose name the published declaration does not have."""
+        have = {s.name for s in self.declaration}
+        return [s for s in rules.parse_declaration(self.draft_raw) if s.name not in have]
+
+    @property
+    def settable(self) -> dict[str, Any]:
+        """Every setting a value may be set for: the published declaration's (a name both have is
+        checked against the published one), and the draft-only ones against the draft's."""
+        found = {s.name: s for s in self.draft_only}
+        found.update({s.name: s for s in self.declaration})
+        return found
 
 
 def _refusal(kind: str, code: str, field_: str, message: str) -> ValidationError:
@@ -127,9 +149,11 @@ async def _target(
             raise NotFoundError(_NOT_FOUND)
         raw = service.settings
         daemons = service.daemons
+        draft_raw = None
         if not draft and service.published_revision_id is not None:
             revision = await db.get(ServiceRevision, service.published_revision_id)
             if revision is not None:
+                draft_raw = list(service.settings or [])
                 raw, daemons = revision.settings, revision.daemons
         return _Target(
             server_id,
@@ -137,6 +161,7 @@ async def _target(
             list(raw or []),
             runtime=service.runtime,
             has_daemons=bool(daemons),
+            draft_raw=draft_raw,
         )
     raise NotFoundError(_NOT_FOUND)
 
@@ -204,10 +229,34 @@ async def get_settings(server_id: UUID, kind: str | None = None) -> SettingsResp
             .scalars()
             .all()
         )
-        declared_secrets = set(rules.secret_names(declaration))
+        draft_only = target.draft_only
+        draft_views: list[SettingView] = []
+        for setting in draft_only:
+            if setting.type == "secret":
+                status = statuses.get(setting.name)
+                draft_views.append(
+                    SettingView(
+                        declaration=setting,
+                        is_set=status is not None,
+                        updated_at=status.updated_at if status else None,
+                    )
+                )
+            else:
+                value = rules.effective_values([setting], stored)[setting.name]
+                draft_views.append(
+                    SettingView(
+                        declaration=setting,
+                        value=value,
+                        changed=setting.name in stored and value != setting.default,
+                    )
+                )
+        declared_secrets = set(rules.secret_names(declaration)) | set(
+            rules.secret_names(draft_only)
+        )
         return SettingsResponse(
             kind=target.kind,  # type: ignore[arg-type]
             settings=views,
+            draft_settings=draft_views,
             needs_setup=[s.declaration.name for s in views if s.needs_setup],
             notices=[
                 SettingNotice(name=n.name, reason=n.reason, created_at=n.created_at)
@@ -261,7 +310,7 @@ async def update_settings(
     changed: list[tuple[str, Any, Any]] = []
     async with session() as db:
         target = await _target(db, server_id, kind=kind)
-        by_name = {s.name: s for s in target.declaration}
+        by_name = target.settable
         stored = await _stored_values(db, server_id)
         checked: dict[str, Any] = {}
         for name, value in body.values.items():
@@ -353,7 +402,7 @@ async def set_secret(
     only: ``environment_secret_set`` / ``service_secret_set``)."""
     async with session() as db:
         target = await _target(db, server_id, kind=kind)
-    if name not in rules.secret_names(target.declaration):
+    if name not in rules.secret_names(list(target.settable.values())):
         raise _refusal(
             target.kind,
             "setting_not_secret",
@@ -361,16 +410,34 @@ async def set_secret(
             f"The definition declares no secret setting {name}.",
         )
     store = environment_secrets if target.kind == "environment" else service_secrets
+    await _check_stdin_fits(target.kind, store, server_id, name, value)
     status = await store.set_secret(actor, server_id, name, value)
     await _dismiss(server_id, name)
     return status
+
+
+async def _check_stdin_fits(kind: str, store: Any, server_id: UUID, name: str, value: str) -> None:
+    """Refuse a secret whose value, with the others already set, would not fit the document a
+    call (or a daemon's start) reads on its stdin: JSON-escaped, so a value full of quotes or
+    control characters takes more than its length. The message gives the sizes, never a value."""
+    values = {**await store.load_values(server_id), name: value}
+    size = len(secret_inputs.stdin_document({}, values))
+    limit = SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES - DEFINITION_SETTINGS_STDIN_HEADROOM_BYTES
+    if size > limit:
+        raise _refusal(
+            kind,
+            "secret_value_too_large",
+            "value",
+            f"The secret settings would take {size} bytes of what a call reads (limit {limit}) "
+            "once this value is set. Use a shorter value, or clear a secret that is not needed.",
+        )
 
 
 async def clear_secret(actor: Actor, server_id: UUID, name: str, kind: str | None = None) -> None:
     """Clear a secret setting's value. ``NotFoundError`` (404) when it is not set."""
     async with session() as db:
         target = await _target(db, server_id, kind=kind)
-    if name not in rules.secret_names(target.declaration):
+    if name not in rules.secret_names(list(target.settable.values())):
         raise _refusal(
             target.kind,
             "setting_not_secret",
@@ -396,15 +463,17 @@ async def _dismiss(server_id: UUID, name: str) -> None:
 
 
 async def reconcile(actor: Actor | None, server_id: UUID) -> list[str]:
-    """After the declaration changed (the draft's, for a service): keep every value by name. A
+    """After the declaration the call uses changed (a workspace's saved declaration; a service's
+    PUBLISHED one, so a publish or a rollback, never an edit of the draft): keep every value by
+    name. A
     value that no longer fits its setting (another type, outside a narrowed range, a removed
     choice, too long) falls back to the default: its row is deleted, audited
     ``definition_setting_reset`` with the reason, and flagged once on the card. A setting the
     definition dropped is left alone (kept, unused, hidden). Returns the names reset."""
     reset: list[tuple[str, str, Any]] = []
     async with session() as db:
-        target = await _target(db, server_id, draft=True)
-        by_name = {s.name: s for s in target.declaration}
+        target = await _target(db, server_id)
+        by_name = target.settable
         stored = await _stored_values(db, server_id)
         for name, value in stored.items():
             setting = by_name.get(name)

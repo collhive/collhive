@@ -30,7 +30,7 @@ from backend.constants import (
     DEFAULT_STREAM_MAX_FRAME_BYTES,
     EnvironmentGpu,
 )
-from backend.environments.definition_settings import SettingDeclaration, SettingsList
+from backend.environments.definition_settings import CheckedSettingsList, SettingDeclaration
 from backend.environments.validation import EnvironmentRefusalCode
 from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
@@ -199,7 +199,7 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     # 32; the rules are `backend/environments/definition_settings.py`). A secret setting makes the
     # workspace take secrets (no command tool, file writing or helpers). Changing the declaration
     # rebuilds the image.
-    settings: SettingsList | None = None
+    settings: CheckedSettingsList | None = None
     internet_access: bool = False
     # The sites a workspace with internet access may reach: null = the whole public web; a list =
     # only these hosts (`host` or `*.host`, at most 64; no port, no IP address). Needs
@@ -272,7 +272,7 @@ class ExecutionEnvironmentPatch(BaseModel):
     daemons: WorkspaceDaemonsBody | None = None
     # Replaces the whole declaration when sent ([] removes it); null is "unchanged". The admin's
     # values are kept by name.
-    settings: SettingsList | None = None
+    settings: CheckedSettingsList | None = None
     internet_access: bool | None = None
     # The other field where an explicit null is a value: it removes the list (the whole public
     # web). Absent = unchanged; a list replaces the current one.

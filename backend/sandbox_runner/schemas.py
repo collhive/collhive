@@ -238,6 +238,27 @@ def _argv_ok(argv: list[str]) -> bool:
     return all(0 < len(token) <= SERVICE_DAEMON_ARGV_TOKEN_MAX_CHARS for token in argv)
 
 
+def _check_setting_env(value: dict[str, str] | None) -> dict[str, str] | None:
+    """The bounds of a ``COLLHIVE_SETTING_*`` environment a request carries (an exec's, or the
+    one a workspace's daemons start with): at most ``SANDBOX_RUNNER_EXEC_ENV_MAX`` variables and
+    ``SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES`` bytes, no NUL. The message names the field, never a
+    value."""
+    if value is None:
+        return value
+    if not 0 < len(value) <= SANDBOX_RUNNER_EXEC_ENV_MAX:
+        raise ValueError(f"env holds 1 to {SANDBOX_RUNNER_EXEC_ENV_MAX} variables")
+    total = 0
+    for name, text in value.items():
+        if not name.startswith(DEFINITION_SETTING_ENV_PREFIX) or not name.isascii():
+            raise ValueError(f"an env name must start with {DEFINITION_SETTING_ENV_PREFIX}")
+        total += len(name) + len(text.encode())
+        if "\0" in text:
+            raise ValueError("an env value must not hold a NUL character")
+    if total > SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES:
+        raise ValueError(f"env is larger than {SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES} bytes")
+    return value
+
+
 class ServiceDaemon(_Request):
     """One daemon of a service: a long-running process kept up in the service's container. The
     runner's own copy of the backend's `ServiceDaemonDefinition` (the runner imports no backend
@@ -364,6 +385,16 @@ class CreateSandboxRequest(_Request):
     # runner's memory only (never in a label, a file or the log), so a sandbox the runner adopts
     # after a restart starts its daemons without it.
     daemon_stdin: str | None = None
+    # The ordinary settings of the workspace, ``COLLHIVE_SETTING_<NAME>`` variables added to every
+    # daemon's start environment: held in the runner's memory like ``daemon_stdin`` (never in a
+    # label, so they cannot overflow one), re-fed at each restart of a daemon, and absent after a
+    # runner restart adopts the sandbox. Sent only when there are some.
+    daemon_env: dict[str, str] | None = None
+
+    @field_validator("daemon_env")
+    @classmethod
+    def _daemon_env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        return _check_setting_env(value)
 
     @field_validator("daemon_stdin")
     @classmethod
@@ -392,8 +423,10 @@ class CreateSandboxRequest(_Request):
                 raise ValueError(str(exc)) from exc
         if self.service is not None and self.gpu != "none":
             raise ValueError("a service sandbox gets no GPU")
-        if self.daemon_stdin is not None and (self.service is not None or not self.daemons):
-            raise ValueError("daemon_stdin goes with a workspace's daemons")
+        if (self.daemon_stdin is not None or self.daemon_env is not None) and (
+            self.service is not None or not self.daemons
+        ):
+            raise ValueError("daemon_stdin and daemon_env go with a workspace's daemons")
         if self.daemons is not None:
             if self.service is not None:
                 raise ValueError("a service's daemons are in `service`")
@@ -506,20 +539,7 @@ class ExecRequest(_Request):
     @field_validator("env")
     @classmethod
     def _env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return value
-        if not 0 < len(value) <= SANDBOX_RUNNER_EXEC_ENV_MAX:
-            raise ValueError(f"env holds 1 to {SANDBOX_RUNNER_EXEC_ENV_MAX} variables")
-        total = 0
-        for name, text in value.items():
-            if not name.startswith(DEFINITION_SETTING_ENV_PREFIX) or not name.isascii():
-                raise ValueError(f"an env name must start with {DEFINITION_SETTING_ENV_PREFIX}")
-            total += len(name) + len(text.encode())
-            if "\0" in text:
-                raise ValueError("an env value must not hold a NUL character")
-        if total > SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES:
-            raise ValueError(f"env is larger than {SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES} bytes")
-        return value
+        return _check_setting_env(value)
 
     @field_validator("stdin")
     @classmethod

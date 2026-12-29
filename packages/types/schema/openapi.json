@@ -40944,6 +40944,14 @@
             "type": "array",
             "title": "Settings"
           },
+          "draft_settings": {
+            "items": {
+              "$ref": "#/components/schemas/SettingView"
+            },
+            "type": "array",
+            "title": "Draft Settings",
+            "default": []
+          },
           "needs_setup": {
             "items": {
               "type": "string"

@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from backend.admin_agent.tools.registry import get_admin_tool
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
     ENV_TEST_DATABASE_URL_ASYNC,
@@ -194,3 +195,114 @@ async def test_a_secret_is_write_only_and_audited_by_name(db, audit):
         (AdminActionType.ENVIRONMENT_SECRET_CLEARED, "API_KEY"),
     ]
     assert SECRET_VALUE not in json.dumps(audit, default=str)
+
+
+DUP = [
+    {"name": "A", "label": "A", "type": "boolean", "default": False},
+    {"name": "A", "label": "A again", "type": "boolean", "default": True},
+]
+SEVENTEEN_SECRETS = [{"name": f"S{i}", "label": f"Secret {i}", "type": "secret"} for i in range(17)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("settings", "words"),
+    [(DUP, "declared twice"), (SEVENTEEN_SECRETS, "at most 16")],
+    ids=["duplicate-names", "too-many-secrets"],
+)
+async def test_the_list_rules_apply_to_every_create_and_patch_of_a_workspace_and_a_service(
+    db, audit, settings, words
+):
+    admin = await make_user(db, is_admin=True)
+    env = await make_env(db, admin)
+    async with _client(_app(admin)) as client:
+        bodies = [
+            (
+                "post",
+                f"{BASE}/environments",
+                {"display_name": "Dup", "tools": [], "exec_tool_enabled": False},
+            ),
+            ("patch", f"{BASE}/environments/{env.id}", {}),
+            (
+                "post",
+                f"{BASE}/services",
+                {"display_name": "Dup", "runtime": "python", "source": "x = 1\n"},
+            ),
+            ("patch", f"{BASE}/services/{uuid.uuid4()}", {}),
+        ]
+        for method, url, body in bodies:
+            response = await getattr(client, method)(url, json={**body, "settings": settings})
+            assert response.status_code == 422, (method, url, response.text)
+            assert words in response.text
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_tools_apply_the_same_list_rules():
+    from pydantic import ValidationError as PydanticError
+
+    from backend.schemas.execution_environments import ExecutionEnvironmentPatch
+    from backend.schemas.tool_services import ServiceCreate, ServicePatch
+
+    for build in (
+        lambda s: ExecutionEnvironmentCreate(display_name="x", tools=[], settings=s),
+        lambda s: ExecutionEnvironmentPatch(settings=s),
+        lambda s: ServiceCreate(display_name="x", runtime="python", source="x = 1\n", settings=s),
+        lambda s: ServicePatch(settings=s),
+    ):
+        with pytest.raises(PydanticError, match="declared twice"):
+            build(DUP)
+        with pytest.raises(PydanticError, match="at most 16"):
+            build(SEVENTEEN_SECRETS)
+    # The admin tools take these very models as their input.
+    for tool in ("create_service", "update_service", "create_environment", "update_environment"):
+        assert "settings" in get_admin_tool(tool).input_model.model_fields
+
+
+@pytest.mark.asyncio
+async def test_clearing_a_setting_that_is_not_a_secret_is_a_422_not_a_500(db, audit):
+    admin = await make_user(db, is_admin=True)
+    env = await make_env(db, admin)
+    url = f"{BASE}/environments/{env.id}/settings/secrets"
+    async with _client(_app(admin)) as client:
+        for name in ("RETRIES", "NOPE"):
+            response = await client.delete(f"{url}/{name}")
+            assert response.status_code == 422
+            assert response.json()["detail"]["code"] == "setting_not_secret"
+
+
+@pytest.mark.asyncio
+async def test_a_secret_whose_escaped_size_does_not_fit_what_a_call_reads_is_refused(db, audit):
+    admin = await make_user(db, is_admin=True)
+    env = await make_env(db, admin)
+    url = f"{BASE}/environments/{env.id}/settings/secrets/API_KEY"
+    # 8 KiB of control characters: each is written as six bytes of JSON, so the document is far
+    # larger than the value; with the ordinary secrets it must stay under the stdin limit.
+    heavy = "\x01" * 8000
+    async with _client(_app(admin)) as client:
+        assert (await client.put(url, json={"value": "x" * 8000})).status_code == 200
+        response = await client.put(url, json={"value": heavy})
+        # 8000 x 6 = 48 KiB: still fits one secret; the limit is for the whole set.
+        assert response.status_code == 200
+    many = [{"name": f"K{i}", "label": f"K{i}", "type": "secret"} for i in range(8)]
+    other = await env_svc.create_execution_environment(
+        make_actor(admin),
+        ExecutionEnvironmentCreate(
+            display_name=f"Many {uuid.uuid4().hex[:6]}",
+            exec_tool_enabled=False,
+            tools=[],
+            settings=many,
+        ),
+    )
+    async with _client(_app(admin)) as client:
+        codes = []
+        for i in range(8):
+            r = await client.put(
+                f"{BASE}/environments/{other.id}/settings/secrets/K{i}", json={"value": heavy}
+            )
+            codes.append(r.status_code)
+            if r.status_code == 422:
+                detail = r.json()["detail"]
+                assert detail["code"] == "secret_value_too_large"
+                assert "\x01" not in r.text and "limit" in detail["message"]
+                break
+    assert codes[:4] == [200, 200, 200, 200] and codes[-1] == 422

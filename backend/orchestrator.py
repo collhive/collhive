@@ -489,30 +489,31 @@ def _size_fields(size: SandboxSize | None) -> dict[str, int]:
 
 async def _daemons_with_settings(
     definition: Any, service: Any
-) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """The workspace's daemons as the runner is told them, with the settings its definition
-    declares: each ordinary setting a ``COLLHIVE_SETTING_<NAME>`` variable of every daemon's start
-    environment, and the secret settings ``{"collhive_stdin": 1, "secrets": {...}}`` on each
-    daemon's start stdin (base64; never in the environment, a label or a log). A service's
-    daemons are its revision's and get neither. Read now, so a daemon starts with the values the
-    admin has set at that moment; a change reaches it at its next start."""
+) -> tuple[list[dict[str, Any]] | None, str | None, dict[str, str] | None]:
+    """The workspace's daemons as the runner is told them, and what they start with that is not
+    in their definition: ``(daemons, stdin, env)``. The settings the definition declares go in
+    the create request and stay in the runner's memory, never in a container label (a long value
+    would overflow the daemon's label, and a label is readable by anyone who can inspect the
+    container): each ordinary setting a ``COLLHIVE_SETTING_<NAME>`` variable of every daemon's
+    start environment (*env*), and the secret settings
+    ``{"collhive_stdin": 1, "secrets": {...}}`` on each daemon's start stdin (base64; never in the
+    environment). A service's daemons are its revision's and get neither here. Read now, so a
+    daemon starts with the values the admin has set at that moment; a change reaches it in the
+    next session."""
     if service is not None:
-        return None, None
+        return None, None, None
     started = [dict(d) for d in (getattr(definition, "daemons", None) or ())]
     if not started:
-        return None, None
+        return None, None, None
     if not getattr(definition, "settings", None):
-        return started, None
+        return started, None, None
     resolved = await definition_settings.resolve(definition.environment_id)
-    if resolved.env:
-        for daemon in started:
-            daemon["env"] = {**(daemon.get("env") or {}), **resolved.env}
     stdin = (
         base64.b64encode(secret_inputs.stdin_document({}, resolved.secrets)).decode()
         if resolved.secrets
         else None
     )
-    return started, stdin
+    return started, stdin, resolved.env or None
 
 
 async def start_sandbox(
@@ -547,7 +548,7 @@ async def start_sandbox(
     on its own network behind the egress proxy, and the runner refuses the
     start when it has no proxy ("Internet access needs the egress proxy:
     …"), never falling back to an open network."""
-    daemons, daemon_stdin = await _daemons_with_settings(definition, service)
+    daemons, daemon_stdin, daemon_env = await _daemons_with_settings(definition, service)
     for attempt in range(2):
         image = await _ensure_image(
             definition,
@@ -579,6 +580,8 @@ async def start_sandbox(
                     daemons=daemons,
                     # The workspace's secret settings, on each daemon's start stdin.
                     daemon_stdin=daemon_stdin,
+                    # ... and the ordinary ones, as each daemon's start environment.
+                    daemon_env=daemon_env,
                 )
             )
         except SandboxImageMissingClientError as exc:

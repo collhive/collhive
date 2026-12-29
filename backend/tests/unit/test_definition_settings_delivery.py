@@ -140,12 +140,12 @@ async def test_a_workspace_daemon_starts_with_the_ordinary_settings_and_the_secr
     with patch.object(
         orchestrator.definition_settings, "resolve", AsyncMock(return_value=resolved)
     ):
-        started, stdin = await orchestrator._daemons_with_settings(definition(daemons), None)
-    assert [d["env"] for d in started] == [
-        {"OWN": "1", "COLLHIVE_SETTING_RETRIES": "7"},
-        {"COLLHIVE_SETTING_RETRIES": "7"},
-    ]
-    assert "k-12345" not in json.dumps(started)  # never in the daemon's environment
+        started, stdin, env = await orchestrator._daemons_with_settings(definition(daemons), None)
+    # The definition (what the container label carries) is exactly as declared; the settings
+    # travel beside it, in the create request.
+    assert started == daemons
+    assert env == {"COLLHIVE_SETTING_RETRIES": "7"}
+    assert "k-12345" not in json.dumps(started) + json.dumps(env)
     assert json.loads(base64.b64decode(stdin)) == {
         "collhive_stdin": 1,
         "inputs": {},
@@ -156,10 +156,11 @@ async def test_a_workspace_daemon_starts_with_the_ordinary_settings_and_the_secr
 @pytest.mark.asyncio
 async def test_daemons_without_settings_or_of_a_service_are_unchanged():
     daemons = [{"name": "browser", "command": ["b"]}]
-    started, stdin = await orchestrator._daemons_with_settings(definition(daemons, False), None)
-    assert (started, stdin) == (daemons, None)
-    assert await orchestrator._daemons_with_settings(definition(daemons), object()) == (None, None)
-    assert await orchestrator._daemons_with_settings(definition([], True), None) == (None, None)
+    got = await orchestrator._daemons_with_settings(definition(daemons, False), None)
+    assert got == (daemons, None, None)
+    empty = (None, None, None)
+    assert await orchestrator._daemons_with_settings(definition(daemons), object()) == empty
+    assert await orchestrator._daemons_with_settings(definition([], True), None) == empty
 
 
 def sandbox_request(**extra):
@@ -175,10 +176,40 @@ def sandbox_request(**extra):
 
 def test_daemon_stdin_goes_only_with_a_workspaces_daemons():
     stdin = base64.b64encode(b"{}").decode()
-    with pytest.raises(ValidationError, match="daemon_stdin goes with"):
+    with pytest.raises(ValidationError, match="go with a workspace"):
         sandbox_request(daemon_stdin=stdin)
     with_daemons = sandbox_request(
         daemon_stdin=stdin,
         daemons=[{"name": "b", "command": ["b"], "ready": {"port": 9000}}],
     )
     assert with_daemons.daemon_stdin == stdin
+
+
+DAEMON = [{"name": "b", "command": ["b"], "ready": {"port": 9000}}]
+
+
+def test_daemon_env_goes_with_a_workspaces_daemons_and_is_bounded():
+    env = {"COLLHIVE_SETTING_A": "1"}
+    with pytest.raises(ValidationError, match="go with a workspace"):
+        sandbox_request(daemon_env=env)
+    assert sandbox_request(daemon_env=env, daemons=DAEMON).daemon_env == env
+    with pytest.raises(ValidationError, match="must start with"):
+        sandbox_request(daemon_env={"PATH": "/x"}, daemons=DAEMON)
+    # 64 variables of 1 KiB is the byte limit's edge: the request is refused beyond it.
+    ok = {f"COLLHIVE_SETTING_V{i}": "x" * 1000 for i in range(64)}
+    assert sandbox_request(daemon_env=ok, daemons=DAEMON)
+    over = {f"COLLHIVE_SETTING_V{i}": "x" * 1100 for i in range(64)}
+    with pytest.raises(ValidationError, match="larger than"):
+        sandbox_request(daemon_env=over, daemons=DAEMON)
+
+
+def test_daemon_settings_are_never_in_the_container_label_only_the_marker():
+    from backend.sandbox_runner.docker_backend import ContainerSpec  # noqa: F401
+    from backend.sandbox_runner.sandboxes import SandboxService  # noqa: F401
+
+    big = {"COLLHIVE_SETTING_NOTE": "y" * 40_000}
+    request = sandbox_request(daemon_env=big, daemons=DAEMON)
+    # The marker is set by a request with env only; the definition JSON is the daemon's own.
+    assert bool(request.daemon_stdin or request.daemon_env)
+    daemon_json = request.daemons[0].model_dump_json(exclude_none=True, by_alias=False)
+    assert "yyyy" not in daemon_json

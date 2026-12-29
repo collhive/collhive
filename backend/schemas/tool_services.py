@@ -41,7 +41,7 @@ from backend.constants import (
     service_max_concurrent_calls_allowed,
 )
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER, McpAuthType
-from backend.environments.definition_settings import SettingDeclaration, SettingsList
+from backend.environments.definition_settings import CheckedSettingsList, SettingDeclaration
 from backend.environments.service_validation import ServiceRefusalCode
 from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
@@ -134,7 +134,7 @@ class ServiceCreate(RefusesNameField):
     # Settings: values an admin sets in Studio that every call gets, read as
     # `context.settings["NAME"]` (a secret setting as `context.secrets["NAME"]`). Rides with the
     # version like the code (at most 32; rules: `backend/environments/definition_settings.py`).
-    settings: SettingsList | None = None
+    settings: CheckedSettingsList | None = None
     # The live view: the tools a definition says stream (rides with the version), the limits
     # they stream under, and the statement that no daemon produces what is streamed. Set by a
     # definition's import; an admin's per-tool switch overrides the tools.
@@ -210,7 +210,7 @@ class ServicePatch(BaseModel):
     daemons: DaemonList | None = None
     # Replaces the whole declaration when sent ([] removes it); null is "unchanged". The admin's
     # values are kept by name.
-    settings: SettingsList | None = None
+    settings: CheckedSettingsList | None = None
     # Likewise an explicit null removes the live view's tools (the limits and the daemon
     # statement are plain fields: unset leaves them).
     stream: ServiceStreamDefinition | None = None

@@ -30,12 +30,15 @@ from backend.db.constants import (
 from backend.db.models.governance import AgentTraceEvent
 from backend.sandbox_runner.schemas import CallResponse
 from backend.schemas.definition_settings import SettingsPatch
+from backend.schemas.tool_services import ServicePatch
 from backend.services import definition_settings as settings_svc
+from backend.services import tool_services as svc
 from backend.services.errors import ValidationError
 from backend.telemetry.writer import drain_pending_writes
 from backend.tests.fixtures.service_calls import (
     ServiceRunner,
     drive,
+    finish_revision,
     make_service_world,
     use_service_runner,
 )
@@ -264,3 +267,87 @@ async def test_a_service_without_daemons_or_settings_sends_its_daemons_unchanged
     w = await make_service_world(db, runner)
     await drive(w, db, {"q": "x"})
     assert runner.created[0].service.daemons is None
+
+
+# --- a draft edit never touches what the published version uses ----------------------------
+
+
+MODE = {
+    "name": "MODE",
+    "label": "Mode",
+    "type": "choice",
+    "default": "a",
+    "choices": ["a", "b", "c"],
+}
+NARROWED = {**MODE, "choices": ["a", "b"]}
+NEW_REQUIRED = {
+    "name": "ENDPOINT",
+    "label": "Endpoint",
+    "type": "text",
+    "default": "",
+    "required": True,
+}
+
+
+async def _publish_the_draft(w, db, settings):
+    draft = await svc.get_service(w.service.id)
+    revision = await finish_revision(
+        db,
+        w.service.id,
+        source=draft.source,
+        image_hash=w.revision.image_hash,
+        tools=[w.revision.tools[0]],
+        minutes=5,
+        settings=settings,
+    )
+    await svc.publish_revision(w.admin, w.service.id, revision.id)
+
+
+@pytest.mark.asyncio
+async def test_a_draft_that_narrows_a_setting_leaves_the_published_value_in_use(db, runner):
+    w = await world(db, runner, settings=[MODE])
+    await settings_svc.update_settings(w.admin, w.service.id, SettingsPatch(values={"MODE": "c"}))
+    await svc.update_service(w.admin, w.service.id, ServicePatch(settings=[NARROWED]))
+    shown = await settings_svc.get_settings(w.service.id)
+    assert [(v.declaration.name, v.value) for v in shown.settings] == [("MODE", "c")]
+    assert shown.notices == [] and shown.draft_settings == []
+    await drive(w, db, {"q": "x"})
+    assert context_of(runner)["settings"] == {"MODE": "c"}
+
+
+@pytest.mark.asyncio
+async def test_a_setting_only_the_draft_declares_can_be_set_before_it_is_published(db, runner):
+    w = await world(db, runner, settings=[MODE])
+    await svc.update_service(w.admin, w.service.id, ServicePatch(settings=[MODE, NEW_REQUIRED]))
+    shown = await settings_svc.get_settings(w.service.id)
+    assert [v.declaration.name for v in shown.settings] == ["MODE"]
+    assert [v.declaration.name for v in shown.draft_settings] == ["ENDPOINT"]
+    assert shown.needs_setup == []  # follows the published version
+    await settings_svc.update_settings(
+        w.admin, w.service.id, SettingsPatch(values={"ENDPOINT": "https://x.example"})
+    )
+    shown = await settings_svc.get_settings(w.service.id)
+    assert shown.draft_settings[0].value == "https://x.example"
+    # A name neither declares is still refused.
+    with pytest.raises(ValidationError) as caught:
+        await settings_svc.update_settings(w.admin, w.service.id, SettingsPatch(values={"NOPE": 1}))
+    assert caught.value.detail["code"] == "setting_unknown"
+    # Employees' calls ignore it until the draft is published.
+    await drive(w, db, {"q": "x"})
+    assert context_of(runner)["settings"] == {"MODE": "a"}
+    await _publish_the_draft(w, db, [MODE, NEW_REQUIRED])
+    await drive(w, db, {"q": "y"})
+    assert context_of(runner)["settings"] == {"MODE": "a", "ENDPOINT": "https://x.example"}
+
+
+@pytest.mark.asyncio
+async def test_publishing_resets_a_value_the_new_version_no_longer_accepts(db, runner):
+    w = await world(db, runner, settings=[MODE])
+    await settings_svc.update_settings(w.admin, w.service.id, SettingsPatch(values={"MODE": "c"}))
+    await svc.update_service(w.admin, w.service.id, ServicePatch(settings=[NARROWED]))
+    await _publish_the_draft(w, db, [NARROWED])
+    shown = await settings_svc.get_settings(w.service.id)
+    assert shown.settings[0].value == "a"
+    assert [n.name for n in shown.notices] == ["MODE"]
+    await drive(w, db, {"q": "x"})
+    assert context_of(runner)["settings"] == {"MODE": "a"}

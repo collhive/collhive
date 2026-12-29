@@ -513,6 +513,7 @@ class Script:
         self.kills: list[int] = []
         self.alive: dict[int, asyncio.Event] = {}
         self.ready: dict[int, bool] = {}
+        self.environments: list[dict[str, str]] = []
 
 
 @pytest_asyncio.fixture
@@ -525,6 +526,7 @@ async def world(tmp_path, monkeypatch):
 
     async def run_daemon(self, argv, *, uid, environment, on_output, on_started, stdin=None):
         script.starts.append(uid)
+        script.environments.append(dict(environment))
         on_started()
         gate = script.alive.setdefault(uid, asyncio.Event())
         await gate.wait()
@@ -565,7 +567,7 @@ async def world(tmp_path, monkeypatch):
         headers={"Authorization": f"Bearer {TOKEN}"},
     ) as http:
 
-        async def create(daemons=None, daemon_stdin=None, session_id="ws-1"):
+        async def create(daemons=None, daemon_stdin=None, session_id="ws-1", daemon_env=None):
             body = {
                 "environment_id": ENV_ID,
                 "definition_hash": HASH,
@@ -577,6 +579,8 @@ async def world(tmp_path, monkeypatch):
                 body["daemons"] = daemons
             if daemon_stdin is not None:
                 body["daemon_stdin"] = daemon_stdin
+            if daemon_env is not None:
+                body["daemon_env"] = daemon_env
             response = await http.post("/sandboxes", json=body)
             assert response.status_code == 201, response.text
             return response.json()["sandbox_id"]
@@ -1082,3 +1086,23 @@ async def test_two_restarts_at_once_are_one_restart():
     assert (status.generation, status.restart_count) == (2, 1)
     assert len(host.starts) == 2
     await manager.stop("sb")
+
+
+@pytest.mark.asyncio
+async def test_daemon_settings_reach_the_daemon_from_memory_never_the_label_and_end_at_adoption(
+    world,
+):
+    long_value = "v" * 30_000  # far beyond what one label could carry
+    sandbox_id = await world.create(
+        _daemons("browser"), daemon_env={"COLLHIVE_SETTING_NOTE": long_value}
+    )
+    await _until(lambda: world.script.environments)
+    assert world.script.environments[0]["COLLHIVE_SETTING_NOTE"] == long_value
+    labels = world.docker.by_id[sandbox_id].config["Labels"]
+    assert labels[ENVIRONMENT_LABEL_DAEMON_STDIN] == "1"
+    assert "vvvvvvvv" not in json.dumps(labels)
+    fresh = world.make_service()
+    await fresh.adopt_service_sandboxes()
+    assert world.docker.by_id[sandbox_id].removed
+    assert not fresh.daemons.has(sandbox_id)
+    await fresh.daemons.stop_all()

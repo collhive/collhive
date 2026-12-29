@@ -510,6 +510,7 @@ class DaemonManager:
         generation_base: int = 0,
         told: bool = True,
         stdin: bytes | None = None,
+        settings_env: dict[str, str] | None = None,
     ) -> None:
         """Start the daemons of a workspace's sandbox, each as the (already taken) uid in
         *uids*. Wrapped by the shell (`build_workspace_daemon_argv`); the sandbox's own network
@@ -518,6 +519,8 @@ class DaemonManager:
         count the first start as known (a fresh sandbox) or must be told (an adopted one)."""
         runners = []
         for daemon, uid in zip(daemons, uids, strict=True):
+            # The workspace's ordinary settings join the daemon's own env here, in memory only.
+            env = {**(daemon.env or {}), **(settings_env or {})} or None
             ready = daemon.ready
             runners.append(
                 DaemonRunner(
@@ -537,9 +540,9 @@ class DaemonManager:
                             ready.command, ready.port, daemon.max_processes, uid=uid
                         )
                     ),
-                    environment=daemon_environment(uid, daemon.env, data_dir=False),
+                    environment=daemon_environment(uid, env, data_dir=False),
                     check_environment={
-                        **daemon_environment(uid, daemon.env, data_dir=False),
+                        **daemon_environment(uid, env, data_dir=False),
                         "TMPDIR": WORKSPACE_DAEMON_CHECK_DIR,
                         "HOME": WORKSPACE_DAEMON_CHECK_DIR,
                     },

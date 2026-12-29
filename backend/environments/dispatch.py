@@ -1311,6 +1311,43 @@ async def dispatch_environment_tool(
     secret_stdin: bytes | None = None,
     scrub_text: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
+    """``_dispatch_environment_tool`` (the rules are on it) with every model-facing refusal
+    scrubbed: whatever text a ``ModelRetry`` carries - a daemon's last output, a runner's
+    message, any future one - shows no secret value of the workspace or of the turn."""
+    try:
+        return await _dispatch_environment_tool(
+            environment_id,
+            tool,
+            arguments,
+            user_id=user_id,
+            audit_event_id=audit_event_id,
+            seq_ref=seq_ref,
+            attachment_refs=attachment_refs,
+            persona_id=persona_id,
+            secret_stdin=secret_stdin,
+            scrub_text=scrub_text,
+        )
+    except ModelRetry as exc:
+        message = str(exc)
+        clean = _scrubbed(message)
+        if clean == message:
+            raise
+        raise ModelRetry(clean) from None
+
+
+async def _dispatch_environment_tool(
+    environment_id: Any,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    user_id: Any,
+    audit_event_id: Any,
+    seq_ref: list[int],
+    attachment_refs: list[AttachmentRef] | None = None,
+    persona_id: Any = None,
+    secret_stdin: bytes | None = None,
+    scrub_text: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
 

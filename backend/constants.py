@@ -4096,6 +4096,13 @@ DEFINITION_SETTING_ENV_PREFIX = "COLLHIVE_SETTING_"
 # The most environment variables an exec request may carry, and the most bytes in all.
 SANDBOX_RUNNER_EXEC_ENV_MAX = 64
 SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES = 64 * 1024
+# What the ordinary settings of ONE definition may take in that environment, counted at each type's
+# largest value (a declaration whose worst case is over this is refused when it is saved or
+# imported, so no value an admin can later set can overflow the runner's limit above).
+DEFINITION_SETTINGS_ENV_BUDGET_BYTES = 48 * 1024
+# What the secret settings may take of the stdin document a call or a daemon reads (the runner's
+# ``SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES``), less this much kept for the call's own secret inputs.
+DEFINITION_SETTINGS_STDIN_HEADROOM_BYTES = 16 * 1024
 # The key a workspace's secret settings take in the stdin object a declared tool reads.
 ENVIRONMENT_STDIN_SECRETS_KEY = "secrets"
 # What the model is told when a required setting is not set (the call is refused before dispatch).

@@ -208,6 +208,32 @@ describe("DefinitionSettingsCard", () => {
     expect(screen.queryByText(/after a Stop/)).not.toBeInTheDocument();
   });
 
+  it("shows the settings only the draft declares in their own group, settable before publishing", async () => {
+    respond(
+      world({
+        kind: "service",
+        settings: [DECLARATIONS[0]],
+        draft_settings: [
+          view({ name: "ENDPOINT", label: "Endpoint", type: "text", default: "", max_length: 40 }),
+        ],
+        needs_setup: [],
+      })
+    );
+    renderCard();
+    expect(await screen.findByText("Declared by the draft")).toBeInTheDocument();
+    expect(screen.getByText(/ignore these until the draft is published/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Endpoint/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Verbose/)).toBeInTheDocument();
+  });
+
+  it("says a workspace's background processes read their values in the next session", async () => {
+    respond(world({ has_daemons: true }));
+    renderCard();
+    expect(
+      await screen.findByText(/in the next session; a Stop does not re-read them/)
+    ).toBeInTheDocument();
+  });
+
   it("flags a setting an update reset, once", async () => {
     const user = userEvent.setup();
     respond(

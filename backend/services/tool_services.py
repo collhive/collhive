@@ -1458,10 +1458,8 @@ async def update_service(
             raise_on_display_name_conflict(e)
         await db.refresh(server)
         await db.refresh(service)
-        if "settings" in changes:
-            # Values are kept by name; one that no longer fits the new declaration falls back to
-            # its default (its row deleted, audited, flagged once on the card).
-            await definition_settings.reconcile(actor, service_id)
+        # A draft edit never touches the values: employees call the published version, whose
+        # declaration is unchanged. They are reconciled when a version is published.
 
         payload: dict[str, Any] = {
             "service_id": str(service_id),
@@ -1902,6 +1900,10 @@ async def publish_revision(actor: Actor, service_id: UUID, revision_id: UUID) ->
         await db.commit()
         await db.refresh(server)
         await db.refresh(service)
+        # Values are kept by name; one that no longer fits the declaration of the version now
+        # called (a publish, or a rollback) falls back to its default: its row deleted, audited,
+        # flagged once on the card.
+        await definition_settings.reconcile(actor, service_id)
 
         before = _tool_names(previous.tools) if previous is not None else []
         after = _tool_names(revision.tools)

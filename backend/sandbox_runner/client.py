@@ -601,6 +601,8 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # Their start stdin (the secret settings) likewise: only when there is some.
     if not body.get("daemon_stdin"):
         body.pop("daemon_stdin", None)
+    if not body.get("daemon_env"):
+        body.pop("daemon_env", None)
     # The GPU is sent only when an environment asks for one.
     if body.get("gpu") == EnvironmentGpu.NONE:
         del body["gpu"]

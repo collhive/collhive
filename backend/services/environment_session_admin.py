@@ -119,11 +119,12 @@ from backend.schemas.execution_environments import (
     SandboxResources,
     SandboxSettings,
 )
+from backend.services import definition_settings, sandbox_runners
 from backend.services import environment_sessions as sessions
-from backend.services import sandbox_runners
 from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.errors import ConflictError, NotFoundError
+from backend.services.secret_store import redact_secrets
 from backend.telemetry.writer import write_admin_action
 
 # Literal forms (not bind parameters) so the planner can use the partial
@@ -198,14 +199,27 @@ async def _sessions_with_daemons(pairs: list[tuple[Any, Any]]) -> set[UUID]:
     return {s.id for s, _env in pairs if (s.environment_id, s.definition_hash) in have}
 
 
-def _clean_log(text: str) -> str:
-    """A daemon's output for the page: control characters (but newline and tab) removed, so a
-    terminal escape in it never reaches a reader, and only the end of it."""
+def _clean_log(text: str, secrets: dict[str, str] | None = None) -> str:
+    """A daemon's output for the page: the workspace's secret setting values replaced, control
+    characters (but newline and tab) removed, so a terminal escape in it never reaches a reader,
+    and only the end of it."""
+    if secrets:
+        text = redact_secrets(text, secrets)
     cleaned = "".join(c for c in text if c in "\n\t" or (c.isprintable() and c != "\x7f"))
     return cleaned[-SERVICE_DAEMON_STATUS_LOG_CHARS:]
 
 
-def _daemon_rows(listed: list[Any]) -> list[EnvironmentSessionDaemon]:
+async def _secret_values(environment_id: UUID) -> dict[str, str]:
+    """The workspace's secret setting values, for scrubbing what a daemon printed."""
+    try:
+        return (await definition_settings.resolve(environment_id)).secrets
+    except NotFoundError:
+        return {}
+
+
+def _daemon_rows(
+    listed: list[Any], secrets: dict[str, str] | None = None
+) -> list[EnvironmentSessionDaemon]:
     return [
         EnvironmentSessionDaemon(
             name=d.name,
@@ -213,7 +227,7 @@ def _daemon_rows(listed: list[Any]) -> list[EnvironmentSessionDaemon]:
             generation=d.generation,
             restart_count=d.restart_count,
             last_exit_code=d.last_exit_code,
-            log_tail=_clean_log(d.log_tail),
+            log_tail=_clean_log(d.log_tail, secrets),
         )
         for d in listed
     ]
@@ -402,7 +416,9 @@ async def _own_settings(client, sandbox_id: str) -> SandboxSettings | None:
     return None
 
 
-async def _live(sandbox_id: str | None, runner_id: UUID | None) -> EnvironmentSessionLive:
+async def _live(
+    sandbox_id: str | None, runner_id: UUID | None, environment_id: UUID | None = None
+) -> EnvironmentSessionLive:
     """The reading of a running sandbox by the runner it is on (the one recorded in
     its row). Every failure is a state."""
     if sandbox_id is None:
@@ -441,7 +457,9 @@ async def _live(sandbox_id: str | None, runner_id: UUID | None) -> EnvironmentSe
         else [SandboxProcessRow(**p.model_dump()) for p in processes.processes],
         processes_truncated=False if isinstance(processes, BaseException) else processes.truncated,
         daemons=(
-            _daemon_rows(daemons) if not isinstance(daemons, BaseException) and daemons else None
+            _daemon_rows(daemons, await _secret_values(environment_id) if environment_id else None)
+            if not isinstance(daemons, BaseException) and daemons
+            else None
         ),
         settings=await _own_settings(client, sandbox_id),
     )
@@ -476,7 +494,7 @@ async def get_session_detail(session_id: UUID) -> EnvironmentSessionDetail:
         files_out, out_truncated = await _file_events(db, s.id, TraceEventType.ENVIRONMENT_FILE_OUT)
     # The transaction is closed before the runner is asked.
     current_hash = definition_image_hash(env)
-    live = None if s.status == _ENDED else await _live(s.sandbox_id, s.runner_id)
+    live = None if s.status == _ENDED else await _live(s.sandbox_id, s.runner_id, s.environment_id)
     # A running sandbox's own limits when the runner said them; else the
     # environment's current ones.
     own = live.settings if live is not None else None
@@ -542,7 +560,9 @@ async def get_session_daemons(session_id: UUID) -> EnvironmentSessionDaemonList:
         raise ConflictError("The sandbox is no longer running on the runner.") from exc
     except SandboxRunnerError as exc:
         raise ConflictError(f"The runner could not be reached: {exc}") from exc
-    return EnvironmentSessionDaemonList(id=row.id, daemons=_daemon_rows(listed))
+    return EnvironmentSessionDaemonList(
+        id=row.id, daemons=_daemon_rows(listed, await _secret_values(row.environment_id))
+    )
 
 
 async def restart_session_daemons(
@@ -582,7 +602,9 @@ async def restart_session_daemons(
         },
         tables_written=["environment_sessions"],
     )
-    return EnvironmentSessionDaemonsRestarted(id=row.id, daemons=_daemon_rows(restarted))
+    return EnvironmentSessionDaemonsRestarted(
+        id=row.id, daemons=_daemon_rows(restarted, await _secret_values(row.environment_id))
+    )
 
 
 def _stop_response(row: sessions.SessionRow, *, stopped: bool) -> EnvironmentSessionStopResponse:

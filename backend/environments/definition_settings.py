@@ -29,6 +29,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -52,6 +53,7 @@ from backend.constants import (
     DEFINITION_SETTING_LIST_ITEMS_MAX,
     DEFINITION_SETTING_MISSING_MESSAGE,
     DEFINITION_SETTING_TEXT_MAX_CHARS,
+    DEFINITION_SETTINGS_ENV_BUDGET_BYTES,
     DEFINITION_SETTINGS_MAX,
     SERVICE_SECRET_NAME_PATTERN,
 )
@@ -209,14 +211,20 @@ def _check_range(name: str, low: Any, high: Any, default: Any) -> None:
         raise ValueError(f"{name}: the default is above max")
 
 
+def _has_control(text: str) -> bool:
+    """A control character (a list item is one line of text; and JSON writes one of them as six
+    bytes, which the size budget does not count)."""
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
 def _check_list(name: str, items: Sequence[str], max_items: int, max_length: int) -> None:
     if len(items) > max_items:
         raise ValueError(f"{name}: at most {max_items} items")
     for item in items:
         if len(item) > max_length:
             raise ValueError(f"{name}: an item is longer than {max_length} characters")
-        if "\x00" in item:
-            raise ValueError(f"{name}: an item cannot contain a NUL character")
+        if _has_control(item):
+            raise ValueError(f"{name}: an item cannot contain a control character")
 
 
 def _check_list_rules(items: list[Any]) -> list[Any]:
@@ -226,7 +234,47 @@ def _check_list_rules(items: list[Any]) -> list[Any]:
         raise ValueError(f"the setting {duplicate} is declared twice")
     if sum(1 for item in items if item.type == "secret") > DEFINITION_SECRET_SETTINGS_MAX:
         raise ValueError(f"at most {DEFINITION_SECRET_SETTINGS_MAX} settings may be secrets")
+    total = worst_case_env_bytes(items)
+    if total > DEFINITION_SETTINGS_ENV_BUDGET_BYTES:
+        raise ValueError(
+            f"the ordinary settings could take {total} bytes of a call's environment at their "
+            f"largest values, over the limit of {DEFINITION_SETTINGS_ENV_BUDGET_BYTES}: "
+            "lower the largest text or list settings' max_length or max_items"
+        )
     return items
+
+
+def _worst_case_value_bytes(setting: Any) -> int:
+    """The most bytes ``env_text`` can make of any value *setting* accepts."""
+    kind = setting.type
+    if kind == "boolean":
+        return 5
+    if kind == "integer":
+        bounds = [setting.min, setting.max]
+        if None in bounds:
+            return 24
+        return max(len(str(b)) for b in bounds)
+    if kind == "number":
+        return 32
+    if kind == "choice":
+        return max(len(c.encode()) for c in setting.choices)
+    if kind == "text":
+        return setting.max_length * 4  # UTF-8: up to four bytes a character
+    if kind == "list":
+        # A JSON array: an item's characters take up to four bytes (UTF-8; an item holds no
+        # control character), plus its quotes and comma.
+        return 2 + setting.max_items * (setting.max_length * 4 + 3)
+    return 0  # a secret is not in the environment
+
+
+def worst_case_env_bytes(items: Sequence[Any]) -> int:
+    """The bytes the ordinary settings of a declaration take in a call's environment when every
+    one holds the largest value it accepts (``NAME=value``, each with the prefix)."""
+    return sum(
+        len(DEFINITION_SETTING_ENV_PREFIX) + len(item.name) + 1 + _worst_case_value_bytes(item)
+        for item in items
+        if item.type != "secret"
+    )
 
 
 #: The list a definition holds: at most ``DEFINITION_SETTINGS_MAX`` entries, unique names, at most
@@ -256,6 +304,11 @@ def check_settings(items: list[Any] | None) -> list[Any] | None:
     if items:
         _check_list_rules(items)
     return items
+
+
+#: ``SettingsList`` with the list rules (unique names, at most 16 secrets, the size budget) applied
+#: wherever a request carries it, not only in an import.
+CheckedSettingsList = Annotated[SettingsList, AfterValidator(check_settings)]
 
 
 def parse_declaration(raw: Iterable[Mapping[str, Any]] | None) -> list[Any]:
@@ -292,7 +345,7 @@ def _fail(name: str, message: str) -> SettingValueError:
 def check_value(setting: Any, value: Any) -> Any:
     """*value* as a value of *setting* (a declaration model), or ``SettingValueError`` naming the
     setting and the limit it breaks. Returns the value in its stored form (a whole number kept
-    an ``int``, an integer-valued float of a ``number`` kept as given). A ``secret`` is never
+    an ``int``; a ``number`` with no fraction too). A ``secret`` is never
     checked here (its value is a string kept by the secret store)."""
     name = setting.name
     kind = setting.type
@@ -310,6 +363,7 @@ def check_value(setting: Any, value: Any) -> Any:
                 raise _fail(name, "must be a whole number")
         if isinstance(value, float) and not math.isfinite(value):
             raise _fail(name, "must be a finite number")
+        value = _whole_as_int(value)
         if setting.min is not None and value < setting.min:
             raise _fail(name, f"must be at least {setting.min}")
         if setting.max is not None and value > setting.max:
@@ -335,10 +389,16 @@ def check_value(setting: Any, value: Any) -> Any:
         for item in value:
             if len(item) > setting.max_length:
                 raise _fail(name, f"each item must be at most {setting.max_length} characters")
-            if "\x00" in item:
-                raise _fail(name, "an item cannot contain a NUL character")
+            if _has_control(item):
+                raise _fail(name, "an item cannot contain a control character")
         return list(value)
     raise _fail(name, "a secret is set through the secret store, not as a value")
+
+
+def _whole_as_int(value: Any) -> Any:
+    """A number with no fraction as an ``int``: ``5.0`` and ``5`` are one value, and a workspace
+    or service reads it the same way whichever the admin typed."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
 def default_of(setting: Any) -> Any:
@@ -371,8 +431,7 @@ def env_text(setting: Any, value: Any) -> str:
     if setting.type == "boolean":
         return "true" if value else "false"
     if setting.type in ("integer", "number"):
-        if isinstance(value, float) and value.is_integer() and setting.type == "integer":
-            return str(int(value))
+        value = _whole_as_int(value)
         return repr(value) if isinstance(value, float) else str(value)
     if setting.type == "list":
         return json.dumps(list(value), ensure_ascii=False, separators=(",", ":"))
@@ -394,7 +453,11 @@ def environment_for(declaration: Sequence[Any], values: Mapping[str, Any]) -> di
 
 def typed_values(declaration: Sequence[Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """What a code service reads in ``context.settings``: each ordinary setting, typed."""
-    return {s.name: values[s.name] for s in declaration if s.type != "secret" and s.name in values}
+    return {
+        s.name: _whole_as_int(values[s.name]) if s.type == "number" else values[s.name]
+        for s in declaration
+        if s.type != "secret" and s.name in values
+    }
 
 
 def secret_names(declaration: Sequence[Any]) -> list[str]:
@@ -430,7 +493,7 @@ def needs_setup(
             if setting.name not in set_names:
                 missing.append(setting)
         elif setting.type == "text":
-            current = stored.get(setting.name, setting.default)
+            current = effective_values([setting], stored)[setting.name]
             if not isinstance(current, str) or current == "":
                 missing.append(setting)
     return missing
