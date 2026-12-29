@@ -795,3 +795,27 @@ def test_the_docker_tests_tool_template_passes_the_real_validation():
     assert docker_test.PASSWORD not in docker_test._TOOL_RUNNING
     assert re.search(docker_test._PATTERN, docker_test.PASSWORD)
     assert not re.search(docker_test._PATTERN, docker_test._PROBE)
+
+
+def test_the_own_uid_probe_proves_what_it_can_read_and_finds_a_planted_value(tmp_path):
+    # The Docker test's probe, run here against a fake tool process: it prints a marker for what it
+    # could read, and (only then) names any file holding the value.
+    import re
+    import time
+
+    from backend.tests.fixtures import secret_docker_tool as probe
+
+    marker_dir = tmp_path / "work"
+    marker_dir.mkdir()
+    tool = subprocess.Popen(["sh", "-c", "sleep 8; :"], env={**os.environ, "X": "1"})
+    try:
+        time.sleep(0.5)
+        script = probe._OWN_PROBE.replace("/work", str(marker_dir))
+        clean = subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout
+        assert {"environ-readable", "work-readable", "probe-done"} <= set(clean.split())
+        assert not re.search(r"/(work|tmp)/|/proc/", clean)
+        (marker_dir / "leak.txt").write_text(probe.PASSWORD)
+        leaked = subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout
+        assert str(marker_dir / "leak.txt") in leaked
+    finally:
+        tool.kill()

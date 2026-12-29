@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from backend.constants import SERVICE_CONTEXT_API_VERSION
+from backend.constants import DEFINITION_SCHEMA_VERSIONS, SERVICE_CONTEXT_API_VERSION
 from backend.definitions.index import (
     CatalogIndexError,
     compare_versions,
@@ -187,7 +187,7 @@ def test_compatibility_by_schema_and_context_api():
     v.requires.context_api = SERVICE_CONTEXT_API_VERSION + 1
     assert compatibility(v) == "context_api_unsupported"
     v.requires.context_api = None
-    v.requires.definition_schema = 7
+    v.requires.definition_schema = max(DEFINITION_SCHEMA_VERSIONS) + 1
     assert compatibility(v) == "definition_schema_unsupported"
 
 

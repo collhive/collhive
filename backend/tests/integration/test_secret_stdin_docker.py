@@ -1,6 +1,10 @@
 """A typed secret reaches a declared tool of a REAL sandbox on its stdin and nowhere else, on a real
-Docker daemon: the tool reads the value from stdin, and while it runs a process of ANOTHER uid in
-the same sandbox cannot find the value in any ``/proc/*/cmdline``, ``/proc/*/environ`` or ``/work``.
+Docker daemon: the tool reads the value from stdin, and while it runs
+* a process of ANOTHER uid in the same sandbox cannot find the value in any ``/proc/*/cmdline``
+  (the one place another uid can read; its environment and ``/work`` are closed to it anyway);
+* the sandbox's OWN uid, which can read the tool's environment, ``/work`` and ``/tmp``, finds the
+  value in none of them. That probe first proves it could read the tool's environment and both
+  directories, so a probe that read nothing fails instead of passing.
 
 Skips cleanly without a reachable daemon (the check of ``test_environment_jobs_docker``); CI
 runs it. The images it builds are removed at the end.
@@ -42,6 +46,9 @@ from backend.tests.fixtures.persona_access import (
 from backend.tests.fixtures.runners import use_fake_runner
 from backend.tests.fixtures.secret_docker_tool import (
     _OTHER_UID,
+    _OWN_MARKERS,
+    _OWN_PROBE,
+    _OWN_UID,
     _PROBE,
     _TOOL_RUNNING,
     ORIGIN,
@@ -68,23 +75,31 @@ async def _exec_in(container, command: str, user: str) -> str:
     return b"".join(chunks).decode(errors="replace")
 
 
-async def _exec_as_other_uid(client, environment_id: str) -> str:
-    """Wait until the tool's command runs in the environment's sandbox, then run the probe in it as
-    another uid; its output."""
+async def _probe_while_the_tool_runs(
+    client, environment_id: str, call: asyncio.Future
+) -> tuple[str, str]:
+    """Wait until the tool's command runs in the environment's sandbox, then run both probes in it:
+    as another uid, and as the sandbox's own uid. Their outputs. A call that failed meanwhile
+    raises its own exception here, instead of a timeout."""
     for _ in range(120):
+        if call.done():
+            call.result()  # raises what went wrong
+            raise AssertionError("the call ended before the tool was seen running")
         containers = await client.containers.list(
             filters={"label": [f"collhive.environment_id={environment_id}"]}
         )
         if containers:
             running = await _exec_in(containers[0], _TOOL_RUNNING, "root")
             if running.strip() not in ("", "0"):
-                return await _exec_in(containers[0], _PROBE, _OTHER_UID)
+                other = await _exec_in(containers[0], _PROBE, _OTHER_UID)
+                own = await _exec_in(containers[0], _OWN_PROBE, _OWN_UID)
+                return other, own
         await asyncio.sleep(0.25)
     raise AssertionError("the tool never started in the sandbox")
 
 
 @pytest.mark.asyncio
-async def test_the_tool_reads_the_value_on_stdin_and_another_uid_cannot_find_it(
+async def test_the_tool_reads_the_value_on_stdin_and_no_uid_can_find_it(
     db,  # noqa: F811 - the module's fixtures, imported above
     runner,  # noqa: F811
     docker,  # noqa: F811
@@ -175,14 +190,19 @@ async def test_the_tool_reads_the_value_on_stdin_and_another_uid_cannot_find_it(
                     db=db,
                 )
             )
-            # The tool is alive for a few seconds: look from another uid while it is.
-            probe = await _exec_as_other_uid(docker, str(environment.id))
+            # The tool is alive for a few seconds: look from another uid and from its own meanwhile.
+            other_probe, own_probe = await _probe_while_the_tool_runs(
+                docker, str(environment.id), call
+            )
             await call
     finally:
         turn_gathered.reset(token)
 
-    # Nothing of the sandbox holds the value: the probe found no file and printed only its marker.
-    assert probe.strip() == "probe-done", probe
+    # Another uid found the value in no command line (only its marker came back).
+    assert other_probe.strip() == "probe-done", other_probe
+    # The sandbox's own uid could read the tool's environment, /work and /tmp (every marker is
+    # there) and found the value in none of them (nothing else, no file name, was printed).
+    assert set(own_probe.split()) == _OWN_MARKERS, own_probe
     returns: list[Any] = [
         part.content
         for m in seen[-1]

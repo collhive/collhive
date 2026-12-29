@@ -4368,7 +4368,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons and 5 when a tool takes a secret input (x-collhive-secret).
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret).
      */
     definition_schema: number;
     /**
