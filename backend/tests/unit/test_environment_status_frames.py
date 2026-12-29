@@ -32,6 +32,7 @@ ENV = types.SimpleNamespace(
     idle_timeout_seconds=1,
     max_lifetime_seconds=1,
     internet_access=True,
+    network_allowlist=None,
     image_hash="h",
     gpu="none",
 )
