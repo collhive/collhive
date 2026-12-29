@@ -487,7 +487,6 @@ async def test_skill_not_invocable_persists_error_message(session_factory):
             "retryable": False,
             "wrote_tools": [],
             "skills_changed": False,
-            "workspace_daemons_restarted": False,
             "user_message_id": str(msgs[0].id),
         }
     ]
@@ -1131,7 +1130,6 @@ async def test_turn_frame_skill_id_reaches_the_supervisor_and_a_bad_one_is_refus
                     "retryable": False,
                     "wrote_tools": [],
                     "skills_changed": False,
-                    "workspace_daemons_restarted": False,
                     "user_message_id": None,
                 }
             ]

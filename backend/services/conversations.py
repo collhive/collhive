@@ -625,9 +625,9 @@ async def get_conversation_detail(
                 can_continue=eligibility.can_resume,
                 turn_status=latest_user.turn_status,
                 last_error_code=eligibility.last_error_code,
-                workspace_daemons_restarted=await latest_attempt_restarted_daemons(
-                    db, conv.id, latest_user
-                ),
+                # Only a stopped prompt can carry it: a clean reload reads nothing more.
+                workspace_daemons_restarted=eligibility.last_error_code == "stopped"
+                and await latest_attempt_restarted_daemons(db, conv.id, latest_user),
             )
 
         # The failed automation run a delivery thread's last

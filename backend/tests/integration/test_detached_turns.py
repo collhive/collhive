@@ -1234,7 +1234,7 @@ async def test_a_stop_says_whether_it_restarted_the_workspaces_background_proces
 
     [error] = viewer.of_type("error")
     assert error["code"] == "stopped"
-    assert error["workspace_daemons_restarted"] is restarted
+    assert error.get("workspace_daemons_restarted", False) is restarted
     detail = await _get_conversation_detail(user, conv.id)
     retry = [m for m in detail.messages if m.role == "user"][-1].retry
     assert retry.workspace_daemons_restarted is restarted

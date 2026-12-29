@@ -3549,16 +3549,20 @@ def _error_frame(
     for a failure before the prompt was stored). *retryable* overrides the
     code's class in one case only: a failure after the turn's answer was
     stored is never retryable."""
-    return {
+    frame = {
         "type": "error",
         "code": code,
         "detail": detail,
         "retryable": error_retryable(code) if retryable is None else retryable,
         "wrote_tools": list(wrote_tools or []),
         "skills_changed": skills_changed,
-        "workspace_daemons_restarted": workspace_daemons_restarted,
         "user_message_id": str(user_message_id) if user_message_id is not None else None,
     }
+    if workspace_daemons_restarted:
+        # Only a stopped turn's frame, and only when the runner restarted the daemons: every
+        # other error frame is what it always was.
+        frame["workspace_daemons_restarted"] = True
+    return frame
 
 
 async def _build_attachment_refs(
