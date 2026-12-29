@@ -73,6 +73,7 @@ import contextvars
 import logging
 import posixpath
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -626,6 +627,18 @@ def confine_path(path: Any) -> str:
 # --- running one call -------------------------------------------------------------------------
 
 
+#: The call's text scrub (every secret value the turn holds, ``SecretSwap.scrub_text``): applied to
+#: what the sandbox returned BEFORE it is clipped, so a cut can never leave half a value behind.
+_scrub_text: contextvars.ContextVar[Callable[[str], str] | None] = contextvars.ContextVar(
+    "environment_scrub_text", default=None
+)
+
+
+def _scrubbed(text: str) -> str:
+    scrub = _scrub_text.get()
+    return scrub(text) if scrub is not None else text
+
+
 def _clip(text: str) -> tuple[str, bool]:
     """Bound one output stream to ``ENVIRONMENT_TOOL_OUTPUT_MAX_CHARS`` (the
     trace's capture): its start and its end around a marker
@@ -657,8 +670,8 @@ _FORCE_STOP_NOTE = (
 
 
 def _exec_result(response: ExecResponse) -> dict[str, Any]:
-    stdout, cut_out = _clip(response.stdout)
-    stderr, cut_err = _clip(response.stderr)
+    stdout, cut_out = _clip(_scrubbed(response.stdout))
+    stderr, cut_err = _clip(_scrubbed(response.stderr))
     result: dict[str, Any] = {
         "exit_code": response.exit_code,
         "stdout": stdout,
@@ -795,6 +808,11 @@ async def _run_call(
             raise ModelRetry(_request_refusal(env, exc, path)) from exc
         truncated = len(data) > ENVIRONMENT_READ_FILE_MAX_BYTES
         shown = data[:ENVIRONMENT_READ_FILE_MAX_BYTES]
+        if _scrub_text.get() is not None:
+            # Scrubbed before the cut, on the whole file: a cut never leaves half a value.
+            shown = _scrubbed(data.decode("utf-8", errors="replace")).encode()[
+                :ENVIRONMENT_READ_FILE_MAX_BYTES
+            ]
         result: dict[str, Any] = {
             "path": path,
             # NUL is replaced too: the result is stored as JSON in the trace,
@@ -1179,6 +1197,12 @@ async def _collect_outputs(
         if len(data) > collector.bytes_left() or len(data) > ENVIRONMENT_FILE_MAX_BYTES:
             skipped.append(f"{label}: over the limits for one answer (left at {moved})")
             continue
+        if _scrub_text.get() is not None:
+            as_text = data.decode("utf-8", errors="replace")
+            if _scrubbed(as_text) != as_text:
+                # A value the employee typed this turn is in the file: it is never delivered.
+                skipped.append(f"{label}: holds a secret typed in this turn (left at {moved})")
+                continue
         media_type = sniff_media_type(data)
         name = sanitize_filename(entry.name)
         file = DeliveredFile(name=name, media_type=media_type, data=data)
@@ -1257,6 +1281,7 @@ async def dispatch_environment_tool(
     attachment_refs: list[AttachmentRef] | None = None,
     persona_id: Any = None,
     secret_stdin: bytes | None = None,
+    scrub_text: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
@@ -1277,6 +1302,7 @@ async def dispatch_environment_tool(
     (``backend.environments.secret_inputs``): what this one command reads on its stdin, never
     argv, the environment or a file, never recorded. Only a declared tool is given any, and
     never in a workspace that offers model-written code (``takes_secrets``)."""
+    _scrub_text.set(scrub_text)
     owner = turn_session_owner.get()
     if owner is None:
         raise ModelRetry(NO_OWNER_MESSAGE)
@@ -1350,6 +1376,20 @@ async def dispatch_environment_tool(
         _refuse_attachment_tokens(tool, args)
     collector = turn_output_collector.get()
     row, started = await _ensure_session(env, owner, user_id=user_id, trace=trace)
+    if secret_stdin and row.offered_model_code:
+        # This sandbox started under a manifest that let the model run code in it: whatever it
+        # left behind (a process, a file) could read the secret. A fresh one has none.
+        logger.warning(
+            "refused to deliver a secret into session %s of environment %s: it started under a "
+            "manifest that offered model-written code",
+            row.id,
+            env.environment_id,
+        )
+        raise ModelRetry(
+            "This call was refused: the current session of this workspace started before it "
+            "took secrets, so code you ran may still be in it. Call session_end, then call "
+            "this tool again in the new session."
+        )
     note: str | None = None
     if started and await sessions.had_ended_session(env.environment_id, owner):
         note = _new_session_note(env, None)

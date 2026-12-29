@@ -46,7 +46,11 @@ from backend.constants import (
     SERVICE_TOOL_SCHEMA_MAX_BYTES,
 )
 from backend.db.constants import ServiceRuntime
-from backend.environments.manifest import RESERVED_TOOL_NAMES, declared_secret_inputs
+from backend.environments.manifest import (
+    RESERVED_TOOL_NAMES,
+    SECRET_FORBIDDEN_KEYWORDS,
+    declared_secret_inputs,
+)
 from backend.environments.validation import (
     ALLOW_LEADING_DASH_KEYWORD,
     EnvironmentDefinitionError,
@@ -191,6 +195,17 @@ def _check_secret_inputs(tools: list[dict[str, Any]], context_api: Any, *, mcp: 
                 f"the input {secrets[0]!r} is marked secret, which a stdio MCP server cannot take.",
                 tool.get("line"),
             )
+        properties = tool["input_schema"].get("properties", {})
+        for secret in secrets:
+            for keyword in SECRET_FORBIDDEN_KEYWORDS:
+                if keyword in properties[secret]:
+                    raise _bad(
+                        repr(tool["name"]),
+                        "input_schema",
+                        f"the secret input {secret!r} cannot have '{keyword}': a refusal of the "
+                        "value would hint at it.",
+                        tool.get("line"),
+                    )
         if not isinstance(context_api, int) or context_api < SERVICE_SECRET_MIN_CONTEXT_API:
             raise _bad(
                 repr(tool["name"]),

@@ -635,3 +635,147 @@ def test_the_python_shim_declares_a_secret_parameter_and_gives_the_tool_its_orig
     done = _python("collhive._run", service, input=payload)
     document = json.loads(done.stdout.strip().splitlines()[-1])
     assert document["result"] == {"origin": "https://example.com", "len": 7}
+
+
+# --- review follow-ups ---
+
+
+@pytest.mark.parametrize("keyword,value", [("minLength", 3), ("maxLength", 9), ("pattern", "^a")])
+def test_a_secret_takes_no_length_or_pattern_constraint(keyword, value):
+    # A validation error would quote or hint at what was typed.
+    with pytest.raises(EnvironmentDefinitionError) as caught:
+        validate_input_schema(
+            {
+                "type": "object",
+                "properties": {"p": {"type": "string", "x-collhive-secret": True, keyword: value}},
+            },
+            "input_schema",
+        )
+    assert caught.value.code == "secret_input_invalid"
+    assert keyword in str(caught.value)
+
+
+def test_a_service_listing_refuses_a_constraint_on_a_secret():
+    schema = _schema(password=True)
+    schema["properties"]["password"]["maxLength"] = 5
+    with pytest.raises(ToolExtractionError, match="maxLength"):
+        interpret_list(runtime="python", exit_code=0, stdout=_listing(schema), stderr="")
+
+
+@pytest.mark.asyncio
+async def test_a_consulted_run_can_neither_deliver_nor_use_a_placeholder(monkeypatch):
+    held = {
+        1: secret_inputs.TurnSecret(
+            id=1, value="hunter2hunter2", tool="t", server_id=SERVER, origin=None, call_id="c"
+        )
+    }
+
+    async def read(*_a):
+        return held
+
+    monkeypatch.setattr(secret_inputs.turn_secrets, "read", read)
+    common = {
+        "mcp_server_id": SERVER,
+        "tool": "t",
+        "user_id": SERVER,
+        "conversation_id": SERVER,
+        "prompt_id": SERVER,
+        "deliver": "stdin",
+        "nested": True,
+    }
+    with pytest.raises(ModelRetry, match="consulted"):
+        await secret_inputs.prepare(declared=["pw"], arguments={"pw": "secret:1"}, **common)
+    with pytest.raises(ModelRetry, match="consulted"):
+        await secret_inputs.prepare(declared=[], arguments={"x": "secret:1"}, **common)
+
+
+@pytest.mark.asyncio
+async def test_every_value_the_turn_holds_is_scrubbed_even_when_the_call_delivers_none(
+    monkeypatch,
+):
+    held = {
+        1: secret_inputs.TurnSecret(
+            id=1, value="hunter2hunter2", tool="t", server_id=SERVER, origin=None, call_id="c"
+        )
+    }
+
+    async def read(*_a):
+        return held
+
+    monkeypatch.setattr(secret_inputs.turn_secrets, "read", read)
+    swap = await secret_inputs.prepare(
+        mcp_server_id=SERVER,
+        tool="read_file",
+        declared=[],
+        arguments={"path": "state.txt"},
+        user_id=SERVER,
+        conversation_id=SERVER,
+        prompt_id=SERVER,
+        deliver="stdin",
+    )
+    assert swap.stdin is None and swap.delivered == ()
+    assert swap.scrub({"text": "saved hunter2hunter2"}) == {"text": f"saved {SECRET_SCRUB_MARKER}"}
+
+
+def test_a_native_mcp_servers_own_manifest_cannot_declare_a_secret():
+    from backend.mcp_client.tool_resolver import _secret_meta
+
+    entry = {"name": "login", "x-collhive-secret-inputs": ["pw"]}
+
+    class Server:
+        def __init__(self, kind):
+            self.kind = kind
+
+    assert _secret_meta(Server("native_mcp"), entry) == {}
+    assert _secret_meta(Server("wrapper"), entry) == {}
+    assert _secret_meta(Server("environment"), entry) == {"secret_inputs": ["pw"]}
+    assert _secret_meta(Server("service"), entry) == {"secret_inputs": ["pw"]}
+
+
+def test_a_service_scrubs_a_typed_value_of_any_length_but_its_own_secrets_only_from_four():
+    from backend.environments.service_scrub import scrub_forms, scrub_text
+
+    forms = scrub_forms(["ab", "abcd"], any_length=["12"])
+    cleaned = scrub_text("ab abcd 12", forms)
+    assert "12" not in cleaned and "abcd" not in cleaned and "ab " in cleaned
+
+
+def test_the_service_shim_scrubs_the_calls_typed_values_in_its_logs_and_live_view_lines():
+    code = (
+        "from collhive import _context\n"
+        "logs = _context.LogBuffer()\n"
+        "context = _context.Context.from_payload({'typed_values': ['42']}, logs)\n"
+        "_context.set_secrets(context.scrub_list())\n"
+        "context.log('the code is 42')\n"
+        "print(logs.lines, _context.scrub_text('status: 42'))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(SHIM)},
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "42" not in done.stdout and done.stdout.count("[redacted]") == 2
+
+
+def test_a_typed_value_is_past_its_age_after_the_cap():
+    from datetime import UTC, datetime, timedelta
+
+    from backend.constants import ASK_USER_SECRET_MAX_AGE_SECONDS
+    from backend.services.turn_secrets import TurnSecret
+
+    now = datetime.now(UTC)
+    fresh = TurnSecret(1, "v", "t", "s", None, "c", now.isoformat())
+    old = TurnSecret(
+        1,
+        "v",
+        "t",
+        "s",
+        None,
+        "c",
+        (now - timedelta(seconds=ASK_USER_SECRET_MAX_AGE_SECONDS + 5)).isoformat(),
+    )
+    assert not fresh.too_old() and old.too_old()
+    assert TurnSecret(1, "v", "t", "s", None, "c").too_old()  # no stamp: not trusted

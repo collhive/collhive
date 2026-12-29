@@ -440,7 +440,7 @@ class StreamSummary(BaseModel):
 
 
 class ExecRequest(_Request):
-    # An error names the field, never its input: ``env`` holds a typed secret.
+    # An error names the field, never its input: ``stdin`` holds a typed secret.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     argv: list[str] = Field(min_length=1, max_length=ENVIRONMENT_ARGV_MAX_TOKENS)

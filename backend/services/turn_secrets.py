@@ -6,10 +6,10 @@ the same turn, which uses it, and goes when the turn ends. This module is the st
 its life; ``backend.environments.secret_inputs`` is the swap at dispatch.
 
 * **Sealed the moment it is typed** (``seal_in``): each value is one row ``{id, value, tool,
-  server_id, origin, call_id}`` of ``messages.secret_answers`` on the turn's PROMPT row, sealed with
-  the OWNER's key like ``messages.content``. Nothing else holds the value: the checkpoint and
-  ``messages.user_choices`` hold ``secret:N`` and the question's metadata, the trace and audit rows
-  the label, tool and origin, the model ``{secret: "secret:N", ...}``.
+  server_id, origin, call_id, given_at}`` of ``messages.secret_answers`` on the turn's PROMPT row,
+  sealed with the OWNER's key like ``messages.content``. Nothing else holds the value: the
+  checkpoint and ``messages.user_choices`` hold ``secret:N`` and the question's metadata, the
+  trace and audit rows the label, tool and origin, the model ``{secret: "secret:N", ...}``.
 * **Used** through ``read``: a placeholder resolves only against the rows of THIS conversation's
   prompt for THIS turn. A cleared row is gone: "that secret is no longer available".
 * **One turn** (decision 2026-12-29): the column is cleared whenever the turn ends in any way - an
@@ -17,7 +17,9 @@ its life; ``backend.environments.secret_inputs`` is the swap at dispatch.
   writer that ends it (``clear_statement`` is part of the same UPDATE); a pause inside the turn (a
   tool card, another question) keeps it. ``expire`` (the housekeeping pass) is the backstop: it
   clears any prompt still holding values whose turn is over or dead, by the rule of the reveal
-  box's unadopted secrets. A Retry or Continue of the turn starts without them.
+  box's unadopted secrets. It also drops any single value older than
+  ``ASK_USER_SECRET_MAX_AGE_SECONDS`` (a turn paused for long keeps no value past it; ``read``
+  already refuses it). A Retry or Continue of the turn starts without them.
 """
 
 from __future__ import annotations
@@ -26,16 +28,16 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.constants import MESSAGE_SECRET_TTL_SECONDS
+from backend.constants import ASK_USER_SECRET_MAX_AGE_SECONDS, MESSAGE_SECRET_TTL_SECONDS
 from backend.db.constants import TurnStatus
-from backend.db.models.conversations import Message
+from backend.db.models.conversations import Conversation, Message
 from backend.services._conversations_crypto import (
     encrypt_message_content,
     try_decrypt_message_content,
@@ -58,6 +60,16 @@ class TurnSecret:
     origin: str | None
     #: The ``ask_user`` call that asked for it.
     call_id: str
+    #: When it was typed (UTC, ISO-8601): a value never outlives its maximum age.
+    given_at: str = ""
+
+    def too_old(self, now: datetime | None = None) -> bool:
+        try:
+            given = datetime.fromisoformat(self.given_at)
+        except ValueError:
+            return True  # no readable stamp: not trusted
+        age = (now or datetime.now(UTC)) - given
+        return age > timedelta(seconds=ASK_USER_SECRET_MAX_AGE_SECONDS)
 
     def to_row(self) -> dict[str, Any]:
         return {
@@ -67,6 +79,7 @@ class TurnSecret:
             "server_id": self.server_id,
             "origin": self.origin,
             "call_id": self.call_id,
+            "given_at": self.given_at,
         }
 
     @classmethod
@@ -78,6 +91,7 @@ class TurnSecret:
             server_id=str(row.get("server_id") or ""),
             origin=row.get("origin"),
             call_id=str(row.get("call_id") or ""),
+            given_at=str(row.get("given_at") or ""),
         )
 
 
@@ -137,7 +151,13 @@ async def seal_in(
     number = max((s.id for s in held), default=0) + 1
     held.append(
         TurnSecret(
-            id=number, value=value, tool=tool, server_id=server_id, origin=origin, call_id=call_id
+            id=number,
+            value=value,
+            tool=tool,
+            server_id=server_id,
+            origin=origin,
+            call_id=call_id,
+            given_at=datetime.now(UTC).isoformat(),
         )
     )
     prompt.secret_answers = await _seal(db, held, user_id)
@@ -157,7 +177,10 @@ async def read(
         if prompt is None or prompt.secret_answers is None:
             return {}
         try:
-            return {s.id: s for s in await _open(db, prompt.secret_answers, user_id)}
+            # A value past its age is gone, whatever the turn is doing.
+            return {
+                s.id: s for s in await _open(db, prompt.secret_answers, user_id) if not s.too_old()
+            }
         except Exception:
             logger.warning("A turn's typed secrets cannot be read", exc_info=True)
             return {}
@@ -197,5 +220,31 @@ async def expire() -> int:
             .where(Message.role == "user", Message.secret_answers.is_not(None), dead)
             .values(**clear_statement())
         )
+        cleared = result.rowcount or 0
+        # The age cap: a turn still paused keeps its fresh values and loses the old ones.
+        held = await db.execute(
+            sa.select(Message.id, Message.conversation_id, Message.secret_answers).where(
+                Message.role == "user", Message.secret_answers.is_not(None)
+            )
+        )
+        for prompt_id, conversation_id, blob in held.all():
+            owner = await db.scalar(
+                sa.select(Conversation.user_id).where(Conversation.id == conversation_id)
+            )
+            if owner is None:
+                continue
+            try:
+                kept = [s for s in await _open(db, blob, owner) if not s.too_old()]
+                every = await _open(db, blob, owner)
+            except Exception:
+                logger.warning("A turn's typed secrets cannot be read", exc_info=True)
+                kept, every = [], [None]
+            if len(kept) != len(every):
+                await db.execute(
+                    sa.update(Message)
+                    .where(Message.id == prompt_id)
+                    .values(secret_answers=await _seal(db, kept, owner))
+                )
+                cleared += 1
         await db.commit()
-        return result.rowcount or 0
+        return cleared

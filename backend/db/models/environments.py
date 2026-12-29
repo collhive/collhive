@@ -866,6 +866,12 @@ class EnvironmentSession(Base):
         server_default=EnvironmentSessionStatus.STARTING.value,
     )
     ended_reason = sa.Column(sa.Text, nullable=True)
+    # Migration 0218: whether the manifest the session started under offered ``exec`` or
+    # ``write_file`` (code the model may have run in this sandbox). A secret is never delivered
+    # into such a session.
+    offered_model_code = sa.Column(
+        sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
+    )
     started_at = sa.Column(
         sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.text("clock_timestamp()")
     )

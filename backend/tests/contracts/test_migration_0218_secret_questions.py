@@ -25,6 +25,7 @@ def test_up_down_up(migrated_db):
     try:
         assert "secret_answers" not in _columns(engine, "messages")
         assert "allow_secret_questions" not in _columns(engine, "security_profiles")
+        assert "offered_model_code" not in _columns(engine, "environment_sessions")
         profile_id = uuid.uuid4()
         with engine.begin() as conn:
             conn.execute(
@@ -47,7 +48,12 @@ def test_up_down_up(migrated_db):
                 is True
             )
 
+        sessions = _columns(engine, "environment_sessions")
+        assert sessions["offered_model_code"]["nullable"] is False
+        assert "false" in str(sessions["offered_model_code"]["default"])
+
         command.downgrade(db.cfg, "0217")
+        assert "offered_model_code" not in _columns(engine, "environment_sessions")
         assert "secret_answers" not in _columns(engine, "messages")
         assert "allow_secret_questions" not in _columns(engine, "security_profiles")
 

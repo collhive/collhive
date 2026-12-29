@@ -14,7 +14,12 @@ one-time code) that is delivered to a tool of the same turn and never shown to t
 * ``security_profiles.allow_secret_questions`` BOOLEAN NOT NULL DEFAULT true: a profile may refuse
   secret questions for the employees it covers. Every existing profile keeps allowing them.
 
-Downgrade drops both columns (the values and the switch go with them).
+* ``environment_sessions.offered_model_code`` BOOLEAN NOT NULL: whether the manifest the session
+  started under offered ``exec`` or ``write_file``. Sessions that exist at the upgrade are marked
+  true (the safe side: no secret is delivered into a sandbox that may hold model-written code);
+  the default for a new row is false and the start writes the real value.
+
+Downgrade drops the columns (the values and the switch go with them).
 """
 
 from __future__ import annotations
@@ -40,7 +45,16 @@ def upgrade() -> None:
         ),
     )
 
+    op.add_column(
+        "environment_sessions",
+        sa.Column(
+            "offered_model_code", sa.Boolean(), nullable=False, server_default=sa.text("true")
+        ),
+    )
+    op.alter_column("environment_sessions", "offered_model_code", server_default=sa.text("false"))
+
 
 def downgrade() -> None:
+    op.drop_column("environment_sessions", "offered_model_code")
     op.drop_column("security_profiles", "allow_secret_questions")
     op.drop_column("messages", "secret_answers")

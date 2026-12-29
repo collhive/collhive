@@ -66,6 +66,9 @@ class SecretSwap:
     stdin: bytes | None = field(default=None, repr=False)
     origins: dict[str, str] = field(default_factory=dict)
     values: tuple[str, ...] = field(default=(), repr=False)
+    #: The values this very call delivered (a subset of ``values``, which holds every value the
+    #: turn holds): what a code service is told to scrub from its own live view and logs.
+    delivered: tuple[str, ...] = field(default=(), repr=False)
 
     def _forms(self) -> list[str]:
         forms: list[str] = []
@@ -189,6 +192,7 @@ async def prepare(
     conversation_id: UUID | None,
     prompt_id: UUID | None,
     deliver: str,
+    nested: bool = False,
 ) -> SecretSwap:
     """The swap for one call of *tool* with the model's *arguments*. *declared* is the tool's secret
     inputs (empty for a tool that takes none, a built-in, an ``exec``...). *deliver* is ``stdin`` (a
@@ -212,6 +216,13 @@ async def prepare(
     for name in sorted(declared_set):
         if arguments.get(name) is None:
             continue
+        if nested:
+            # A consulted persona's run takes no secret: the employee was asked through the
+            # assistant they are talking to, not through it.
+            raise ModelRetry(
+                f"The input {name!r} of {tool} takes a secret, which a consulted assistant "
+                "cannot give. Say so in your answer so the main assistant asks the user."
+            )
         number = _placeholder_number(arguments[name])
         if number is None:
             raise ModelRetry(
@@ -231,6 +242,7 @@ async def prepare(
     # Whatever the call holds outside its declared inputs may not carry a placeholder of this turn:
     # an undeclared input, an `exec` command line, a file tool, another tool's argument.
     others = {k: v for k, v in arguments.items() if k not in declared_set}
+    nested_note = " A consulted assistant cannot use one." if nested else ""
     if any(_PLACEHOLDER.search(text) for text in _strings(others)):
         live = await turn_holds()
         for text in _strings(others):
@@ -239,10 +251,16 @@ async def prepare(
                     raise ModelRetry(
                         f"The secret:{match.group(1)} can be used only as the value of the "
                         "secret input of the tool it was asked for, never anywhere else."
+                        + nested_note
                     )
 
     if not delivered:
-        return no_swap(dict(arguments))
+        # Nothing is delivered, but a result or an error of ANY tool of the turn (a read_file of a
+        # file the tool left, another declared tool, a built-in) may hold a value the turn holds.
+        return SecretSwap(
+            arguments=dict(arguments),
+            values=tuple(s.value for s in (await turn_holds()).values()),
+        )
     swapped = dict(arguments)
     stdin_inputs: dict[str, dict[str, str]] = {}
     origins: dict[str, str] = {}
@@ -260,5 +278,11 @@ async def prepare(
         arguments=swapped,
         stdin=stdin_document(stdin_inputs) if stdin_inputs else None,
         origins=origins,
-        values=tuple(s.value for s in delivered.values()),
+        delivered=tuple(dict.fromkeys(s.value for s in delivered.values())),
+        values=tuple(
+            dict.fromkeys(
+                [s.value for s in delivered.values()]
+                + [s.value for s in (await turn_holds()).values()]
+            )
+        ),
     )

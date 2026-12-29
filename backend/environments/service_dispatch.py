@@ -376,7 +376,6 @@ def _secrets(identity: ServiceIdentity) -> list[str]:
     secrets, and the base64 and URL-encoded forms. Only strings of at least 4
     characters (a shorter one would mangle ordinary text), longest first."""
     plain: list[str] = [v for v in identity.secrets.values() if v]
-    plain.extend(v for v in identity.typed_secrets if v)
     credential = identity.credential
     if credential is not None and credential.get("value"):
         value = credential["value"]
@@ -385,7 +384,7 @@ def _secrets(identity: ServiceIdentity) -> list[str]:
             plain.append(value.partition(":")[2])
     if identity.oauth_token:
         plain.append(identity.oauth_token)
-    return scrub_forms(plain)
+    return scrub_forms(plain, any_length=[v for v in identity.typed_secrets if v])
 
 
 _scrub = scrub_text

@@ -210,6 +210,10 @@ COLLHIVE_KEYWORD_PREFIX = "x-collhive-"
 SECRET_KEYWORD = "x-collhive-secret"
 
 
+#: Constraints a secret input may not carry: a validation error would quote or hint at the value.
+SECRET_FORBIDDEN_KEYWORDS = ("minLength", "maxLength", "pattern", "format")
+
+
 def declared_secret_inputs(schema: Any) -> list[str]:
     """The names of *schema*'s properties that carry ``x-collhive-secret: true``, sorted."""
     properties = schema.get("properties") if isinstance(schema, dict) else None

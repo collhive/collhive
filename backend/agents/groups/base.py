@@ -1360,6 +1360,7 @@ async def _swap_secret_inputs(
         conversation_id=conversation_id,
         prompt_id=gathered.prompt_id if gathered is not None else None,
         deliver=deliver,
+        nested=consult_nested_ctx.get(),
     )
 
 
@@ -5987,6 +5988,7 @@ class PersonaSubagent:
                     attachment_refs=attachment_refs,
                     persona_id=persona.id,
                     secret_stdin=swap.stdin,
+                    scrub_text=swap.scrub_text if swap.values else None,
                 )
             elif mcp_server.kind == McpServerKind.SERVICE:
                 # The call runs as the employee in the
@@ -5999,7 +6001,10 @@ class PersonaSubagent:
                 identity = await resolve_service_identity(db, user_id, mcp_server)
                 if swap.values:
                     identity = replace(
-                        identity, typed_secrets=swap.values, secret_origins=swap.origins
+                        identity,
+                        typed_secrets=swap.values,
+                        delivered_secrets=swap.delivered,
+                        secret_origins=swap.origins,
                     )
                 await release_transaction(db)
                 # The file bridge: a token argument stays the token;

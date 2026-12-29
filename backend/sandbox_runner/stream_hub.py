@@ -227,7 +227,7 @@ class CallStream:
         self.newest_frame: bytes | None = None
         self.last_text: str | None = None
         self.broken = False
-        # The values the call was given as secrets (its per-call env): a text line that holds one
+        # The values the call was given as secrets (its stdin): a text line that holds one
         # shows ``[secret]`` instead, before it is kept or sent anywhere. A frame is the tool's own
         # picture and is not read.
         self.scrub: tuple[str, ...] = ()

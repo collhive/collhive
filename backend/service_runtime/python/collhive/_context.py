@@ -183,6 +183,7 @@ class Context:
         "oauth_token",
         "secrets",
         "_secret_origins",
+        "_typed_values",
         "_logs",
         "_files",
         "_sent",
@@ -212,6 +213,10 @@ class Context:
             {k: v for k, v in origins.items() if isinstance(k, str) and isinstance(v, str)}
             if isinstance(origins, dict)
             else {}
+        )
+        typed = raw.get("typed_values")
+        self._typed_values = (
+            [v for v in typed if isinstance(v, str) and v] if isinstance(typed, list) else []
         )
         self._logs = logs
         self._files = files if isinstance(files, dict) else {}
@@ -329,7 +334,12 @@ class Context:
             found.append(urllib.parse.quote(value, safe=""))
         if credential is not None and credential.scheme == "basic" and plain:
             found.append(base64.b64encode(plain[0].encode()).decode())
-        return sorted({v for v in found if len(v) >= MIN_SECRET_CHARS}, key=len, reverse=True)
+        # What the employee typed for this call is scrubbed whatever its length.
+        typed = list(self._typed_values)
+        typed += [urllib.parse.quote(v, safe="") for v in self._typed_values]
+        return sorted(
+            {v for v in found if len(v) >= MIN_SECRET_CHARS} | set(typed), key=len, reverse=True
+        )
 
     def secret_origin(self, name: str) -> str | None:
         """The site the employee was asked for the secret parameter *name* for, or None."""

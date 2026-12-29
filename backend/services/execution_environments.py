@@ -76,7 +76,7 @@ from backend.db.models.configuration import McpServer, Skill, SkillTool
 from backend.db.models.environments import EnvironmentTool, ExecutionEnvironment
 from backend.environments import helper_files as helper_rules
 from backend.environments.image import definition_image_hash
-from backend.environments.manifest import environment_manifest
+from backend.environments.manifest import environment_manifest, takes_secrets
 from backend.environments.validation import (
     EnvironmentDefinitionError,
     ToolDefinition,
@@ -610,6 +610,7 @@ async def update_execution_environment(
         def effective(field: str, current: Any) -> Any:
             return changes.get(field, current)
 
+        stored_schemas = [t.input_schema for t in await _tools_of(db, environment_id)]
         _validate(
             display_name=effective("display_name", server.display_name),
             base_image=effective("base_image", environment.base_image),
@@ -635,7 +636,12 @@ async def update_execution_environment(
             ),
             tools=body.tools,
             exec_tool_enabled=effective("exec_tool_enabled", environment.exec_tool_enabled),
-            stored_input_schemas=[t.input_schema for t in await _tools_of(db, environment_id)],
+            stored_input_schemas=stored_schemas,
+        )
+        # The workspace now takes secrets and did not: its live sessions may hold code the model
+        # ran in them, so they end and the next one starts clean (after the commit, below).
+        became_secret = not takes_secrets(stored_schemas) and takes_secrets(
+            [t.input_schema for t in body.tools] if body.tools is not None else stored_schemas
         )
 
         hash_before = definition_image_hash(environment)
@@ -814,6 +820,16 @@ async def update_execution_environment(
                 tables_written=[*_TABLES, "environment_builds"] if build_id else _TABLES,
             )
         response = await _full_response(db, server, environment)
+    if became_secret:
+        ended = await environment_sessions.end_environment_sessions(
+            environment_id,
+            EnvironmentSessionEndReason.ADMIN_STOPPED,
+            elsewhere_than=None,
+            everywhere=True,
+        )
+        await environment_sessions.remove_sandboxes(
+            ended, EnvironmentSessionEndReason.ADMIN_STOPPED
+        )
     if moved:
         # After the commit and outside the session: its live sessions on the OLD runner end
         # (best effort, then that runner's sweeps) - those on the runner it runs on now, which a

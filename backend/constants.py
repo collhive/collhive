@@ -4004,6 +4004,9 @@ ASK_USER_OTHER_TEXT_MAX_CHARS = 1000
 ASK_USER_SECRET_LABEL_MAX_CHARS = 80
 ASK_USER_SECRET_MAX_CHARS = 1024
 ASK_USER_SECRET_MAX_PER_TURN = 4
+# How long a typed value is kept at most, from the moment it was given: a turn still paused (a
+# tool-limit card, the desktop) past it loses the value, and a later use is refused.
+ASK_USER_SECRET_MAX_AGE_SECONDS = 60 * 60
 # The placeholder the model gets for a secret: ``secret:N``.
 ASK_USER_SECRET_PLACEHOLDER_PREFIX = "secret:"
 # A tool may declare at most this many inputs as secret (``x-collhive-secret``).

@@ -112,7 +112,11 @@ async def resolve_server_manifest(
     return None
 
 
-def _secret_meta(entry: dict) -> dict[str, list[str]]:
+def _secret_meta(server: McpServer, entry: dict) -> dict[str, list[str]]:
+    """The inputs a tool declares as secrets: honoured for an environment or a code service only
+    (their manifest is written by CollHive); a native MCP server's own wire manifest never is."""
+    if server.kind not in (McpServerKind.ENVIRONMENT, McpServerKind.SERVICE):
+        return {}
     raw = entry.get(SECRET_INPUTS_KEY)
     names = [n for n in raw if isinstance(n, str)] if isinstance(raw, list) else []
     return {"secret_inputs": names} if names else {}
@@ -133,7 +137,7 @@ async def resolve_server_tools(
             t["name"]: ToolMeta(
                 description=_str_or_none(t.get("description")),
                 input_schema=_dict_or_none(t.get("inputSchema")),
-                **_secret_meta(t),
+                **_secret_meta(server, t),
             )
             for t in manifest_tools(manifest)
         }

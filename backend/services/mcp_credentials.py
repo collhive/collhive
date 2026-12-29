@@ -325,6 +325,9 @@ class ServiceIdentity:
     # (``context.secret_origin``).
     typed_secrets: tuple[str, ...] = field(default=(), repr=False)
     secret_origins: dict[str, str] = field(default_factory=dict, repr=False)
+    # The subset of ``typed_secrets`` this call was handed as parameters: told to the shim so its
+    # own logs and live-view lines scrub them (it already holds them as parameters).
+    delivered_secrets: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
     def deleted_user(cls, user_id: UUID) -> ServiceIdentity:
@@ -353,6 +356,8 @@ class ServiceIdentity:
             context["secrets"] = dict(self.secrets)
         if self.secret_origins:
             context["secret_origins"] = dict(self.secret_origins)
+        if self.delivered_secrets:
+            context["typed_values"] = list(self.delivered_secrets)
         return context
 
 

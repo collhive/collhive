@@ -98,6 +98,7 @@ from backend.environments.image import (
 )
 from backend.environments.manifest import (
     RESERVED_TOOL_NAMES,
+    SECRET_FORBIDDEN_KEYWORDS,
     SECRET_KEYWORD,
     takes_secrets,
 )
@@ -628,6 +629,12 @@ def _check_secret_property(name: str, prop: dict[str, Any], prop_type: str, at: 
                 raise refuse(
                     f"The secret parameter {name!r} cannot have '{keyword}': its value is "
                     "only ever what the employee types."
+                )
+        for keyword in SECRET_FORBIDDEN_KEYWORDS:
+            if keyword in prop:
+                raise refuse(
+                    f"The secret parameter {name!r} cannot have '{keyword}': a refusal of the "
+                    "value would hint at it. The tool checks what it gets itself."
                 )
 
 

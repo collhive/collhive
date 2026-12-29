@@ -253,6 +253,30 @@ async def every_record(maker) -> str:
         for name in list(names):
             rows = (await s.execute(text(f'SELECT t::text FROM "{name}" t'))).scalars()
             parts.extend(rows)
+        # Every encrypted column (the checkpoint, the content, the answers...) as its plaintext
+        # too: the value must be in none of them, opened with each owner's key.
+        columns = (
+            await s.execute(
+                text(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND data_type = 'bytea'"
+                )
+            )
+        ).all()
+        owners = list((await s.execute(text("SELECT id FROM users"))).scalars())
+        for table, column in columns:
+            if (table, column) == ("messages", "secret_answers"):
+                continue  # the one place that holds the value, on purpose
+            blobs = (
+                await s.execute(
+                    text(f'SELECT "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL')
+                )
+            ).scalars()
+            for blob in list(blobs):
+                for owner in owners:
+                    opened = await try_decrypt_message_content(s, bytes(blob), owner)
+                    if opened is not None:
+                        parts.append(opened)
     return "\n".join(parts)
 
 
