@@ -162,6 +162,7 @@ describe("EnvironmentNewPageInner", () => {
         files: [],
         daemons: [],
         internet_access: false,
+        network_allowlist: null,
         exec_tool_enabled: true,
         idle_timeout_seconds: 900,
         max_lifetime_seconds: 7200,
@@ -478,7 +479,7 @@ describe("EnvironmentNewPageInner", () => {
   it("explains what Internet access allows", () => {
     routeFetch(() => jsonResponse({}, 201));
     renderPage();
-    expect(screen.getByRole("switch", { name: "Internet access" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Internet access" })).toBeInTheDocument();
     expect(screen.getByTestId("environment-internet-note")).toHaveTextContent(
       "Through CollHive's egress proxy: public addresses on ports 80 and 443 only."
     );

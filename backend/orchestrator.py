@@ -118,6 +118,7 @@ from backend.db.constants import (
     ServiceRuntime,
 )
 from backend.environments.install_output import InstalledPackages
+from backend.environments.network_allowlist import egress_request
 from backend.environments.sandbox_size import RAISE_MAXIMUM_ADVICE, SandboxSize
 from backend.environments.service_helpers import write_helper_files
 from backend.environments.service_tools import (
@@ -690,6 +691,9 @@ async def run_test(
                     idle_ttl=ENVIRONMENT_TEST_SANDBOX_IDLE_TTL_SECONDS,
                     max_lifetime=ENVIRONMENT_TEST_SANDBOX_MAX_LIFETIME_SECONDS,
                     internet_access=claimed.internet_access,
+                    egress=egress_request(claimed.network_allowlist)
+                    if claimed.internet_access
+                    else None,
                     client_factory=client_factory,
                 )
                 build_id = image.build_id

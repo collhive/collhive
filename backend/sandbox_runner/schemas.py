@@ -179,6 +179,11 @@ class AllowlistEgress(_Request):
     def to_rule(self) -> EgressRule:
         return allowlist_rule(self.entries)
 
+    def to_environment_rule(self, report_key: str) -> EgressRule:
+        """An ENVIRONMENT sandbox's rule: names only, public addresses only, refusals counted
+        under *report_key* (the environment's id)."""
+        return allowlist_rule(self.entries, public_only=True, report_key=report_key)
+
 
 EgressRequest = Annotated[PublicWebEgress | AllowlistEgress, Field(discriminator="kind")]
 
@@ -351,6 +356,12 @@ class CreateSandboxRequest(_Request):
             raise ValueError("idle_ttl must not exceed max_lifetime")
         if self.egress is not None and not self.internet_access:
             raise ValueError("egress needs internet_access")
+        if self.service is None and isinstance(self.egress, AllowlistEgress):
+            # A workspace reaches public sites only: refused here, whatever the caller sent.
+            try:
+                self.egress.to_environment_rule(self.environment_id)
+            except RuleError as exc:
+                raise ValueError(str(exc)) from exc
         if self.service is not None and self.gpu != "none":
             raise ValueError("a service sandbox gets no GPU")
         if self.daemons is not None:
@@ -793,6 +804,21 @@ class ServiceDataVolume(BaseModel):
     # absent, from an older runner) they are the last remembered limit's, which the backend
     # judges again against the service's current size.
     mounted: bool = False
+
+
+class EgressRefusal(BaseModel):
+    count: int = Field(ge=0)
+    first_seen: int
+    last_seen: int
+
+
+class EgressRefusals(BaseModel):
+    """`GET /egress/refusals`: the egress proxy's report of the host names a rule with a report
+    key refused, as the proxy wrote it (the runner does not interpret it): `{report_key: {host:
+    {count, first_seen, last_seen}}}`, Unix seconds. Empty when the proxy has written none."""
+
+    version: int = 1
+    refusals: dict[str, dict[str, EgressRefusal]] = Field(default_factory=dict)
 
 
 class ServiceDataList(BaseModel):

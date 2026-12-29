@@ -108,6 +108,12 @@ def write_rules_file(path: Path, content: bytes) -> None:
     visible at *path*)."""
     if len(content) > EGRESS_RULES_FILE_MAX_BYTES:
         raise OSError(f"the rules document is over {EGRESS_RULES_FILE_MAX_BYTES} bytes")
+    atomic_write(path, content)
+
+
+def atomic_write(path: Path, content: bytes) -> None:
+    """The atomic replace behind `write_rules_file` (and the proxy's refusal report): a temp
+    file beside *path*, `fsync`, `rename`; mode 0644; the directory is created when missing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -212,6 +218,7 @@ __all__ = [
     "RulesDocument",
     "RulesFile",
     "RulesSource",
+    "atomic_write",
     "parse_document",
     "serialise_document",
     "write_rules_file",

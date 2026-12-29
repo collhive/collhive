@@ -31,6 +31,8 @@ renews the lease, so looking at a sandbox never keeps it alive);
 `POST /images/build` (environment_id, image_hash, base_image, packages —
 nothing else); `GET /images` (the `collhive-env/...` tags on the host);
 `DELETE /service-data/{service_id}` (a deleted service's data volume);
+`GET /egress/refusals` (the egress proxy's report of the host names a workspace's site allowlist
+refused, as the proxy wrote it; empty when there is none);
 `DELETE /images/{tag}`; `DELETE /environments/{environment_id}/images`
 (every image of a deleted environment, by its `collhive.environment_id`
 label). A sandbox that is gone answers 410 `{"detail":
@@ -91,6 +93,7 @@ from backend.sandbox_runner.schemas import (
     CallResponse,
     CreateSandboxRequest,
     DaemonList,
+    EgressRefusals,
     EnvironmentImagesRemoved,
     ExecCancelResponse,
     ExecRequest,
@@ -560,6 +563,11 @@ def create_runner_app(
         # A UUID or 422: the id lands in a label filter and a tag prefix, so
         # nothing else may reach them. Canonical form, as the backend tags it.
         return await service.remove_environment_images(str(environment_id))
+
+    @app.get("/egress/refusals", response_model=EgressRefusals)
+    async def egress_refusals() -> Response:
+        # The proxy's report as it wrote it (empty when there is none); not interpreted here.
+        return Response(content=await service.egress_refusals(), media_type="application/json")
 
     @app.get("/service-data", response_model=ServiceDataList)
     async def service_data() -> ServiceDataList:

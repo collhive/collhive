@@ -65,6 +65,7 @@ from backend.constants import (
     WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA,
 )
 from backend.definitions.errors import DefinitionError
 from backend.environments import helper_files as helper_rules
@@ -248,7 +249,25 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     _check_stream(definition)
     _check_helpers_version(definition)
     _check_workspace_daemons_version(definition)
+    _check_workspace_site_allowlist_version(definition)
     return definition
+
+
+def _check_workspace_site_allowlist_version(
+    definition: WorkspaceDefinition | ServiceDefinition,
+) -> None:
+    """A workspace with a ``network_allowlist`` declares ``definition_schema`` 5 or more, so an
+    older CollHive says "needs a newer CollHive" instead of failing on an unknown field."""
+    if not isinstance(definition, WorkspaceDefinition) or definition.network_allowlist is None:
+        return
+    declared = definition.requires.definition_schema
+    if declared < WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.definition_schema",
+            f"requires.definition_schema must be {WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA} "
+            f"or more for a workspace with a site list (it declares {declared}).",
+        )
 
 
 def _check_workspace_daemons_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:

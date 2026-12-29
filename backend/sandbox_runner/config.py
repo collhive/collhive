@@ -28,6 +28,7 @@ from backend.constants import (
     DEFAULT_SANDBOX_RUNNER_ID,
     DEFAULT_SANDBOX_RUNNER_TOKEN,
     EGRESS_PROXY_ALIAS,
+    EGRESS_REPORTS_FILE,
     EGRESS_RULES_FILE,
     ENV_DOCKER_HOST,
     ENV_EGRESS_PROXY_CONTAINER,
@@ -524,6 +525,8 @@ class EgressSettings:
     # Where the shared egress rules file is written: the
     # fixed path both containers mount; tests point it at a temp directory.
     rules_file: Path = Path(EGRESS_RULES_FILE)
+    # The refusal report the proxy writes (read-only here; served at `GET /egress/refusals`).
+    reports_file: Path = Path(EGRESS_REPORTS_FILE)
 
 
 def resolve_sandbox_network_pool() -> IPv4Network:

@@ -139,7 +139,15 @@ export function needLines(preview: DefinitionPreviewResponse): NeedLine[] {
     list("Secrets to set", needs.secrets);
     lines.push({ label: "Tools", value: "Read from the code after the build" });
   } else {
-    lines.push({ label: "Internet", value: needs.internet_access ? "Allowed" : "None" });
+    const sites = needs.network_allowlist ?? [];
+    lines.push({
+      label: "Internet",
+      value: !needs.internet_access
+        ? "None"
+        : sites.length
+          ? `Only ${sites.join(", ")}`
+          : "Allowed",
+    });
     list("Declared tools", needs.tools);
     list("Background processes", needs.daemons);
   }

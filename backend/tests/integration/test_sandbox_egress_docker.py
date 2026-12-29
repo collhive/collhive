@@ -70,7 +70,7 @@ from backend.constants import (
 from backend.sandbox_runner.config import EgressSettings, resolve_docker_host
 from backend.sandbox_runner.docker_backend import DockerHandle
 from backend.sandbox_runner.sandboxes import SandboxService, sandbox_image_tag
-from backend.sandbox_runner.schemas import CreateSandboxRequest
+from backend.sandbox_runner.schemas import CreateSandboxRequest, EgressRefusals
 
 _REPO_BACKEND = Path(__file__).resolve().parents[2]
 _PROXY_PORT = 3128
@@ -141,6 +141,13 @@ if _SKIP_REASON is not None:
 
 _HOST_NAME = "lan-target.test"
 
+# `host:port` and `ip:port` entries (a destination that may be private) are a SERVICE's: a
+# workspace's rule names public hosts only and the runner refuses such an entry. A service
+# sandbox has NO proxy variables in its environment (a call reaches the proxy through the
+# proxychains config the runner writes, by the proxy's address on the sandbox's network):
+# `Egress.bash` gives the scripts that same address as HTTP_PROXY, as an IP literal.
+SERVICE_SANDBOX = {"max_concurrent_calls": 1}
+
 
 def _host_lan_ip() -> str | None:
     """This host's private address on its default route (a target that is
@@ -159,11 +166,15 @@ def _host_lan_ip() -> str | None:
 class Egress:
     """One test's world: the egress network, the proxy, the runner service."""
 
-    def __init__(self, docker: aiodocker.Docker, tag: str, rules_dir: Path) -> None:
+    def __init__(
+        self, docker: aiodocker.Docker, tag: str, rules_dir: Path, reports_dir: Path
+    ) -> None:
         self.docker = docker
         self.tag = tag
         self.rules_dir = rules_dir
         self.rules_file = rules_dir / "rules.json"
+        self.reports_dir = reports_dir
+        self.reports_file = reports_dir / "refusals.json"
         self.python_binds: list[str] = []
         self.python_env: dict[str, str] = {}
         self.egress_network = f"collhive-test-egress-{tag}"
@@ -174,10 +185,13 @@ class Egress:
         self.service: SandboxService | None = None
         self.now = time.time()
         self.sandboxes: list[str] = []
+        self.proxy_urls: dict[str, str] = {}
         self.extra_containers: list[str] = []
         self.extra_networks: list[str] = []
 
-    async def create(self, *, internet_access: bool, egress: dict | None = None) -> str:
+    async def create(
+        self, *, internet_access: bool, egress: dict | None = None, service: dict | None = None
+    ) -> str:
         assert self.service is not None
         info = await self.service.create(
             CreateSandboxRequest.model_validate(
@@ -189,14 +203,23 @@ class Egress:
                     "max_lifetime": 1200,
                     "internet_access": internet_access,
                     **({"egress": egress} if egress is not None else {}),
+                    **({"service": service} if service is not None else {}),
                 }
             )
         )
         self.sandboxes.append(info.sandbox_id)
+        if service is not None:
+            # The proxy's address on this sandbox's network, the one the runner wrote into the
+            # sandbox's proxychains config.
+            network = (await self.inspect(info.sandbox_id))["HostConfig"]["NetworkMode"]
+            proxy_ip = await self.ip_on(self.proxy_name, network)
+            self.proxy_urls[info.sandbox_id] = f"http://{proxy_ip}:{_PROXY_PORT}"
         return info.sandbox_id
 
     async def bash(self, sandbox_id: str, script: str, *args: str, timeout: float = 30):
         assert self.service is not None
+        if sandbox_id in self.proxy_urls:
+            script = f"export HTTP_PROXY={self.proxy_urls[sandbox_id]}\n{script}"
         return await self.service.exec(sandbox_id, ["bash", "-c", script, "bash", *args], timeout)
 
     async def inspect(self, container: str) -> dict:
@@ -238,7 +261,11 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
     # (mkdtemp is 0700: the proxy runs as another uid).
     rules_dir = Path(tempfile.mkdtemp(prefix="collhive-test-egress-rules-"))
     rules_dir.chmod(0o755)
-    world = Egress(docker, uuid.uuid4().hex[:10], rules_dir)
+    # Where the proxy writes its refusal report (read-write there, the runner reads it): a
+    # directory the proxy's uid can write to.
+    reports_dir = Path(tempfile.mkdtemp(prefix="collhive-test-egress-reports-"))
+    reports_dir.chmod(0o777)
+    world = Egress(docker, uuid.uuid4().hex[:10], rules_dir, reports_dir)
     mounts = _host_python_mounts()
     assert mounts is not None
     binds, python_env = mounts
@@ -277,7 +304,11 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
                     "CapDrop": ["ALL"],
                     "SecurityOpt": ["no-new-privileges"],
                     "Tmpfs": {"/tmp": "rw,nosuid,nodev,size=16m"},
-                    "Binds": [*binds, f"{rules_dir}:/run/collhive-egress:ro"],
+                    "Binds": [
+                        *binds,
+                        f"{rules_dir}:/run/collhive-egress:ro",
+                        f"{reports_dir}:/run/collhive-egress-reports",
+                    ],
                     # A name for the host's own private address: a target OFF
                     # every Docker network, as a service on the LAN is.
                     "ExtraHosts": [f"{_HOST_NAME}:{lan_ip}"] if lan_ip else [],
@@ -304,6 +335,7 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
                 proxy_url=f"http://egress-proxy:{_PROXY_PORT}",
                 pool=IPv4Network("10.213.0.0/16"),
                 rules_file=world.rules_file,
+                reports_file=world.reports_file,
             ),
             clock=lambda: world.now,
         )
@@ -332,6 +364,7 @@ async def _egress_world(base_image: str) -> AsyncIterator[Egress]:
             await docker.images.delete(world.image)
         await docker.close()
         shutil.rmtree(rules_dir, ignore_errors=True)
+        shutil.rmtree(reports_dir, ignore_errors=True)
 
 
 def _sandbox_networks(networks: list[dict]) -> list[dict]:
@@ -614,6 +647,21 @@ async def _proxy_decisions(egress: Egress) -> list[dict]:
     ]
 
 
+async def _require_listed_reachable(egress: Egress, sandbox_id: str, target: str) -> None:
+    """The listed destination answers through the proxy, or the test says why not. It SKIPS only
+    when the proxy allowed the tunnel and could not connect (502/504: this host does not let a
+    container reach its own address); anything else, an empty or unexpected answer included,
+    FAILS with what came back (the sandbox did not reach the proxy, or the rule refused it)."""
+    control = await egress.bash(sandbox_id, _PROXY_REQUEST, "10.0.0.1:443")
+    assert control.stdout == "HTTP/1.1 403 Forbidden", f"no answer from the proxy: {control}"
+    answer = await egress.bash(sandbox_id, _PROXY_REQUEST, target)
+    if answer.stdout.startswith("HTTP/1.1 200"):
+        return
+    if answer.stdout.startswith(("HTTP/1.1 502", "HTTP/1.1 504")):
+        pytest.skip(f"this host does not let a container reach its own address: {answer}")
+    pytest.fail(f"the listed destination {target} was not reached through the proxy: {answer}")
+
+
 async def _docker_network_target(egress: Egress, port: int = 7777) -> tuple[str, str]:
     """A TCP echo server in a container on a Docker network the proxy is
     connected to (CollHive's own Postgres, in the product): its DNS alias and
@@ -666,6 +714,7 @@ async def test_an_allowlist_sandbox_reaches_only_its_listed_destinations(egress)
                     "*.public-only.test",
                 ],
             },
+            service=SERVICE_SANDBOX,
         )
         document = json.loads(egress.rules_file.read_text())
         [(subnet, rule)] = document["rules"].items()
@@ -680,9 +729,8 @@ async def test_an_allowlist_sandbox_reaches_only_its_listed_destinations(egress)
 
         # 1. A listed host:port on a private address: the tunnel opens and the
         #    far end answers (non-HTTP bytes through the CONNECT).
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         listed = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
-        if "200" not in listed.stdout:
-            pytest.skip(f"this host does not let a container reach its own address: {listed}")
         assert listed.stdout == "HTTP/1.1 200 Connection Established ECHO:hi", listed
 
         # 2. The same host, a port nobody listed.
@@ -713,6 +761,7 @@ async def test_a_listed_host_inside_a_docker_network_is_still_refused(egress):
     sandbox_id = await egress.create(
         internet_access=True,
         egress={"kind": "allowlist", "entries": [f"{docker_ip}:7777", "db-target:7777"]},
+        service=SERVICE_SANDBOX,
     )
     document = json.loads(egress.rules_file.read_text())
     target_net = await (
@@ -741,15 +790,60 @@ async def test_a_public_web_sandbox_is_unchanged_and_refuses_listed_style_target
 
 
 @pytest.mark.asyncio
+async def test_a_workspace_site_list_refuses_other_hosts_and_reports_them(egress):
+    """A workspace (an environment sandbox) with a site list: its rule is public-only and carries
+    the workspace's report key; a host off the list is refused and shows up in the report the
+    runner serves, a listed one that resolves inside a Docker or LAN network is still refused and
+    never counted (it is on the list), and the real internet is reached for a listed host only
+    when online."""
+    sandbox_id = await egress.create(
+        internet_access=True,
+        egress={"kind": "allowlist", "entries": ["example.com", "*.example.net", _HOST_NAME]},
+    )
+    [(_subnet, rule)] = json.loads(egress.rules_file.read_text())["rules"].items()
+    assert rule["kind"] == "allowlist" and rule["public_only"] is True
+    assert rule["report_key"] == egress.env_id
+    assert sorted(rule["entries"]) == sorted(["example.com", "*.example.net", _HOST_NAME])
+
+    for target in ("unlisted.example.org:443", "a.b.example.net:443", "example.com:5432"):
+        refused = await egress.bash(sandbox_id, _TUNNEL, target)
+        assert refused.stdout == "HTTP/1.1 403 Forbidden", (target, refused)
+    # A name on the list that resolves to a private address is refused by the public-only rule.
+    if _host_lan_ip() is not None:
+        private = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:443")
+        assert private.stdout == "HTTP/1.1 403 Forbidden", private
+    # An IP literal is never a workspace destination.
+    literal = await egress.bash(sandbox_id, _TUNNEL, "93.184.216.34:443")
+    assert literal.stdout == "HTTP/1.1 403 Forbidden", literal
+
+    # The proxy writes its report at most every few seconds, only when something changed.
+    deadline = time.monotonic() + 40
+    hosts: dict = {}
+    while time.monotonic() < deadline:
+        report = EgressRefusals.model_validate_json(await egress.service.egress_refusals())
+        hosts = report.refusals.get(egress.env_id, {})
+        if "unlisted.example.org" in hosts and "a.b.example.net" in hosts:
+            break
+        await asyncio.sleep(1)
+    assert hosts["unlisted.example.org"].count == 1
+    assert hosts["a.b.example.net"].count == 1
+    # Only the refused host names: not the listed one, not a port refusal, not an address.
+    assert set(hosts) == {"unlisted.example.org", "a.b.example.net"}, hosts
+
+    online = await egress.bash(sandbox_id, _TUNNEL, "example.com:443")
+    if online.stdout != "HTTP/1.1 200 Connection Established":
+        pytest.skip(f"offline, or example.com unreachable from here: {online.stdout!r}")
+
+
+@pytest.mark.asyncio
 async def test_a_lost_rules_file_refuses_everything_until_the_sweep_rebuilds_it(egress):
     with _host_echo_server() as (_host_ip, host_port):
         sandbox_id = await egress.create(
             internet_access=True,
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
+            service=SERVICE_SANDBOX,
         )
-        first = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
-        if "200" not in first.stdout:
-            pytest.skip(f"this host does not let a container reach its own address: {first}")
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         egress.rules_file.unlink()
         lost = await egress.bash(sandbox_id, _TUNNEL, f"{_HOST_NAME}:{host_port}")
         assert lost.stdout == "HTTP/1.1 503 Service Unavailable", lost
@@ -771,7 +865,11 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends proxych
 # proxychains4 (an LD_PRELOAD connect shim) through the proxy at an IP
 # literal, as the spike did: remote DNS, strict chain. $1 = host, $2 = port.
 _PROXYCHAINS_CALL = (
-    "hp=${HTTP_PROXY#http://}; ip=$(getent hosts ${hp%:*} | cut -d' ' -f1)\n"
+    "hp=${HTTP_PROXY#http://}\n"
+    'case "${hp%:*}" in\n'
+    '*[!0-9.]*) ip=$(getent hosts ${hp%:*} | cut -d" " -f1);;\n'
+    "*) ip=${hp%:*};;\n"
+    "esac\n"
     "cat > /tmp/pc.conf <<C\n"
     "strict_chain\nproxy_dns\nremote_dns_subnet 224\ntcp_read_time_out 8000\n"
     "tcp_connect_time_out 8000\n[ProxyList]\nhttp $ip ${hp##*:}\nC\n"
@@ -814,10 +912,10 @@ async def test_proxychains_reaches_a_listed_tcp_service_and_nothing_else(egress_
         sandbox_id = await egress.create(
             internet_access=True,
             egress={"kind": "allowlist", "entries": [f"{_HOST_NAME}:{host_port}"]},
+            service=SERVICE_SANDBOX,
         )
+        await _require_listed_reachable(egress, sandbox_id, f"{_HOST_NAME}:{host_port}")
         listed = await egress.bash(sandbox_id, _PROXYCHAINS_CALL, _HOST_NAME, str(host_port))
-        if listed.stdout.strip().startswith("FAILED"):
-            pytest.skip(f"this host does not let a container reach its own address: {listed}")
         assert listed.stdout.strip() == "ECHO:hi", listed
         for host, port in (
             (_HOST_NAME, str(host_port + 1)),

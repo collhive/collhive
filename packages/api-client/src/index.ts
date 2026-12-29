@@ -28,6 +28,7 @@ import type {
   BackendLlmDiscoverySchemasDiscoveryResult,
   BackendSchemasSkillsSkillResponse,
   BlockCreate,
+  BlockedSitesResponse,
   BlockResponse,
   BlockUpdate,
   BlueprintAdminCreate,
@@ -824,6 +825,10 @@ export function createClient(config: ClientConfig) {
         buildId: string
       ): Promise<EnvironmentBuildResponse> =>
         http("GET", `/api/admin/tools/environments/${environmentId}/builds/${buildId}`),
+
+      // The hosts a workspace's site list refused, newest first (the "Blocked sites" card).
+      getEnvironmentBlockedSites: (environmentId: string): Promise<BlockedSitesResponse> =>
+        http("GET", `/api/admin/tools/environments/${environmentId}/blocked-sites`),
 
       testExecutionEnvironment: (environmentId: string): Promise<EnvironmentTestResponse> =>
         http("POST", `/api/admin/tools/environments/${environmentId}/test`),

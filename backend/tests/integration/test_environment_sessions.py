@@ -1139,6 +1139,53 @@ async def test_a_session_passes_the_environments_internet_access(db, internet):
 
 
 @pytest.mark.asyncio
+async def test_a_session_sends_the_sites_list_and_only_when_there_is_one(db):
+    listed = await _world(
+        db, internet_access=True, network_allowlist=["*.Portal.test", "api.portal.test"]
+    )
+    await listed.call("exec", {"command": "true"})
+    [created] = listed.runner.created
+    assert created.internet_access is True
+    assert created.egress is not None
+    assert created.egress.model_dump() == {
+        "kind": "allowlist",
+        "entries": ["*.portal.test", "api.portal.test"],
+    }
+
+    # Without a list: no `egress` field at all (the runner reads public web, as it always did).
+    open_web = await _world(db, internet_access=True)
+    await open_web.call("exec", {"command": "true"})
+    assert open_web.runner.created[0].egress is None
+    assert "egress" not in open_web.runner.created[0].model_dump(exclude_none=True)
+    # No internet: nothing about egress.
+    offline = await _world(db)
+    await offline.call("exec", {"command": "true"})
+    [plain] = offline.runner.created
+    assert plain.egress is None and not plain.internet_access
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_keeps_its_rule_and_the_next_session_takes_the_new_list(db):
+    from backend.schemas.execution_environments import ExecutionEnvironmentPatch
+    from backend.services import execution_environments as environments_svc
+
+    w = await _world(db, internet_access=True, network_allowlist=["a.portal.test"])
+    await w.call("exec", {"command": "true"})
+    admin = make_actor(await make_user(db, is_admin=True))
+    await environments_svc.update_execution_environment(
+        admin, w.env.id, ExecutionEnvironmentPatch(network_allowlist=["b.portal.test"])
+    )
+    await w.call("exec", {"command": "true"})
+    assert len(w.runner.created) == 1  # the same sandbox, with the rule it was created with
+    assert w.runner.created[0].egress.entries == ["a.portal.test"]
+    # A new conversation's session starts with the list as it is now.
+    other = await make_conversation(db, w.user.id)
+    w2 = World(w.runner, w.env, w.user, other)
+    await w2.call("exec", {"command": "true"})
+    assert [c.egress.entries for c in w.runner.created] == [["a.portal.test"], ["b.portal.test"]]
+
+
+@pytest.mark.asyncio
 async def test_no_egress_proxy_is_a_tool_error_and_the_start_fails(db):
     """An internet-enabled environment on a runner with no egress proxy: the
     runner refuses the create (409 `egress_unavailable`) — a tool error

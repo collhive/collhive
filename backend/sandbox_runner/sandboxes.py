@@ -104,6 +104,7 @@ from backend.constants import (
     service_call_memory_bytes,
     service_max_concurrent_calls_allowed,
 )
+from backend.egress_proxy.sandbox_rules import EgressRule
 from backend.environments.image import image_tag
 from backend.sandbox_runner.config import EgressSettings, GpuSetting, runner_owns
 from backend.sandbox_runner.docker_backend import (
@@ -124,6 +125,7 @@ from backend.sandbox_runner.egress import (
     EgressUnavailableError,
     SandboxNetworkPoolExhaustedError,
     SandboxNetworks,
+    read_refusal_report,
 )
 from backend.sandbox_runner.gpus import (
     GpuCheckError,
@@ -148,6 +150,7 @@ from backend.sandbox_runner.schemas import (
     GPU_BUSY_CODE,
     GPU_UNAVAILABLE_CODE,
     NETWORK_POOL_EXHAUSTED_CODE,
+    AllowlistEgress,
     BuildImageRequest,
     BuildImageResponse,
     CallRequest,
@@ -539,9 +542,7 @@ class SandboxService:
         if not request.internet_access:
             return await self._create(request, egress=None, gpu=gpu)
         try:
-            egress = await self.networks.open(
-                request.egress.to_rule() if request.egress is not None else None
-            )
+            egress = await self.networks.open(self._egress_rule(request))
         except EgressUnavailableError as exc:
             raise SandboxRequestError(
                 409, {"code": EGRESS_UNAVAILABLE_CODE, "message": str(exc)}
@@ -558,6 +559,22 @@ class SandboxService:
             raise
         finally:
             self.networks.release(egress.key)
+
+    @staticmethod
+    def _egress_rule(request: CreateSandboxRequest) -> EgressRule | None:
+        """The rule a sandbox's network is published with: None (the default, `public_web`) when
+        the request names none. An ENVIRONMENT sandbox's allowlist is public-only and reports its
+        refusals under the environment's id; a service's is exactly what it asked for."""
+        if request.egress is None:
+            return None
+        if request.service is None and isinstance(request.egress, AllowlistEgress):
+            return request.egress.to_environment_rule(request.environment_id)
+        return request.egress.to_rule()
+
+    async def egress_refusals(self) -> bytes:
+        """`GET /egress/refusals`: the proxy's refusal report as it wrote it, or the empty
+        report when there is none yet. Not interpreted here."""
+        return await asyncio.to_thread(read_refusal_report, self.networks.settings.reports_file)
 
     # -- GPUs --
 

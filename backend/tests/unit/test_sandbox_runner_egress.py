@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import sys
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -63,6 +64,8 @@ CREATE = {
     "internet_access": True,
 }
 POOL = IPv4Network("10.213.0.0/16")
+# A service's sandbox: it names its egress rule, and an allowlist may carry a port or an address.
+SERVICE = {"max_concurrent_calls": 1}
 
 
 class Clock:
@@ -71,6 +74,10 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+async def _proxy_endpoint(_key):
+    return "10.213.0.2", 3128
 
 
 class Runner:
@@ -82,6 +89,8 @@ class Runner:
         self.proxy = proxy
 
     async def create(self, **overrides):
+        if "service" in overrides:  # a service's sandbox asks the proxy for its address
+            self.service.networks.proxy_endpoint = _proxy_endpoint
         return await self.http.post("/sandboxes", json={**CREATE, **overrides})
 
     async def created(self, **overrides) -> str:
@@ -771,7 +780,9 @@ async def test_an_environment_sandbox_gets_the_public_web_rule_explicitly(runner
 @pytest.mark.asyncio
 async def test_an_allowlist_rule_is_published_and_labelled(runner):
     entries = ["db.corp:5432", "*.example.com", "[fd00::5]:445"]
-    response = await runner.create(egress={"kind": "allowlist", "entries": entries})
+    response = await runner.create(
+        egress={"kind": "allowlist", "entries": entries}, service=SERVICE
+    )
     assert response.status_code == 201, response.text
     network = runner.network_of(response.json()["sandbox_id"])
     expected = {"kind": "allowlist", "entries": entries}
@@ -779,6 +790,106 @@ async def test_an_allowlist_rule_is_published_and_labelled(runner):
     import json
 
     assert json.loads(network.config["Labels"]["collhive.egress_rule"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_environment_allowlist_is_public_only_and_reports_under_the_environment(runner):
+    entries = ["*.example.com", "portal.test"]
+    response = await runner.create(egress={"kind": "allowlist", "entries": entries})
+    assert response.status_code == 201, response.text
+    network = runner.network_of(response.json()["sandbox_id"])
+    expected = {
+        "kind": "allowlist",
+        "entries": entries,
+        "public_only": True,
+        "report_key": ENV_ID,
+    }
+    assert _file_rules() == {_subnet_of(network): expected}
+    import json
+
+    assert json.loads(network.config["Labels"]["collhive.egress_rule"]) == expected
+    # What a restart rebuilds from the label is the same rule.
+    RULES_FILE.unlink()
+    await runner.service.sweep_networks()
+    assert _file_rules() == {_subnet_of(network): expected}
+
+
+@pytest.mark.asyncio
+async def test_a_service_allowlist_is_exactly_what_it_asked_for(runner):
+    response = await runner.create(
+        egress={"kind": "allowlist", "entries": ["portal.test"]}, service=SERVICE
+    )
+    network = runner.network_of(response.json()["sandbox_id"])
+    assert _file_rules() == {_subnet_of(network): {"kind": "allowlist", "entries": ["portal.test"]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry", ["db.corp:5432", "portal.test:443", "10.0.0.5:445", "[fd00::5]:445", "8.8.8.8:443"]
+)
+async def test_an_environment_sandbox_refuses_a_port_or_an_ip_entry(runner, entry):
+    response = await runner.create(egress={"kind": "allowlist", "entries": ["ok.test", entry]})
+    assert response.status_code == 422, response.text
+    assert "a workspace reaches public sites only" in response.text
+    assert runner.networks() == [] and runner.docker.network_creates == []
+    assert _file_rules() == {}
+
+
+@pytest.mark.asyncio
+async def test_without_a_rule_the_create_body_and_the_file_are_what_they_always_were(runner):
+    sandbox_id = await runner.created()
+    network = runner.network_of(sandbox_id)
+    assert network.config["Labels"]["collhive.egress_rule"] == '{"kind":"public_web"}'
+    assert RULES_FILE.read_text() == (
+        '{"version":1,"denied_networks":'
+        + json.dumps(_file_denied(), separators=(",", ":"))
+        + ',"rules":{"'
+        + _subnet_of(network)
+        + '":{"kind":"public_web"}}}'
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_report_is_served_as_the_proxy_wrote_it(runner, tmp_path):
+    reports = tmp_path / "reports" / "refusals.json"
+    object.__setattr__(runner.service.networks.settings, "reports_file", reports)
+    empty = await runner.http.get("/egress/refusals")
+    assert empty.status_code == 200 and empty.json() == {"version": 1, "refusals": {}}
+    document = {
+        "version": 1,
+        "refusals": {ENV_ID: {"cdn.test": {"count": 3, "first_seen": 10, "last_seen": 20}}},
+    }
+    reports.parent.mkdir()
+    reports.write_text(json.dumps(document))
+    served = await runner.http.get("/egress/refusals")
+    assert served.json() == document
+    reports.write_text("")  # a file being replaced is never half-read as an error
+    assert (await runner.http.get("/egress/refusals")).json() == {"version": 1, "refusals": {}}
+    anonymous = httpx.AsyncClient(
+        transport=runner.http._transport, base_url="http://sandbox-runner"
+    )
+    assert (await anonymous.get("/egress/refusals")).status_code in (401, 403)
+
+
+@pytest.mark.asyncio
+async def test_the_client_reads_the_refusal_report(runner, tmp_path):
+    reports = tmp_path / "refusals.json"
+    object.__setattr__(runner.service.networks.settings, "reports_file", reports)
+    reports.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "refusals": {ENV_ID: {"cdn.test": {"count": 3, "first_seen": 10, "last_seen": 20}}},
+            }
+        )
+    )
+    client = SandboxRunnerClient(
+        "http://sandbox-runner",
+        TOKEN,
+        transport=httpx2.ASGITransport(app=runner.http._transport.app),
+    )
+    report = await client.egress_refusals()
+    assert report.refusals[ENV_ID]["cdn.test"].count == 3
 
 
 @pytest.mark.asyncio
@@ -821,7 +932,9 @@ async def test_the_rule_is_in_the_file_before_the_container_joins_the_network(ru
         return await real_create(config=config)
 
     runner.docker.containers.create = create
-    sandbox_id = await runner.created(egress={"kind": "allowlist", "entries": ["db.corp:5432"]})
+    sandbox_id = await runner.created(
+        egress={"kind": "allowlist", "entries": ["db.corp:5432"]}, service=SERVICE
+    )
     subnet = _subnet_of(runner.network_of(sandbox_id))
     assert seen == [{subnet: {"kind": "allowlist", "entries": ["db.corp:5432"]}}]
 
@@ -928,7 +1041,9 @@ async def test_denied_networks_are_the_pool_and_every_docker_network(runner):
 
 @pytest.mark.asyncio
 async def test_the_sweep_rebuilds_the_file_from_the_network_labels(runner):
-    first = await runner.created(egress={"kind": "allowlist", "entries": ["db.corp:5432"]})
+    first = await runner.created(
+        egress={"kind": "allowlist", "entries": ["db.corp:5432"]}, service=SERVICE
+    )
     second = await runner.created(session_id="conv-2")
     expected = _file_rules()
     assert len(expected) == 2
@@ -1029,7 +1144,9 @@ async def _restarted(runner):
 
 @pytest.mark.asyncio
 async def test_a_create_before_the_first_sweep_keeps_the_live_sandboxes_rules(runner):
-    live = await runner.created(egress={"kind": "allowlist", "entries": ["db.corp:5432"]})
+    live = await runner.created(
+        egress={"kind": "allowlist", "entries": ["db.corp:5432"]}, service=SERVICE
+    )
     live_subnet = _subnet_of(runner.network_of(live))
     before = _file_rules()
     restarted = await _restarted(runner)  # `_rules` is empty; no sweep has run
