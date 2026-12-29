@@ -66,7 +66,18 @@ def trace_payload(record: dict[str, Any], prompt_id: UUID | None = None) -> dict
     (``other_text_chars``). The text itself lives only in the encrypted
     checkpoint, ``messages.user_choices`` and the model's own history."""
     other = record.get("other_text")
+    secret = (
+        {
+            "secret": True,
+            "label": record.get("label"),
+            "origin": record.get("origin"),
+            "tool": record.get("tool"),
+        }
+        if record.get("secret")
+        else {}
+    )
     return {
+        **secret,
         "call_id": record.get("call_id", ""),
         # The turn's prompt: a provider may reuse a call id in a later turn.
         "prompt_id": str(prompt_id) if prompt_id is not None else "",
@@ -76,7 +87,10 @@ def trace_payload(record: dict[str, Any], prompt_id: UUID | None = None) -> dict
         "allow_other": record["allow_other"],
         "outcome": record["outcome"],
         "answer": record["answer"],
-        "other_text_chars": len(other) if isinstance(other, str) else 0,
+        # What was typed is never recorded, not even its length, for a secret.
+        "other_text_chars": (
+            len(other) if isinstance(other, str) and not record.get("secret") else 0
+        ),
     }
 
 
@@ -85,6 +99,16 @@ def audit_summary(record: dict[str, Any]) -> str:
     the typed text reduced to its length (see ``trace_payload``)."""
     if record["outcome"] != "answered":
         return str({"declined": True})
+    if record.get("secret"):
+        # Label, tool and site only: no value, no length.
+        return str(
+            {
+                "secret": True,
+                "label": record.get("label"),
+                "tool": record.get("tool"),
+                "origin": record.get("origin"),
+            }
+        )[:500]
     other = record.get("other_text")
     summary: dict[str, Any] = {"answer": record["answer"]}
     if isinstance(other, str) and other:

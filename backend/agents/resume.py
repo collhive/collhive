@@ -32,6 +32,8 @@ from pydantic_ai.messages import (
 )
 
 from backend.constants import (
+    ASK_USER_SECRET_MAX_CHARS,
+    ASK_USER_SECRET_PLACEHOLDER_PREFIX,
     RESUME_STATE_MAX_CHARS,
     RESUME_STATE_VERSION,
     TOOL_CONFIRM_DECLINED_MESSAGE,
@@ -182,6 +184,48 @@ PAUSE_KINDS = ("tool_limit", "desktop", "user_choice", "tool_confirm")
 
 
 @dataclass(frozen=True)
+class SecretQuestion:
+    """What makes a pending ``ask_user`` question a SECRET question (decision 2026-12-29): the
+    employee types one value into a masked field, which goes to ONE tool of the turn and never to
+    the model. Everything here is metadata the card shows; the value itself is sealed on the
+    turn's prompt row (``backend.services.turn_secrets``) and is never part of a checkpoint."""
+
+    #: One line (at most ``ASK_USER_SECRET_LABEL_MAX_CHARS``): "Password for your example.com
+    #: account".
+    label: str
+    #: The tool that will use the value: its own name on its server, the server's id and the
+    #: display text of the card ("Browser workspace · browser_type").
+    tool: str
+    server_id: UUID
+    tool_label: str
+    #: The site the value is for, ``https://host[:port]`` (``http://`` only for localhost); the
+    #: tool - not CollHive - decides whether to use the value there.
+    origin: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "tool": self.tool,
+            "server_id": str(self.server_id),
+            "tool_label": self.tool_label,
+            "origin": self.origin,
+        }
+
+    @classmethod
+    def from_json(cls, raw: Any) -> SecretQuestion:
+        try:
+            return cls(
+                label=str(raw["label"]),
+                tool=str(raw["tool"]),
+                server_id=UUID(str(raw["server_id"])),
+                tool_label=str(raw["tool_label"]),
+                origin=str(raw["origin"]) if raw.get("origin") is not None else None,
+            )
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise ResumeStateError("the pending secret question is malformed") from exc
+
+
+@dataclass(frozen=True)
 class PendingChoice:
     """The ``ask_user`` question a PAUSED turn waits on, kept in the
     encrypted checkpoint: the question as the employee sees it (already
@@ -205,9 +249,12 @@ class PendingChoice:
     position: int = 0
     arguments: dict[str, Any] = field(default_factory=dict)
     repeat_digest: str | None = None
+    # Set for a secret question: no options, nothing to choose.
+    secret: SecretQuestion | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
+            **({"secret": self.secret.to_json()} if self.secret is not None else {}),
             "question": self.question,
             "options": [dict(o) for o in self.options],
             "multiple": self.multiple,
@@ -253,6 +300,7 @@ class PendingChoice:
                 repeat_digest=(
                     str(raw["repeat_digest"]) if raw.get("repeat_digest") is not None else None
                 ),
+                secret=SecretQuestion.from_json(raw["secret"]) if raw.get("secret") else None,
             )
         except (KeyError, ValueError, TypeError) as exc:
             raise ResumeStateError("the pending question is malformed") from exc
@@ -268,27 +316,49 @@ class ChoiceReply:
 
     answer: tuple[str, ...] = ()
     other_text: str | None = None
+    # A secret question's answer: the number of the secret the employee typed (``secret:N``). The
+    # value is sealed on the prompt row, never here.
+    secret_id: int | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {"answer": list(self.answer), "other_text": self.other_text}
+        out: dict[str, Any] = {"answer": list(self.answer), "other_text": self.other_text}
+        if self.secret_id is not None:
+            out["secret_id"] = self.secret_id
+        return out
 
     @classmethod
     def from_json(cls, raw: Any) -> ChoiceReply:
         if not isinstance(raw, dict) or not isinstance(raw.get("answer"), list):
             raise ResumeStateError("the stored answer is malformed")
         other = raw.get("other_text")
+        secret_id = raw.get("secret_id")
         return cls(
             answer=tuple(str(a) for a in raw["answer"]),
             other_text=str(other) if other is not None else None,
+            secret_id=secret_id if isinstance(secret_id, int) and secret_id > 0 else None,
         )
 
 
-def user_choice_result(outcome: str, reply: ChoiceReply | None) -> dict[str, Any]:
+def secret_placeholder(secret_id: int) -> str:
+    """The text the model gets for secret number *secret_id*: ``secret:N``."""
+    return f"{ASK_USER_SECRET_PLACEHOLDER_PREFIX}{secret_id}"
+
+
+def user_choice_result(
+    outcome: str, reply: ChoiceReply | None, choice: PendingChoice | None = None
+) -> dict[str, Any]:
     """What the ``ask_user`` call returns to the model: ``{answer: [labels],
     other_text?}`` for an answer, ``{declined: true}`` for a skipped or expired
-    question."""
+    question. A secret question's answer is ``{secret: "secret:N", origin?, tool}`` - a placeholder
+    the model puts in the tool's secret input, never the value."""
     if outcome != USER_CHOICE_ANSWERED or reply is None:
         return {"declined": True}
+    if reply.secret_id is not None and choice is not None and choice.secret is not None:
+        result: dict[str, Any] = {"secret": secret_placeholder(reply.secret_id)}
+        if choice.secret.origin:
+            result["origin"] = choice.secret.origin
+        result["tool"] = choice.secret.tool
+        return result
     result: dict[str, Any] = {"answer": list(reply.answer)}
     if reply.other_text:
         result["other_text"] = reply.other_text
@@ -301,6 +371,23 @@ def user_choice_record(
     """The finished question as kept for the answer's card (``ResumeState.choices``,
     ``messages.user_choices``) and for the trace row."""
     answered = outcome == USER_CHOICE_ANSWERED and reply is not None
+    if choice.secret is not None:
+        # A secret question: what it was for and whether it was given, never the value (nor its
+        # length). The card collapses to "You gave: <label>".
+        return {
+            "call_id": choice.tool_call_id,
+            "question": choice.question,
+            "options": [],
+            "multiple": False,
+            "allow_other": False,
+            "outcome": outcome if outcome in USER_CHOICE_OUTCOMES else USER_CHOICE_SKIPPED,
+            "answer": [],
+            "other_text": None,
+            "secret": True,
+            "label": choice.secret.label,
+            "origin": choice.secret.origin,
+            "tool": choice.secret.tool_label,
+        }
     return {
         "call_id": choice.tool_call_id,
         "question": choice.question,
@@ -310,6 +397,18 @@ def user_choice_record(
         "outcome": outcome if outcome in USER_CHOICE_OUTCOMES else USER_CHOICE_SKIPPED,
         "answer": list(reply.answer) if answered and reply is not None else [],
         "other_text": reply.other_text if answered and reply is not None else None,
+    }
+
+
+def choice_secret_out(choice: PendingChoice) -> dict[str, Any] | None:
+    """A secret question's card metadata (``UserChoiceSecretOut``): what it is, the tool's display
+    text and the site; never a value."""
+    if choice.secret is None:
+        return None
+    return {
+        "label": choice.secret.label,
+        "tool": choice.secret.tool_label,
+        "origin": choice.secret.origin,
     }
 
 
@@ -345,6 +444,15 @@ def validate_choice_reply(
     if selected < 1 or (not choice.multiple and selected != 1):
         return None
     return ChoiceReply(answer=labels, other_text=other)
+
+
+def validate_secret_value(value: Any) -> str | None:
+    """*value*, the text the employee typed into a secret question's masked field, when it can be
+    one: a non-empty string of at most ``ASK_USER_SECRET_MAX_CHARS`` characters (not trimmed: a
+    leading or trailing space may be part of a password), or ``None``."""
+    if not isinstance(value, str) or not value or len(value) > ASK_USER_SECRET_MAX_CHARS:
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -803,7 +911,7 @@ def complete_user_choice(state: ResumeState) -> tuple[ResumeState, dict[str, Any
         skill_name=choice.skill_name,
         mcp_tool=choice.mcp_tool,
         arguments=choice.arguments,
-        result=user_choice_result(outcome, pause.reply),
+        result=user_choice_result(outcome, pause.reply, choice),
         builtin=True,
         repeat_digest=choice.repeat_digest,
     )
@@ -884,6 +992,25 @@ def storable(state: ResumeState) -> str | None:
     return text if len(text) <= RESUME_STATE_MAX_CHARS else None
 
 
+@dataclass(frozen=True)
+class SecretTool:
+    """A tool of the answering run that takes a secret input (``x-collhive-secret``): what a
+    secret question may name. ``model_name`` is the name the model calls it by, ``tool`` its
+    own name
+    on its server."""
+
+    model_name: str
+    tool: str
+    server_id: UUID
+    server_name: str
+    inputs: tuple[str, ...]
+
+    @property
+    def label(self) -> str:
+        """The card's text: "Browser workspace · browser_type"."""
+        return f"{self.server_name} · {self.tool}"
+
+
 @dataclass
 class TurnGathered:
     """What a chat turn lets the engine record for a possible resume: the
@@ -936,6 +1063,14 @@ class TurnGathered:
     # `backend.agents.tool_loop_compaction`, a nested consult run's included).
     # Written to the assistant message when the turn ends - the quiet note.
     tool_results_compacted: bool = False
+    # The conversation and the prompt this chat turn answers (what the typed secrets of a secret
+    # question are sealed on and looked up by); ``None`` outside a chat turn.
+    conversation_id: UUID | None = None
+    prompt_id: UUID | None = None
+    # The tools of the answering run that take a secret input, by the name the model calls them
+    # by: set by the engine as it registers the run's tools (after access and the security
+    # profile), read by ``ask_user``'s secret question.
+    secret_tools: dict[str, SecretTool] = field(default_factory=dict)
 
 
 turn_gathered: ContextVar[TurnGathered | None] = ContextVar("turn_gathered", default=None)

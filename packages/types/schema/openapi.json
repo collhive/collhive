@@ -17282,6 +17282,16 @@
             "type": "boolean",
             "title": "Allow Other",
             "default": true
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserChoiceSecretOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -23813,6 +23823,9 @@
                   "tool_name_duplicate",
                   "input_schema_invalid",
                   "input_schema_property_invalid",
+                  "secret_input_invalid",
+                  "secret_input_in_argv",
+                  "too_many_secret_inputs",
                   "argv_template_invalid",
                   "argv_program_templated",
                   "argv_placeholder_unknown",
@@ -23871,7 +23884,7 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Definition Schema",
-            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons."
+            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons and 5 when a tool takes a secret input (x-collhive-secret)."
           },
           "context_api": {
             "anyOf": [
@@ -27468,6 +27481,9 @@
               "tool_name_duplicate",
               "input_schema_invalid",
               "input_schema_property_invalid",
+              "secret_input_invalid",
+              "secret_input_in_argv",
+              "too_many_secret_inputs",
               "argv_template_invalid",
               "argv_program_templated",
               "argv_placeholder_unknown",
@@ -35223,6 +35239,11 @@
             "title": "Allow Dont Ask Again",
             "default": true
           },
+          "allow_secret_questions": {
+            "type": "boolean",
+            "title": "Allow Secret Questions",
+            "default": true
+          },
           "servers": {
             "items": {
               "$ref": "#/components/schemas/SecurityProfileServerEntryIn"
@@ -35380,6 +35401,10 @@
             "type": "boolean",
             "title": "Allow Dont Ask Again"
           },
+          "allow_secret_questions": {
+            "type": "boolean",
+            "title": "Allow Secret Questions"
+          },
           "servers": {
             "items": {
               "$ref": "#/components/schemas/SecurityProfileServerEntry"
@@ -35423,6 +35448,7 @@
           "description",
           "restrict_servers",
           "allow_dont_ask_again",
+          "allow_secret_questions",
           "servers",
           "tools",
           "warnings",
@@ -35597,6 +35623,17 @@
               }
             ],
             "title": "Allow Dont Ask Again"
+          },
+          "allow_secret_questions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Secret Questions"
           },
           "chat_policy_override": {
             "anyOf": [
@@ -42436,6 +42473,47 @@
             ],
             "default": null,
             "title": "Other Text"
+          },
+          "secret": {
+            "default": false,
+            "title": "Secret",
+            "type": "boolean"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool"
           }
         },
         "required": [
@@ -42444,6 +42522,37 @@
           "outcome"
         ],
         "title": "UserChoiceOut",
+        "type": "object"
+      },
+      "UserChoiceSecretOut": {
+        "description": "What the card of a SECRET question shows beside the question: the label of the value, the\ntool that will use it (\"Browser workspace \u00b7 browser_type\") and the site it is for. Plain text\nwritten by the model; never a value.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          }
+        },
+        "required": [
+          "label",
+          "tool"
+        ],
+        "title": "UserChoiceSecretOut",
         "type": "object"
       },
       "UserCreateRequest": {
@@ -44220,6 +44329,18 @@
             "default": false,
             "title": "Declined",
             "type": "boolean"
+          },
+          "secret_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secret Value"
           }
         },
         "required": [
@@ -44822,6 +44943,47 @@
             "default": "",
             "title": "Prompt Id",
             "type": "string"
+          },
+          "secret": {
+            "default": false,
+            "title": "Secret",
+            "type": "boolean"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool"
           }
         },
         "required": [
@@ -46418,6 +46580,17 @@
             "default": true,
             "title": "Allow Other",
             "type": "boolean"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserChoiceSecretOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
