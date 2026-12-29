@@ -474,6 +474,15 @@ function adoptActiveTurn(
         })),
         multiple: choice.multiple === true,
         allowOther: choice.allow_other !== false,
+        ...(choice.secret
+          ? {
+              secret: {
+                label: choice.secret.label,
+                tool: choice.secret.tool,
+                origin: choice.secret.origin ?? null,
+              },
+            }
+          : {}),
       }
     : undefined;
   // The tool card of a paused turn, stored with it.
@@ -1365,6 +1374,8 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         options?: { label: string; description?: string | null }[];
         multiple?: boolean;
         allow_other?: boolean;
+        // ...a secret question: what is asked, never a value
+        secret?: { label: string; tool: string; origin?: string | null };
         // tool_confirm_prompt frame: the tool that asks before it runs
         // (`request_id` is echoed on the reply)
         // (`tool` and `arguments` are declared above: local_dispatch_request's.)
@@ -2059,6 +2070,15 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
           })),
           multiple: frame.multiple === true,
           allowOther: frame.allow_other !== false,
+          ...(frame.secret
+            ? {
+                secret: {
+                  label: frame.secret.label,
+                  tool: frame.secret.tool,
+                  origin: frame.secret.origin ?? null,
+                },
+              }
+            : {}),
         };
         setTurns((prev) =>
           prev.map((t) =>
@@ -3214,7 +3234,13 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
    */
   function answerUserChoice(
     turnId: string,
-    reply: { answer?: string[]; otherText?: string | null; declined?: boolean }
+    reply: {
+      answer?: string[];
+      otherText?: string | null;
+      declined?: boolean;
+      /** A secret question's typed value: sent once on the frame, never kept in a turn. */
+      secretValue?: string;
+    }
   ) {
     const prompt = turnsRef.current.find((t) => t.id === turnId)?.userChoicePrompt;
     if (!prompt) return;
@@ -3230,6 +3256,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         answer,
         other_text: otherText,
         declined,
+        ...(prompt.secret && !declined ? { secret_value: reply.secretValue ?? "" } : {}),
       });
     } catch {
       // The socket is gone: the question stays stored, answerable on reconnect.
@@ -3242,6 +3269,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
       outcome: declined ? "skipped" : "answered",
       answer,
       otherText,
+      ...(prompt.secret ? { secret: prompt.secret } : {}),
       pendingRequestId: prompt.requestId,
     };
     setTurns((prev) =>

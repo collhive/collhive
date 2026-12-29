@@ -166,15 +166,30 @@ class DeclaredTool(Protocol):
     position: int
 
 
+#: The manifest entry key that names the inputs a tool takes as secrets (the employee types them in
+#: an ``ask_user`` secret question; the model never sees the value). Present only on a tool that
+#: declares one, and read by the run's registration (a secret question needs a tool that takes
+#: one) and the admin views; the schema the model gets has no such keyword.
+SECRET_INPUTS_KEY = "x-collhive-secret-inputs"
+
+
 def _entry(
-    name: str, description: str, schema: dict[str, Any], read_only: bool, destructive: bool
+    name: str,
+    description: str,
+    schema: dict[str, Any],
+    read_only: bool,
+    destructive: bool,
+    secret_inputs: list[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    entry: dict[str, Any] = {
         "name": name,
         "description": description,
         "inputSchema": schema,
         "annotations": {"readOnlyHint": read_only, "destructiveHint": destructive},
     }
+    if secret_inputs:
+        entry[SECRET_INPUTS_KEY] = list(secret_inputs)
+    return entry
 
 
 def _builtin(name: EnvironmentBuiltinTool, environment: str) -> dict[str, Any]:
@@ -189,6 +204,26 @@ def _builtin(name: EnvironmentBuiltinTool, environment: str) -> dict[str, Any]:
 #: the schema the manifest hands to the model: they describe how CollHive
 #: renders a value, not what the model should send.
 COLLHIVE_KEYWORD_PREFIX = "x-collhive-"
+#: The property keyword that marks a string input as a SECRET: its value is never written by the
+#: model but typed by the employee in an ``ask_user`` secret question, and reaches the tool on its
+#: stdin, never argv, the environment or a file. Definition schema 6 / context API 7.
+SECRET_KEYWORD = "x-collhive-secret"
+
+
+#: Constraints a secret input may not carry: a validation error would quote or hint at the value.
+SECRET_FORBIDDEN_KEYWORDS = ("minLength", "maxLength", "pattern", "format")
+
+
+def declared_secret_inputs(schema: Any) -> list[str]:
+    """The names of *schema*'s properties that carry ``x-collhive-secret: true``, sorted."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return []
+    return sorted(
+        name
+        for name, prop in properties.items()
+        if isinstance(prop, dict) and prop.get(SECRET_KEYWORD) is True
+    )
 
 
 def model_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -207,11 +242,23 @@ def model_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def takes_secrets(input_schemas: Iterable[Any]) -> bool:
+    """Whether a workspace TAKES SECRETS: any of its declared tools (their *input_schemas*) has a
+    secret input. The one place the rule is decided, so that a workspace setting that takes a
+    secret can extend it later. A workspace that takes secrets offers no model-written code: the
+    command tool stays off, ``write_file`` is not offered, helpers are neither synced nor saved
+    (validation on save and import, the manifest, and again at dispatch)."""
+    return any(declared_secret_inputs(schema) for schema in input_schemas)
+
+
 def environment_manifest(
     *, display_name: str, exec_tool_enabled: bool, tools: Iterable[DeclaredTool]
 ) -> dict[str, Any]:
     """The environment's ``tools/list``-shaped manifest (see the module
     docstring for its order, annotations and descriptions)."""
+    tools = list(tools)
+    # No model-written code where a secret is delivered, whatever the stored flag says.
+    secret_workspace = takes_secrets(t.input_schema for t in tools)
     entries = [_builtin(name, display_name) for name in _LEADING]
     for tool in sorted(tools, key=lambda t: t.position):
         entries.append(
@@ -221,9 +268,14 @@ def environment_manifest(
                 model_input_schema(tool.input_schema),
                 tool.read_only,
                 tool.destructive,
+                declared_secret_inputs(tool.input_schema),
             )
         )
-    if exec_tool_enabled:
+    if exec_tool_enabled and not secret_workspace:
         entries.append(_builtin(EnvironmentBuiltinTool.EXEC, display_name))
-    entries.extend(_builtin(name, display_name) for name in _TRAILING)
+    entries.extend(
+        _builtin(name, display_name)
+        for name in _TRAILING
+        if not (secret_workspace and name == EnvironmentBuiltinTool.WRITE_FILE)
+    )
     return {"tools": entries}

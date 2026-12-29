@@ -3144,7 +3144,8 @@ DEFINITION_HELPERS_DIR = "helpers"
 # 3 is a workspace with helper files (see DEFINITION_HELPERS_DIR).
 # 4 is a workspace with daemons (see "workspace daemons" below).
 # 5 is a workspace with a site allowlist (`network_allowlist`).
-DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
+# 6 is a workspace with a tool that takes a secret input (``x-collhive-secret``).
+DEFINITION_SCHEMA_VERSIONS = (1, 2, 3, 4, 5, 6)
 # The first definition format with a workspace tool's `live_view`: an export with a streaming tool
 # declares it, so an older CollHive says "needs a newer CollHive" instead of dropping the setting;
 # a workspace with a `live_view` tool that requires less is refused at import.
@@ -3156,6 +3157,10 @@ WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA = 3
 # least this, so an older CollHive lists it as needing an update; one that requires less is
 # refused at import.
 WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA = 4
+# The first definition format with a secret input on a workspace tool: a tool whose input schema
+# carries ``x-collhive-secret`` makes the workspace declare at least this, so an older CollHive says
+# "needs a newer CollHive"; one that requires less is refused at import.
+WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA = 6
 # The first definition format with a workspace's `network_allowlist` (the sites its internet access
 # is limited to): a definition with one declares at least this, so an older CollHive lists it as
 # needing an update instead of failing on an unknown field; one that requires less is refused.
@@ -3378,7 +3383,10 @@ STREAM_RELAY_DRAIN_SECONDS = 2.0
 # 6: adds helper files (the definition's `helpers`): small text files that ship with the service,
 # sit beside the entry file (a Python service `import`s them, a Node service imports them with a
 # relative path) and are versioned with the code; the shims report it.
-SERVICE_CONTEXT_API_VERSION = 6
+# 7: adds secret inputs: a tool parameter the author marks as secret receives the value the employee
+# typed in an ``ask_user`` secret question (never the model), and ``context.secret_origin(name)``
+# says the site the employee named; the shims report it.
+SERVICE_CONTEXT_API_VERSION = 7
 # The first context API with the data folder: a service definition with a `storage` block must
 # require at least this (refused at import otherwise).
 SERVICE_STORAGE_MIN_CONTEXT_API = 2
@@ -3398,12 +3406,15 @@ SERVICE_STREAMING_FLAG_MIN_CONTEXT_API = 5
 # The first context API with helper files: a service definition with `helpers` must require at
 # least this (refused at import otherwise), and an export with helpers declares exactly this.
 SERVICE_HELPERS_MIN_CONTEXT_API = 6
+# The first context API with secret inputs: a service definition whose tool declares one must
+# require at least this (refused at import otherwise).
+SERVICE_SECRET_MIN_CONTEXT_API = 7
 # The listing versions the extraction accepts. A REBUILD revision (`rebuild_of`) is claimed by its
 # stored image hash without re-checking it against the service's current hashes, so one queued
 # before an upgrade (or by a not yet upgraded instance) can run an image already built with the
 # previous shim, which reports 1 (or 2). All are valid listings (2 and 3 add nothing a listing
 # carries).
-SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6)
+SERVICE_LISTING_CONTEXT_APIS = (1, 2, 3, 4, 5, 6, 7)
 # The entry file's name under /work in the extraction (and, later, the call)
 # sandbox, per runtime.
 SERVICE_SOURCE_FILE_PYTHON = "service.py"
@@ -4015,6 +4026,38 @@ ASK_USER_MAX_OPTIONS = 6
 ASK_USER_LABEL_MAX_CHARS = 80
 ASK_USER_DESCRIPTION_MAX_CHARS = 200
 ASK_USER_OTHER_TEXT_MAX_CHARS = 1000
+# A secret question (``ask_user`` with ``secret``): decision 2026-12-29. The label the card shows
+# above the field, the longest value the masked field takes, and how many secrets one turn may
+# hold (each is sealed on the turn's prompt row until the turn ends).
+ASK_USER_SECRET_LABEL_MAX_CHARS = 80
+ASK_USER_SECRET_MAX_CHARS = 1024
+ASK_USER_SECRET_MAX_PER_TURN = 4
+# How long a typed value is kept at most, from the moment it was given: a turn still paused (a
+# tool-limit card, the desktop) past it loses the value, and a later use is refused.
+ASK_USER_SECRET_MAX_AGE_SECONDS = 60 * 60
+# The placeholder the model gets for a secret: ``secret:N``.
+ASK_USER_SECRET_PLACEHOLDER_PREFIX = "secret:"
+# A tool may declare at most this many inputs as secret (``x-collhive-secret``).
+ENVIRONMENT_TOOL_SECRET_INPUTS_MAX = 2
+# A workspace tool's secret inputs reach it on its stdin, as one JSON object
+# ``{"collhive_stdin": 1, "inputs": {"<input>": {"value": ..., "origin": ...}}}``; the runner's exec
+# request carries it as ``stdin`` (base64 of at most this many bytes).
+ENVIRONMENT_SECRET_STDIN_VERSION = 1
+SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES = 64 * 1024
+# What a delivered secret is replaced with wherever it shows in a call's result.
+SECRET_SCRUB_MARKER = "[secret]"
+# A workspace that takes secrets (a declared tool has a secret input) offers no model-written code:
+# the command tool stays off, file writing is not offered, helpers are neither synced nor saved.
+WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE = (
+    "This workspace takes secrets, so the command tool must stay off."
+)
+WORKSPACE_TAKES_SECRETS_HELPERS_MESSAGE = (
+    "Helpers are off in this workspace because it takes secrets: no code written by the "
+    "assistant runs there."
+)
+WORKSPACE_TAKES_SECRETS_NOTICE = (
+    "The command tool, file writing and helpers are off because this workspace takes secrets."
+)
 USER_CHOICE_EXPIRY_SECONDS = 24 * 60 * 60
 
 # Decisions 2026-10-31: "Ask before running". A tool that asks pauses

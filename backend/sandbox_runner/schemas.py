@@ -12,6 +12,7 @@ every one of those itself (`docker_backend.build_container_create_body`).
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Annotated, Any, Literal
 
@@ -44,6 +45,7 @@ from backend.constants import (
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
     SANDBOX_MEMORY_MIB_MIN,
+    SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
     SERVICE_CALL_NPROC_MAX,
@@ -449,6 +451,9 @@ class StreamSummary(BaseModel):
 
 
 class ExecRequest(_Request):
+    # An error names the field, never its input: ``stdin`` holds a typed secret.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     argv: list[str] = Field(min_length=1, max_length=ENVIRONMENT_ARGV_MAX_TOKENS)
     timeout: float = Field(gt=0, le=ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS)
     # An environment tool that may stream (sent only for one that does).
@@ -460,6 +465,26 @@ class ExecRequest(_Request):
     # The caller's name for this command, so it can be stopped on purpose (`POST
     # /sandboxes/{id}/exec/{call_id}/cancel`). Sent only for a sandbox with daemons.
     call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
+    # What the command reads on its stdin (base64 of at most ``SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES``
+    # bytes), set only for a declared tool that takes a secret the employee typed. Sent only when
+    # present, so every other call is the request it always was (stdin at EOF); never logged, and
+    # never put in argv, the environment or a file.
+    stdin: str | None = None
+
+    @field_validator("stdin")
+    @classmethod
+    def _stdin_bounded(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError):
+            raise ValueError("stdin is not base64") from None
+        if not 0 < len(raw) <= SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES:
+            raise ValueError(
+                f"stdin holds 1 to {SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES} bytes, not {len(raw)}"
+            )
+        return value
 
     @model_validator(mode="after")
     def _items_bounded(self) -> ExecRequest:

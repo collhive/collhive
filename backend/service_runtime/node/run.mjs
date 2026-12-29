@@ -571,6 +571,13 @@ function makeContext(raw, rawFiles, rawLimits, rawStream) {
       sentFiles.push({ name, data: Buffer.from(data), contentType: contentType || undefined });
       sentBytes += data.length;
     },
+    secretOrigin(name) {
+      const origins =
+        raw && typeof raw.secret_origins === "object" && raw.secret_origins
+          ? raw.secret_origins
+          : {};
+      return typeof origins[name] === "string" ? origins[name] : null;
+    },
     streamFrame(data) {
       stream.frame(data);
     },
@@ -639,6 +646,11 @@ function secretsOf(raw) {
     for (const value of Object.values(raw.secrets))
       if (typeof value === "string" && value) own.push(value);
   }
+  // What the employee typed for THIS call (secret parameters): scrubbed whatever its length.
+  const typed =
+    raw && Array.isArray(raw.typed_values)
+      ? raw.typed_values.filter((v) => typeof v === "string" && v)
+      : [];
   const found = [
     ...plain,
     ...own,
@@ -647,7 +659,8 @@ function secretsOf(raw) {
   ];
   if (cred && cred.scheme === "basic" && plain.length)
     found.push(Buffer.from(plain[0]).toString("base64"));
-  return [...new Set(found.filter((v) => v.length >= MIN_SECRET_CHARS))].sort(
+  const kept = found.filter((v) => v.length >= MIN_SECRET_CHARS);
+  return [...new Set([...kept, ...typed, ...typed.map(encodeURIComponent)])].sort(
     (a, b) => b.length - a.length
   );
 }

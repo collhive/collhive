@@ -1,7 +1,7 @@
 "use strict";
 // CollHive's service runtime for Node.js (context API v4).
 //
-//   import { tool, ToolError, attachment, forgetUser } from "collhive";
+//   import { tool, ToolError, attachment, secret, forgetUser } from "collhive";
 //   export const searchFiles = tool(
 //     { description: "Search the archive.", readOnly: true,
 //       parameters: { query: { type: "string" }, limit: { type: "integer", default: 10 } } },
@@ -9,8 +9,11 @@
 //
 // This runs inside a sandbox: it must not require anything from CollHive's backend.
 
-const CONTEXT_API = 6;
+const CONTEXT_API = 7;
 const ATTACHMENT_KEYWORD = "x-collhive-attachment";
+const SECRET_KEYWORD = "x-collhive-secret";
+const SECRET_HINT =
+  "A secret the user types: ask for it first (ask_user with secret) and pass exactly the secret:N it returns.";
 const ATTACHMENT_HINT =
   "A file from the conversation: pass its <attachment:N> token exactly as listed with the message.";
 // Symbol.for, so list mode finds a tool even if two copies of this module load.
@@ -132,7 +135,26 @@ function attachment(description) {
   };
 }
 
+// (context API 7) A string parameter that takes a secret the employee typed into a question the
+// model asked: the model never sees its value. The tool receives the REAL value, and
+// context.secretOrigin(name) is the site it was asked for. Never log or return it: CollHive
+// replaces any exact occurrence in the result with [secret], but where a tool sends it is the
+// tool's own decision (it should check the origin).
+//   parameters: { password: secret("The account password.") }
+function secret(description) {
+  if (description !== undefined && typeof description !== "string") {
+    throw new TypeError("secret(description): description must be a string");
+  }
+  const text = description && description.trim();
+  return {
+    type: "string",
+    description: text ? `${text} ${SECRET_HINT}` : SECRET_HINT,
+    [SECRET_KEYWORD]: true,
+  };
+}
+
 exports.tool = tool;
+exports.secret = secret;
 exports.forgetUser = forgetUser;
 exports.attachment = attachment;
 exports.ToolError = ToolError;

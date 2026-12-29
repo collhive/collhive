@@ -52,6 +52,7 @@ from backend.services.oauth_consent import reap_expired_oauth_consent
 from backend.services.process_activity import reap_stale_process_activity
 from backend.services.sandbox_runners import check_all as check_sandbox_runners
 from backend.services.tool_source_names import tool_source_label
+from backend.services.turn_secrets import expire as expire_turn_secrets
 
 logger = logging.getLogger("backend.housekeeping")
 
@@ -173,6 +174,14 @@ async def _native_auth_codes_reaper() -> None:
                 logger.info("Message secret reaper: cleared %d expired secret(s)", expired_secrets)
         except Exception:
             logger.exception("Message secret reaper error")
+        # And the secrets typed into a secret question whose turn is over or dead (the writer that
+        # ends a turn clears them itself; this is the backstop).
+        try:
+            cleared_answers = await expire_turn_secrets()
+            if cleared_answers:
+                logger.info("Turn secret reaper: cleared %d prompt(s)", cleared_answers)
+        except Exception:
+            logger.exception("Turn secret reaper error")
         # And deletes the presence rows of chat runners that
         # stopped beating long ago (a crashed one never removes its own).
         try:

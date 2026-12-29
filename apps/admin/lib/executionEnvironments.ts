@@ -427,6 +427,29 @@ function isParamType(value: unknown): value is ParamType {
 /** Mirrors `ALLOW_LEADING_DASH_KEYWORD` in `backend/environments/validation.py`. */
 export const ALLOW_LEADING_DASH_KEYWORD = "x-collhive-allow-leading-dash";
 
+/** The property marker of a string input that takes a secret the employee types for the model to
+ * hand to the tool (the assistant never sees it). Set by the definition, shown, never edited here. */
+export const SECRET_KEYWORD = "x-collhive-secret";
+
+/** The names of the inputs of an `input_schema` that take a secret, in schema order. */
+export function secretInputNames(schema: unknown): string[] {
+  const props = (schema as { properties?: unknown } | null)?.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return [];
+  return Object.entries(props as Record<string, unknown>)
+    .filter(([, p]) => (p as Record<string, unknown> | null)?.[SECRET_KEYWORD] === true)
+    .map(([name]) => name);
+}
+
+/** What Studio says where a workspace that takes secrets has no model-written code. */
+export const WORKSPACE_TAKES_SECRETS_NOTICE =
+  "The command tool, file writing and helpers are off because this workspace takes secrets.";
+
+/** Whether a draft's tools take a secret: the workspace then offers no model-written code
+ * (the backend decides the same: `takes_secrets`). */
+export function draftTakesSecrets(draft: Pick<EnvironmentDraft, "tools">): boolean {
+  return draft.tools.some((t) => secretInputNames(t.storedSchema).length > 0);
+}
+
 const PARAM_OWN_KEYS = new Set([
   "type",
   "description",
@@ -1231,7 +1254,7 @@ export function environmentBodyOf(
     // canonicalises. null is the whole public web (and, on an edit, removes a list).
     network_allowlist:
       draft.internetAccess && draft.sitesOnly ? draft.sites.map((s) => s.value.trim()) : null,
-    exec_tool_enabled: draft.execToolEnabled,
+    exec_tool_enabled: draft.execToolEnabled && !draftTakesSecrets(draft),
     idle_timeout_seconds: Number(draft.idleTimeout),
     max_lifetime_seconds: Number(draft.maxLifetime),
     max_instances: Number(draft.maxInstances),

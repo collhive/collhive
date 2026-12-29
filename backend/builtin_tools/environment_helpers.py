@@ -38,6 +38,7 @@ from backend.constants import (
     ENVIRONMENT_HELPER_DESCRIPTION_MAX_CHARS,
     ENVIRONMENT_HELPER_NAME_MAX_CHARS,
     ENVIRONMENT_HELPERS_DIR,
+    WORKSPACE_TAKES_SECRETS_HELPERS_MESSAGE,
 )
 from backend.db.constants import BuiltinTool
 from backend.environments.context import turn_session_owner
@@ -74,6 +75,12 @@ def _persona(ctx: BuiltinToolContext) -> UUID:
     return ctx.persona_id
 
 
+async def _refuse_when_taking_secrets(environment_id: UUID) -> None:
+    """A workspace that takes secrets runs no code the model wrote, so it keeps no helpers."""
+    if await helpers_service.environment_takes_secrets(environment_id):
+        raise HelperRefusedError(WORKSPACE_TAKES_SECRETS_HELPERS_MESSAGE)
+
+
 def _environment_argument(arguments: dict[str, Any]) -> object:
     return arguments.get("environment")
 
@@ -86,6 +93,7 @@ async def save_helper(ctx: BuiltinToolContext, arguments: dict[str, Any]) -> dic
         scope = await helpers_service.resolve_environment(
             persona_id, _environment_argument(arguments), ctx.user_id
         )
+        await _refuse_when_taking_secrets(scope.environment_id)
         meta, replaced = await helpers_service.save_helper(
             ctx.user_id,
             persona_id,
@@ -125,6 +133,7 @@ async def delete_helper(ctx: BuiltinToolContext, arguments: dict[str, Any]) -> d
         scope = await helpers_service.resolve_environment(
             persona_id, _environment_argument(arguments), ctx.user_id
         )
+        await _refuse_when_taking_secrets(scope.environment_id)
         meta = await helpers_service.delete_helper(
             ctx.user_id, persona_id, scope.environment_id, arguments.get("name")
         )

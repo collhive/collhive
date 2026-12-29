@@ -12,13 +12,17 @@ from urllib.parse import quote
 from backend.constants import SERVICE_SECRET_SCRUB_MIN_CHARS
 
 
-def scrub_forms(plain: Iterable[str]) -> list[str]:
+def scrub_forms(plain: Iterable[str], *, any_length: Iterable[str] = ()) -> list[str]:
     """Every form of the *plain* secrets that must never appear in text: the value, its URL-encoded,
     base64 and JSON-escaped forms. Only strings of at least ``SERVICE_SECRET_SCRUB_MIN_CHARS``
-    characters (a shorter one would mangle ordinary text), longest first."""
+    characters (a shorter one would mangle ordinary text), longest first. *any_length*: values the
+    employee typed this turn, scrubbed whatever their length (a short code or password is still
+    one; the false positives are accepted)."""
     forms: set[str] = set()
-    for secret in plain:
-        if len(secret) < SERVICE_SECRET_SCRUB_MIN_CHARS:
+    for secret in [*plain, *any_length]:
+        if not secret:
+            continue
+        if len(secret) < SERVICE_SECRET_SCRUB_MIN_CHARS and secret not in set(any_length):
             continue
         forms.add(secret)
         forms.add(quote(secret, safe=""))

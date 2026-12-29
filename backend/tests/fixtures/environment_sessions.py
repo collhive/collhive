@@ -66,6 +66,9 @@ class SessionRunner:
         self.stops_sent: list[str] = []
         self.restart_on_stop = True
         self.execs: list[tuple[str, list[str], float]] = []
+        # The per-call environment each exec was sent with (None: none), in the order of the
+        # exec calls.
+        self.exec_stdins: list[bytes | None] = []
         self.removed: list[str] = []
         self.heartbeats: list[str] = []
         self.reads: list[tuple[str, str]] = []
@@ -247,9 +250,12 @@ class SessionRunner:
         stream=None,
         stop=None,
         daemons: bool = False,
+        stdin: bytes | None = None,
     ) -> ExecResponse:
         """What the real client does with a `stop`: when the call is cancelled and the caller
-        says it is the employee's Stop, the runner is told, and its answer is recorded."""
+        says it is the employee's Stop, the runner is told, and its answer is recorded. *stdin* is
+        what a declared tool reads (a secret input): recorded in ``exec_stdins``."""
+        self.exec_stdins.append(stdin)
         try:
             return await self._exec(sandbox_id, argv, timeout, declared=declared)
         except asyncio.CancelledError:

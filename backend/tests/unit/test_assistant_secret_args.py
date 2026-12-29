@@ -38,8 +38,10 @@ DECLARED = {
 
 
 def _only_null(schema: dict) -> bool:
-    """A field typed ``null`` only: the Assistant cannot send a value through it."""
-    return schema.get("type") == "null"
+    """A field typed ``null`` only, or a switch (true / false, maybe or not): the Assistant
+    cannot send a secret value through it."""
+    types = [schema.get("type"), *(m.get("type") for m in schema.get("anyOf", []))]
+    return all(t in ("null", "boolean", None) for t in types) and any(types)
 
 
 def test_the_tools_that_take_a_secret_value_declare_exactly_it():

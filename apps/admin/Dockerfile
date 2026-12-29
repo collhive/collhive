@@ -64,6 +64,11 @@ RUN npm run build --workspace=@collhive/api-client
 ARG BACKEND_URL=http://backend:8000
 ENV BACKEND_URL=$BACKEND_URL
 
+# Which release this is: the installed app's service worker carries it in its cache name, so a
+# new release replaces the old worker. Unset = "dev" (a build from a plain source tree).
+ARG RELEASE_COMMIT=
+ENV RELEASE_COMMIT=$RELEASE_COMMIT
+
 RUN npm run build --workspace=@collhive/admin
 
 # ---------------------------------------------------------------------------

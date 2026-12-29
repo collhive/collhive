@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 
-import { proxy } from "./proxy";
+import { config, proxy } from "./proxy";
 
 /**
  * proxy.ts (this app's middleware) only checks *presence* of the session
@@ -34,5 +34,25 @@ describe("proxy — session cookie", () => {
   it("redirects to /login when only some other cookie is present", () => {
     const res = proxy(requestWithCookies({ unrelated: "x" }));
     expect(res.headers.get("location")).not.toBeNull();
+  });
+});
+
+describe("proxy — matcher", () => {
+  // Next treats this pattern as a regular expression over the request path.
+  const pattern = new RegExp(`^${config.matcher[0]}$`);
+
+  it.each([
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/offline.html",
+    "/icons/icon-192.png",
+    "/icons/apple-touch-icon.png",
+    "/login",
+  ])("lets %s through without a session", (path) => {
+    expect(pattern.test(path)).toBe(false);
+  });
+
+  it.each(["/", "/api/conversations", "/some/page", "/sw.json"])("still guards %s", (path) => {
+    expect(pattern.test(path)).toBe(true);
   });
 });

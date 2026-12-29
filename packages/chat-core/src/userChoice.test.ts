@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UserChoiceCard } from "./types";
 import {
+  canSubmitSecret,
   canSubmitUserChoice,
   describeUserChoice,
   toUserChoiceCard,
@@ -101,5 +102,54 @@ describe("toUserChoiceCard / describeUserChoice", () => {
         other_text_chars: 3,
       })
     ).toBe("Asked you: Which? — you chose A; typed their own answer (3 chars)");
+  });
+});
+
+describe("a secret question", () => {
+  const secret = { label: "Password for example.com", tool: "Workspace · type", origin: null };
+
+  it("collapses to 'You gave: <label>' (and a skip stays 'No answer, skipped')", () => {
+    expect(userChoiceSummary(card({ answer: [], secret }))).toBe(
+      "You gave: Password for example.com"
+    );
+    expect(userChoiceSummary(card({ outcome: "skipped", answer: [], secret }))).toBe(
+      "No answer, skipped"
+    );
+  });
+
+  it("maps the stored shape and the trace row without any value or length", () => {
+    const stored = toUserChoiceCard({
+      question: "Q",
+      options: [],
+      outcome: "answered",
+      secret: true,
+      label: "Password",
+      tool: "Workspace · type",
+      origin: "https://example.com",
+    });
+    expect(stored.secret).toEqual({
+      label: "Password",
+      tool: "Workspace · type",
+      origin: "https://example.com",
+    });
+    const line = describeUserChoice({
+      question: "Q",
+      outcome: "answered",
+      secret: true,
+      label: "Password",
+      tool: "Workspace · type",
+      origin: "https://example.com",
+      other_text_chars: 0,
+      answer: [],
+    });
+    expect(line).toContain("Password");
+    expect(line).not.toMatch(/chars/);
+  });
+
+  it("can be submitted only with something typed, within the limit", () => {
+    expect(canSubmitSecret("")).toBe(false);
+    expect(canSubmitSecret("x")).toBe(true);
+    expect(canSubmitSecret("x".repeat(1024))).toBe(true);
+    expect(canSubmitSecret("x".repeat(1025))).toBe(false);
   });
 });

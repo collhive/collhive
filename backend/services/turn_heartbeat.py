@@ -58,6 +58,7 @@ from backend.constants import (
 from backend.db.constants import TurnStatus, TurnWaitReason
 from backend.db.models.conversations import Message
 from backend.db.session import AsyncSessionLocal
+from backend.services import turn_secrets
 from backend.services._conversations_crypto import encrypt_message_content
 
 logger = logging.getLogger(__name__)
@@ -262,6 +263,8 @@ async def _write_end(
                 # step; so do the Stop-of-a-paused/queued-turn transitions, whose reply is
                 # stored right after and reads it - every attempt sets it again as it starts.
                 "chain_step": None,
+                # The turn is over: the secrets the employee typed for it go with it.
+                **turn_secrets.clear_statement(),
             }
             if not keep_checkpoint:
                 # The attempt is over - its checkpoint is no

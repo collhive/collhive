@@ -47,9 +47,36 @@ class _Message:
         self.data = data
 
 
+class _Transport:
+    """What aiodocker's attach connection gives: a socket that can half-close (EOF on stdin while
+    the output stays readable)."""
+
+    def __init__(self, execution: _Exec) -> None:
+        self._execution = execution
+
+    def can_write_eof(self) -> bool:
+        return True
+
+    def write_eof(self) -> None:
+        process = self._execution.process
+        if process is not None and process.stdin is not None and not process.stdin.is_closing():
+            process.stdin.close()
+
+
+class _Connection:
+    def __init__(self, execution: _Exec) -> None:
+        self.transport = _Transport(execution)
+
+
+class _Response:
+    def __init__(self, execution: _Exec) -> None:
+        self.connection = _Connection(execution)
+
+
 class _Stream:
     def __init__(self, execution: _Exec) -> None:
         self._execution = execution
+        self._resp = _Response(execution)
         self._queue: asyncio.Queue[_Message | None] = asyncio.Queue()
         self._pumps: list[asyncio.Task] = []
         self._open = 0

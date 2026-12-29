@@ -55,6 +55,7 @@ export type ActiveTurnChoiceOut = {
      * Allow Other
      */
     allow_other?: boolean;
+    secret?: UserChoiceSecretOut | null;
 };
 
 /**
@@ -4340,7 +4341,7 @@ export type DefinitionRefusal = {
     /**
      * Code
      */
-    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'helper_file_missing' | 'helper_file_mismatch' | 'helper_file_invalid' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'helper_file_missing' | 'helper_file_mismatch' | 'helper_file_invalid' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -4367,7 +4368,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons.
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret).
      */
     definition_schema: number;
     /**
@@ -6243,6 +6244,13 @@ export type EnvironmentToolResponse = {
      * Position
      */
     position: number;
+    /**
+     * Takes Secret
+     *
+     * The inputs that take a secret the employee types (``x-collhive-secret``): the assistant
+     * never sees the value; empty for a tool that takes none.
+     */
+    readonly takes_secret: Array<string>;
 };
 
 /**
@@ -6539,7 +6547,7 @@ export type ExecutionEnvironmentRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -6719,6 +6727,13 @@ export type ExecutionEnvironmentResponse = {
      * Updated At
      */
     updated_at: string;
+    /**
+     * Takes Secrets
+     *
+     * A declared tool has a secret input: the workspace then offers no model-written code
+     * (no command tool, no file writing, no helpers).
+     */
+    readonly takes_secrets: boolean;
 };
 
 /**
@@ -11261,6 +11276,10 @@ export type SecurityProfileCreate = {
      */
     allow_dont_ask_again?: boolean;
     /**
+     * Allow Secret Questions
+     */
+    allow_secret_questions?: boolean;
+    /**
      * Servers
      */
     servers?: Array<SecurityProfileServerEntryIn>;
@@ -11356,6 +11375,10 @@ export type SecurityProfileResponse = {
      * Allow Dont Ask Again
      */
     allow_dont_ask_again: boolean;
+    /**
+     * Allow Secret Questions
+     */
+    allow_secret_questions: boolean;
     /**
      * Servers
      */
@@ -11481,6 +11504,10 @@ export type SecurityProfileUpdate = {
      * Allow Dont Ask Again
      */
     allow_dont_ask_again?: boolean | null;
+    /**
+     * Allow Secret Questions
+     */
+    allow_secret_questions?: boolean | null;
     /**
      * Chat Policy Override
      */
@@ -13102,6 +13129,13 @@ export type ServiceToolResponse = {
      * Streams By Definition
      */
     streams_by_definition?: boolean;
+    /**
+     * Takes Secret
+     *
+     * The inputs that take a secret the employee types (``x-collhive-secret``): the assistant
+     * never sees the value; empty for a tool that takes none.
+     */
+    readonly takes_secret: Array<string>;
 };
 
 /**
@@ -15034,6 +15068,44 @@ export type UserChoiceOut = {
      * Other Text
      */
     other_text?: string | null;
+    /**
+     * Secret
+     */
+    secret?: boolean;
+    /**
+     * Label
+     */
+    label?: string | null;
+    /**
+     * Origin
+     */
+    origin?: string | null;
+    /**
+     * Tool
+     */
+    tool?: string | null;
+};
+
+/**
+ * UserChoiceSecretOut
+ *
+ * What the card of a SECRET question shows beside the question: the label of the value, the
+ * tool that will use it ("Browser workspace · browser_type") and the site it is for. Plain text
+ * written by the model; never a value.
+ */
+export type UserChoiceSecretOut = {
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Tool
+     */
+    tool: string;
+    /**
+     * Origin
+     */
+    origin?: string | null;
 };
 
 /**
@@ -16125,6 +16197,10 @@ export type UserChoiceReply = {
      * Declined
      */
     declined?: boolean;
+    /**
+     * Secret Value
+     */
+    secret_value?: string | null;
 };
 
 /**
@@ -16539,6 +16615,22 @@ export type UserChoicePayload = {
      * Prompt Id
      */
     prompt_id?: string;
+    /**
+     * Secret
+     */
+    secret?: boolean;
+    /**
+     * Label
+     */
+    label?: string | null;
+    /**
+     * Origin
+     */
+    origin?: string | null;
+    /**
+     * Tool
+     */
+    tool?: string | null;
 };
 
 /**
@@ -17585,6 +17677,7 @@ export type UserChoicePromptFrame = {
      * Allow Other
      */
     allow_other?: boolean;
+    secret?: UserChoiceSecretOut | null;
 };
 
 export type ChatFrame = ({
@@ -18070,6 +18163,218 @@ export type BlueprintOutWritable = {
 };
 
 /**
+ * EnvironmentToolResponse
+ */
+export type EnvironmentToolResponseWritable = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Input Schema
+     *
+     * A JSON-Schema object; each property a simple type (string, integer, number, boolean).
+     */
+    input_schema?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Argv Template
+     *
+     * The command as argv items (no shell): each a token, or an 'only when' group {"when": "<param>", "tokens": [...]}. The first item is the program, a fixed token. {param} placeholders name input_schema properties; {{ and }} are literal braces. A boolean parameter is only a group's condition, never a placeholder.
+     */
+    argv_template: Array<string | ArgvGroup>;
+    /**
+     * Timeout Seconds
+     */
+    timeout_seconds?: number;
+    /**
+     * Read Only
+     */
+    read_only?: boolean;
+    /**
+     * Destructive
+     */
+    destructive?: boolean;
+    /**
+     * Live View
+     *
+     * The tool shows the employee a live view (JPEG frames and status lines it sends while it runs). Off by default; limited by the environment's stream_max_fps and stream_max_frame_bytes.
+     */
+    live_view?: boolean;
+    /**
+     * Position
+     */
+    position: number;
+};
+
+/**
+ * ExecutionEnvironmentResponse
+ */
+export type ExecutionEnvironmentResponseWritable = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Runner Id
+     */
+    runner_id?: string | null;
+    runner?: SandboxRunnerRef | null;
+    /**
+     * Cpus
+     */
+    cpus?: number | null;
+    /**
+     * Memory Mib
+     */
+    memory_mib?: number | null;
+    /**
+     * Work Mib
+     */
+    work_mib?: number | null;
+    gpu?: EnvironmentGpu;
+    /**
+     * Base Image
+     */
+    base_image: string;
+    /**
+     * Packages
+     */
+    packages: Array<string>;
+    /**
+     * Python Enabled
+     */
+    python_enabled: boolean;
+    /**
+     * Node Enabled
+     */
+    node_enabled: boolean;
+    /**
+     * Pip Packages
+     */
+    pip_packages: Array<string>;
+    /**
+     * Npm Packages
+     */
+    npm_packages: Array<string>;
+    /**
+     * Allow Install Scripts
+     */
+    allow_install_scripts: boolean;
+    /**
+     * Files
+     */
+    files?: Array<EnvironmentFile>;
+    /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileSummary>;
+    /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition>;
+    /**
+     * Internet Access
+     */
+    internet_access: boolean;
+    /**
+     * Network Allowlist
+     */
+    network_allowlist?: Array<string> | null;
+    /**
+     * Exec Tool Enabled
+     */
+    exec_tool_enabled: boolean;
+    /**
+     * Idle Timeout Seconds
+     */
+    idle_timeout_seconds: number;
+    /**
+     * Max Lifetime Seconds
+     */
+    max_lifetime_seconds: number;
+    /**
+     * Max Instances
+     */
+    max_instances: number;
+    /**
+     * Helper Max Count
+     */
+    helper_max_count: number;
+    /**
+     * Helper Max Bytes
+     */
+    helper_max_bytes: number;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes: number;
+    /**
+     * Tools
+     */
+    tools: Array<EnvironmentToolResponseWritable>;
+    /**
+     * Manifest Tool Names
+     */
+    manifest_tool_names: Array<string>;
+    /**
+     * Image Hash
+     */
+    image_hash: string;
+    /**
+     * Image Status
+     */
+    image_status: 'none' | 'building' | 'ready' | 'failed' | 'stale';
+    latest_build?: EnvironmentBuildSummary | null;
+    active_build?: EnvironmentBuildSummary | null;
+    /**
+     * Using Previous Build
+     */
+    using_previous_build?: boolean;
+    installed?: InstalledPackagesResponse | null;
+    /**
+     * Definition Fingerprint
+     */
+    definition_fingerprint: string;
+    /**
+     * Test Status
+     */
+    test_status: 'untested' | 'passed' | 'failed' | 'stale';
+    latest_test?: EnvironmentTestSummary | null;
+    /**
+     * Running Sessions
+     */
+    running_sessions: number;
+    imported_from?: DefinitionProvenance | null;
+    update_available?: UpdateAvailable | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ProviderResponse
  */
 export type ProviderResponseWritable = {
@@ -18112,6 +18417,499 @@ export type ProviderResponseWritable = {
      * Updated At
      */
     updated_at: string;
+};
+
+/**
+ * ServiceReadToolsResponse
+ *
+ * "Read tools as me": the tools of a stdio MCP service's version read
+ * with the admin's OWN credential or OAuth token. It always answers: ``ok`` (the tools were
+ * stored as that version's), ``needs_credential`` / ``needs_oauth`` (the admin has not
+ * connected, as Try it), ``not_runnable`` (the version is still being extracted, or the
+ * runner is not configured) or ``failed`` (``error`` is the server's own message, scrubbed
+ * and clipped).
+ */
+export type ServiceReadToolsResponseWritable = {
+    /**
+     * Outcome
+     */
+    outcome: 'ok' | 'needs_credential' | 'needs_oauth' | 'not_runnable' | 'failed';
+    /**
+     * Error
+     */
+    error?: string | null;
+    needs_credential?: ServiceTryNeedsCredential | null;
+    /**
+     * Revision Id
+     */
+    revision_id?: string | null;
+    /**
+     * Revision Number
+     */
+    revision_number?: number | null;
+    /**
+     * Tools
+     */
+    tools?: Array<ServiceToolResponseWritable>;
+};
+
+/**
+ * ServiceResponse
+ */
+export type ServiceResponseWritable = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Runner Id
+     */
+    runner_id?: string | null;
+    runner?: SandboxRunnerRef | null;
+    /**
+     * Cpus
+     */
+    cpus?: number | null;
+    /**
+     * Runtime
+     */
+    runtime: 'python' | 'node' | 'stdio_mcp';
+    /**
+     * Source
+     */
+    source: string;
+    launch?: ServiceLaunch | null;
+    /**
+     * Source Hash
+     */
+    source_hash: string;
+    /**
+     * Base Image
+     */
+    base_image: string;
+    /**
+     * Packages
+     */
+    packages: Array<string>;
+    /**
+     * Pip Packages
+     */
+    pip_packages: Array<string>;
+    /**
+     * Npm Packages
+     */
+    npm_packages: Array<string>;
+    /**
+     * Files
+     */
+    files: Array<EnvironmentFile>;
+    /**
+     * Helper Files
+     */
+    helper_files?: Array<HelperFileSummary>;
+    /**
+     * Allow Install Scripts
+     */
+    allow_install_scripts: boolean;
+    /**
+     * Network Allowlist
+     */
+    network_allowlist: Array<string>;
+    /**
+     * Network Access
+     */
+    network_access: 'none' | 'allowlist' | 'public_web';
+    /**
+     * Call Timeout Seconds
+     */
+    call_timeout_seconds: number;
+    /**
+     * Max Concurrent Calls
+     */
+    max_concurrent_calls: number;
+    /**
+     * Memory Mib
+     */
+    memory_mib?: number;
+    /**
+     * Max Concurrent Calls Allowed
+     */
+    max_concurrent_calls_allowed?: number;
+    /**
+     * Call Memory Mib
+     */
+    call_memory_mib?: number;
+    /**
+     * Call Nproc
+     */
+    call_nproc?: number;
+    /**
+     * Storage Enabled
+     */
+    storage_enabled?: boolean;
+    /**
+     * Storage Size Mb
+     */
+    storage_size_mb?: number;
+    /**
+     * Storage Used Bytes
+     */
+    storage_used_bytes?: number | null;
+    /**
+     * Storage Locked
+     */
+    storage_locked?: boolean;
+    /**
+     * Storage Measured At
+     */
+    storage_measured_at?: string | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
+    /**
+     * Stream Max Fps
+     */
+    stream_max_fps?: number;
+    /**
+     * Stream Max Frame Bytes
+     */
+    stream_max_frame_bytes?: number;
+    /**
+     * Stream Daemon Safe
+     */
+    stream_daemon_safe?: boolean;
+    /**
+     * Stream Needs Daemon Statement
+     */
+    stream_needs_daemon_statement?: boolean;
+    /**
+     * Forget User Hook
+     */
+    forget_user_hook?: boolean;
+    /**
+     * Pending Forget Jobs
+     */
+    pending_forget_jobs?: number;
+    /**
+     * Forget User Last Error
+     */
+    forget_user_last_error?: string | null;
+    /**
+     * Forget Jobs Without Hook
+     */
+    forget_jobs_without_hook?: number;
+    /**
+     * Idle Timeout Seconds
+     */
+    idle_timeout_seconds: number;
+    /**
+     * Max Lifetime Seconds
+     */
+    max_lifetime_seconds: number;
+    /**
+     * Lifecycle
+     */
+    lifecycle?: 'per_call' | 'per_user';
+    /**
+     * Lifecycle Options
+     */
+    lifecycle_options?: Array<'per_call' | 'per_user'>;
+    /**
+     * Session Idle Seconds
+     */
+    session_idle_seconds?: number;
+    /**
+     * Session Max Lifetime Seconds
+     */
+    session_max_lifetime_seconds?: number;
+    /**
+     * Max Warm Sessions
+     */
+    max_warm_sessions?: number;
+    /**
+     * Max Warm Sessions Allowed
+     */
+    max_warm_sessions_allowed?: number;
+    /**
+     * Auth Type
+     */
+    auth_type?: string | null;
+    /**
+     * Credential Scope
+     */
+    credential_scope?: string;
+    /**
+     * Credential Scheme
+     */
+    credential_scheme?: string;
+    /**
+     * Credential Header
+     */
+    credential_header?: string;
+    /**
+     * Oauth Authorize Url
+     */
+    oauth_authorize_url?: string | null;
+    /**
+     * Oauth Token Url
+     */
+    oauth_token_url?: string | null;
+    /**
+     * Oauth Scopes
+     */
+    oauth_scopes?: Array<string> | null;
+    /**
+     * Oauth Client Id
+     */
+    oauth_client_id?: string | null;
+    /**
+     * Has Oauth Client Secret
+     */
+    has_oauth_client_secret?: boolean;
+    /**
+     * Tools
+     */
+    tools: Array<ServiceToolResponseWritable>;
+    draft_revision?: ServiceRevisionSummary | null;
+    /**
+     * Using Previous Revision
+     */
+    using_previous_revision?: boolean;
+    latest_revision?: ServiceRevisionSummary | null;
+    published_revision?: ServiceRevisionSummary | null;
+    /**
+     * Published At
+     */
+    published_at?: string | null;
+    /**
+     * Published By
+     */
+    published_by?: string | null;
+    /**
+     * Manifest Tool Names
+     */
+    manifest_tool_names: Array<string>;
+    /**
+     * Has Unpublished Changes
+     */
+    has_unpublished_changes?: boolean;
+    /**
+     * Missing Secrets
+     */
+    missing_secrets?: Array<string>;
+    /**
+     * Has Secrets
+     */
+    has_secrets?: boolean;
+    /**
+     * Source Warnings
+     */
+    source_warnings?: Array<ServiceSourceWarning>;
+    /**
+     * Image Hash
+     */
+    image_hash: string;
+    /**
+     * Image Status
+     */
+    image_status: 'none' | 'building' | 'ready' | 'failed' | 'stale';
+    latest_build?: ServiceBuildSummary | null;
+    installed?: InstalledPackagesResponse | null;
+    imported_from?: DefinitionProvenance | null;
+    update_available?: UpdateAvailable | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ServiceRevisionResponse
+ *
+ * One revision with the source it froze and the tools extracted from it
+ * (null until it succeeded).
+ */
+export type ServiceRevisionResponseWritable = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Service Id
+     */
+    service_id: string;
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Source Hash
+     */
+    source_hash: string;
+    /**
+     * Image Hash
+     */
+    image_hash: string;
+    /**
+     * Runtime
+     */
+    runtime: 'python' | 'node' | 'stdio_mcp';
+    /**
+     * Status
+     */
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Requested By
+     */
+    requested_by?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Started At
+     */
+    started_at?: string | null;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    /**
+     * Published At
+     */
+    published_at?: string | null;
+    /**
+     * Published By
+     */
+    published_by?: string | null;
+    /**
+     * Published By Name
+     */
+    published_by_name?: string | null;
+    /**
+     * Published Automatically
+     */
+    published_automatically?: boolean;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Tools
+     */
+    tools?: Array<ServiceToolResponseWritable> | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<ServiceDaemonDefinition> | null;
+    stream?: ServiceStreamDefinition | null;
+    /**
+     * Previous Number
+     */
+    previous_number?: number | null;
+    /**
+     * Diff From Previous
+     */
+    diff_from_previous?: string | null;
+    /**
+     * Diff Truncated
+     */
+    diff_truncated?: boolean;
+    /**
+     * Published
+     */
+    published?: boolean;
+};
+
+/**
+ * ServiceToolResponse
+ *
+ * One tool of a revision. For a stdio MCP service ``read_only`` /
+ * ``destructive`` are the EFFECTIVE flags (the admin's override, else the server's own
+ * annotation, which is ``server_read_only`` / ``server_destructive``), and ``enabled`` is
+ * the admin's live switch - a disabled tool is not offered to employees and cannot run.
+ */
+export type ServiceToolResponseWritable = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Description
+     */
+    description?: string;
+    /**
+     * Input Schema
+     */
+    input_schema: {
+        [key: string]: unknown;
+    };
+    /**
+     * Read Only
+     */
+    read_only?: boolean;
+    /**
+     * Destructive
+     */
+    destructive?: boolean;
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Description Override
+     */
+    description_override?: string | null;
+    /**
+     * Server Description
+     */
+    server_description?: string | null;
+    /**
+     * Read Only Override
+     */
+    read_only_override?: boolean | null;
+    /**
+     * Destructive Override
+     */
+    destructive_override?: boolean | null;
+    /**
+     * Server Read Only
+     */
+    server_read_only?: boolean | null;
+    /**
+     * Server Destructive
+     */
+    server_destructive?: boolean | null;
+    /**
+     * Streams
+     */
+    streams?: boolean;
+    /**
+     * Live View Override
+     */
+    live_view_override?: boolean | null;
+    /**
+     * Streams By Definition
+     */
+    streams_by_definition?: boolean;
 };
 
 /**

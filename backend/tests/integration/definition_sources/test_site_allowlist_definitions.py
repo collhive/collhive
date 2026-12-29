@@ -216,3 +216,45 @@ async def test_an_update_turning_internet_on_applies_the_list_and_turning_it_off
         assert (await client.post(f"{ENVS}/{env_id}/update", json={})).status_code == 200
         got = (await client.get(f"{ENVS}/{env_id}")).json()
         assert got["internet_access"] is True and got["network_allowlist"] is None
+
+
+SECRET_TOOL = {
+    "name": "sign_in",
+    "description": "Sign in with the typed password",
+    "input_schema": {
+        "type": "object",
+        "properties": {"password": {"type": "string", "x-collhive-secret": True}},
+        "required": ["password"],
+    },
+    "argv_template": ["sh", "-c", "cat > /dev/null"],
+}
+
+
+@pytest.mark.parametrize("sites", [None, ["portal.example.com"]])
+async def test_a_workspace_with_a_secret_tool_exports_schema_6_and_round_trips(db, admin, sites):
+    extra = {"internet_access": True, "network_allowlist": sites} if sites else {}
+    async with client_for(make_app(admin)) as client:
+        files = fixture_files("text_tools")
+        document = yaml.safe_load(files["definition.yaml"])
+        document["requires"] = {**document["requires"], "definition_schema": 6}
+        document["exec_tool_enabled"] = False
+        document["tools"] = [SECRET_TOOL]
+        document.update(extra)
+        data = zip_files({**files, "definition.yaml": yaml.safe_dump(document).encode()})
+        imported = await _post(client, "import", data, display_name="Secret")
+        assert imported.status_code == 201, imported.text
+        env_id = imported.json()["server_id"]
+
+        exported = (await client.get(f"{ENVS}/{env_id}/export")).content
+        out = _exported(exported)
+        assert out["requires"]["definition_schema"] == 6  # the secret rule outranks the list's 5
+        assert out.get("network_allowlist") == sites
+        assert out["tools"][0]["input_schema"]["properties"]["password"]["x-collhive-secret"]
+
+        # What was exported imports again, to an identical workspace.
+        again = await _post(client, "import", exported, display_name="Secret again")
+        assert again.status_code == 201, again.text
+        second = _exported((await client.get(f"{ENVS}/{again.json()['server_id']}/export")).content)
+        assert second["tools"] == out["tools"]
+        assert second.get("network_allowlist") == sites
+        assert second["requires"]["definition_schema"] == 6

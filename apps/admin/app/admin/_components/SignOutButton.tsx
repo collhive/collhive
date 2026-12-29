@@ -1,5 +1,6 @@
 "use client";
 
+import { clearAppCaches } from "@collhive/brand/pwa";
 import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
@@ -40,6 +41,8 @@ export function SignOutButton({ collapsed }: SignOutButtonProps) {
     }
 
     clearToken();
+    // Every cache the installed app's service worker made, before the next page loads.
+    await clearAppCaches();
 
     if (useOidcLogout) {
       const postLogoutUri =

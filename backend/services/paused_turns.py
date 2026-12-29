@@ -46,10 +46,12 @@ from backend.agents.resume import (
     USER_CHOICE_ANSWERED,
     USER_CHOICE_EXPIRED,
     USER_CHOICE_SKIPPED,
+    ChoiceReply,
     PauseInfo,
     PendingConfirm,
     ResumeState,
     validate_choice_reply,
+    validate_secret_value,
 )
 from backend.constants import (
     ASK_USER_OTHER_TEXT_MAX_CHARS,
@@ -59,6 +61,7 @@ from backend.constants import (
 from backend.db.constants import TurnStatus, TurnWaitReason
 from backend.db.models.conversations import Conversation, Message
 from backend.schemas.conversations import ActiveTurnConfirmArgumentOut, ActiveTurnConfirmOut
+from backend.services import turn_secrets
 from backend.services._conversations_crypto import (
     encrypt_message_content,
     try_decrypt_message_content,
@@ -321,6 +324,7 @@ async def answer_user_choice(
     answer: object = None,
     other_text: object = None,
     declined: bool = False,
+    secret_value: object = None,
     now: datetime | None = None,
 ) -> UserChoiceAnswer:
     """Take the employee's answer to the ``ask_user`` question of the paused turn
@@ -332,7 +336,11 @@ async def answer_user_choice(
     first answer wins; a second finds nothing paused. Only the conversation's
     owner can answer (the lookup goes through it). A question past
     ``USER_CHOICE_EXPIRY_SECONDS`` is claimed as expired whatever the reply says.
-    Nothing is claimed for an invalid reply."""
+    Nothing is claimed for an invalid reply.
+
+    A SECRET question's answer is *secret_value* (one non-empty string, at most
+    ``ASK_USER_SECRET_MAX_CHARS``): it is sealed on the turn's prompt row in the same transaction as
+    the claim (``backend.services.turn_secrets``) and the checkpoint keeps only its number."""
     refused = UserChoiceAnswer("refused")
     try:
         claim = UUID(request_id)
@@ -341,7 +349,12 @@ async def answer_user_choice(
     async with session() as db:
         row = (
             await db.execute(
-                select(Message.turn_checkpoint, Message.turn_paused_at)
+                select(
+                    Message.id,
+                    Message.conversation_id,
+                    Message.turn_checkpoint,
+                    Message.turn_paused_at,
+                )
                 .join(Conversation, Conversation.id == Message.conversation_id)
                 .where(
                     Message.heartbeat_claim == claim,
@@ -364,6 +377,25 @@ async def answer_user_choice(
             outcome: UserChoiceAnswerOutcome = USER_CHOICE_EXPIRED  # type: ignore[assignment]
         elif declined:
             outcome = USER_CHOICE_SKIPPED  # type: ignore[assignment]
+        elif pause.choice.secret is not None:
+            value = validate_secret_value(secret_value)
+            if value is None:
+                return refused
+            secret_id = await turn_secrets.seal_in(
+                db,
+                row.conversation_id,
+                row.id,
+                user_id,
+                value=value,
+                tool=pause.choice.secret.tool,
+                server_id=str(pause.choice.secret.server_id),
+                origin=pause.choice.secret.origin,
+                call_id=pause.choice.tool_call_id,
+            )
+            if secret_id is None:
+                return refused
+            reply = ChoiceReply(secret_id=secret_id)
+            outcome = USER_CHOICE_ANSWERED  # type: ignore[assignment]
         else:
             reply = validate_choice_reply(
                 pause.choice, answer, other_text, ASK_USER_OTHER_TEXT_MAX_CHARS
@@ -383,9 +415,10 @@ async def answer_user_choice(
         if extra:
             claim_stmt = claim_stmt.values(**extra)
         updated = (await db.execute(claim_stmt)).first()
-        await db.commit()
         if updated is None:
+            await db.rollback()  # a value sealed for an answer that lost the claim goes with it
             return refused
+        await db.commit()
         return UserChoiceAnswer(
             outcome,
             ClaimedPause(
@@ -673,6 +706,7 @@ async def end_paused_turn(user_id: UUID, conversation_id: UUID) -> EndedPause | 
                     turn_checkpoint=None,
                     turn_paused_at=None,
                     heartbeat_ended=True,
+                    **turn_secrets.clear_statement(),
                 )
                 .returning(Message.id, Message.sequence)
                 .execution_options(synchronize_session=False)
@@ -727,6 +761,7 @@ async def end_dead_turn(
             "turn_status": TurnStatus.ENDED.value,
             "turn_wait_reason": None,
             "heartbeat_ended": True,
+            **turn_secrets.clear_statement(),
         }
         if clear_checkpoint:
             values["turn_checkpoint"] = None

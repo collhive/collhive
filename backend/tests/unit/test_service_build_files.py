@@ -28,8 +28,8 @@ BASE = "debian:trixie-slim"
 # shim edit re-pins them here; the line below says how.
 # Print them with: image_hash(BASE, ["jq"], python_enabled=True, pip_packages=["requests==2.32.3"],
 # service_runtime_version=SERVICE_RUNTIME_VERSION) (python) and the node call in the test below.
-_PYTHON_SERVICE_HASH = "139cf401c613aa860ed24106a17f5205b35d275f57cdbc6c153a89a60d13bb31"
-_NODE_SERVICE_HASH = "572214e4143ebfc0e085d678ac08952f19032c192650d6a17dffcb0dde6dd58f"
+_PYTHON_SERVICE_HASH = "2b1a74ee66db5592428a1a46dba656e33f341490160bf69c3e3c9aa4e4a70d9b"
+_NODE_SERVICE_HASH = "5e61a409049c6cc7ea1456f8d693c206995a552b5849db7ac65009462eda3058"
 
 _counter = iter(range(1, 10_000))
 
