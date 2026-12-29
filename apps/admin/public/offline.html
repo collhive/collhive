@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>CollHive Studio is offline</title>
+    <style>
+      /* Inlined on purpose: this page is cached and must not load anything. Its
+         colours are the brand tokens', pinned by packages/brand's offline page test. */
+      :root { color-scheme: dark light; --ground: #0d0f12; --text: #ffffff; --muted: #a8a8a8; --gold: #c8ab6b; --on-gold: #0d0f12; }
+      @media (prefers-color-scheme: light) {
+        :root { --ground: #f6f4ef; --text: #0d0f12; --muted: #4a4a4a; }
+      }
+      html, body { height: 100%; margin: 0; background: var(--ground); color: var(--text); font-family: Inter, system-ui, sans-serif; }
+      main { box-sizing: border-box; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); text-align: center; }
+      svg { width: 40px; height: 43px; }
+      h1 { margin: 8px 0 0; font-size: 20px; font-weight: 600; }
+      p { margin: 0; max-width: 32ch; font-size: 14px; line-height: 1.5; color: var(--muted); }
+      button { margin-top: 12px; min-height: 40px; padding: 0 20px; font: inherit; font-weight: 600; color: var(--on-gold); background: var(--gold); border: 1px solid transparent; border-radius: 0; cursor: pointer; }
+      button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg viewBox="0 0 100 108" fill="none" aria-hidden="true">
+        <rect x="7" y="5" width="86" height="7" fill="currentColor" />
+        <rect x="7" y="5" width="7" height="90" fill="currentColor" />
+        <rect x="86" y="5" width="7" height="90" fill="currentColor" />
+        <rect x="7" y="88" width="23" height="7" fill="currentColor" />
+        <rect x="70" y="88" width="23" height="7" fill="currentColor" />
+        <rect x="46.5" y="73" width="7" height="30" fill="var(--gold)" />
+      </svg>
+      <h1>CollHive Studio is offline</h1>
+      <p>CollHive Studio needs a connection. Check yours, then try again.</p>
+      <button type="button" id="retry">Retry</button>
+    </main>
+    <script>
+      document.getElementById("retry").addEventListener("click", function () {
+        location.reload();
+      });
+    </script>
+  </body>
+</html>

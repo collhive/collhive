@@ -22,12 +22,17 @@
       "default": "./src/theme.ts"
     },
     "./tokens.css": "./src/tokens.css",
-    "./tailwind": "./tailwind.preset.cjs"
+    "./tailwind": "./tailwind.preset.cjs",
+    "./pwa": {
+      "types": "./src/pwa.ts",
+      "default": "./src/pwa.ts"
+    }
   },
   "files": [
     "src/tokens.css",
     "src/colors.ts",
     "src/theme.ts",
+    "src/pwa.ts",
     "src/index.ts",
     "colors.cjs",
     "tailwind.preset.cjs"
