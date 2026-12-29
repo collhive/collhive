@@ -237,6 +237,10 @@ def test_the_spec_cannot_express_a_container_setting():
         "service_daemon_processes",
         # Whether its calls and daemons get the egress proxy's HTTPS_PROXY (a label).
         "service_proxy_env",
+        # A workspace's daemons: each one's definition and uid, for the labels (the sandbox's
+        # own limits do not change).
+        "daemon_defs",
+        "daemon_uids",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.

@@ -586,6 +586,8 @@ class AdminActionType(StrEnum):
     EXECUTION_ENVIRONMENT_TEST_REQUESTED = "execution_environment_test_requested"
     # An admin stopped a running sandbox.
     ENVIRONMENT_SESSION_STOPPED = "environment_session_stopped"
+    # An admin restarted the background processes (daemons) of a running sandbox.
+    ENVIRONMENT_SESSION_DAEMONS_RESTARTED = "environment_session_daemons_restarted"
     # An admin changed a built-in tool's settings.
     BUILTIN_TOOL_SETTINGS_UPDATED = "builtin_tool_settings_updated"
     # An admin deleted a user's environment helper.

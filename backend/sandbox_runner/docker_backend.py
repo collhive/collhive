@@ -99,6 +99,9 @@ from backend.constants import (
     ENVIRONMENT_FILE_MAX_BYTES,
     ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS,
     ENVIRONMENT_LABEL_CREATED_AT,
+    ENVIRONMENT_LABEL_DAEMON_PREFIX,
+    ENVIRONMENT_LABEL_DAEMON_UIDS,
+    ENVIRONMENT_LABEL_DAEMONS,
     ENVIRONMENT_LABEL_DEFINITION_HASH,
     ENVIRONMENT_LABEL_ENVIRONMENT_ID,
     ENVIRONMENT_LABEL_GPU,
@@ -147,6 +150,8 @@ from backend.constants import (
     SERVICE_SHM_BYTES,
     SERVICE_TMP_TMPFS_BYTES,
     STREAM_PAUSE_MAX_SECONDS,
+    WORKSPACE_DAEMON_MAX_JSON_BYTES,
+    WORKSPACE_DAEMON_WORK_GID,
     service_call_tmpdir,
 )
 from backend.sandbox_runner.gpus import GpuDevice, gpu_host_config
@@ -164,6 +169,9 @@ _REAP_SKIP_UIDS_ENV = "COLLHIVE_REAP_SKIP_UIDS"
 # What the reaper leaves alone in a service sandbox: the call pool and, right after it, the
 # daemons' uids (a daemon is long-lived by design, never a leftover of a stopped command).
 _SERVICE_UID_RANGE = f"{SERVICE_CALL_UID_MIN}-{SERVICE_DAEMON_UID_MAX}"
+# What the reaper leaves alone in a WORKSPACE sandbox with daemons: the daemons' uids only (no
+# call pool there). A sandbox without daemons runs the reaper exactly as before.
+_DAEMON_UID_RANGE = f"{SERVICE_DAEMON_UID_MIN}-{SERVICE_DAEMON_UID_MAX}"
 
 # Every argv runs through this fixed wrapper: `exec "$@"` hands the argv to
 # the kernel with each item as one literal argument (no word splitting, no
@@ -677,6 +685,12 @@ class ContainerSpec:
     service_daemon_processes: int = 0
     # The calls and daemons get the egress proxy's HTTPS_PROXY (a label, read back on adoption).
     service_proxy_env: bool = False
+    # A WORKSPACE's daemons: each one's compact JSON definition and the uid it runs as (both kept
+    # in labels so a restarted runner can supervise them again). They are counted INSIDE the
+    # sandbox's own memory and processes, so no limit changes; `/work` becomes group-shared with
+    # them. Empty builds the body a sandbox without daemons always had.
+    daemon_defs: tuple[str, ...] = ()
+    daemon_uids: tuple[int, ...] = ()
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------
@@ -758,6 +772,10 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
         raise ValueError("a service sandbox allows at least one concurrent call")
     if spec.service_daemon_count and service is None:
         raise ValueError("only a service sandbox has daemons")
+    if spec.daemon_defs and service is not None:
+        raise ValueError("a service's daemons are its own, not a workspace's")
+    if len(spec.daemon_defs) != len(spec.daemon_uids):
+        raise ValueError("a workspace daemon has exactly one uid")
     if service is not None and (
         spec.memory_mib != DEFAULT_SANDBOX_MEMORY_MIB or spec.work_mib != DEFAULT_SANDBOX_WORK_MIB
     ):
@@ -824,6 +842,21 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
             "LogConfig": {"Type": "none", "Config": {}},
         },
     }
+    if spec.daemon_defs:
+        # The daemons share `/work` with the commands through one group: group-writable and
+        # setgid (what either writes is the group's), held by every exec as a supplementary
+        # group (`GroupAdd`). Only here: a sandbox without daemons keeps its private 0700 /work.
+        body["HostConfig"]["Tmpfs"][ENVIRONMENT_WORK_DIR] = (
+            f"rw,exec,nosuid,nodev,size={spec.work_mib * _MIB},"
+            f"uid={ENVIRONMENT_CONTAINER_UID},gid={WORKSPACE_DAEMON_WORK_GID},mode=2770"
+        )
+        body["HostConfig"]["GroupAdd"] = [str(WORKSPACE_DAEMON_WORK_GID)]
+        body["Labels"][ENVIRONMENT_LABEL_DAEMONS] = str(len(spec.daemon_defs))
+        body["Labels"][ENVIRONMENT_LABEL_DAEMON_UIDS] = ",".join(str(u) for u in spec.daemon_uids)
+        for index, definition in enumerate(spec.daemon_defs):
+            if len(definition.encode()) > WORKSPACE_DAEMON_MAX_JSON_BYTES:
+                raise ValueError("a daemon's definition is too large for its label")
+            body["Labels"][f"{ENVIRONMENT_LABEL_DAEMON_PREFIX}{index}"] = definition
     if service is not None:
         body["Labels"][ENVIRONMENT_LABEL_SERVICE_MAX_CALLS] = str(service)
         memory_mib = spec.service_memory_mib or DEFAULT_SERVICE_MEMORY_MIB
@@ -1308,6 +1341,8 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         # A service sandbox: the reaper must leave the call
         # uids' processes alone (known from the spec, or the label on attach).
         self._service = spec is not None and spec.service_max_concurrent_calls is not None
+        # A workspace sandbox with daemons: the reaper leaves their uids alone.
+        self._daemons = spec is not None and bool(spec.daemon_defs)
 
     # -- identity and lifecycle --
 
@@ -1363,6 +1398,7 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         if labels.get(ENVIRONMENT_LABEL_MANAGED) != "true":
             raise WorkspaceUnavailableError(f"{container_id} is not a CollHive sandbox")
         self._service = ENVIRONMENT_LABEL_SERVICE_MAX_CALLS in labels
+        self._daemons = ENVIRONMENT_LABEL_DAEMONS in labels
         state = container["State"]
         if start_if_created and state.get("Status") == "created":
             try:
@@ -1790,7 +1826,13 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
                     user=self._user,
                     environment={
                         _EXEC_MARKER_ENV: reap_id,
-                        **({_REAP_SKIP_UIDS_ENV: _SERVICE_UID_RANGE} if self._service else {}),
+                        **(
+                            {_REAP_SKIP_UIDS_ENV: _SERVICE_UID_RANGE}
+                            if self._service
+                            else {_REAP_SKIP_UIDS_ENV: _DAEMON_UID_RANGE}
+                            if self._daemons
+                            else {}
+                        ),
                     },
                     workdir=ENVIRONMENT_WORK_DIR,
                 )
@@ -1824,6 +1866,15 @@ class DockerWorkspaceBackend(WorkspaceBackend, SupportsCommands, SupportsFilesys
         _REAPING.pop(container.id, None)
         self._container = None
         logger.warning("sandbox %s destroyed after a failed cleanup", container.id[:12])
+
+    async def reap_after_stop(self) -> bool:
+        """The cleanup of a command that was stopped on purpose: the reaper, and the sandbox
+        destroyed when it fails or anything survives it. True: the sandbox is still there."""
+        container = await self._ensure_container()
+        if await self._reap(container):
+            return True
+        await self._destroy_container(container)
+        return False
 
     async def _reap_or_destroy(self, container: Any) -> None:
         try:

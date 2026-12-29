@@ -331,6 +331,12 @@ async def _queue(
                     if getattr(definition, "service_runtime_version", None) is not None
                     else list(getattr(definition, "helper_files", None) or [])
                 ),
+                # A workspace's daemons, frozen with the build; a service's are its revision's.
+                daemons=(
+                    None
+                    if getattr(definition, "service_runtime_version", None) is not None
+                    else (getattr(definition, "daemons", None) or None)
+                ),
                 service_runtime_version=getattr(definition, "service_runtime_version", None),
                 mcp_program=getattr(definition, "mcp_program", None),
                 status=EnvironmentBuildStatus.QUEUED,
@@ -500,6 +506,8 @@ class ClaimedBuild:
     files: tuple[dict[str, Any], ...] = ()
     # The helper files this build puts in the image (frozen at queue time; a workspace's only).
     helper_files: tuple[dict[str, Any], ...] = ()
+    # The daemons the sandboxes of this image start (frozen at queue time; a workspace's only).
+    daemons: tuple[dict[str, Any], ...] = ()
     # Set for a service image build (the shim's version).
     service_runtime_version: int | None = None
     # Set for a stdio MCP service's image build (the bin to check).
@@ -521,6 +529,7 @@ def _claimed(build: EnvironmentBuild) -> ClaimedBuild:
         allow_install_scripts=build.allow_install_scripts,
         files=tuple(build.files or ()),
         helper_files=tuple(build.helper_files or ()),
+        daemons=tuple(build.daemons or ()),
         service_runtime_version=build.service_runtime_version,
         mcp_program=build.mcp_program,
     )
@@ -958,6 +967,7 @@ _FROZEN_COLUMNS = (
     EnvironmentBuild.allow_install_scripts,
     EnvironmentBuild.files,
     EnvironmentBuild.helper_files,
+    EnvironmentBuild.daemons,
     EnvironmentBuild.installed,
 )
 
@@ -983,6 +993,8 @@ class SessionImage:
     files: tuple[dict[str, Any], ...] = ()
     # Its helper files.
     helper_files: tuple[dict[str, Any], ...] = ()
+    # Its daemons: what the sandbox of a new session starts.
+    daemons: tuple[dict[str, Any], ...] = ()
 
 
 async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> SessionImage:
@@ -1011,6 +1023,7 @@ async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> 
             using_previous_build=False,
             files=tuple(environment.files or ()),
             helper_files=tuple(environment.helper_files or ()),
+            daemons=tuple(environment.daemons or ()),
         )
     return SessionImage(
         image_hash=active.image_hash,
@@ -1025,6 +1038,7 @@ async def session_image(db: AsyncSession, environment: ExecutionEnvironment) -> 
         using_previous_build=previous,
         files=tuple(active.files or ()),
         helper_files=tuple(active.helper_files or ()),
+        daemons=tuple(active.daemons or ()),
     )
 
 

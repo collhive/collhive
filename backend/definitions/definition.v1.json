@@ -70,7 +70,7 @@
       "description": "What the importing CollHive must support.",
       "properties": {
         "definition_schema": {
-          "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files.",
+          "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons.",
           "minimum": 1,
           "title": "Definition Schema",
           "type": "integer"
@@ -802,6 +802,89 @@
       "title": "StreamKind",
       "type": "string"
     },
+    "WorkspaceDaemonDefinition": {
+      "additionalProperties": false,
+      "description": "One daemon of a workspace: started with the session's sandbox as its own user (never the\nsandbox user), supervised, restarted when it exits, and restarted on purpose when the\nemployee stops a running command.",
+      "properties": {
+        "name": {
+          "description": "Unique within the workspace.",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "command": {
+          "description": "The command to run, as an argv list.",
+          "items": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Command",
+          "type": "array"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceDaemonReady"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the daemon counts as ready once started."
+        },
+        "restart": {
+          "default": "on_failure",
+          "enum": [
+            "on_failure",
+            "never"
+          ],
+          "title": "Restart",
+          "type": "string"
+        },
+        "memory_mib": {
+          "default": 256,
+          "description": "Counted inside the sandbox's memory.",
+          "maximum": 8192,
+          "minimum": 16,
+          "title": "Memory Mib",
+          "type": "integer"
+        },
+        "max_processes": {
+          "default": 64,
+          "description": "Counted inside the sandbox's process limit.",
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Max Processes",
+          "type": "integer"
+        },
+        "env": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Environment variables: plain values, never a secret.",
+          "title": "Env"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "title": "WorkspaceDaemonDefinition",
+      "type": "object"
+    },
     "WorkspaceDefinition": {
       "additionalProperties": false,
       "description": "An execution environment: what its create takes, minus the display name and\n``enabled``.",
@@ -904,6 +987,24 @@
           "maxItems": 32,
           "title": "Helpers",
           "type": "array"
+        },
+        "daemons": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/WorkspaceDaemonDefinition"
+              },
+              "maxItems": 4,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Long-running processes (at most 4) started with every session's sandbox and kept up between tool calls; the tools reach them on localhost. Each session has its own daemons, so one may hold that employee's state. Their memory_mib and max_processes count inside the sandbox's own limits. When a running command is stopped the daemons restart; when it times out they keep running. Needs requires.definition_schema 4. Absent: none; when a record is updated from a newer version, absent removes them.",
+          "title": "Daemons"
         },
         "internet_access": {
           "default": false,

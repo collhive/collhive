@@ -569,6 +569,13 @@ export type Turn = {
    */
   toolResultsCompacted?: boolean;
   /**
+   * The employee stopped this turn while a call ran in a workspace sandbox with background
+   * processes, and the runner restarted them: a stopped turn shows one quiet line. From the
+   * `error` / `response` frame's `workspace_daemons_restarted` or
+   * `MessageRetryOut.workspace_daemons_restarted` (so it survives a reload); never derived.
+   */
+  workspaceDaemonsRestarted?: boolean;
+  /**
    * The stored prompt / answer of this turn could not be decrypted
    * (`MessageOut.unreadable`; its text is empty): the bubble shows one quiet
    * "This message can't be read." line instead. Never derived on the client.

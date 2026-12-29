@@ -62,6 +62,7 @@ the sandbox was lost while it ran.
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -73,6 +74,7 @@ from backend.constants import (
     ENVIRONMENT_SESSION_ENDED_PAGE_SIZE_MAX,
     ENVIRONMENT_SESSION_ENDED_WINDOW_DAYS,
     ENVIRONMENT_SESSION_VIEW_LIST_MAX,
+    SERVICE_DAEMON_STATUS_LOG_CHARS,
 )
 from backend.db.constants import (
     AdminActionStatus,
@@ -84,7 +86,11 @@ from backend.db.constants import (
 )
 from backend.db.models.automations import AutomationRun
 from backend.db.models.configuration import McpServer
-from backend.db.models.environments import EnvironmentSession, ExecutionEnvironment
+from backend.db.models.environments import (
+    EnvironmentBuild,
+    EnvironmentSession,
+    ExecutionEnvironment,
+)
 from backend.db.models.governance import AgentTraceEvent, AuditEvent, AuditToolCallStep
 from backend.db.models.identity import User
 from backend.environments.image import definition_image_hash
@@ -92,11 +98,15 @@ from backend.sandbox_runner.client import (
     SandboxGoneClientError,
     SandboxRunnerError,
     SandboxRunnerNotConfiguredError,
+    SandboxRunnerRequestError,
 )
 from backend.schemas.execution_environments import (
     EnvironmentEndedSessionPage,
     EnvironmentEndedSessionSummary,
     EnvironmentSessionCall,
+    EnvironmentSessionDaemon,
+    EnvironmentSessionDaemonList,
+    EnvironmentSessionDaemonsRestarted,
     EnvironmentSessionDetail,
     EnvironmentSessionEnvironment,
     EnvironmentSessionFileIn,
@@ -113,7 +123,7 @@ from backend.services import environment_sessions as sessions
 from backend.services import sandbox_runners
 from backend.services._session import session
 from backend.services.actor import Actor
-from backend.services.errors import NotFoundError
+from backend.services.errors import ConflictError, NotFoundError
 from backend.telemetry.writer import write_admin_action
 
 # Literal forms (not bind parameters) so the planner can use the partial
@@ -144,9 +154,11 @@ async def list_live_sessions(environment_id: UUID | None = None) -> list[Environ
         stmt = stmt.where(EnvironmentSession.environment_id == environment_id)
     async with session() as db:
         rows = (await db.execute(stmt)).all()
+    with_daemons = await _sessions_with_daemons([(s, env) for s, _server, env, _user in rows])
     return [
         EnvironmentSessionSummary(
             id=s.id,
+            has_daemons=s.id in with_daemons,
             environment=EnvironmentSessionEnvironment(
                 id=server.id, display_name=server.display_name
             ),
@@ -164,6 +176,46 @@ async def list_live_sessions(environment_id: UUID | None = None) -> list[Environ
             lifetime_expires_at=s.started_at + timedelta(seconds=env.max_lifetime_seconds),
         )
         for s, server, env, user in rows
+    ]
+
+
+async def _sessions_with_daemons(pairs: list[tuple[Any, Any]]) -> set[UUID]:
+    """The ids of the sessions whose sandbox started on an image that declares daemons: the
+    build of the session's own ``definition_hash`` carries the daemons it was frozen with (the
+    environment's current ones may have changed since)."""
+    if not pairs:
+        return set()
+    async with session() as db:
+        built = (
+            await db.execute(
+                select(EnvironmentBuild.environment_id, EnvironmentBuild.image_hash).where(
+                    EnvironmentBuild.environment_id.in_({s.environment_id for s, _env in pairs}),
+                    EnvironmentBuild.daemons.is_not(None),
+                )
+            )
+        ).all()
+    have = {(environment_id, image_hash) for environment_id, image_hash in built}
+    return {s.id for s, _env in pairs if (s.environment_id, s.definition_hash) in have}
+
+
+def _clean_log(text: str) -> str:
+    """A daemon's output for the page: control characters (but newline and tab) removed, so a
+    terminal escape in it never reaches a reader, and only the end of it."""
+    cleaned = "".join(c for c in text if c in "\n\t" or (c.isprintable() and c != "\x7f"))
+    return cleaned[-SERVICE_DAEMON_STATUS_LOG_CHARS:]
+
+
+def _daemon_rows(listed: list[Any]) -> list[EnvironmentSessionDaemon]:
+    return [
+        EnvironmentSessionDaemon(
+            name=d.name,
+            state=d.state,
+            generation=d.generation,
+            restart_count=d.restart_count,
+            last_exit_code=d.last_exit_code,
+            log_tail=_clean_log(d.log_tail),
+        )
+        for d in listed
     ]
 
 
@@ -365,6 +417,7 @@ async def _live(sandbox_id: str | None, runner_id: UUID | None) -> EnvironmentSe
     # the sandbox, which the process list would otherwise show.
     processes = await _attempt(client.sandbox_processes(sandbox_id))
     stats = await _attempt(client.sandbox_stats(sandbox_id))
+    daemons = await _attempt(client.list_daemons(sandbox_id))
     errors = [e for e in (stats, processes) if isinstance(e, BaseException)]
     if any(isinstance(e, SandboxGoneClientError) for e in errors):
         return EnvironmentSessionLive(
@@ -387,6 +440,9 @@ async def _live(sandbox_id: str | None, runner_id: UUID | None) -> EnvironmentSe
         if isinstance(processes, BaseException)
         else [SandboxProcessRow(**p.model_dump()) for p in processes.processes],
         processes_truncated=False if isinstance(processes, BaseException) else processes.truncated,
+        daemons=(
+            _daemon_rows(daemons) if not isinstance(daemons, BaseException) and daemons else None
+        ),
         settings=await _own_settings(client, sandbox_id),
     )
 
@@ -468,6 +524,65 @@ async def get_session_detail(session_id: UUID) -> EnvironmentSessionDetail:
         files_out_truncated=out_truncated,
         live=live,
     )
+
+
+async def get_session_daemons(session_id: UUID) -> EnvironmentSessionDaemonList:
+    """The background processes (daemons) of a running sandbox, read from its runner now (state,
+    generation, restarts, last exit code, log tail). ``NotFoundError`` for an unknown id,
+    ``ConflictError`` for a session that ended or a runner that cannot say."""
+    row = await sessions.get_session(session_id)
+    if row is None:
+        raise NotFoundError(_NOT_FOUND)
+    if row.status == EnvironmentSessionStatus.ENDED or row.sandbox_id is None:
+        raise ConflictError("The sandbox is not running.")
+    try:
+        client = await sandbox_runners.client_for_recorded(row.runner_id, allow_disabled=True)
+        listed = await client.list_daemons(row.sandbox_id)
+    except SandboxGoneClientError as exc:
+        raise ConflictError("The sandbox is no longer running on the runner.") from exc
+    except SandboxRunnerError as exc:
+        raise ConflictError(f"The runner could not be reached: {exc}") from exc
+    return EnvironmentSessionDaemonList(id=row.id, daemons=_daemon_rows(listed))
+
+
+async def restart_session_daemons(
+    actor: Actor, session_id: UUID
+) -> EnvironmentSessionDaemonsRestarted:
+    """Restart the background processes (daemons) of a running sandbox: the sandbox and its
+    ``/work`` stay, the commands running keep running, and the next call waits for them to be
+    ready again (and is told they were restarted). ``NotFoundError`` for an unknown id,
+    ``ConflictError`` (409) for a session that ended, a sandbox the runner no longer has, one
+    with no daemons, or a runner that cannot be reached. Audited as
+    ``environment_session_daemons_restarted``."""
+    row = await sessions.get_session(session_id)
+    if row is None:
+        raise NotFoundError(_NOT_FOUND)
+    if row.status == EnvironmentSessionStatus.ENDED or row.sandbox_id is None:
+        raise ConflictError("The sandbox is not running.")
+    try:
+        client = await sandbox_runners.client_for_recorded(row.runner_id, allow_disabled=True)
+        restarted = await client.restart_daemons(row.sandbox_id)
+    except SandboxGoneClientError as exc:
+        raise ConflictError("The sandbox is no longer running on the runner.") from exc
+    except SandboxRunnerRequestError as exc:
+        if exc.status_code == 409:
+            raise ConflictError("The sandbox has no background processes.") from exc
+        raise ConflictError(f"The runner refused the restart: {exc}") from exc
+    except SandboxRunnerError as exc:
+        raise ConflictError(f"The runner could not be reached: {exc}") from exc
+    write_admin_action(
+        admin_user_id=actor.id,
+        action_type=AdminActionType.ENVIRONMENT_SESSION_DAEMONS_RESTARTED,
+        status=AdminActionStatus.CONFIRMED,
+        confirmed_payload={
+            "session_id": str(row.id),
+            "environment_id": str(row.environment_id),
+            "user_id": str(row.user_id),
+            "daemons": [d.name for d in restarted],
+        },
+        tables_written=["environment_sessions"],
+    )
+    return EnvironmentSessionDaemonsRestarted(id=row.id, daemons=_daemon_rows(restarted))
 
 
 def _stop_response(row: sessions.SessionRow, *, stopped: bool) -> EnvironmentSessionStopResponse:

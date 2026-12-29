@@ -47,6 +47,7 @@ from backend.constants import (
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
     SERVICE_STREAMING_FLAG_MIN_CONTEXT_API,
+    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
@@ -209,6 +210,7 @@ def environment_create_body(
         allow_install_scripts=definition.allow_install_scripts,
         files=list(definition.files),
         helper_files=helper_bodies(definition, helper_contents),
+        daemons=list(definition.daemons or []),
         internet_access=definition.internet_access,
         exec_tool_enabled=definition.exec_tool_enabled,
         idle_timeout_seconds=definition.idle_timeout_seconds,
@@ -354,6 +356,7 @@ def _needs(
         allow_install_scripts=definition.allow_install_scripts,
         files=list(definition.files),
         helpers=list(definition.helpers),
+        daemons=[d.name for d in definition.daemons or []],
         internet_access=definition.internet_access,
         cpus=definition.cpus,
         memory_mib=definition.memory_mib,
@@ -575,11 +578,13 @@ async def export_environment(
             version=chosen_version,
             # An export with a tool that has a live view needs the newer format, so an older
             # CollHive refuses it instead of dropping the setting.
-            # An export declares exactly what it needs: helper files need the newest format, a
-            # live view the one before it, else 1.
+            # An export declares exactly what it needs: daemons need the newest format, helper
+            # files the one before it, a live view the one before that, else 1.
             requires=DefinitionRequires(
                 definition_schema=(
-                    WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
+                    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
+                    if environment.daemons
+                    else WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA
                     if helpers
                     else WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA
                     if live_view
@@ -595,6 +600,7 @@ async def export_environment(
             allow_install_scripts=environment.allow_install_scripts,
             files=list(environment.files),
             helpers=helpers,
+            daemons=list(environment.daemons) or None,
             internet_access=environment.internet_access,
             exec_tool_enabled=environment.exec_tool_enabled,
             idle_timeout_seconds=environment.idle_timeout_seconds,

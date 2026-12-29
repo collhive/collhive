@@ -93,7 +93,10 @@ from backend.constants import (
     ENVIRONMENT_TOOL_OUTPUT_MAX_CHARS,
     ENVIRONMENT_WORK_DIR,
     ENVIRONMENT_WRITE_FILE_MAX_BYTES,
+    SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS,
+    SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
     TOOL_RESULT_HEAD_SHARE,
+    WORKSPACE_DAEMONS_RESTARTED_NOTE,
 )
 from backend.conversations.attachments import AttachmentRef, parse_attachment_token
 from backend.db.constants import (
@@ -108,8 +111,10 @@ from backend.environments.context import (
     SessionOwner,
     environment_call_session,
     environment_status_cb,
+    turn_daemons_restarted,
     turn_output_collector,
     turn_session_owner,
+    turn_stop_requested,
 )
 from backend.environments.files import human_size, sanitize_filename
 from backend.environments.helper_sync import HelperSyncError, sync_helpers
@@ -118,6 +123,8 @@ from backend.environments.render import ArgvRenderError, render_argv
 from backend.environments.sandbox_size import SandboxSize
 from backend.environments.sniff import sniff_media_type
 from backend.sandbox_runner.client import (
+    ExecStop,
+    SandboxDaemonNotReadyClientError,
     SandboxGoneClientError,
     SandboxGpuBusyClientError,
     SandboxRunnerClient,
@@ -662,10 +669,26 @@ def _exec_result(response: ExecResponse) -> dict[str, Any]:
         result["note"] = _FORCE_STOP_NOTE.format(why="it ran past its timeout")
     elif response.outcome == "output_limit":
         result["note"] = _FORCE_STOP_NOTE.format(why="it wrote more output than allowed")
+    if response.daemons_restarted:
+        # The workspace's background processes lost their state since the last call: said first,
+        # so the model sees it before anything else in the result.
+        names = ", ".join(f"«{n}»" for n in response.daemons_restarted)
+        restarted = WORKSPACE_DAEMONS_RESTARTED_NOTE.format(names=names)
+        return {
+            "note": "\n".join(filter(None, [restarted, result.get("note")])),
+            **{k: v for k, v in result.items() if k != "note"},
+        }
     return result
 
 
 def _request_refusal(env: EnvironmentRuntime, exc: SandboxRunnerRequestError, path: str) -> str:
+    if isinstance(exc, SandboxDaemonNotReadyClientError):
+        # Nothing ran. The model is told which background process, why, and how it ended.
+        tail = exc.log_tail.strip()[-SERVICE_DAEMON_ERROR_LOG_TAIL_CHARS:]
+        return (
+            f"The «{exc.daemon}» background process of the «{env.display_name}» workspace is not "
+            f"ready ({exc.state}): {exc.detail}" + (f"\nIts last output:\n{tail}" if tail else "")
+        )
     if exc.status_code == 404:
         return f"No such file: {path!r}."
     if exc.status_code == 413:
@@ -709,11 +732,43 @@ async def _run(
     client = await runners.client_for_recorded(row.runner_id, allow_disabled=False)
     if tool != EnvironmentBuiltinTool.READ_FILE:
         await client.heartbeat(sandbox_id)  # a 410 here: gone before the call
+        has_daemons = await _has_daemons(row)
+        wanted = turn_stop_requested.get()
+        # Only a command of a chat turn in a sandbox with daemons can be stopped on purpose.
+        stop = ExecStop(wanted=wanted) if has_daemons and wanted is not None else None
         try:
-            return await _run_call(client, env, tool, args, sandbox_id, live, row.runner_id)
+            return await _run_call(
+                client,
+                env,
+                tool,
+                args,
+                sandbox_id,
+                live,
+                row.runner_id,
+                stop=stop,
+                daemons=has_daemons,
+            )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
+        except asyncio.CancelledError:
+            # The employee's Stop was told to the runner (see `ExecStop`), which restarts
+            # the sandbox's background processes and says so: only then does the turn's
+            # closing line (the bubble's quiet note) claim it.
+            if stop is not None and stop.daemons_restarted:
+                cell = turn_daemons_restarted.get()
+                if cell is not None:
+                    cell[0] = True
+            raise
     return await _run_call(client, env, tool, args, sandbox_id)
+
+
+async def _has_daemons(row: SessionRow) -> bool:
+    """Whether the session's sandbox was started with daemons (its image's)."""
+    try:
+        return await sessions.session_has_daemons(row.environment_id, row.definition_hash)
+    except Exception:  # noqa: BLE001 - never costs the call
+        logger.warning("could not tell whether the call's sandbox has daemons", exc_info=True)
+        return False
 
 
 async def _run_call(
@@ -724,6 +779,9 @@ async def _run_call(
     sandbox_id: str,
     live: live_view.LiveCall | None = None,
     runner_id: Any = None,
+    *,
+    stop: ExecStop | None = None,
+    daemons: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -769,6 +827,12 @@ async def _run_call(
     # Only a DECLARED tool with its live view on streams: the exec tool (and so a helper run
     # through it) never carries a spec, so it never gets a channel.
     spec = live.spec if live is not None and tool != EnvironmentBuiltinTool.EXEC else None
+    # What only a sandbox with daemons needs, so any other call is the request it always was.
+    daemon_options: dict[str, Any] = {}
+    if stop is not None:
+        daemon_options["stop"] = stop
+    if daemons:
+        daemon_options["daemons"] = True
     try:
         if spec is not None:
             await live_view.announce(
@@ -780,11 +844,21 @@ async def _run_call(
                 runner_id=runner_id,
                 sandbox_id=sandbox_id,
                 timeout_seconds=timeout,
+                # The command may first wait for the workspace's daemons (outside its time).
+                daemon_wait_seconds=SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS if daemons else 0.0,
             )
-            response = await client.exec(sandbox_id, argv, timeout, stream=spec)
+            response = await client.exec(
+                sandbox_id, argv, timeout, stream=spec, declared=True, **daemon_options
+            )
             live.summary = response.stream  # type: ignore[union-attr]
         else:
-            response = await client.exec(sandbox_id, argv, timeout)
+            response = await client.exec(
+                sandbox_id,
+                argv,
+                timeout,
+                declared=tool != EnvironmentBuiltinTool.EXEC,
+                **daemon_options,
+            )
     except SandboxRunnerRequestError as exc:
         raise ModelRetry(_request_refusal(env, exc, "")) from exc
     return _exec_result(response), response.outcome == "sandbox_destroyed"

@@ -19,6 +19,7 @@ The runner itself trusts the numbers CollHive sends and checks only the absolute
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -34,6 +35,7 @@ from backend.environments.sandbox_size import (
     SandboxSize,
     bounds_refusal,
     cpus_text,
+    daemons_refusal,
     effective_size,
     fit_refusal,
     implicit_sizes,
@@ -99,6 +101,9 @@ class Asked:
     cpus: int | None = None
     memory_mib: int | None = None
     work_mib: int | None = None
+    # An environment's daemons (their stored JSON): counted inside the sandbox, so the size must
+    # leave room for them.
+    daemons: tuple[Any, ...] = ()
 
 
 def _resolved(sizes: RunnerSizes, asked: Asked) -> SandboxSize:
@@ -139,9 +144,12 @@ async def check_environment_size(
         rule = memory_rule_refusal(size)
         if rule is not None:
             raise sandbox_runners.refusal("work_space_too_large", "work_mib", f"«{name}»: {rule}")
+        too_big = daemons_refusal(name, size, asked.daemons)
+        if too_big is not None:
+            raise sandbox_runners.refusal(too_big.code, too_big.field, too_big.message)
         return None
     size = _resolved(sizes, asked)
-    found = fit_refusal(sizes, name, size)
+    found = fit_refusal(sizes, name, size, daemons=asked.daemons)
     if found is not None:
         raise sandbox_runners.refusal(
             found.code, found.field, found.message, runner_id=found.runner_id
@@ -202,19 +210,21 @@ async def runner_misfits(
                 ExecutionEnvironment.cpus,
                 ExecutionEnvironment.memory_mib,
                 ExecutionEnvironment.work_mib,
+                ExecutionEnvironment.daemons,
             )
             .join(McpServer, McpServer.id == ExecutionEnvironment.id)
             .where(on_runner(ExecutionEnvironment.runner_id))
             .order_by(func.lower(McpServer.display_name), McpServer.id)
         )
     ).all()
-    for env_id, name, cpus, memory_mib, work_mib in envs:
+    for env_id, name, cpus, memory_mib, work_mib, env_daemons in envs:
         asked = Asked(cpus, memory_mib, work_mib)
         problem = fit_refusal(
             new,
             name,
             _resolved(new, asked),
             advice=False,
+            daemons=env_daemons,
         )
         if problem is not None:
             found.append(Misfit("environment", env_id, name, problem.message))
@@ -326,7 +336,7 @@ async def environment_start_size(
     size = _resolved(sizes, asked)
     # No advice: the caller words what happens next (an employee is told to ask an
     # administrator; an admin's test run adds where to raise the maximum).
-    found = fit_refusal(sizes, name, size, advice=False)
+    found = fit_refusal(sizes, name, size, advice=False, daemons=asked.daemons)
     if found is not None:
         return None, found.message
     return size, None

@@ -58,6 +58,7 @@ from backend.db.constants import (
 from backend.db.models.automations import AutomationRun
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import (
+    EnvironmentBuild,
     EnvironmentSession,
     EnvironmentTool,
     ExecutionEnvironment,
@@ -124,6 +125,8 @@ class EnvironmentRuntime:
     files: tuple[dict[str, Any], ...] = ()
     # The helper files of the image the session starts on.
     helper_files: tuple[dict[str, Any], ...] = ()
+    # The daemons of the image the session starts on: its sandbox starts them.
+    daemons: tuple[dict[str, Any], ...] = ()
     # True while this is an earlier build's image, because the environment's
     # current definition has no usable build yet.
     using_previous_build: bool = False
@@ -141,6 +144,25 @@ class EnvironmentRuntime:
     # The limits of every streaming tool of the environment.
     stream_max_fps: int = DEFAULT_STREAM_MAX_FPS
     stream_max_frame_bytes: int = DEFAULT_STREAM_MAX_FRAME_BYTES
+
+
+async def session_has_daemons(environment_id: UUID, definition_hash: str) -> bool:
+    """Whether the sandbox of a session started on an image that declares daemons: the build of
+    the session's own ``definition_hash`` carries the daemons it was frozen with (the
+    environment's current ones may have changed since)."""
+    async with session() as db:
+        found = (
+            await db.execute(
+                select(EnvironmentBuild.id)
+                .where(
+                    EnvironmentBuild.environment_id == environment_id,
+                    EnvironmentBuild.image_hash == definition_hash,
+                    EnvironmentBuild.daemons.is_not(None),
+                )
+                .limit(1)
+            )
+        ).first()
+    return found is not None
 
 
 @dataclass(frozen=True)
@@ -306,6 +328,7 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             allow_install_scripts=image.allow_install_scripts,
             files=image.files,
             helper_files=image.helper_files,
+            daemons=image.daemons,
             using_previous_build=image.using_previous_build,
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
@@ -523,12 +546,18 @@ async def start_size(
         server = await db.get(McpServer, environment_id)
         if environment is None or server is None:
             return None, None
+        # The daemons the session would start with are those of the image it starts on (a
+        # newer definition's may not be built yet), never the environment's current ones.
+        image = await session_image(db, environment)
         return await sandbox_sizes.environment_start_size(
             db,
             name=server.display_name,
             runner_id=runner_id,
             asked=sandbox_sizes.Asked(
-                environment.cpus, environment.memory_mib, environment.work_mib
+                environment.cpus,
+                environment.memory_mib,
+                environment.work_mib,
+                tuple(image.daemons),
             ),
         )
 
@@ -651,12 +680,16 @@ async def reserve(
         # The size this session starts with, resolved on the runner it starts on and kept in its
         # row. Refused, never started smaller than configured.
         start_runner_id = await sandbox_runners.effective_runner_id(db, environment.runner_id)
+        image = await session_image(db, environment)  # its daemons, not the environment's now
         size, too_small = await sandbox_sizes.environment_start_size(
             db,
             name=(await db.get(McpServer, environment_id)).display_name,
             runner_id=start_runner_id,
             asked=sandbox_sizes.Asked(
-                environment.cpus, environment.memory_mib, environment.work_mib
+                environment.cpus,
+                environment.memory_mib,
+                environment.work_mib,
+                tuple(image.daemons),
             ),
         )
         if too_small is not None:

@@ -62,6 +62,7 @@ from backend.constants import (
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
 )
@@ -246,7 +247,23 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     _check_files_context_api(definition)
     _check_stream(definition)
     _check_helpers_version(definition)
+    _check_workspace_daemons_version(definition)
     return definition
+
+
+def _check_workspace_daemons_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """A workspace with ``daemons`` declares ``definition_schema`` 4 or more, so an older
+    CollHive says "needs a newer CollHive" instead of failing on an unknown field."""
+    if not isinstance(definition, WorkspaceDefinition) or definition.daemons is None:
+        return
+    declared = definition.requires.definition_schema
+    if declared < WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.definition_schema",
+            f"requires.definition_schema must be {WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA} or "
+            f"more for a workspace with daemons (it declares {declared}).",
+        )
 
 
 def _check_helpers_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:

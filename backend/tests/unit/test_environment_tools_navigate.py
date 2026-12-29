@@ -47,6 +47,11 @@ CASES = {
         {"route": f"{LIST}/{ENV_ID}"},
         [NavigateTo(route=f"{LIST}/{ENV_ID}")],
     ),
+    "update_environment_daemons": ({"id": ENV_ID}, [NavigateTo(route=f"{LIST}/{ENV_ID}")]),
+    "restart_environment_session_daemons": (
+        {"id": SESSION_ID},
+        [NavigateTo(route=f"{LIST}/sandboxes/{SESSION_ID}")],
+    ),
     "stop_environment_session": (
         {"id": SESSION_ID, "environment_id": ENV_ID},
         [NavigateTo(route=f"{LIST}/sandboxes/{SESSION_ID}")],

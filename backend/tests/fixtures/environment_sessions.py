@@ -32,6 +32,7 @@ from backend.sandbox_runner.schemas import (
     BuildImageRequest,
     BuildImageResponse,
     CreateSandboxRequest,
+    DaemonInfo,
     ExecResponse,
     FileListEntry,
     FileListResponse,
@@ -60,6 +61,10 @@ class SessionRunner:
         self.installed: dict[str, list[list[str]]] = {}
         self.protected: list[str] = []
         self.created: list[CreateSandboxRequest] = []
+        # The explicit stops sent for a cancelled command, and what the runner answers to them
+        # (whether it restarted the daemons).
+        self.stops_sent: list[str] = []
+        self.restart_on_stop = True
         self.execs: list[tuple[str, list[str], float]] = []
         self.removed: list[str] = []
         self.heartbeats: list[str] = []
@@ -115,6 +120,13 @@ class SessionRunner:
                 )
             ]
         )
+        # Whether each exec was a declared tool's, in the order of ``execs``; an error every exec
+        # raises (a daemon that is not ready).
+        self.declared: list[bool] = []
+        self.exec_error: Exception | None = None
+        # A sandbox's daemons as the runner reports them, and what an admin's restart answers.
+        self.daemon_list: list[DaemonInfo] = []
+        self.restarted_daemons: list[str] = []
         self.stats_error: Exception | None = None
         self.processes_error: Exception | None = None
         self._next = 0
@@ -225,10 +237,36 @@ class SessionRunner:
             self.kill(sandbox_id)
             raise SandboxGoneClientError("sandbox gone")
 
-    async def exec(self, sandbox_id: str, argv: list[str], timeout: float) -> ExecResponse:
+    async def exec(
+        self,
+        sandbox_id: str,
+        argv: list[str],
+        timeout: float,
+        *,
+        declared: bool = False,
+        stream=None,
+        stop=None,
+        daemons: bool = False,
+    ) -> ExecResponse:
+        """What the real client does with a `stop`: when the call is cancelled and the caller
+        says it is the employee's Stop, the runner is told, and its answer is recorded."""
+        try:
+            return await self._exec(sandbox_id, argv, timeout, declared=declared)
+        except asyncio.CancelledError:
+            if stop is not None and stop.wanted():
+                self.stops_sent.append(stop.call_id)
+                stop.daemons_restarted = self.restart_on_stop
+            raise
+
+    async def _exec(
+        self, sandbox_id: str, argv: list[str], timeout: float, *, declared: bool = False
+    ) -> ExecResponse:
         await self._seen("exec")
         self._alive(sandbox_id)
         self.execs.append((sandbox_id, argv, timeout))
+        self.declared.append(declared)
+        if self.exec_error is not None:
+            raise self.exec_error
         self._maybe_lost(sandbox_id)
         if argv[:2] == ["/bin/sh", "-c"] and argv[2].startswith('[ -d "$2" ]'):
             # The delivery move: `mv -- $1 $2/$4/$3` (see dispatch._MOVE_SCRIPT).
@@ -317,6 +355,19 @@ class SessionRunner:
             raise self.stats_error
         self._alive(sandbox_id)
         return self.stats
+
+    async def list_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        await self._seen("list_daemons")
+        self._alive(sandbox_id)
+        return self.daemon_list
+
+    async def restart_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        await self._seen("restart_daemons")
+        self._alive(sandbox_id)
+        if not self.daemon_list:
+            raise SandboxRunnerRequestError(409, "the sandbox has no daemons")
+        self.restarted_daemons.append(sandbox_id)
+        return self.daemon_list
 
     async def sandbox_processes(self, sandbox_id: str) -> ProcessList:
         await self._seen("sandbox_processes")

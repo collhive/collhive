@@ -194,8 +194,10 @@ from backend.environments.context import (
     OutputCollector,
     SessionOwner,
     environment_status_cb,
+    turn_daemons_restarted,
     turn_output_collector,
     turn_session_owner,
+    turn_stop_requested,
 )
 from backend.identity.tokens import OAuthTransientError
 from backend.mcp_client.client import McpCallError
@@ -1654,6 +1656,10 @@ async def _process_turn_once(
         # True once the answer is stored: a failure after that point is not
         # retryable (the prompt is answered; a retry would be refused).
         answer_stored = False
+        # A Stop that reaches a call in a sandbox with background processes restarts them: the
+        # dispatch sets this (``environment_dispatch``'s cancel path), the closing frames and the
+        # stopped trace row say so, and the bubble shows one quiet line.
+        daemons_restarted: list[bool] = [False]
 
         def _queue_turn_error(code: str, detail: str) -> None:
             nonlocal turn_error_code, turn_error_type
@@ -1680,6 +1686,7 @@ async def _process_turn_once(
                     wrote_tools=dispatched_writes.labels,
                     retryable=False if answer_stored else None,
                     skills_changed=collector.skills_changed,
+                    workspace_daemons_restarted=code == "stopped" and daemons_restarted[0],
                 )
             )
 
@@ -1770,6 +1777,8 @@ async def _process_turn_once(
                 # (their sizes are unknown here, so they weigh nothing).
                 collector.carried = [(i, 0) for i in resume_seed.delivered_files]
         status_cb_token = environment_status_cb.set(partial(_turn_send, websocket))
+        daemons_token = turn_daemons_restarted.set(daemons_restarted)
+        stop_token = turn_stop_requested.set(lambda: ctx.stop_requested)
 
         # The turn's heartbeat on its prompt, from a task of its
         # own (own short session per beat, never this turn's `db`), so a ↻
@@ -2437,7 +2446,11 @@ async def _process_turn_once(
                 TURN_STOPPED_TRACE_SEQUENCE,
                 TraceEventType.TURN_STOPPED,
                 "chat",
-                {"phase": stop_phase, "calls": len(gathered_turn.calls)},
+                {
+                    "phase": stop_phase,
+                    "calls": len(gathered_turn.calls),
+                    **({"workspace_daemons_restarted": True} if daemons_restarted[0] else {}),
+                },
             )
             if stop_phase == "writing":
                 # The partial text is kept as the answer, marked stopped: the
@@ -2520,6 +2533,8 @@ async def _process_turn_once(
             turn_session_owner.reset(owner_token)
             turn_output_collector.reset(collector_token)
             environment_status_cb.reset(status_cb_token)
+            turn_daemons_restarted.reset(daemons_token)
+            turn_stop_requested.reset(stop_token)
             turn_dispatched_writes.reset(writes_token)
             turn_gathered.reset(gathered_token)
             turn_models.reset(models_token)
@@ -2802,6 +2817,7 @@ async def _process_turn_once(
                     "cut_off": True,
                     "cut_off_reason": CutOffReason.STOPPED.value,
                     "tool_results_compacted": gathered_turn.tool_results_compacted,
+                    "workspace_daemons_restarted": daemons_restarted[0],
                     "user_message_id": str(user_message_id),
                     "wrote_tools": dispatched_writes.labels,
                 },
@@ -3523,6 +3539,7 @@ def _error_frame(
     wrote_tools: list[str] | None = None,
     retryable: bool | None = None,
     skills_changed: bool = False,
+    workspace_daemons_restarted: bool = False,
 ) -> dict:
     """Every `error` frame this endpoint sends (``ErrorFrame``'s shape).
 
@@ -3532,7 +3549,7 @@ def _error_frame(
     for a failure before the prompt was stored). *retryable* overrides the
     code's class in one case only: a failure after the turn's answer was
     stored is never retryable."""
-    return {
+    frame = {
         "type": "error",
         "code": code,
         "detail": detail,
@@ -3541,6 +3558,11 @@ def _error_frame(
         "skills_changed": skills_changed,
         "user_message_id": str(user_message_id) if user_message_id is not None else None,
     }
+    if workspace_daemons_restarted:
+        # Only a stopped turn's frame, and only when the runner restarted the daemons: every
+        # other error frame is what it always was.
+        frame["workspace_daemons_restarted"] = True
+    return frame
 
 
 async def _build_attachment_refs(

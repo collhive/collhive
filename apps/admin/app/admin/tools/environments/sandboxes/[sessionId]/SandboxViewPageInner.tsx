@@ -16,6 +16,7 @@ import {
   sandboxName,
 } from "@/lib/runningSandboxes";
 import { SandboxActivity } from "../../_components/SandboxActivity";
+import { SandboxDaemons } from "../../_components/SandboxDaemons";
 import { SandboxEndedNotice } from "../../_components/SandboxEndedNotice";
 import { SandboxFiles } from "../../_components/SandboxFiles";
 import { SandboxOverview } from "../../_components/SandboxOverview";
@@ -139,6 +140,7 @@ export function SandboxViewPageInner({ sessionId }: { sessionId: string }) {
       {ended && <SandboxEndedNotice detail={detail} />}
       <SandboxOverview detail={detail} />
       {!ended && detail.live && <SandboxResources live={detail.live} />}
+      {!ended && detail.live && <SandboxDaemons detail={detail} onRestarted={refresh} />}
       {!ended && detail.live && <SandboxProcesses live={detail.live} />}
       <SandboxActivity detail={detail} />
       <SandboxFiles detail={detail} />

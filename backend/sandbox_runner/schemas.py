@@ -337,6 +337,13 @@ class CreateSandboxRequest(_Request):
     # picks one free GPU of that vendor, or refuses 409 `gpu_busy`; CollHive sends the field only
     # when it is not `none`, so a runner that predates GPU sandboxes still serves the rest.
     gpu: Literal["none", "any", "nvidia", "amd", "intel"] = "none"
+    # An ENVIRONMENT sandbox's daemons (a service's are in `service`): started with the sandbox
+    # as their own uids and supervised by the runner. Absent = none; CollHive sends the field
+    # only for an environment that declares some, so a runner that predates it still serves the
+    # rest. Their memory and processes are counted inside the sandbox's own limits.
+    daemons: list[ServiceDaemon] | None = Field(
+        default=None, min_length=1, max_length=SERVICE_DAEMONS_MAX
+    )
 
     @model_validator(mode="after")
     def _idle_within_lifetime(self) -> CreateSandboxRequest:
@@ -346,6 +353,11 @@ class CreateSandboxRequest(_Request):
             raise ValueError("egress needs internet_access")
         if self.service is not None and self.gpu != "none":
             raise ValueError("a service sandbox gets no GPU")
+        if self.daemons is not None:
+            if self.service is not None:
+                raise ValueError("a service's daemons are in `service`")
+            if len({d.name for d in self.daemons}) != len(self.daemons):
+                raise ValueError("daemon names must be unique")
         if self.service is not None and (
             self.cpus != DEFAULT_SANDBOX_CPUS
             or self.memory_mib != DEFAULT_SANDBOX_MEMORY_MIB
@@ -430,6 +442,13 @@ class ExecRequest(_Request):
     timeout: float = Field(gt=0, le=ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS)
     # An environment tool that may stream (sent only for one that does).
     stream: StreamSpec | None = None
+    # A DECLARED tool's call: it fails, 409 `daemon_not_ready`, while a daemon of the sandbox is
+    # `exhausted` or will not run again; `exec` and the file tools still run then, so the model
+    # can look at what is wrong. Sent only when true.
+    declared: bool = False
+    # The caller's name for this command, so it can be stopped on purpose (`POST
+    # /sandboxes/{id}/exec/{call_id}/cancel`). Sent only for a sandbox with daemons.
+    call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
 
     @model_validator(mode="after")
     def _items_bounded(self) -> ExecRequest:
@@ -438,6 +457,13 @@ class ExecRequest(_Request):
         if not self.argv[0] or self.argv[0].startswith("-"):
             raise ValueError("argv[0] is the program: it must be non-empty and not start with '-'")
         return self
+
+
+class ExecCancelResponse(BaseModel):
+    # stopped: the command was still running (or waiting for the daemons) and was stopped.
+    # daemons_restarted: the sandbox's daemons were restarted because of it.
+    stopped: bool
+    daemons_restarted: bool
 
 
 class ExecResponse(BaseModel):
@@ -451,6 +477,10 @@ class ExecResponse(BaseModel):
     stderr: str
     # What the command streamed; None for one that had no stream spec.
     stream: StreamSummary | None = None
+    # The names of the daemons that were restarted since the last call that was told (a
+    # force-stop, a crash, an admin's restart, a runner restart): the result then starts with a
+    # note. None for a sandbox without daemons, or when nothing was restarted.
+    daemons_restarted: list[str] | None = None
 
 
 class SessionSpec(_Request):
@@ -515,6 +545,8 @@ DaemonStateName = Literal["starting", "ready", "restarting", "exhausted", "stopp
 class DaemonBrief(BaseModel):
     name: str
     state: DaemonStateName
+    # How many times this daemon was started (1 for its first start).
+    generation: int | None = None
 
 
 class DaemonInfo(DaemonBrief):
@@ -635,6 +667,9 @@ class BuildImageRequest(_Request):
     files: list[BuildFile] = Field(default=[], max_length=ENVIRONMENT_MAX_FILES)
     # A workspace's helper files (never on a service image). Re-checked here, part of the hash.
     helpers: list[BuildHelper] = Field(default=[], max_length=HELPER_FILES_MAX_COUNT)
+    # A workspace's daemons (never on a service image): nothing of them reaches the Dockerfile,
+    # but they are part of the hash, so the runner checks the hash against them too.
+    daemons: list[ServiceDaemon] = Field(default=[], max_length=SERVICE_DAEMONS_MAX)
 
     @model_validator(mode="after")
     def _definition_valid(self) -> BuildImageRequest:
@@ -677,6 +712,8 @@ class BuildImageRequest(_Request):
             check_helpers([h.model_dump() for h in self.helpers])
         except HelperFileError as exc:
             raise ValueError(str(exc)) from exc
+        if self.daemons and self.service_runtime_version is not None:
+            raise ValueError("a service image has no daemons (they are its revision's)")
         expected = image_hash(
             self.base_image,
             self.packages,
@@ -689,6 +726,7 @@ class BuildImageRequest(_Request):
             mcp_program=self.mcp_program,
             files=[f.model_dump() for f in self.files],
             helpers=[h.model_dump() for h in self.helpers],
+            daemons=[d.model_dump(mode="json", exclude_none=True) for d in self.daemons],
         )
         if expected != self.image_hash:
             raise ValueError("image_hash is not the hash of this definition")

@@ -9,8 +9,9 @@ runner's maximum and refuses - never clamps - a record that does not fit, naming
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from backend.constants import (
     DEFAULT_SANDBOX_CPUS,
@@ -25,6 +26,7 @@ from backend.constants import (
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
 )
+from backend.schemas.workspace_daemons import daemons_limits_refusal
 
 
 class Refusal(NamedTuple):
@@ -212,6 +214,19 @@ def too_large_message(
     return f"{text} {RAISE_MAXIMUM_ADVICE}" if advice else text
 
 
+def daemons_refusal(
+    record_name: str, size: SandboxSize, daemons: Iterable[Mapping[str, Any]] | None
+) -> Refusal | None:
+    """A workspace's daemons count inside its sandbox: they must leave at least
+    ``WORKSPACE_DAEMONS_MIN_FREE_MEMORY_MIB`` of the memory and ``..._FREE_PROCESSES`` of the
+    processes for its commands (``backend/schemas/workspace_daemons.py``)."""
+    found = daemons_limits_refusal(daemons, memory_mib=size.memory_mib)
+    if found is None:
+        return None
+    field, message = found
+    return Refusal("daemons_too_large", field, f"«{record_name}»: {message}")
+
+
 def fit_refusal(
     sizes: RunnerSizes,
     record_name: str,
@@ -219,10 +234,12 @@ def fit_refusal(
     *,
     check: tuple[str, ...] = SIZE_FIELDS,
     advice: bool = True,
+    daemons: Iterable[Mapping[str, Any]] | None = None,
 ) -> Refusal | None:
     """Why a record of effective *size* does not fit on a runner: the first problem, else None.
     The maximum applies to every field of *check*; the memory rule (work space + /tmp leave
-    768 MiB) to the effective size, whatever the record sets itself."""
+    768 MiB) to the effective size, whatever the record sets itself; a workspace's *daemons*
+    (their stored JSON) must leave room for its commands inside that size."""
     over = exceeds(size, sizes.maximum, check=check)
     if over:
         return Refusal(
@@ -243,4 +260,4 @@ def fit_refusal(
         message = memory_rule_refusal(size)
         if message is not None:
             return Refusal("work_space_too_large", "work_mib", f"«{record_name}»: {message}")
-    return None
+    return daemons_refusal(record_name, size, daemons)

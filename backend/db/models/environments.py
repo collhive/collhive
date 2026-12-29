@@ -146,6 +146,11 @@ _HELPER_ENTRY = (
     f'&& @.path like_regex "^{_HELPER_NAME}(/{_HELPER_NAME}){{0,3}}$" '
     '&& !(@.path like_regex "^.{201}")'
 )
+# NULL: none; else 1 to 4 daemons (the fields are the service layer's, migration 0217).
+DAEMONS_CHECK = (
+    "daemons IS NULL OR (jsonb_typeof(daemons) = 'array' AND jsonb_array_length(daemons) "
+    "BETWEEN 1 AND 4)"
+)
 HELPER_FILES_CHECK = (
     "jsonb_typeof(helper_files) = 'array' "
     f"AND jsonb_array_length(helper_files) <= {HELPER_FILES_MAX_COUNT} "
@@ -374,6 +379,9 @@ class ExecutionEnvironment(Base):
     helper_files = sa.Column(
         JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
     )
+    # Migration 0217: the daemons, the JSON of WorkspaceDaemonDefinition per daemon (at most 4);
+    # NULL: none. Started with every session's sandbox (backend/schemas/workspace_daemons.py).
+    daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
     # Egress off by default.
     internet_access = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
@@ -465,6 +473,7 @@ class ExecutionEnvironment(Base):
         sa.CheckConstraint(sql_in("gpu", EnvironmentGpu), name="ck_execution_environments_gpu"),
         sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
         sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_execution_environments_helper_files"),
+        sa.CheckConstraint(DAEMONS_CHECK, name="ck_execution_environments_daemons"),
         *sandbox_size_checks("execution_environments", ("cpus", "memory_mib", "work_mib")),
         sa.CheckConstraint(
             f"helper_max_count BETWEEN {ENVIRONMENT_HELPER_MAX_COUNT_MIN} "
@@ -666,6 +675,8 @@ class EnvironmentBuild(Base):
     helper_files = sa.Column(
         JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb")
     )
+    # Migration 0217: the daemons the sandboxes of this image start, frozen (NULL: none).
+    daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
     installed = sa.Column(JSONB, nullable=True)
     status = sa.Column(
         sa.Text,
@@ -701,6 +712,7 @@ class EnvironmentBuild(Base):
         sa.CheckConstraint(
             "jsonb_typeof(helper_files) = 'array'", name="ck_environment_builds_helper_files"
         ),
+        sa.CheckConstraint(DAEMONS_CHECK, name="ck_environment_builds_daemons"),
         sa.CheckConstraint(
             "(status IN ('queued', 'running')) = (finished_at IS NULL)",
             name="ck_environment_builds_finished",

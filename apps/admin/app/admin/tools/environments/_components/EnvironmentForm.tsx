@@ -20,6 +20,7 @@ import {
   validateEnvironmentDraft,
 } from "@/lib/executionEnvironments";
 import { refusalRunnerId } from "@/lib/sandboxRefusal";
+import { EnvironmentDaemonsCard } from "./EnvironmentDaemonsCard";
 import { EnvironmentFilesCard } from "./EnvironmentFilesCard";
 import { EnvironmentSettingsFields } from "./EnvironmentSettingsFields";
 import { EnvironmentSizeCard } from "./EnvironmentSizeCard";
@@ -222,6 +223,7 @@ export function EnvironmentForm({
           <LanguagePackagesCard draft={draft} errors={errors} onChange={update} />
 
           <EnvironmentFilesCard draft={draft} errors={errors} onChange={update} />
+          <EnvironmentDaemonsCard draft={draft} errors={errors} onChange={update} />
 
           <Card header={{ title: "Sessions" }}>
             <EnvironmentSettingsFields draft={draft} errors={errors} onChange={update} />

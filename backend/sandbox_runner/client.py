@@ -37,9 +37,11 @@ sessions through it; the chat path's environment tools
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import ssl
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
@@ -58,11 +60,15 @@ from backend.constants import (
     SANDBOX_RUNNER_BUILD_TIMEOUT_MARGIN_SECONDS,
     SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
     SANDBOX_RUNNER_CONNECT_TIMEOUT_SECONDS,
+    SANDBOX_RUNNER_EXEC_CANCEL_REQUEST_SECONDS,
     SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
+    SANDBOX_RUNNER_FILE_REQUEST_EXTRA_SECONDS,
     SANDBOX_RUNNER_HEALTH_TIMEOUT_SECONDS,
     SANDBOX_RUNNER_INSPECT_TIMEOUT_SECONDS,
     SANDBOX_RUNNER_NOT_CONFIGURED_MESSAGE,
     SERVICE_CALL_CLIENT_MARGIN_SECONDS,
+    SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS,
+    WORKSPACE_DAEMON_FILE_WAIT_SECONDS,
     EnvironmentGpu,
 )
 from backend.sandbox_runner.schemas import (
@@ -82,6 +88,7 @@ from backend.sandbox_runner.schemas import (
     DaemonInfo,
     DaemonList,
     EnvironmentImagesRemoved,
+    ExecCancelResponse,
     ExecRequest,
     ExecResponse,
     FileListResponse,
@@ -487,6 +494,14 @@ class SandboxSessionBusyClientError(SandboxBusyClientError):
     still running."""
 
 
+# A file tool's request: the runner may first wait for the daemons, then do the operation.
+_FILE_REQUEST_TIMEOUT_SECONDS = (
+    WORKSPACE_DAEMON_FILE_WAIT_SECONDS
+    + SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS
+    + SANDBOX_RUNNER_FILE_REQUEST_EXTRA_SECONDS
+)
+
+
 def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     """The create request as sent. An absent rule stays absent, so a request without one is
     byte-for-byte what it was before egress rules; the threads per call are sent
@@ -514,6 +529,9 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # runner that predates sizes still serves every record that leaves them unset.
     if service is not None and service.get("cpus") == DEFAULT_SANDBOX_CPUS:
         del service["cpus"]
+    # The workspace's daemons likewise: absent, never null, when it has none.
+    if not body.get("daemons"):
+        body.pop("daemons", None)
     # The GPU is sent only when an environment asks for one.
     if body.get("gpu") == EnvironmentGpu.NONE:
         del body["gpu"]
@@ -525,6 +543,17 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
         if body.get(name) == today:
             del body[name]
     return body
+
+
+@dataclass
+class ExecStop:
+    """The employee's Stop of one command: *wanted* says (when the call is cancelled) whether the
+    cancellation is that Stop and not a shutdown or an automation's end; *call_id* names the
+    command to the runner; *daemons_restarted* is what the runner answered (never assumed)."""
+
+    wanted: Callable[[], bool]
+    call_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    daemons_restarted: bool = False
 
 
 class OpenedStream:
@@ -546,6 +575,36 @@ class OpenedStream:
             await self._response.aclose()
         finally:
             await self._http.aclose()
+
+
+def _as_not_ready(exc: SandboxRunnerRequestError) -> SandboxRunnerRequestError:
+    """*exc* itself, or the `daemon_not_ready` error it is."""
+    return _daemon_not_ready(exc) or exc
+
+
+def _daemon_not_ready(exc: SandboxRunnerRequestError) -> SandboxDaemonNotReadyClientError | None:
+    """The 409 `daemon_not_ready` a runner answers when a call cannot run because a daemon is not
+    ready (or will not run again), else None."""
+    detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+    if not (
+        exc.status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("code") == DAEMON_NOT_READY_CODE
+    ):
+        return None
+    listed = detail.get("daemons")
+    return SandboxDaemonNotReadyClientError(
+        str(detail.get("message", "")),
+        daemon=str(detail.get("daemon", "")),
+        state=str(detail.get("state", "")),
+        log_tail=str(detail.get("log_tail", "")),
+        states={
+            str(d.get("name")): str(d.get("state"))
+            for d in (listed if isinstance(listed, list) else [])
+            if isinstance(d, dict)
+        },
+        body=exc.body,
+    )
 
 
 class SandboxRunnerClient:
@@ -675,7 +734,7 @@ class SandboxRunnerClient:
             BuildImageResponse,
             "POST",
             "/images/build",
-            json=request.model_dump(),
+            json=request.model_dump(exclude=None if request.daemons else {"daemons"}),
             timeout=ENVIRONMENT_BUILD_TIMEOUT_SECONDS + SANDBOX_RUNNER_BUILD_TIMEOUT_MARGIN_SECONDS,
         )
 
@@ -805,17 +864,83 @@ class SandboxRunnerClient:
         argv: list[str],
         timeout: float,
         stream: StreamSpec | None = None,
+        *,
+        declared: bool = False,
+        stop: ExecStop | None = None,
+        daemons: bool = False,
     ) -> ExecResponse:
         """Run a command. With *stream* it may stream a live view (the response's `stream` says
-        what it did); without, the request is what it always was, byte for byte."""
-        request = ExecRequest(argv=argv, timeout=timeout, stream=stream)
-        return await self._model(
+        what it did); without, the request is what it always was, byte for byte. *declared*: a
+        declared tool's call, which a daemon that will not run again refuses
+        (`SandboxDaemonNotReadyClientError`); `exec` and the file tools pass False. A
+        sandbox with daemons answers 409 `daemon_not_ready` too when one is not ready in time.
+        Cancelling this call closes the connection, which stops the command (the runner reaps what
+        it left) but never restarts the daemons: only a *stop* (the employee's Stop, see
+        `ExecStop`) tells the runner to. *daemons*: the sandbox has some, so the first command may
+        first wait for them (the request's own time allows it)."""
+        request = ExecRequest(
+            argv=argv,
+            timeout=timeout,
+            stream=stream,
+            declared=declared,
+            call_id=None if stop is None else stop.call_id,
+        )
+        excluded = {"stream"} if stream is None else set()
+        if not declared:
+            excluded.add("declared")
+        if stop is None:
+            excluded.add("call_id")
+        send = self._model(
             ExecResponse,
             "POST",
             f"/sandboxes/{sandbox_id}/exec",
-            json=request.model_dump(exclude=None if stream is not None else {"stream"}),
-            timeout=timeout + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS,
+            json=request.model_dump(exclude=excluded or None),
+            timeout=timeout
+            + SANDBOX_RUNNER_EXEC_MARGIN_SECONDS
+            # A session's first command waits for the daemons to be ready before it runs.
+            + (SERVICE_DAEMON_READY_TIMEOUT_MAX_SECONDS if daemons else 0.0),
         )
+        try:
+            if stop is None:
+                return await send
+            return await self._exec_stoppable(sandbox_id, send, stop)
+        except SandboxRunnerRequestError as exc:
+            not_ready = _daemon_not_ready(exc)
+            if not_ready is not None:
+                raise not_ready from exc
+            raise
+
+    async def _exec_stoppable(
+        self, sandbox_id: str, send: Awaitable[ExecResponse], stop: ExecStop
+    ) -> ExecResponse:
+        """The exec request, run as a task of its own so that, when this call is cancelled and
+        the caller says it is the employee's Stop (`stop.wanted()`), the runner is told so
+        BEFORE the connection closes: a bare disconnect stops the command but never restarts
+        the sandbox's daemons. The answer is recorded in *stop*."""
+        task = asyncio.ensure_future(send)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                if stop.wanted():
+                    await asyncio.shield(self._cancel_exec(sandbox_id, stop))
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    async def _cancel_exec(self, sandbox_id: str, stop: ExecStop) -> None:
+        try:
+            answer = await self._model(
+                ExecCancelResponse,
+                "POST",
+                f"/sandboxes/{sandbox_id}/exec/{stop.call_id}/cancel",
+                timeout=SANDBOX_RUNNER_EXEC_CANCEL_REQUEST_SECONDS,
+            )
+        except (SandboxRunnerError, TimeoutError, OSError):
+            logger.warning("could not tell the runner to stop a command", exc_info=True)
+            return
+        stop.daemons_restarted = answer.daemons_restarted
 
     async def open_stream(self, sandbox_id: str, call_id: str) -> OpenedStream:
         """Open the live view of a call in flight (``GET /sandboxes/{id}/calls/{call_id}/stream``):
@@ -887,24 +1012,9 @@ class SandboxRunnerClient:
                 raise SandboxSessionBusyClientError(
                     str(detail.get("message", "")), exc.body
                 ) from exc
-            if (
-                exc.status_code == 409
-                and isinstance(detail, dict)
-                and detail.get("code") == DAEMON_NOT_READY_CODE
-            ):
-                listed = detail.get("daemons")
-                raise SandboxDaemonNotReadyClientError(
-                    str(detail.get("message", "")),
-                    daemon=str(detail.get("daemon", "")),
-                    state=str(detail.get("state", "")),
-                    log_tail=str(detail.get("log_tail", "")),
-                    states={
-                        str(d.get("name")): str(d.get("state"))
-                        for d in (listed if isinstance(listed, list) else [])
-                        if isinstance(d, dict)
-                    },
-                    body=exc.body,
-                ) from exc
+            not_ready = _daemon_not_ready(exc)
+            if not_ready is not None:
+                raise not_ready from exc
             if (
                 exc.status_code == 409
                 and isinstance(detail, dict)
@@ -912,6 +1022,19 @@ class SandboxRunnerClient:
             ):
                 raise SandboxBusyClientError(str(detail.get("message", "")), exc.body) from exc
             raise
+
+    async def restart_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
+        """Restart a sandbox's daemons only (the sandbox and its `/work` stay): the admin's
+        "Restart background processes". Returns them as they are right after the restart, not yet
+        ready. `SandboxGoneClientError` when the sandbox is gone; a 409 `no_daemons`
+        (`SandboxRunnerRequestError`) when it has none."""
+        body = await self._model(
+            DaemonList,
+            "POST",
+            f"/sandboxes/{sandbox_id}/daemons/restart",
+            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
+        )
+        return body.daemons
 
     async def list_daemons(self, sandbox_id: str) -> list[DaemonInfo]:
         """A service sandbox's daemons: state, restart count, last exit code and the tail of the
@@ -956,34 +1079,43 @@ class SandboxRunnerClient:
         params = {"path": path}
         if mode is not None:
             params["mode"] = f"{mode:o}"
-        await self._send(
-            "PUT",
-            f"/sandboxes/{sandbox_id}/files",
-            params=params,
-            content=data,
-            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
-        )
+        try:
+            await self._send(
+                "PUT",
+                f"/sandboxes/{sandbox_id}/files",
+                params=params,
+                content=data,
+                timeout=_FILE_REQUEST_TIMEOUT_SECONDS,
+            )
+        except SandboxRunnerRequestError as exc:
+            raise _as_not_ready(exc) from exc
 
     async def read_file(self, sandbox_id: str, path: str) -> bytes:
-        response = await self._send(
-            "GET",
-            f"/sandboxes/{sandbox_id}/files",
-            params={"path": path},
-            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
-        )
+        try:
+            response = await self._send(
+                "GET",
+                f"/sandboxes/{sandbox_id}/files",
+                params={"path": path},
+                timeout=_FILE_REQUEST_TIMEOUT_SECONDS,
+            )
+        except SandboxRunnerRequestError as exc:
+            raise _as_not_ready(exc) from exc
         return response.content
 
     async def list_files(self, sandbox_id: str, path: str) -> FileListResponse:
         """The regular files directly in directory *path* under `/work`
         `SandboxRunnerRequestError` 404 when the directory does not
         exist."""
-        return await self._model(
-            FileListResponse,
-            "GET",
-            f"/sandboxes/{sandbox_id}/files/list",
-            params={"path": path},
-            timeout=SANDBOX_RUNNER_CALL_TIMEOUT_SECONDS,
-        )
+        try:
+            return await self._model(
+                FileListResponse,
+                "GET",
+                f"/sandboxes/{sandbox_id}/files/list",
+                params={"path": path},
+                timeout=_FILE_REQUEST_TIMEOUT_SECONDS,
+            )
+        except SandboxRunnerRequestError as exc:
+            raise _as_not_ready(exc) from exc
 
     async def list_sandboxes(self) -> list[SandboxInfo]:
         """Every CollHive sandbox on the Docker host, with its lease (the

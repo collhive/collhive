@@ -101,6 +101,7 @@ from backend.schemas.execution_environments import (
     argv_template_json,
 )
 from backend.schemas.helper_files import HelperFileSummary
+from backend.schemas.workspace_daemons import WorkspaceDaemonDefinition, daemons_json
 from backend.services import (
     environment_builds,
     environment_sessions,
@@ -292,6 +293,7 @@ def _response(
         helper_files=[
             HelperFileSummary(**h) for h in helper_rules.summary(environment.helper_files or [])
         ],
+        daemons=[WorkspaceDaemonDefinition(**d) for d in environment.daemons or []],
         internet_access=environment.internet_access,
         exec_tool_enabled=environment.exec_tool_enabled,
         idle_timeout_seconds=environment.idle_timeout_seconds,
@@ -461,7 +463,9 @@ async def create_execution_environment(
             db,
             name=body.display_name.strip(),
             runner_choice=body.runner_id,
-            asked=sandbox_sizes.Asked(body.cpus, body.memory_mib, body.work_mib),
+            asked=sandbox_sizes.Asked(
+                body.cpus, body.memory_mib, body.work_mib, tuple(daemons_json(body.daemons) or ())
+            ),
         )
         # Refuse a GPU the runner it will run on does not offer.
         await sandbox_gpus.check_environment_gpu(
@@ -501,6 +505,7 @@ async def create_execution_environment(
             allow_install_scripts=body.allow_install_scripts,
             files=[f.model_dump() for f in body.files],
             helper_files=helper_rules.check_helpers([h.model_dump() for h in body.helper_files]),
+            daemons=daemons_json(body.daemons),
             internet_access=body.internet_access,
             exec_tool_enabled=body.exec_tool_enabled,
             idle_timeout_seconds=body.idle_timeout_seconds,
@@ -581,6 +586,11 @@ async def update_execution_environment(
         }
         if helper_edit is not None:
             changes["helper_files"] = helper_edit([dict(h) for h in environment.helper_files or []])
+        if "daemons" in changes:
+            # Stored in the models' own JSON (None: none), whatever fields the request spelled.
+            changes["daemons"] = daemons_json(
+                [WorkspaceDaemonDefinition(**d) for d in changes["daemons"]]
+            )
         runner_sent = "runner_id" in sent
         # The size too: an explicit null clears it (the runner's default).
         size_sent = {k: sent[k] for k in _SIZE_FIELDS if k in sent}
@@ -627,11 +637,18 @@ async def update_execution_environment(
         runner_audit: dict[str, Any] | None = None
         runner_choice = sent["runner_id"] if runner_sent else environment.runner_id
         asked = sandbox_sizes.Asked(
-            **{f: size_sent[f] if f in size_sent else getattr(environment, f) for f in _SIZE_FIELDS}
+            **{
+                f: size_sent[f] if f in size_sent else getattr(environment, f) for f in _SIZE_FIELDS
+            },
+            daemons=tuple(effective("daemons", environment.daemons) or ()),
         )
         if runner_sent and sent["runner_id"] != environment.runner_id:
             await sandbox_runners.check_choice(db, sent["runner_id"])
-        if size_sent or (runner_sent and sent["runner_id"] != environment.runner_id):
+        if (
+            size_sent
+            or "daemons" in changes
+            or (runner_sent and sent["runner_id"] != environment.runner_id)
+        ):
             # A size above the runner it will run on (a new size, or a move to a runner that
             # cannot give the one it has) is refused, never clamped.
             await sandbox_sizes.check_environment_size(
@@ -689,6 +706,7 @@ async def update_execution_environment(
             "allow_install_scripts",
             "files",
             "helper_files",
+            "daemons",
             "internet_access",
             "exec_tool_enabled",
             "idle_timeout_seconds",

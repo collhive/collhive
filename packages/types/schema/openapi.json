@@ -7484,6 +7484,104 @@
         }
       }
     },
+    "/api/admin/tools/environments/sessions/{session_id}/daemons": {
+      "get": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Get Environment Session Daemons",
+        "description": "A running sandbox's background processes, read from its runner now.",
+        "operationId": "get_environment_session_daemons_api_admin_tools_environments_sessions__session_id__daemons_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemonList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/tools/environments/sessions/{session_id}/daemons/restart": {
+      "post": {
+        "tags": [
+          "admin-execution-environments"
+        ],
+        "summary": "Restart Environment Session Daemons",
+        "description": "Restart a running sandbox's background processes: the sandbox and its /work stay.",
+        "operationId": "restart_environment_session_daemons_api_admin_tools_environments_sessions__session_id__daemons_restart_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemonsRestarted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/tools/environments/sessions/{session_id}/stop": {
       "post": {
         "tags": [
@@ -23773,7 +23871,7 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Definition Schema",
-            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files."
+            "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons."
           },
           "context_api": {
             "anyOf": [
@@ -25792,6 +25890,103 @@
         "title": "EnvironmentSessionCall",
         "description": "One tool call made in a session, from the audit rows: when, which tool,\nhow long and whether it succeeded. No arguments and no result (they can\ncarry employee data)."
       },
+      "EnvironmentSessionDaemon": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "restart_count": {
+            "type": "integer",
+            "title": "Restart Count"
+          },
+          "last_exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Exit Code"
+          },
+          "log_tail": {
+            "type": "string",
+            "title": "Log Tail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "state",
+          "restart_count",
+          "log_tail"
+        ],
+        "title": "EnvironmentSessionDaemon",
+        "description": "One background process of a running sandbox, as the runner reports it: its state, how often\nit was started (``generation``) and restarted, the exit code of its last run, and the end of\nits output (control characters removed; the runner keeps the last 64 KiB in memory only)."
+      },
+      "EnvironmentSessionDaemonList": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+            },
+            "type": "array",
+            "title": "Daemons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "daemons"
+        ],
+        "title": "EnvironmentSessionDaemonList",
+        "description": "``GET /sessions/{id}/daemons``: a running sandbox's daemons, read from its runner now."
+      },
+      "EnvironmentSessionDaemonsRestarted": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+            },
+            "type": "array",
+            "title": "Daemons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "daemons"
+        ],
+        "title": "EnvironmentSessionDaemonsRestarted",
+        "description": "``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox\nand its /work stay)."
+      },
       "EnvironmentSessionDetail": {
         "properties": {
           "id": {
@@ -26109,6 +26304,20 @@
             "title": "Processes Truncated",
             "default": false
           },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EnvironmentSessionDaemon"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
+          },
           "settings": {
             "anyOf": [
               {
@@ -26247,6 +26456,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Lifetime Expires At"
+          },
+          "has_daemons": {
+            "type": "boolean",
+            "title": "Has Daemons",
+            "default": false
           }
         },
         "type": "object",
@@ -26809,6 +27023,15 @@
             "title": "Helper Files",
             "default": []
           },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceDaemonDefinition"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Daemons",
+            "default": []
+          },
           "internet_access": {
             "type": "boolean",
             "title": "Internet Access",
@@ -27061,6 +27284,21 @@
               }
             ],
             "title": "Helper Files"
+          },
+          "daemons": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkspaceDaemonDefinition"
+                },
+                "type": "array",
+                "maxItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daemons"
           },
           "internet_access": {
             "anyOf": [
@@ -27406,6 +27644,14 @@
             },
             "type": "array",
             "title": "Helper Files",
+            "default": []
+          },
+          "daemons": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceDaemonDefinition"
+            },
+            "type": "array",
+            "title": "Daemons",
             "default": []
           },
           "internet_access": {
@@ -30113,6 +30359,11 @@
               }
             ],
             "title": "Last Error Code"
+          },
+          "workspace_daemons_restarted": {
+            "type": "boolean",
+            "title": "Workspace Daemons Restarted",
+            "default": false
           }
         },
         "type": "object",
@@ -42877,6 +43128,87 @@
         "title": "WebhookCredentialOut",
         "description": "One inbound ``trigger/webhook`` credential. A blueprint or\nautomation may declare several webhook-trigger steps, each with its own credential.\n\nEarlier, a blueprint/automation was implicitly assumed to have at\nmost one webhook-triggered credential worth showing, and every mint\nsite (``enable_blueprint``, ``create_automation``, a graph save) picked\nthe FIRST ``trigger/webhook`` step it found. A graph may in fact declare\nmore than one ``trigger/webhook`` step (nothing in\n``backend.automations.graph_validation`` forbids it \u2014 it never did);\neach one now mints its OWN row, independently rotatable\n(``POST .../webhook/rotate``/``POST .../instance/webhook/rotate`` both\ntake an optional ``step_id`` query param to disambiguate \u2014 REQUIRED\nwhen more than one row exists, a 409 whose ``step_ids`` names every\ncandidate). ``AutomationOut.webhooks`` carries one entry per row this\nautomation/instance owns, ordered by the owning step's position (then\na tiebreak \u2014 see that field's own docstring) so a mint/rotate\nresponse's list order always matches what a following GET would show\nfor the same rows.\n\n``step_id``/``step_name`` name WHICH trigger step this credential\nbelongs to \u2014 steps have no name of their own (``AutomationStepOut``\ncarries none), so ``step_name`` is the owning block's ``display_name``\n(e.g. \"Webhook Trigger\") as the closest stable per-credential label a\nUI can show."
       },
+      "WorkspaceDaemonDefinition": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "title": "Name",
+            "description": "Unique within the workspace."
+          },
+          "command": {
+            "items": {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Command",
+            "description": "The command to run, as an argv list."
+          },
+          "ready": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceDaemonReady"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: the daemon counts as ready once started."
+          },
+          "restart": {
+            "type": "string",
+            "enum": [
+              "on_failure",
+              "never"
+            ],
+            "title": "Restart",
+            "default": "on_failure"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "maximum": 8192.0,
+            "minimum": 16.0,
+            "title": "Memory Mib",
+            "description": "Counted inside the sandbox's memory.",
+            "default": 256
+          },
+          "max_processes": {
+            "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Max Processes",
+            "description": "Counted inside the sandbox's process limit.",
+            "default": 64
+          },
+          "env": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Env",
+            "description": "Environment variables: plain values, never a secret."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "command"
+        ],
+        "title": "WorkspaceDaemonDefinition",
+        "description": "One daemon of a workspace: started with the session's sandbox as its own user (never the\nsandbox user), supervised, restarted when it exits, and restarted on purpose when the\nemployee stops a running command."
+      },
       "WrapperCreate": {
         "properties": {
           "display_name": {
@@ -44956,6 +45288,11 @@
             "title": "Skills Changed",
             "type": "boolean"
           },
+          "workspace_daemons_restarted": {
+            "default": false,
+            "title": "Workspace Daemons Restarted",
+            "type": "boolean"
+          },
           "user_message_id": {
             "anyOf": [
               {
@@ -45425,6 +45762,11 @@
           "tool_results_compacted": {
             "default": false,
             "title": "Tool Results Compacted",
+            "type": "boolean"
+          },
+          "workspace_daemons_restarted": {
+            "default": false,
+            "title": "Workspace Daemons Restarted",
             "type": "boolean"
           },
           "user_message_id": {

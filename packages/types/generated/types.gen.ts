@@ -4321,7 +4321,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, and 3 when it has helper files.
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files and 4 when it has daemons.
      */
     definition_schema: number;
     /**
@@ -5635,6 +5635,73 @@ export type EnvironmentSessionCall = {
 };
 
 /**
+ * EnvironmentSessionDaemon
+ *
+ * One background process of a running sandbox, as the runner reports it: its state, how often
+ * it was started (``generation``) and restarted, the exit code of its last run, and the end of
+ * its output (control characters removed; the runner keeps the last 64 KiB in memory only).
+ */
+export type EnvironmentSessionDaemon = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * State
+     */
+    state: string;
+    /**
+     * Generation
+     */
+    generation?: number | null;
+    /**
+     * Restart Count
+     */
+    restart_count: number;
+    /**
+     * Last Exit Code
+     */
+    last_exit_code?: number | null;
+    /**
+     * Log Tail
+     */
+    log_tail: string;
+};
+
+/**
+ * EnvironmentSessionDaemonList
+ *
+ * ``GET /sessions/{id}/daemons``: a running sandbox's daemons, read from its runner now.
+ */
+export type EnvironmentSessionDaemonList = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Daemons
+     */
+    daemons: Array<EnvironmentSessionDaemon>;
+};
+
+/**
+ * EnvironmentSessionDaemonsRestarted
+ *
+ * ``POST /sessions/{id}/daemons/restart``: the sandbox's daemons were restarted (the sandbox
+ * and its /work stay).
+ */
+export type EnvironmentSessionDaemonsRestarted = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Daemons
+     */
+    daemons: Array<EnvironmentSessionDaemon>;
+};
+
+/**
  * EnvironmentSessionDetail
  *
  * ``GET /sessions/{id}``: one sandbox's View page, live or ended.
@@ -5829,6 +5896,10 @@ export type EnvironmentSessionLive = {
      * Processes Truncated
      */
     processes_truncated?: boolean;
+    /**
+     * Daemons
+     */
+    daemons?: Array<EnvironmentSessionDaemon> | null;
     settings?: SandboxSettings | null;
 };
 
@@ -5915,6 +5986,10 @@ export type EnvironmentSessionSummary = {
      * Lifetime Expires At
      */
     lifetime_expires_at: string;
+    /**
+     * Has Daemons
+     */
+    has_daemons?: boolean;
 };
 
 /**
@@ -6231,6 +6306,10 @@ export type ExecutionEnvironmentCreate = {
      */
     helper_files?: Array<HelperFileBody>;
     /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition>;
+    /**
      * Internet Access
      */
     internet_access?: boolean;
@@ -6340,6 +6419,10 @@ export type ExecutionEnvironmentPatch = {
      * Helper Files
      */
     helper_files?: Array<HelperFileBody> | null;
+    /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition> | null;
     /**
      * Internet Access
      */
@@ -6484,6 +6567,10 @@ export type ExecutionEnvironmentResponse = {
      * Helper Files
      */
     helper_files?: Array<HelperFileSummary>;
+    /**
+     * Daemons
+     */
+    daemons?: Array<WorkspaceDaemonDefinition>;
     /**
      * Internet Access
      */
@@ -8196,6 +8283,10 @@ export type MessageRetryOut = {
      * Last Error Code
      */
     last_error_code?: string | null;
+    /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
 };
 
 /**
@@ -15373,6 +15464,56 @@ export type WebhookCredentialOut = {
 };
 
 /**
+ * WorkspaceDaemonDefinition
+ *
+ * One daemon of a workspace: started with the session's sandbox as its own user (never the
+ * sandbox user), supervised, restarted when it exits, and restarted on purpose when the
+ * employee stops a running command.
+ */
+export type WorkspaceDaemonDefinition = {
+    /**
+     * Name
+     *
+     * Unique within the workspace.
+     */
+    name: string;
+    /**
+     * Command
+     *
+     * The command to run, as an argv list.
+     */
+    command: Array<string>;
+    /**
+     * Absent: the daemon counts as ready once started.
+     */
+    ready?: ServiceDaemonReady | null;
+    /**
+     * Restart
+     */
+    restart?: 'on_failure' | 'never';
+    /**
+     * Memory Mib
+     *
+     * Counted inside the sandbox's memory.
+     */
+    memory_mib?: number;
+    /**
+     * Max Processes
+     *
+     * Counted inside the sandbox's process limit.
+     */
+    max_processes?: number;
+    /**
+     * Env
+     *
+     * Environment variables: plain values, never a secret.
+     */
+    env?: {
+        [key: string]: string;
+    } | null;
+};
+
+/**
  * WrapperCreate
  */
 export type WrapperCreate = {
@@ -16646,6 +16787,10 @@ export type ErrorFrame = {
      */
     skills_changed?: boolean;
     /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
+    /**
      * User Message Id
      */
     user_message_id?: string | null;
@@ -16929,6 +17074,10 @@ export type ResponseFrame = {
      * Tool Results Compacted
      */
     tool_results_compacted?: boolean;
+    /**
+     * Workspace Daemons Restarted
+     */
+    workspace_daemons_restarted?: boolean;
     /**
      * User Message Id
      */
@@ -22304,6 +22453,66 @@ export type GetEnvironmentSessionApiAdminToolsEnvironmentsSessionsSessionIdGetRe
 };
 
 export type GetEnvironmentSessionApiAdminToolsEnvironmentsSessionsSessionIdGetResponse = GetEnvironmentSessionApiAdminToolsEnvironmentsSessionsSessionIdGetResponses[keyof GetEnvironmentSessionApiAdminToolsEnvironmentsSessionsSessionIdGetResponses];
+
+export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/sessions/{session_id}/daemons';
+};
+
+export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetError = GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetErrors[keyof GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetErrors];
+
+export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: EnvironmentSessionDaemonList;
+};
+
+export type GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponse = GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponses[keyof GetEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsGetResponses];
+
+export type RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostData = {
+    body?: never;
+    path: {
+        /**
+         * Session Id
+         */
+        session_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/environments/sessions/{session_id}/daemons/restart';
+};
+
+export type RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostError = RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostErrors[keyof RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostErrors];
+
+export type RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: EnvironmentSessionDaemonsRestarted;
+};
+
+export type RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostResponse = RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostResponses[keyof RestartEnvironmentSessionDaemonsApiAdminToolsEnvironmentsSessionsSessionIdDaemonsRestartPostResponses];
 
 export type StopEnvironmentSessionApiAdminToolsEnvironmentsSessionsSessionIdStopPostData = {
     body?: never;

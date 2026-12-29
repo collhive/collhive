@@ -129,12 +129,14 @@ describe("export and import wording", () => {
         internet_access: false,
         secrets: [],
         tools: ["count_words", "count_matches"],
+        daemons: ["browser", "cache"],
         tools_read_from_code: false,
       },
     } as DefinitionPreviewResponse);
     const wb = Object.fromEntries(workspace.map((l) => [l.label, l.value]));
     expect(wb.Internet).toBe("None");
     expect(wb["Declared tools"]).toBe("count_words, count_matches");
+    expect(wb["Background processes"]).toBe("browser, cache");
     expect(wb["Python packages"]).toBeUndefined();
   });
 });

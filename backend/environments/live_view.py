@@ -203,11 +203,15 @@ def read_handle(token: str, *, now: float | None = None) -> Handle:
     return handle
 
 
-def handle_expiry(call_timeout_seconds: float, *, now: float | None = None) -> float:
-    """When a call's handle stops being honoured: the call's own timeout, and a margin."""
+def handle_expiry(
+    call_timeout_seconds: float, *, now: float | None = None, daemon_wait_seconds: float = 0.0
+) -> float:
+    """When a call's handle stops being honoured: the call's own timeout, a margin, and (for a
+    command that may first wait for its workspace's daemons) the time it may wait."""
     return (
         (time.time() if now is None else now)
         + call_timeout_seconds
+        + daemon_wait_seconds
         + (LIVE_VIEW_HANDLE_MARGIN_SECONDS)
     )
 
@@ -292,6 +296,7 @@ async def announce(
     runner_id: UUID | None,
     sandbox_id: str,
     timeout_seconds: float,
+    daemon_wait_seconds: float = 0.0,
 ) -> bool:
     """Tell the employee's chat that this call may show a live view: one ``tool_live`` frame on
     the turn's channel, sent by the turn's own frame sender (``environment_status_cb``, so it
@@ -310,7 +315,7 @@ async def announce(
             runner_id=runner_id,
             sandbox_id=sandbox_id,
             call_id=spec.call_id,
-            expires_at=handle_expiry(timeout_seconds),
+            expires_at=handle_expiry(timeout_seconds, daemon_wait_seconds=daemon_wait_seconds),
         )
     )
     try:

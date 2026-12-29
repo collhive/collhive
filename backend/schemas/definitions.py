@@ -80,6 +80,7 @@ from backend.schemas.tool_services import (
     ServiceNetworkAccessName,
     ServiceRuntimeName,
 )
+from backend.schemas.workspace_daemons import WorkspaceDaemonList
 
 #: A definition's own id: an external reference, a slug.
 DEFINITION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
@@ -107,7 +108,7 @@ class DefinitionRequires(BaseModel):
         ge=1,
         description=(
             "The definition format version. A service reads 1; a workspace reads 1, 2 when "
-            "a tool has a live view, and 3 when it has helper files."
+            "a tool has a live view, 3 when it has helper files and 4 when it has daemons."
         ),
     )
     context_api: int | None = Field(
@@ -238,6 +239,18 @@ class WorkspaceDefinition(_DefinitionBase):
             "executable when declared): small text files, each the file helpers/<path> beside "
             "this one, pinned by sha256 and size. Needs requires.definition_schema 3. Absent: "
             "none; when a record is updated from a newer version, absent removes them."
+        ),
+    )
+    daemons: WorkspaceDaemonList | None = Field(
+        default=None,
+        description=(
+            "Long-running processes (at most 4) started with every session's sandbox and kept "
+            "up between tool calls; the tools reach them on localhost. Each session has its own "
+            "daemons, so one may hold that employee's state. Their memory_mib and max_processes "
+            "count inside the sandbox's own limits. When a running command is stopped the "
+            "daemons restart; when it times out they keep running. Needs "
+            "requires.definition_schema 4. Absent: none; when a record is updated from a "
+            "newer version, absent removes them."
         ),
     )
     internet_access: bool = False

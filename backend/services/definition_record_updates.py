@@ -37,6 +37,7 @@ from backend.constants import (
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_HELPERS_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
+    WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
     EnvironmentGpu,
@@ -592,7 +593,34 @@ def _service_file_changes(
     return _file_changes(current, SimpleNamespace(files=_files_after(current, definition)))
 
 
-def _daemons_text(daemons: list[ServiceDaemonDefinition] | None) -> str:
+def _workspace_daemons_stated(definition: WorkspaceDefinition) -> bool:
+    """Whether the definition speaks for the daemons: it lists some, or is of a format that knows
+    them (definition schema 4 or more; then no list means none)."""
+    return definition.daemons is not None or (
+        definition.requires.definition_schema >= WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA
+    )
+
+
+def _workspace_daemons_after(current: Any, definition: WorkspaceDefinition) -> list[Any]:
+    """The daemons the update would leave: the definition's when it speaks for them (an update
+    replaces them), else the record's own (an older definition could not have stated them and
+    must not remove what an admin added)."""
+    if _workspace_daemons_stated(definition):
+        return list(definition.daemons or [])
+    return list(current.daemons)
+
+
+def _workspace_daemon_changes(current: Any, definition: WorkspaceDefinition) -> list[Any]:
+    change = _change(
+        "daemons",
+        "Daemons",
+        _daemons_text(current.daemons),
+        _daemons_text(_workspace_daemons_after(current, definition)),
+    )
+    return [change] if change is not None else []
+
+
+def _daemons_text(daemons: list[Any] | None) -> str:
     if not daemons:
         return "none"
     return "; ".join(
@@ -1100,6 +1128,7 @@ def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
                 if definition.stream is not None
                 else []
             ),
+            *_workspace_daemon_changes(current, definition),
             *_tool_changes(current, definition),
         ],
         secrets_missing=[],
@@ -1139,6 +1168,8 @@ async def apply_workspace_update(
             if _workspace_helpers_stated(d)
             else {}
         ),
+        # The daemons likewise (schema 4 or more, or it lists some), else the record's own stay.
+        **({"daemons": list(d.daemons or [])} if _workspace_daemons_stated(d) else {}),
         internet_access=d.internet_access,
         exec_tool_enabled=d.exec_tool_enabled,
         idle_timeout_seconds=d.idle_timeout_seconds,

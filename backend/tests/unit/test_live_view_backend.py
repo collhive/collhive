@@ -124,7 +124,7 @@ class _Client:
     def __init__(self):
         self.stream = "unset"
 
-    async def exec(self, sandbox_id, argv, timeout, stream=None):
+    async def exec(self, sandbox_id, argv, timeout, stream=None, declared=False):
         self.stream = stream
         return ExecResponse(
             outcome="completed",
@@ -241,6 +241,10 @@ def test_a_forged_tampered_malformed_or_expired_handle_is_refused():
     soon = _handle(expires_at=time.time() + 5)
     assert live_view.read_handle(live_view.mint_handle(soon), now=time.time()).call_id == "call-1"
     assert live_view.handle_expiry(60, now=1000.0) == 1000.0 + 60 + (
+        constants.LIVE_VIEW_HANDLE_MARGIN_SECONDS
+    )
+    # A command that may first wait for daemons: that time is added.
+    assert live_view.handle_expiry(60, now=1000.0, daemon_wait_seconds=600) == 1000.0 + 660 + (
         constants.LIVE_VIEW_HANDLE_MARGIN_SECONDS
     )
 

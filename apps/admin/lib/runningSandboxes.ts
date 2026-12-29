@@ -97,6 +97,25 @@ export function sandboxName(environmentName: string): string {
   return /sandbox$/i.test(environmentName.trim()) ? environmentName : `${environmentName} sandbox`;
 }
 
+export const RESTART_DAEMONS_LABEL = "Restart background processes";
+
+export const RESTART_SANDBOX_DAEMONS_DESCRIPTION =
+  "Restart this sandbox's background processes? They stop and start again, so what they held in memory (sign-ins, open pages) is lost and the next call says so. The sandbox, its files and any command running stay.";
+
+/** What names a sandbox under a confirm question: environment, user, start time. */
+export function sandboxCaption(
+  s: Pick<EnvironmentSessionSummary, "environment" | "user" | "started_at">
+): string {
+  return `${s.environment.display_name} · ${s.user.display_name} · started ${startedTime(s.started_at)}`;
+}
+
+/** The restart button's accessible name: which sandbox, whose, started when. */
+export function restartDaemonsLabel(
+  s: Pick<EnvironmentSessionSummary, "environment" | "user" | "started_at">
+): string {
+  return `${RESTART_DAEMONS_LABEL} of the ${sandboxName(s.environment.display_name)} of ${s.user.display_name}, started ${startedTime(s.started_at)}`;
+}
+
 /** The Stop button's accessible name: which sandbox, whose, started when. */
 export function stopLabel(
   s: Pick<EnvironmentSessionSummary, "environment" | "user" | "started_at">

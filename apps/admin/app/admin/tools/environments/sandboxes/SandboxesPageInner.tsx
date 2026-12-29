@@ -17,7 +17,10 @@ import {
   END_REASON_TITLE,
   NO_SANDBOXES_MESSAGE,
   ownerLabel,
+  RESTART_DAEMONS_LABEL,
+  restartDaemonsLabel,
   SANDBOXES_NOT_LOADED_MESSAGE,
+  sandboxCaption,
   sandboxEnd,
   sandboxViewHref,
   stopLabel,
@@ -26,6 +29,7 @@ import {
 } from "@/lib/runningSandboxes";
 import { ServiceContainersSection } from "../../services/_components/ServiceContainersSection";
 import { RecentlyEndedSandboxes } from "../_components/RecentlyEndedSandboxes";
+import { RestartSandboxDaemonsModal } from "../_components/RestartSandboxDaemonsModal";
 import { StopSandboxModal } from "../_components/StopSandboxModal";
 import { useSandboxPolling } from "../_components/useSandboxPolling";
 
@@ -48,6 +52,9 @@ export function SandboxesPageInner() {
   const fetchSessions = useCallback(() => client.admin.listEnvironmentSessions(), [client]);
   const { sessions, loading, loaded, error, gone, refresh } = useSandboxPolling(fetchSessions);
   const [stopping, setStopping] = useState<EnvironmentSessionSummary | null>(null);
+  const [restartingDaemons, setRestartingDaemons] = useState<EnvironmentSessionSummary | null>(
+    null
+  );
 
   useAgentNavigateReload(refresh);
 
@@ -117,9 +124,9 @@ export function SandboxesPageInner() {
     {
       key: "actions",
       header: "",
-      width: "170px",
+      width: "320px",
       render: (s) => (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <BtnLink
             href={sandboxViewHref(s.id)}
             data-agent-id={`btn-view-sandbox-${s.id}`}
@@ -127,6 +134,17 @@ export function SandboxesPageInner() {
           >
             View
           </BtnLink>
+          {s.has_daemons && (
+            <Btn
+              size="sm"
+              variant="secondary"
+              data-agent-id={`btn-restart-daemons-${s.id}`}
+              aria-label={restartDaemonsLabel(s)}
+              onClick={() => setRestartingDaemons(s)}
+            >
+              {RESTART_DAEMONS_LABEL}
+            </Btn>
+          )}
           <Btn
             size="sm"
             variant="danger"
@@ -183,6 +201,17 @@ export function SandboxesPageInner() {
 
       <RecentlyEndedSandboxes reloadKey={endedReload} />
 
+      {restartingDaemons && (
+        <RestartSandboxDaemonsModal
+          sessionId={restartingDaemons.id}
+          caption={sandboxCaption(restartingDaemons)}
+          onClose={() => setRestartingDaemons(null)}
+          onRestarted={() => {
+            setRestartingDaemons(null);
+            refresh();
+          }}
+        />
+      )}
       {stopping && (
         <StopSandboxModal
           session={stopping}

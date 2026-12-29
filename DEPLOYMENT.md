@@ -1073,6 +1073,7 @@ The backend with `SANDBOX_RUNNER_URL` set, and the runner itself, refuse to boot
 - On CollHive, add the runner under Admin → System → Sandbox runners (its `https://…` address, the token and, for a private CA, its PEM). `SANDBOX_RUNNER_URL` / `SANDBOX_RUNNER_TLS_CA` only seed the first runner of a new install.
 - Plain `http://` is accepted only for the internal names `sandbox-runner`, `localhost`, `127.0.0.1` and `::1`. Any other host must be `https://`, or the backend refuses to boot.
 - If a reverse proxy or load balancer sits in front of the runner, let it pass request bodies of **at least 27 MiB** and responses of **at least 24 MiB**. A service call carries up to 16 MiB of files each way as base64 in its JSON. A proxy's smaller default (often 1 MiB) makes every service call with a file fail with 413.
+- A reverse proxy or load balancer in front of a remote runner also needs a **read timeout above the longest tool timeout** (the environment tool timeouts go up to an hour; set it above that, and above a daemon's ready timeout, up to 10 minutes, for a session's first command). A proxy that cuts a quiet connection looks to the runner like a caller that went away: it stops the command (and reaps what it left) but never restarts a workspace's background processes; only the employee's Stop does.
 
 **Sandboxes:**
 - Each sandbox runs non-root, with no capabilities, `no-new-privileges`, a read-only root, no network (unless its environment has internet access, below), no container log (`LogConfig none`), and 1 CPU / 2 GiB / 256 pids each.

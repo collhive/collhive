@@ -227,6 +227,7 @@ describe("a stored schema round-trips byte for byte", () => {
       npm_packages: [],
       allow_install_scripts: false,
       files: [],
+      daemons: [],
       internet_access: false,
       exec_tool_enabled: false,
       idle_timeout_seconds: 900,
@@ -251,7 +252,7 @@ describe("a stored schema round-trips byte for byte", () => {
       manifest_tool_names: [],
       created_at: "",
       updated_at: "",
-    };
+    } as unknown as ExecutionEnvironmentResponse;
     const body = environmentBodyOf({ ...environmentDraftOf(env), enabled: false });
     expect(JSON.stringify(body.tools[0].input_schema)).toBe(JSON.stringify(schema));
     expect(body.tools[0].description).toBe(" d ");
@@ -552,6 +553,7 @@ describe("environmentBodyOf", () => {
       npm_packages: [],
       allow_install_scripts: false,
       files: [],
+      daemons: [],
       internet_access: false,
       exec_tool_enabled: true,
       idle_timeout_seconds: 900,
@@ -599,7 +601,7 @@ describe("environmentBodyOf", () => {
       manifest_tool_names: [],
       created_at: "",
       updated_at: "",
-    };
+    } as unknown as ExecutionEnvironmentResponse;
     expect(environmentBodyOf(environmentDraftOf(stored))).toEqual({
       display_name: "Py",
       enabled: false,
@@ -611,6 +613,7 @@ describe("environmentBodyOf", () => {
       npm_packages: [],
       allow_install_scripts: false,
       files: [],
+      daemons: [],
       internet_access: true,
       exec_tool_enabled: false,
       idle_timeout_seconds: 600,

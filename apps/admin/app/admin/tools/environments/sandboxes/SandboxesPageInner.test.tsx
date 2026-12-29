@@ -387,6 +387,47 @@ describe("SandboxesPageInner", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("offers Restart background processes only on a sandbox that has them, after a confirm", async () => {
+    const restarts: string[] = [];
+    serve((url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && url.endsWith("/daemons/restart")) {
+        restarts.push(url);
+        return Promise.resolve(jsonResponse({ id: "s2", daemons: [] }));
+      }
+      return Promise.resolve(
+        jsonResponse([
+          session({ has_daemons: false }),
+          session({
+            id: "s2",
+            user: { id: "u2", email: "bo@example.com", display_name: "Bo Peep" },
+            has_daemons: true,
+          }),
+        ])
+      );
+    });
+    renderPage();
+    await screen.findAllByRole("link", { name: "Python sandbox" });
+    const restartButtons = screen.getAllByRole("button", {
+      name: /^Restart background processes of the Python sandbox of /,
+    });
+    expect(restartButtons).toHaveLength(1);
+    expect(restartButtons[0]).toHaveAccessibleName(/of Bo Peep, started/);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    await user.click(restartButtons[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/Python sandbox · Bo Peep · started/);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(restarts).toEqual([]);
+
+    await user.click(restartButtons[0]);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Restart" })
+    );
+    await waitFor(() => expect(restarts).toEqual([`${LIST_URL}/s2/daemons/restart`]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
   it("keeps the confirm open with the server's sentence when the stop fails", async () => {
     serve((_url: string, init?: RequestInit) =>
       Promise.resolve(

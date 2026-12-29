@@ -40,6 +40,7 @@ import UsageLine from "./UsageLine";
 import UserAttachmentItem from "./UserAttachmentItem";
 import UserChoicePrompt from "./UserChoicePrompt";
 import UserChoiceSummary from "./UserChoiceSummary";
+import WorkspaceDaemonsRestartedNote from "./WorkspaceDaemonsRestartedNote";
 
 interface Props {
   turn: Turn;
@@ -746,6 +747,11 @@ export default function MessageBubble({
               </div>
             )
           )}
+          {/* The quiet line when the Stop restarted the workspace's background processes */}
+          {turn.workspaceDaemonsRestarted && (turn.stopped || turn.cutOffReason === "stopped") && (
+            <WorkspaceDaemonsRestartedNote />
+          )}
+
           {turn.status === "error" && (onResume || onRetry) && (
             <div
               data-testid="failed-turn-actions"

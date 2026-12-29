@@ -141,6 +141,7 @@ export function needLines(preview: DefinitionPreviewResponse): NeedLine[] {
   } else {
     lines.push({ label: "Internet", value: needs.internet_access ? "Allowed" : "None" });
     list("Declared tools", needs.tools);
+    list("Background processes", needs.daemons);
   }
   return lines;
 }

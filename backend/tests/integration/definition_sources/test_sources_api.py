@@ -295,11 +295,13 @@ async def test_the_catalogue_lists_enabled_sources_filtered_by_kind_and_hides_in
 
 
 async def test_a_version_needing_a_newer_definition_schema_is_hidden_too(db, admin, source_fixture):
+    from backend.constants import DEFINITION_SCHEMA_VERSIONS
     from backend.tests.fixtures.definitions import fixture_files
     from backend.tests.fixtures.definitions_source import bump
 
+    too_new = max(DEFINITION_SCHEMA_VERSIONS) + 1
     source_fixture.add_version(
-        bump(fixture_files("text_tools"), "4.0.0"), requires={"definition_schema": 4}
+        bump(fixture_files("text_tools"), "4.0.0"), requires={"definition_schema": too_new}
     )
     async with client_for(make_app(admin)) as client:
         await _create(client)

@@ -655,6 +655,10 @@ export function buildHydratedTurns(
       turns[index] = {
         ...t,
         retryable: true,
+        workspaceDaemonsRestarted:
+          t.cutOffReason === "stopped" && retry.workspace_daemons_restarted === true
+            ? true
+            : undefined,
         wroteTools: retry.wrote_tools ?? null,
         skillId: retry.skill_id ?? t.skillId ?? null,
       };
@@ -669,6 +673,10 @@ export function buildHydratedTurns(
         // The server says the user stopped it (the latest attempt's
         // recorded code), so the line is a neutral note, not an error.
         stopped: retry.last_error_code === "stopped" ? true : undefined,
+        workspaceDaemonsRestarted:
+          retry.last_error_code === "stopped" && retry.workspace_daemons_restarted === true
+            ? true
+            : undefined,
         wroteTools: retry.wrote_tools ?? null,
         // The invoked `/` skill of the latest attempt, from the server — a
         // pause or a dropped connection stores no reply, so the reply's
@@ -1372,6 +1380,9 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
         cut_off_reason?: "length" | "context_window" | "stopped" | null;
         // Response frame: the run stubbed some earlier tool results
         tool_results_compacted?: boolean;
+        // Response frame (a stopped answer) and error frame (`stopped`): the Stop restarted the
+        // workspace's background processes.
+        workspace_daemons_restarted?: boolean;
         // chain_step frame: the persona step this turn id starts (1 = the second persona)
         step?: number;
         // Summarised frame: this is the conversation's first summary
@@ -2212,6 +2223,8 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                       : t.continuing
                         ? t.toolResultsCompacted
                         : undefined,
+                  workspaceDaemonsRestarted:
+                    frame.workspace_daemons_restarted === true ? true : undefined,
                   // A Continue's frame carries the answer's usage
                   // so far plus the Continue's own (merged by the server); a
                   // frame with none (the user may see none) keeps the turn's.
@@ -2278,6 +2291,10 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
                       : t.messageId,
                     // The user's Stop, between or during tool calls.
                     stopped: frame.code === "stopped" ? true : undefined,
+                    workspaceDaemonsRestarted:
+                      frame.code === "stopped" && frame.workspace_daemons_restarted === true
+                        ? true
+                        : undefined,
                     waiting: undefined,
                     attached: undefined,
                     // What ↻ Retry needs. A frame without

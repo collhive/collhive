@@ -101,6 +101,7 @@ from backend.services._conversations_persistence import (
     branch_conversation_from_run,
     collect_attachment_blob_refs,
     delete_attachment_blobs,
+    latest_attempt_restarted_daemons,
     load_conversation_owned_by,
     read_attachment_plaintext,
     retry_eligibility,
@@ -624,6 +625,9 @@ async def get_conversation_detail(
                 can_continue=eligibility.can_resume,
                 turn_status=latest_user.turn_status,
                 last_error_code=eligibility.last_error_code,
+                # Only a stopped prompt can carry it: a clean reload reads nothing more.
+                workspace_daemons_restarted=eligibility.last_error_code == "stopped"
+                and await latest_attempt_restarted_daemons(db, conv.id, latest_user),
             )
 
         # The failed automation run a delivery thread's last

@@ -113,6 +113,24 @@ describe("execution environment wrappers", () => {
     expect(stopped).toEqual({ id: "s1", stopped: true });
   });
 
+  it("reads and restarts a sandbox's background processes", async () => {
+    const read = setup(200, { id: "s1", daemons: [] });
+    await read.client.admin.getEnvironmentSessionDaemons("s1");
+    expect(read.call()).toEqual({
+      url: `${BASE}/sessions/s1/daemons`,
+      method: "GET",
+      body: undefined,
+    });
+
+    const restart = setup(200, { id: "s1", daemons: [] });
+    await restart.client.admin.restartEnvironmentSessionDaemons("s1");
+    expect(restart.call()).toEqual({
+      url: `${BASE}/sessions/s1/daemons/restart`,
+      method: "POST",
+      body: undefined,
+    });
+  });
+
   it("reads one sandbox and the recently ended page", async () => {
     const one = setup(200, { id: "s1" });
     await one.client.admin.getEnvironmentSession("s1");
