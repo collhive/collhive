@@ -698,6 +698,12 @@ correctness/availability setting, not a security boundary on its own — the
 real security boundary is still "the backend publishes no port" (unchanged
 by this section).
 
+## Installing the apps on a phone or desktop
+
+The employee chat and Studio are installable web apps: the browser offers "Install" or "Add to Home Screen", and the app then opens in its own window. **Installing needs HTTPS**, which the shipped Caddy provides (a browser only offers it, and only registers the service worker, on `https://` or `localhost`). Each app is on its own hostname (`DOMAIN` and `ADMIN_DOMAIN`), so each installs separately.
+
+A new release updates installed apps on their next navigation: the page registers a worker whose URL carries the release's build id, the browser replaces the old worker, and the new one deletes the old release's caches. The release images get the build id from the `RELEASE_COMMIT` build argument (`release-qa.yml` sets it). An image built from source without it uses the id `dev`; installed apps still pick up the new worker because `sw.js` is served with `Cache-Control: no-cache`, but the old caches (only hashed script and style files and the offline page) are not deleted until a build carries a new id. The service worker keeps no API response or page on the device; see ARCHITECTURE.md.
+
 ## Replacing Caddy with an existing ingress
 
 Delete the `caddy` service from `docker-compose.prod.yml` and route to the
