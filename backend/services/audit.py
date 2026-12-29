@@ -525,8 +525,6 @@ def _token_int(field: str) -> Any:
     return cast(AuditEvent.token_usage[field].astext, Integer)
 
 
-# The metrics that group by the ``model`` dimension, which fans
-# each audit row out to the model calls of its cost snapshot.
 # The metrics that add up what was spent: an Answer check's row counts in them.
 _SPEND_METRICS = frozenset(
     {
@@ -538,6 +536,8 @@ _SPEND_METRICS = frozenset(
     }
 )
 
+# The metrics that group by the ``model`` dimension, which fans
+# each audit row out to the model calls of its cost snapshot.
 _PER_CALL_METRICS = frozenset(
     {
         StatMetric.COUNT,
@@ -894,7 +894,8 @@ async def query_audit_stats(query: StatsQuery) -> StatsResult:
             AuditEvent.timestamp < end,
         )
     )
-    if query.metric not in _SPEND_METRICS:
+    # With the model dimension a count is a count of model calls, which a check makes too.
+    if query.metric not in _SPEND_METRICS and not group_by_model:
         # An Answer check's row is not a turn: every turn-shaped metric leaves it out. Its
         # tokens and cost are spend like any other, so the spend metrics keep it (under the
         # persona whose answer it reviewed, which its row names).

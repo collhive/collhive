@@ -295,7 +295,8 @@ async def test_an_answer_checks_spend_counts_but_it_is_not_a_turn(db):
     _, success = await _query(db, admin, {"metric": "success_rate"})
     assert float(success["rows"][0][0]) == 1.0
     _, by_model_count = await _query(db, admin, {"metric": "count", "dimensions": ["model"]})
-    assert sorted(r[1] for r in by_model_count["rows"]) == [1]
+    # By model a count is a count of model CALLS: the check model's call shows beside its tokens.
+    assert {r[0]: r[1] for r in by_model_count["rows"]} == {"Turn Model": 1, "Check Model": 1}
 
     _, cost = await _query(db, admin, {"metric": "sum_cost_usd"})
     assert Decimal(cost["rows"][0][0]) == Decimal("0.014")

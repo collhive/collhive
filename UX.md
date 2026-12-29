@@ -4068,7 +4068,7 @@ Shown only to a user whose **Show usage** boxes (Admin → Users → Advanced se
   - Its one entry, **Usage**, opens a dialog with the conversation's total tokens and ≈ cost, broken down by model. Answers from before this feature are one "Earlier answers (model not recorded)" line.
   - **Mobile:** the ⋯ opens a small sheet (a Modal), and Usage opens the same panel as a Modal after closing the history drawer.
   - Nothing goes in the header.
-- **Admin Audit Stats Explorer:** an **estimated cost** metric next to the token metrics, plus a partial count, and a **Model** dimension, so cost can be grouped by user, model or persona over any period.
+- **Admin Audit Stats Explorer:** an **estimated cost** metric next to the token metrics, plus a partial count, and a **Model** dimension, so cost can be grouped by user, model or persona over any period. An Answer check is not a turn: the turn-shaped metrics (counts, rates, latency) leave it out, while tokens and cost include it (under the persona whose answer it reviewed). The partial count is labelled **"Calls with a partial cost"**. In the audit log's Tool Calls tab a check's row carries an **"Answer check"** pill under its persona name.
 
 ### Chat — sidebar dots
 

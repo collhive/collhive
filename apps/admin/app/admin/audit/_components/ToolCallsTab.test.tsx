@@ -635,4 +635,21 @@ describe("ToolCallsTab — a failed turn's row", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show trace" }));
     expect(await screen.findByText(/3\. turn_error/)).toBeInTheDocument();
   });
+
+  it("marks an Answer check's row with a pill and leaves a turn's row plain", async () => {
+    setupFetch([
+      makeEvent({
+        id: "evt-check",
+        skill_name: null,
+        skill_group: "Research",
+        answer_check_message_id: "22222222-2222-2222-2222-222222222222",
+      }),
+      makeEvent({ id: "evt-turn", skill_name: "plain-skill" }),
+    ]);
+    render(<ToolCallsTab />, { wrapper: Wrapper });
+    await screen.findByText("plain-skill");
+    expect(screen.getAllByText("Answer check")).toHaveLength(1);
+    const row = screen.getByText("Research").closest("tr");
+    expect(within(row as HTMLElement).getByText("Answer check")).toBeTruthy();
+  });
 });
