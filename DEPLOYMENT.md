@@ -168,7 +168,7 @@ leaves everything in place — it deletes nothing. A re-run refuses because
 
 **Unattended.** `--non-interactive` never reads the terminal: every answer comes
 from a flag or its environment variable and the first missing one is named. The
-flags are `--dir` (`INSTALL_DIR`), `--domain` (`DOMAIN`), `--admin-domain`
+flags are `--dir` (`COLLHIVE_INSTALL_DIR`), `--domain` (`DOMAIN`), `--admin-domain`
 (`ADMIN_DOMAIN`), `--acme-email` (`ACME_EMAIL`), `--admin-email`
 (`BOOTSTRAP_ADMIN_EMAIL`), `--sandbox-runner` / `--no-sandbox-runner`, `--qa` /
 `--version`, and `--yes`, which accepts the key-custody step without typing
@@ -273,6 +273,10 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
 ./collhive.sh update
 ```
 
+An install made before `collhive.sh` existed has only `update.sh`: run
+`./update.sh` once, which fetches `collhive.sh` (verified against the release's
+`SHA256SUMS`); from then on `./collhive.sh update` works.
+
 Run from the deployment directory (where `.env`, `docker-compose.yml` and
 `Caddyfile` already live). `collhive.sh` is a release asset — every release
 attaches it alongside `docker-compose.yml`, `env.example` and `Caddyfile`
@@ -311,8 +315,9 @@ without echo and never shown back. Then the normal update runs. The other flags
 `--strict-probe`) do not change whether it asks.
 
 **Scripted and cron updates need no change.** Without a terminal (cron, CI, a
-pipe) it asks nothing and runs exactly as `update.sh` always did, with the same
-output and exit codes, and warns about new `env.example` settings instead of
+pipe) it asks nothing and runs as `update.sh` always did, with the same exit
+codes (its output gains the "Verified N files" checksum line, or a warning when a
+release has no `SHA256SUMS`), and warns about new `env.example` settings instead of
 asking. For a run in a terminal that should not ask either, pass `--yes`: it
 accepts the defaults and adds no new settings. `--dry-run` never asks.
 
@@ -388,9 +393,10 @@ true whether you run `collhive.sh update` or the manual recipe below.
    into a temp directory, then verifies each one actually landed and checks
    every asset against `SHA256SUMS` with `sha256sum -c`: a mismatch, or an asset
    the list has no entry for, stops the update before anything is installed. A
-   release that predates `SHA256SUMS` (an older version reached with
-   `--allow-downgrade`) is let through with a warning, and one that predates
-   `collhive.sh` keeps the copy you have. In a terminal this step (and the
+   release that carries `collhive.sh` but no `SHA256SUMS` is refused (and
+   `install` always requires one); only an older release that predates
+   `collhive.sh` (reached with `--allow-downgrade`) is let through with a
+   warning, and it leaves the `collhive.sh` you have in place. In a terminal this step (and the
    questions about new settings) runs before the backup, as part of the
    interactive start above. Each asset is found by name in the release's
    metadata and downloaded from its public URL; a required asset the
