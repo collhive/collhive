@@ -38,7 +38,7 @@ body:
         - Desktop app
         - Mobile app
         - Backend / API
-        - Deployment (compose, update.sh)
+        - Deployment (compose, collhive.sh)
     validations:
       required: true
   - type: textarea
