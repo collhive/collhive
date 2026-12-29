@@ -62,6 +62,7 @@ from backend.constants import (
     ENVIRONMENT_IMAGE_REPOSITORY,
     ENVIRONMENT_LABEL_CREATED_AT,
     ENVIRONMENT_LABEL_DAEMON_PREFIX,
+    ENVIRONMENT_LABEL_DAEMON_STDIN,
     ENVIRONMENT_LABEL_DAEMON_UIDS,
     ENVIRONMENT_LABEL_DAEMONS,
     ENVIRONMENT_LABEL_DEFINITION_HASH,
@@ -857,6 +858,7 @@ class SandboxService:
                 d.model_dump_json(exclude_none=True, by_alias=False) for d in workspace_daemons
             ),
             daemon_uids=tuple(daemon_uids),
+            daemon_stdin=bool(request.daemon_stdin),
             # The size CollHive asked for; a service's CPUs are in `service`.
             cpus=request.service.cpus if request.service is not None else request.cpus,
             memory_mib=request.memory_mib,
@@ -1354,6 +1356,15 @@ class SandboxService:
         command is told. False when any of that cannot be done (the caller removes the
         sandbox)."""
         labels = _labels(summary)
+        if ENVIRONMENT_LABEL_DAEMON_STDIN in labels:
+            # Its daemons were given secrets on their start stdin, which only the runner that
+            # created the sandbox held: they must not start without them, so the sandbox ends
+            # and the backend's next call starts a fresh session with the secrets.
+            logger.info(
+                "sandbox %s needs daemon stdin a restarted runner does not have; ending it",
+                sandbox_id[:12],
+            )
+            return False
         try:
             count = int(labels[ENVIRONMENT_LABEL_DAEMONS])
             uids = [int(u) for u in labels[ENVIRONMENT_LABEL_DAEMON_UIDS].split(",")]

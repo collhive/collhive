@@ -3576,6 +3576,10 @@ WORKSPACE_DAEMON_MAX_JSON_BYTES = 3000
 ENVIRONMENT_LABEL_DAEMONS = "collhive.daemons"
 ENVIRONMENT_LABEL_DAEMON_UIDS = "collhive.daemon_uids"
 ENVIRONMENT_LABEL_DAEMON_PREFIX = "collhive.daemon."
+# Set to "1" on a sandbox whose create carried daemon stdin (a workspace's secret settings). It is
+# only a marker, never the value: the stdin is held in the runner's memory, so a restarted runner
+# cannot give it to the daemons again and ends the sandbox instead of starting them without it.
+ENVIRONMENT_LABEL_DAEMON_STDIN = "collhive.daemon_stdin"
 # The group the daemons share with the sandbox user: `/work` of a sandbox with daemons belongs to
 # it, is group-writable and setgid, and both the commands and the daemons hold it (`GroupAdd`),
 # so what a daemon writes there is readable (and, with the daemon's umask, writable) by the

@@ -192,6 +192,22 @@ describe("DefinitionSettingsCard", () => {
     expect(await screen.findByText(/read their values when they start/)).toBeInTheDocument();
   });
 
+  it("says a service's daemons pick up a change when the container next starts", async () => {
+    fetchStub.mockImplementation(async (url: string) => {
+      if (url === "http://localhost:8000/api/admin/tools/services/svc-1/settings") {
+        return jsonResponse(world({ kind: "service", has_daemons: true, takes_secrets: false }));
+      }
+      return jsonResponse({ detail: "unexpected" }, 404);
+    });
+    render(
+      <AdminAuthWrapper>
+        <DefinitionSettingsCard kind="services" recordId="svc-1" />
+      </AdminAuthWrapper>
+    );
+    expect(await screen.findByText(/container next starts/)).toBeInTheDocument();
+    expect(screen.queryByText(/after a Stop/)).not.toBeInTheDocument();
+  });
+
   it("flags a setting an update reset, once", async () => {
     const user = userEvent.setup();
     respond(

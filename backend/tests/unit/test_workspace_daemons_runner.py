@@ -9,6 +9,7 @@ The real kernel behaviour is `test_workspace_daemons_docker.py`."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 import pytest
@@ -27,6 +28,7 @@ import backend.sandbox_runner.docker_backend as docker_backend
 from backend.constants import (
     ENVIRONMENT_CONTAINER_PIDS_LIMIT,
     ENVIRONMENT_LABEL_DAEMON_PREFIX,
+    ENVIRONMENT_LABEL_DAEMON_STDIN,
     ENVIRONMENT_LABEL_DAEMON_UIDS,
     ENVIRONMENT_LABEL_DAEMONS,
     SERVICE_DAEMON_UID_MAX,
@@ -259,7 +261,7 @@ class FakeHost:
     unready: set[int] = field(default_factory=set)
     output: dict[int, bytes] = field(default_factory=dict)
 
-    async def run_daemon(self, argv, *, uid, environment, on_output, on_started):
+    async def run_daemon(self, argv, *, uid, environment, on_output, on_started, stdin=None):
         self.starts.append(uid)
         on_started()
         if uid in self.output:
@@ -521,7 +523,7 @@ async def world(tmp_path, monkeypatch):
     docker.images.add(sandbox_image_tag(ENV_ID, HASH), created=1_760_000_000.0)
     script = Script()
 
-    async def run_daemon(self, argv, *, uid, environment, on_output, on_started):
+    async def run_daemon(self, argv, *, uid, environment, on_output, on_started, stdin=None):
         script.starts.append(uid)
         on_started()
         gate = script.alive.setdefault(uid, asyncio.Event())
@@ -563,16 +565,18 @@ async def world(tmp_path, monkeypatch):
         headers={"Authorization": f"Bearer {TOKEN}"},
     ) as http:
 
-        async def create(daemons=None):
+        async def create(daemons=None, daemon_stdin=None, session_id="ws-1"):
             body = {
                 "environment_id": ENV_ID,
                 "definition_hash": HASH,
-                "session_id": "ws-1",
+                "session_id": session_id,
                 "idle_ttl": 900,
                 "max_lifetime": 3600,
             }
             if daemons is not None:
                 body["daemons"] = daemons
+            if daemon_stdin is not None:
+                body["daemon_stdin"] = daemon_stdin
             response = await http.post("/sandboxes", json=body)
             assert response.status_code == 201, response.text
             return response.json()["sandbox_id"]
@@ -979,6 +983,37 @@ async def test_a_runner_restart_adopts_the_sandbox_kills_the_leftovers_and_tells
         s.generation >= max(first_generations) + 400 for s in later.daemons.status(sandbox_id)
     )
     await later.daemons.stop_all()
+
+
+def test_a_sandbox_with_daemon_stdin_carries_a_marker_and_never_the_value():
+    plain = build_container_create_body(_spec((_daemon(),)))
+    assert ENVIRONMENT_LABEL_DAEMON_STDIN not in plain["Labels"]
+    marked = build_container_create_body(replace(_spec((_daemon(),)), daemon_stdin=True))
+    assert marked["Labels"][ENVIRONMENT_LABEL_DAEMON_STDIN] == "1"
+    assert all(len(str(v)) < 100 for k, v in marked["Labels"].items() if k.endswith("stdin"))
+
+
+@pytest.mark.asyncio
+async def test_daemons_given_stdin_end_their_sandbox_at_adoption_instead_of_restarting_without_it(
+    world,
+):
+    secret = "adoption-secret-value-3391"
+    stdin = base64.b64encode(json.dumps({"secrets": {"K": secret}}).encode()).decode()
+    with_stdin = await world.create(_daemons("browser"), daemon_stdin=stdin)
+    without = await world.create(_daemons("sidecar"), session_id="ws-2")
+    await _until(lambda: len(world.script.starts) == 2)
+    labels = world.docker.by_id[with_stdin].config["Labels"]
+    assert labels[ENVIRONMENT_LABEL_DAEMON_STDIN] == "1"
+    assert secret not in json.dumps(labels)
+    fresh = world.make_service()
+    await fresh.adopt_service_sandboxes()
+    # The one that needed its secrets is gone, so the backend's next call starts a fresh session
+    # (a call to a removed sandbox is the 410 restart path); the other is adopted as before.
+    assert world.docker.by_id[with_stdin].removed
+    assert not fresh.daemons.has(with_stdin)
+    assert not world.docker.by_id[without].removed and fresh.daemons.has(without)
+    assert fresh._adopted is True  # noqa: SLF001
+    await fresh.daemons.stop_all()
 
 
 @pytest.mark.asyncio

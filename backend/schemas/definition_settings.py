@@ -58,7 +58,8 @@ class SettingsResponse(BaseModel):
     notices: list[SettingNotice] = []
     # A service only: its secrets the definition does not declare.
     undeclared_secrets: list[UndeclaredSecret] = []
-    # A workspace only: it declares daemons, which read their values when they start.
+    # It declares daemons (a service: in the published version), which read their values when
+    # they start.
     has_daemons: bool = False
     # A workspace only: it has a secret setting, so it offers no command tool, file writing or
     # helpers.

@@ -22,7 +22,11 @@ from pydantic_ai import ModelRetry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_URL_ASYNC
+from backend.db.constants import (
+    DEFAULT_TEST_DB_URL_ASYNC,
+    ENV_TEST_DATABASE_URL_ASYNC,
+    ServiceContainerEndReason,
+)
 from backend.db.models.governance import AgentTraceEvent
 from backend.sandbox_runner.schemas import CallResponse
 from backend.schemas.definition_settings import SettingsPatch
@@ -202,3 +206,61 @@ async def test_values_are_checked_against_the_declaration(db, runner):
     with pytest.raises(ValidationError) as caught:
         await settings_svc.set_secret(w.admin, w.service.id, "MAX_RESULTS", TOKEN, kind="service")
     assert caught.value.detail["code"] == "setting_not_secret"
+
+
+# --- daemons --------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_service_daemon_gets_the_ordinary_settings_and_never_a_secret(db, runner):
+    daemon = {
+        "name": "searxng",
+        "command": ["run.sh"],
+        "ready": {"port": 8888},
+        "env": {"OWN": "1"},
+    }
+    w = await world(db, runner, daemons=[daemon])
+    await settings_svc.set_secret(w.admin, w.service.id, "API_KEY", TOKEN, kind="service")
+    await settings_svc.update_settings(
+        w.admin, w.service.id, SettingsPatch(values={"MAX_RESULTS": 50})
+    )
+    await drive(w, db, {"q": "x"})
+    [started] = runner.created[0].service.daemons
+    assert started.env == {
+        "OWN": "1",
+        "COLLHIVE_SETTING_MAX_RESULTS": "50",
+        "COLLHIVE_SETTING_SAFE": "true",
+        "COLLHIVE_SETTING_REGIONS": '["eu"]',
+    }
+    assert TOKEN not in json.dumps([d.model_dump() for d in runner.created[0].service.daemons])
+    assert "COLLHIVE_SETTING_API_KEY" not in started.env
+    view = await settings_svc.get_settings(w.service.id, "service")
+    assert view.has_daemons is True
+
+
+@pytest.mark.asyncio
+async def test_a_changed_setting_reaches_the_daemon_when_its_container_next_starts(db, runner):
+    daemon = {"name": "searxng", "command": ["run.sh"], "ready": {"port": 8888}}
+    w = await world(db, runner, daemons=[daemon])
+    await settings_svc.set_secret(w.admin, w.service.id, "API_KEY", TOKEN, kind="service")
+    await drive(w, db, {"q": "one"})
+    await settings_svc.update_settings(
+        w.admin, w.service.id, SettingsPatch(values={"MAX_RESULTS": 7})
+    )
+    await drive(w, db, {"q": "two"})
+    assert len(runner.created) == 1  # the running container keeps what it started with
+    assert runner.created[0].service.daemons[0].env["COLLHIVE_SETTING_MAX_RESULTS"] == "20"
+    from backend.services import service_containers as containers
+
+    await containers.end_service_containers(
+        w.service.id, reason=ServiceContainerEndReason.FORCE_STOPPED
+    )
+    await drive(w, db, {"q": "three"})
+    assert runner.created[1].service.daemons[0].env["COLLHIVE_SETTING_MAX_RESULTS"] == "7"
+
+
+@pytest.mark.asyncio
+async def test_a_service_without_daemons_or_settings_sends_its_daemons_unchanged(db, runner):
+    w = await make_service_world(db, runner)
+    await drive(w, db, {"q": "x"})
+    assert runner.created[0].service.daemons is None

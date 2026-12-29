@@ -144,5 +144,8 @@ export function defaultText(declaration: SettingDeclaration): string | undefined
 export const DAEMON_NOTE =
   "Background processes (daemons) read their values when they start, so they pick up a change on the next session or after a Stop.";
 
+export const SERVICE_DAEMON_NOTE =
+  "Background processes (daemons) read their values when they start, so they pick up a change when the service's container next starts. A daemon never receives a secret setting.";
+
 export const SECRET_WORKSPACE_NOTE =
   "A workspace with a secret setting offers no command tool, no file writing and no saved helpers, so no code written by the assistant runs where a secret is delivered.";

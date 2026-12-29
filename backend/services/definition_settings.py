@@ -126,11 +126,17 @@ async def _target(
         if service is None:
             raise NotFoundError(_NOT_FOUND)
         raw = service.settings
+        daemons = service.daemons
         if not draft and service.published_revision_id is not None:
             revision = await db.get(ServiceRevision, service.published_revision_id)
-            raw = revision.settings if revision is not None else raw
+            if revision is not None:
+                raw, daemons = revision.settings, revision.daemons
         return _Target(
-            server_id, "service", list(raw or []), runtime=service.runtime, has_daemons=False
+            server_id,
+            "service",
+            list(raw or []),
+            runtime=service.runtime,
+            has_daemons=bool(daemons),
         )
     raise NotFoundError(_NOT_FOUND)
 
@@ -462,7 +468,9 @@ async def resolve(server_id: UUID, *, load_secrets: bool = True) -> Resolved:
         secrets = {name: loaded[name] for name in secret_names if name in loaded}
     missing = rules.needs_setup(declaration, stored, statuses)
     return Resolved(
-        env=rules.environment_for(declaration, values) if target.kind == "environment" else {},
+        # A workspace tool gets it per call; a service's daemons get it in their start
+        # environment (never a secret: those stay out of every daemon).
+        env=rules.environment_for(declaration, values),
         typed=rules.typed_values(declaration, values) if target.kind == "service" else {},
         secrets=secrets,
         missing=missing,

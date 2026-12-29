@@ -849,6 +849,21 @@ class _Refused(ModelRetry):
     """The global ceiling is reached (the call's ``outcome`` is ``refused``)."""
 
 
+async def _daemons_with_settings(info: ServiceCallInfo) -> list[Any] | None:
+    """The service's daemons as the runner is told them, each with the ordinary settings of the
+    published revision's declaration as ``COLLHIVE_SETTING_<NAME>`` in its start environment. A
+    daemon never receives a secret (secret settings are not read here), a user's id or a
+    credential. Read now, so a daemon starts with the values the admin has set at that moment; a
+    change reaches it when its container next starts."""
+    daemons = info.daemons_request
+    if not daemons:
+        return daemons
+    resolved = await definition_settings.resolve(info.service_id, load_secrets=False)
+    if not resolved.env:
+        return daemons
+    return [d.model_copy(update={"env": {**(d.env or {}), **resolved.env}}) for d in daemons]
+
+
 async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> ContainerRow:
     """Start the reserved *row*'s sandbox through ``start_sandbox``, write the
     revision's code, bounded by *deadline*. On any failure the row ends
@@ -884,7 +899,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
-                    daemons=info.daemons_request,
+                    daemons=await _daemons_with_settings(info),
                     proxy_env=is_context_api_3(info.daemons, definition.files),
                 ),
             )

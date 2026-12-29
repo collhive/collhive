@@ -14,6 +14,7 @@ import {
   isEdited,
   isSecret,
   SECRET_WORKSPACE_NOTE,
+  SERVICE_DAEMON_NOTE,
   type SettingDraft,
 } from "@/lib/definitionSettings";
 import { serviceErrorText } from "@/lib/services";
@@ -103,9 +104,9 @@ export function DefinitionSettingsCard({
           Values the definition asks for. Every call reads the current value, so a change reaches
           the next call.
         </p>
-        {kind === "environments" && view.has_daemons ? (
+        {view.has_daemons ? (
           <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-            {DAEMON_NOTE}
+            {kind === "services" ? SERVICE_DAEMON_NOTE : DAEMON_NOTE}
           </p>
         ) : null}
         {kind === "environments" && view.takes_secrets ? (

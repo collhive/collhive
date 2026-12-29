@@ -100,6 +100,7 @@ from backend.constants import (
     ENVIRONMENT_FILE_OP_TIMEOUT_SECONDS,
     ENVIRONMENT_LABEL_CREATED_AT,
     ENVIRONMENT_LABEL_DAEMON_PREFIX,
+    ENVIRONMENT_LABEL_DAEMON_STDIN,
     ENVIRONMENT_LABEL_DAEMON_UIDS,
     ENVIRONMENT_LABEL_DAEMONS,
     ENVIRONMENT_LABEL_DEFINITION_HASH,
@@ -691,6 +692,8 @@ class ContainerSpec:
     # them. Empty builds the body a sandbox without daemons always had.
     daemon_defs: tuple[str, ...] = ()
     daemon_uids: tuple[int, ...] = ()
+    # The create carried daemon stdin: only this marker is labelled, never the value.
+    daemon_stdin: bool = False
 
 
 # --- a service's persistent data folder (the runner side is `service_data`) -------------
@@ -853,6 +856,8 @@ def build_container_create_body(spec: ContainerSpec) -> dict[str, Any]:
         body["HostConfig"]["GroupAdd"] = [str(WORKSPACE_DAEMON_WORK_GID)]
         body["Labels"][ENVIRONMENT_LABEL_DAEMONS] = str(len(spec.daemon_defs))
         body["Labels"][ENVIRONMENT_LABEL_DAEMON_UIDS] = ",".join(str(u) for u in spec.daemon_uids)
+        if spec.daemon_stdin:
+            body["Labels"][ENVIRONMENT_LABEL_DAEMON_STDIN] = "1"
         for index, definition in enumerate(spec.daemon_defs):
             if len(definition.encode()) > WORKSPACE_DAEMON_MAX_JSON_BYTES:
                 raise ValueError("a daemon's definition is too large for its label")
