@@ -2947,7 +2947,7 @@ Each of these is verified **from inside a sandbox on a real Docker daemon** by `
 - a cleared-env child after a timeout; a fork bomb (sandbox destroyed); a 50 MB write to PID 1's stdout (no log written);
 - 16 MiB write 0.4 s and read 2.2 s; exit 127; no pull for a missing image.
 
-**Still unverified:** `runsc`, compose `group_add`/network reachability, and the sweep itself receiving a 409. **The pre-push hook skips the real-daemon kit** unless its shell is in the `docker` group.
+**Still unverified:** `runsc`, compose `group_add`/network reachability, and the sweep itself receiving a 409. **The real-daemon kit is skipped** unless the shell running the tests is in the `docker` group.
 
 ### Sessions in chat (migration `0135`)
 
@@ -5364,7 +5364,7 @@ collhive/
 │
 ├── e2e/                                        # Shared e2e helpers — no Playwright specs live here
 │   ├── mock-llm/server.ts                      # OpenAI-compatible mock chat-completions server, scripted per test
-│   └── tsconfig.json                           # Typechecked by the tsc-e2e pre-push hook alongside apps/admin/e2e + apps/web/e2e
+│   └── tsconfig.json                           # Typechecked by `npm run typecheck:e2e` alongside apps/admin/e2e + apps/web/e2e
 │
 ├── apps/
 │   ├── admin/                                  # Next.js — Admin Portal only
