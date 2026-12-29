@@ -33,17 +33,16 @@ make install
 # refuses these hash-pinned locks, because pip treats a dependency's extras
 # (e.g. `pydantic[email]` via fastmcp-slim) as unpinned requirements.
 #
-# `.venv/bin/pre-commit install` wires BOTH git hooks in one call, via
-# `default_install_hook_types` in .pre-commit-config.yaml: fast checks
+# `.venv/bin/pre-commit install` wires the git commit hook: fast checks
 # (ruff, biome, one-component-per-file, whitespace/yaml/json checks — all
-# under a few seconds) run on `git commit`; the two full test suites
-# (pytest's ~2000 backend tests, `turbo test`'s JS/TS suites — several
-# minutes combined) run on `git push` instead. If you commit and see no
-# tests run, that's the intended split, not a broken hook — the tests
-# still run before anything reaches a remote. Re-run `make install` (or
-# `.venv/bin/pre-commit install`) any time `default_install_hook_types`
-# itself changes — that key is only read at install time, so an
-# already-installed hook won't pick up a newly-added stage on its own.
+# under a few seconds) run on `git commit`. A push runs no tests: CI runs
+# the full suites, and its required checks decide whether a pull request
+# can merge. For a full local run use `make test`.
+#
+# A clone that installed an earlier version of the hook has a
+# `.git/hooks/pre-push` script left over. It finds no hooks for that stage
+# and passes at once, and this removes it:
+#   .venv/bin/pre-commit uninstall -t pre-push
 
 # 2. Trust the local HTTPS CA (once per machine)
 mkcert -install
@@ -145,10 +144,10 @@ export TEST_DATABASE_URL=postgresql+psycopg2:///collhive_test_a
 export TEST_DATABASE_URL_ASYNC=postgresql+asyncpg:///collhive_test_a
 ```
 
-A run without them stops at once and says so. The pre-push hook needs them too.
+A run without them stops at once and says so.
 
 ```bash
-pytest -n auto --dist loadfile backend/tests/   # All backend tests, in parallel (what the hook and CI run)
+pytest -n auto --dist loadfile backend/tests/   # All backend tests, in parallel (what `make test` and CI run)
 pytest backend/tests/                   # All backend tests, serially
 pytest backend/tests/contracts/         # Schema contract tests (no DB needed)
 pytest backend/tests/integration/       # Integration tests (require Postgres)
