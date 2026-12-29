@@ -125,6 +125,11 @@ jobs:
             echo "$IMAGE verified: $WANT"
           done
 
+      # Only the release's flags (prerelease off, latest on), its title and its notes change
+      # here. Its assets -- docker-compose.yml, env.example, Caddyfile, collhive.sh, update.sh
+      # and the SHA256SUMS over them -- stay exactly as release-qa.yml attached them, so
+      # `releases/latest/download/collhive.sh` is the promoted release's script and every
+      # checksum in SHA256SUMS still holds.
       - name: Mark the GitHub release as production
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

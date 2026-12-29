@@ -534,3 +534,153 @@ jobs:
       - name: collhive.sh update smoke -- teardown
         if: always() && steps.changes.outputs.docker == 'true'
         run: docker compose -f /tmp/update-smoke/deploy/docker-compose.yml down -v --remove-orphans || true
+
+  # ---------------------------------------------------------------------------
+  # collhive.sh install, for real: the wizard's non-interactive path against the
+  # repository's own compose file and a real Docker daemon (scripts/test-collhive-sh.sh
+  # covers its logic with stubbed docker). It builds the three images the compose file
+  # names, installs from a --assets-dir built from the repository's own assets (so the
+  # compose file's local image tags are used and nothing is pulled), and asserts the
+  # stack gets healthy and a setup link is printed; then collhive.sh update --dry-run
+  # (and the update.sh stand-in) run from that folder.
+  #
+  # Runs only when something it exercises changes -- the two scripts, the compose file,
+  # .env.example, the Caddyfile, the images' Dockerfiles or the workflows -- like
+  # docker-build above. The domains are made-up .test names: Caddy cannot get certificates
+  # for them, which only means it logs ACME errors; the job asks for a running Caddy and a
+  # healthy backend, not for HTTPS.
+  # ---------------------------------------------------------------------------
+  collhive-install:
+    name: collhive.sh install (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for install-relevant changes
+        id: changes
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            install:
+              - 'collhive.sh'
+              - 'update.sh'
+              - 'docker-compose*.yml'
+              - '.env.example'
+              - 'Caddyfile'
+              - '**/Dockerfile'
+              - 'scripts/test-collhive-sh.sh'
+              - '.github/workflows/**'
+
+      - name: Set up Docker Buildx
+        if: steps.changes.outputs.install == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      # Loaded under the tags docker-compose.prod.yml names (:local), sharing the layer
+      # caches of the docker-build job (read-only here). The two Next apps bake in the
+      # backend's in-network address, as the compose file's own build args do.
+      - name: Build backend image
+        if: steps.changes.outputs.install == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          load: true
+          tags: collhive-backend:local
+          cache-from: type=gha,scope=backend
+
+      - name: Build admin portal image
+        if: steps.changes.outputs.install == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/admin/Dockerfile
+          load: true
+          build-args: |
+            BACKEND_URL=http://backend:8000
+          tags: collhive-studio:local
+          cache-from: type=gha,scope=admin
+
+      - name: Build employee web app image
+        if: steps.changes.outputs.install == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          load: true
+          build-args: |
+            BACKEND_URL=http://backend:8000
+          tags: collhive-web:local
+          cache-from: type=gha,scope=web
+
+      - name: Assemble the release assets from the repository
+        if: steps.changes.outputs.install == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/install-assets"
+          cp docker-compose.prod.yml "$RUNNER_TEMP/install-assets/docker-compose.yml"
+          cp Caddyfile collhive.sh update.sh "$RUNNER_TEMP/install-assets/"
+          cp .env.example "$RUNNER_TEMP/install-assets/env.example"
+          (cd "$RUNNER_TEMP/install-assets" && sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS)
+
+      # Ports 80 and 443 must be free for the wizard's own check (and for Caddy).
+      - name: Free ports 80 and 443
+        if: steps.changes.outputs.install == 'true'
+        run: |
+          sudo systemctl stop nginx apache2 2>/dev/null || true
+          ss -ltn | grep -E ':(80|443)\s' && { echo "::error::something still listens on 80/443"; exit 1; } || true
+
+      # MIN_DISK_GB lowered (test-only, see collhive.sh): the three images were just built,
+      # so this runner has less free disk than the fresh host the 10 GB default is for.
+      - name: collhive.sh install --non-interactive
+        if: steps.changes.outputs.install == 'true'
+        env:
+          HEALTH_MAX_SECONDS: "420"
+          MIN_DISK_GB: "2"
+        run: |
+          set -euo pipefail
+          chmod +x collhive.sh update.sh
+          ./collhive.sh install --non-interactive --yes \
+            --dir "$RUNNER_TEMP/ch" \
+            --domain chat.ci.test --admin-domain admin.ci.test \
+            --acme-email ci@example.com --admin-email admin@ci.test \
+            --assets-dir "$RUNNER_TEMP/install-assets" --version 9.9.9 \
+            2>&1 | tee "$RUNNER_TEMP/install.out"
+          grep -E 'https://chat\.ci\.test/setup/[A-Za-z0-9_-]+' "$RUNNER_TEMP/install.out"
+
+      - name: The stack is healthy and the keys are in .env, not in the output
+        if: steps.changes.outputs.install == 'true'
+        working-directory: ${{ runner.temp }}/ch
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml exec -T backend python -c \
+            "import json,urllib.request,sys; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health?probe=liveness', timeout=3))['status'] == 'ok' else 1)"
+          test "$(stat -c %a .env)" = 600
+          test "$(stat -c %a collhive-keys.txt)" = 600
+          key="$(grep '^MESSAGE_ENCRYPTION_KEY=' .env | cut -d= -f2-)"
+          test -n "$key"
+          if grep -qF "$key" "$RUNNER_TEMP/install.out"; then echo "::error::a key was printed"; exit 1; fi
+
+      - name: collhive.sh update --dry-run, and the update.sh stand-in, from the installed folder
+        if: steps.changes.outputs.install == 'true'
+        working-directory: ${{ runner.temp }}/ch
+        run: |
+          set -euo pipefail
+          ./collhive.sh update --dry-run 9.9.9 --assets-dir "$RUNNER_TEMP/install-assets"
+          ./update.sh --dry-run 9.9.9 --assets-dir "$RUNNER_TEMP/install-assets"
+
+      - name: Installed folder logs (on failure)
+        if: failure() && steps.changes.outputs.install == 'true'
+        working-directory: ${{ runner.temp }}/ch
+        run: docker compose -f docker-compose.yml logs --no-color --tail=200 || true
+
+      - name: Teardown
+        if: always() && steps.changes.outputs.install == 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ -f ch/docker-compose.yml ]; then
+            (cd ch && docker compose -f docker-compose.yml down -v --remove-orphans) || true
+          fi
