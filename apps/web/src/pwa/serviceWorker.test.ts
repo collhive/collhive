@@ -212,6 +212,36 @@ describe("navigation", () => {
     expect(asked).toBe(0);
   });
 
+  it("asks the network when the preload rejects, and does not show the offline page", async () => {
+    const caches = new FakeCaches();
+    await core.precacheOffline(caches, NAME, ORIGIN);
+    const res = await core.serveNavigation(
+      nav,
+      caches,
+      NAME,
+      async () => new Response("network"),
+      undefined,
+      Promise.reject(new TypeError("preload failed"))
+    );
+    expect(await res.text()).toBe("network");
+  });
+
+  it("shows the offline page when the preload rejects and the network fails too", async () => {
+    const caches = new FakeCaches();
+    await core.precacheOffline(caches, NAME, ORIGIN);
+    const res = await core.serveNavigation(
+      nav,
+      caches,
+      NAME,
+      async () => {
+        throw new TypeError("Failed to fetch");
+      },
+      undefined,
+      Promise.reject(new TypeError("preload failed"))
+    );
+    expect(await res.text()).toBe("offline page");
+  });
+
   it("asks the network when there is no preload answer", async () => {
     const res = await core.serveNavigation(
       nav,

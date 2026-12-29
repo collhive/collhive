@@ -131,7 +131,9 @@
     try {
       // The browser may have started the request while the worker was starting (navigation
       // preload); use that answer rather than asking again.
-      const response = (preload && (await preload)) || (await fetchFn(request));
+      // A preload that rejects is not a network failure: fall through to asking the network.
+      const preloaded = preload ? await Promise.resolve(preload).catch(() => undefined) : undefined;
+      const response = preloaded || (await fetchFn(request));
       if (waitUntil) {
         waitUntil(
           ensureOfflinePage(caches, cacheName, request.url).catch(() => {
