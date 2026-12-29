@@ -1,0 +1,141 @@
+"""The Answer check's records, against committed data (no transactional session): its own audit
+row lands unpatched with usage and cost and counts in the conversation's usage; a conversation
+delete and a user delete remove the verdict; a user with audit history cannot be deleted, so a
+verdict never outlives its owner.
+
+There is no export of a user's data that covers messages, so there is no verdict to include in one.
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from backend.db.constants import DEFAULT_TEST_DB_URL_ASYNC, ENV_TEST_DATABASE_URL_ASYNC
+from backend.db.models.conversations import MessageAnswerCheck
+from backend.db.models.governance import AuditEvent
+from backend.db.models.identity import User
+from backend.services import admin_users
+from backend.services import answer_checks as svc
+from backend.services.conversations import delete_conversation, get_conversation_usage
+from backend.services.errors import ConflictError
+from backend.telemetry.writer import drain_pending_writes
+from backend.tests.integration.conftest import make_actor
+from backend.tests.integration.test_answer_check import ALL_BOXES, _Reviewer, _world
+from backend.tests.integration.test_user_personas_service import make_user
+
+pytestmark = pytest.mark.usefixtures("one_retry_test_doubles")
+
+ASYNC_URL = os.environ.get(ENV_TEST_DATABASE_URL_ASYNC, DEFAULT_TEST_DB_URL_ASYNC)
+
+
+@pytest_asyncio.fixture
+async def maker():
+    engine = create_async_engine(ASYNC_URL)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+async def _committed_world(maker):
+    async with maker() as s:
+        w = await _world(s, reviewer=_Reviewer("doubts"))
+        await s.commit()
+    return w
+
+
+async def _run_check(w):
+    async def _resolve(model_id, _db):
+        return w.reviewer.model
+
+    with (
+        patch("backend.services.answer_checks.resolve_model", side_effect=_resolve),
+        patch("backend.agents.llm.write_trace_event"),
+        patch("backend.agents.llm.write_trace_event_streamed_as"),
+    ):
+        out = await svc.check_answer(w.actor, w.conv.id, w.answer.id, ALL_BOXES)
+    await drain_pending_writes()
+    return out
+
+
+async def _check_row(maker, message_id):
+    async with maker() as s:
+        return await s.get(MessageAnswerCheck, message_id)
+
+
+@pytest.mark.asyncio
+async def test_the_audit_row_lands_with_usage_and_cost_and_counts_in_the_conversation(maker):
+    w = await _committed_world(maker)
+    out = await _run_check(w)
+    assert out.state == "done"
+    async with maker() as s:
+        rows = (
+            (await s.execute(select(AuditEvent).where(AuditEvent.conversation_id == w.conv.id)))
+            .scalars()
+            .all()
+        )
+        # The conversation's own world has one more audit row (the answer's); the check's is
+        # the one named by the stored check.
+        stored = await s.get(MessageAnswerCheck, w.answer.id)
+        (row,) = [r for r in rows if r.id == stored.audit_event_id]
+        assert row.user_id == w.user.id and row.conversation_id == w.conv.id
+        assert row.skill_group == w.persona.name and row.skill_name == "Answer check"
+        assert row.status == "success"
+        assert row.token_usage["calls"][0]["agent_purpose"] == "answer_check"
+        assert row.token_usage["input_tokens"] > 0
+        assert isinstance(row.cost_details, list) and len(row.cost_details) == 1
+    # The conversation's usage totals read the check's snapshot.
+    usage = await get_conversation_usage(w.user.id, w.conv.id, ALL_BOXES)
+    assert sum(m.calls for m in usage.models) >= 1
+    assert (usage.input_tokens or 0) >= row.token_usage["input_tokens"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_conversation_removes_the_verdict(maker):
+    w = await _committed_world(maker)
+    await _run_check(w)
+    assert await _check_row(maker, w.answer.id) is not None
+    await delete_conversation(w.user.id, w.conv.id)
+    assert await _check_row(maker, w.answer.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_user_with_a_check_has_audit_history_and_cannot_be_deleted(maker):
+    w = await _committed_world(maker)
+    await _run_check(w)
+    async with maker() as s:
+        admin = make_actor(await make_user(s, is_admin=True))
+        await s.commit()
+    with pytest.raises(ConflictError):
+        await admin_users.delete_user(admin, w.user.id)
+    # Nothing was removed.
+    assert await _check_row(maker, w.answer.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_user_removes_their_checks(maker):
+    """A claim with no audit history (a check that never reached its model call) goes with
+    the user through the ordinary delete."""
+    w = await _committed_world(maker)
+    async with maker() as s:
+        # The world's own answer audit row would block the delete: a user with only a claim.
+        from sqlalchemy import delete, update
+
+        from backend.db.models.conversations import Message
+
+        await s.execute(
+            update(Message).where(Message.conversation_id == w.conv.id).values(audit_event_id=None)
+        )
+        await s.execute(delete(AuditEvent).where(AuditEvent.user_id == w.user.id))
+        assert await svc._claim(s, w.answer.id, w.user.id) is not None
+        admin = make_actor(await make_user(s, is_admin=True))
+        await s.commit()
+    assert await _check_row(maker, w.answer.id) is not None
+    await admin_users.delete_user(admin, w.user.id)
+    assert await _check_row(maker, w.answer.id) is None
+    async with maker() as s:
+        assert await s.get(User, w.user.id) is None

@@ -525,3 +525,79 @@ async def test_one_answers_state_is_read_on_its_own(db):
     assert done is not None and done.state == "done"
     with pytest.raises(NotFoundError):
         await svc.read_answer_check(uuid.uuid4(), w.conv.id, w.answer.id, ALL_BOXES)
+
+
+# -- "usable": a group the user has left, a disabled persona --------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_persona_reached_only_through_a_group_the_user_left_offers_nothing(db):
+    from backend.db.models.groups import Group, GroupMember, GroupPersona
+    from backend.db.models.personas import UserPersona
+
+    w = await _world(db)
+    # Reach the persona through a group only: drop the direct connection.
+    await db.execute(delete(UserPersona).where(UserPersona.user_id == w.user.id))
+    group = Group(
+        name=f"g-{uuid.uuid4().hex[:6]}", profile_precedence=900_000 + uuid.uuid4().int % 99_999
+    )
+    db.add(group)
+    await db.flush()
+    db.add(GroupPersona(group_id=group.id, persona_id=w.persona.id))
+    member = GroupMember(group_id=group.id, user_id=w.user.id)
+    db.add(member)
+    await db.flush()
+    assert (await _state(db, w)).state == "available"
+
+    await db.delete(member)  # the user leaves the group
+    await db.flush()
+    assert await _state(db, w) is None
+    with pytest.raises(ConflictError) as exc:
+        await _check(w, db)
+    assert exc.value.detail["code"] == svc.CHECK_NOT_AVAILABLE
+    assert w.reviewer.prompts == []
+
+
+@pytest.mark.asyncio
+async def test_the_checks_own_reload_cost_is_constant_with_a_check_list(db):
+    """With a persona that HAS a check list (the feature's real case), a reload costs the same
+    number of statements however long the conversation is."""
+    from backend.services.conversations import get_conversation_detail
+    from backend.tests.integration.test_reload_statement_count import _count
+
+    async def conversation(w, pairs):
+        conv = Conversation(user_id=w.user.id)
+        db.add(conv)
+        await db.flush()
+        for i in range(pairs):
+            audit = AuditEvent(
+                user_id=w.user.id,
+                user_role="user",
+                status=AuditStatus.SUCCESS,
+                conversation_id=conv.id,
+            )
+            db.add(audit)
+            await db.flush()
+            await _message(db, conv, 2 * i + 1, "user", f"q{i}")
+            await _message(
+                db,
+                conv,
+                2 * i + 2,
+                "assistant",
+                f"a{i}",
+                audit_event_id=audit.id,
+                chain_persona_id=w.persona.id,
+            )
+        return conv
+
+    w = await _world(db)
+    small = await conversation(w, 2)
+    big = await conversation(w, 20)
+    few = await _count(db, lambda: get_conversation_detail(w.user.id, small.id))
+    many = await _count(db, lambda: get_conversation_detail(w.user.id, big.id))
+    print("RELOAD with a check list (non-decrypt, decrypt):", few, many)
+    assert many[0] == few[0], (few, many)
+    assert many[1] <= few[1] + 2, (few, many)
+    detail = await get_conversation_detail(w.user.id, big.id)
+    offered = [m for m in detail.messages if m.answer_check and m.answer_check.state == "available"]
+    assert len(offered) == 20  # the feature really was in play
