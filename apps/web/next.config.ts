@@ -13,10 +13,10 @@ const decodeEntities = require.resolve("decode-named-character-reference");
 // release's worker replaces the old one and deletes its caches. The release image takes it from
 // the RELEASE_COMMIT build argument, a checkout from git; a build with neither (a source build in
 // a context without .git) gets a fresh random id, so every build is a new one. It is kept in
-// BUILD_ID so the build's worker processes, which inherit the environment, agree on it; Next's
+// COLLHIVE_INTERNAL_BUILD_ID (a private name: CI systems set a plain BUILD_ID) so the build's worker processes, which inherit the environment, agree on it; Next's
 // own build id is the same value.
 function resolveBuildId(): string {
-  const known = process.env.BUILD_ID?.trim();
+  const known = process.env.COLLHIVE_INTERNAL_BUILD_ID?.trim();
   if (known) return known;
   let id = process.env.RELEASE_COMMIT?.trim().slice(0, 12) ?? "";
   if (!id) {
@@ -30,7 +30,7 @@ function resolveBuildId(): string {
     }
   }
   if (!id) id = randomBytes(6).toString("hex");
-  process.env.BUILD_ID = id;
+  process.env.COLLHIVE_INTERNAL_BUILD_ID = id;
   return id;
 }
 const buildId = resolveBuildId();

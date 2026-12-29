@@ -23,7 +23,7 @@ async function load() {
 }
 
 beforeEach(() => {
-  vi.stubEnv("BUILD_ID", "");
+  vi.stubEnv("COLLHIVE_INTERNAL_BUILD_ID", "");
   vi.stubEnv("RELEASE_COMMIT", "");
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -38,7 +38,7 @@ describe("build id", () => {
 
   it("is a fresh random id for each build when there is no commit and no git", async () => {
     const first = await load();
-    vi.stubEnv("BUILD_ID", "");
+    vi.stubEnv("COLLHIVE_INTERNAL_BUILD_ID", "");
     const second = await load();
     expect(first.id).toMatch(/^[0-9a-f]{12}$/);
     expect(second.id).toMatch(/^[0-9a-f]{12}$/);
@@ -46,8 +46,8 @@ describe("build id", () => {
     expect(first.next).toBe(first.id);
   });
 
-  it("is shared by the build's other processes through BUILD_ID", async () => {
-    vi.stubEnv("BUILD_ID", "fromparent");
+  it("is shared by the build's other processes through COLLHIVE_INTERNAL_BUILD_ID", async () => {
+    vi.stubEnv("COLLHIVE_INTERNAL_BUILD_ID", "fromparent");
     expect((await load()).id).toBe("fromparent");
   });
 });
