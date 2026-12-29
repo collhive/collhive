@@ -278,6 +278,11 @@ class Message(Base):
     # Kept after ``secret_items`` is cleared: non-NULL with ``secret_items`` NULL is how a
     # reload knows a box was there and reads "Secret no longer available".
     secret_items_expires_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # Migration 0218: on a PROMPT, the secrets the employee typed into an ``ask_user`` secret
+    # question during its turn - JSON ``[{id, value, tool, server_id, origin, call_id}]``, sealed
+    # with the owner's key. NULL for almost every message; cleared whenever the turn ends in any
+    # way (``backend.services.turn_secrets``). Nothing else holds a value.
+    secret_answers = sa.Column(sa.LargeBinary, nullable=True)
     # Migration 0214: on an ASSISTANT message (an answer or the error reply of a failed
     # step), which step of a chained turn it is - 1 for the second persona's bubble, 2 for
     # the third. NULL on the first bubble of every turn and on every message written before

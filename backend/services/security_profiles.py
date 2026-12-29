@@ -301,6 +301,7 @@ async def _response(db: AsyncSession, profile: SecurityProfile) -> SecurityProfi
         description=profile.description,
         restrict_servers=profile.restrict_servers,
         allow_dont_ask_again=profile.allow_dont_ask_again,
+        allow_secret_questions=profile.allow_secret_questions,
         **{f: getattr(profile, f) for f in _CHAT_POLICY_FIELDS},
         servers=[
             SecurityProfileServerEntry(
@@ -403,6 +404,7 @@ async def create_security_profile(
             description=_clean_text(body.description),
             restrict_servers=restrict_servers,
             allow_dont_ask_again=body.allow_dont_ask_again,
+            allow_secret_questions=body.allow_secret_questions,
             chat_policy_override=body.chat_policy_override,
             chat_policy_enabled=body.chat_policy_enabled,
             chat_policy_whitelist=_clean_text(body.chat_policy_whitelist),
@@ -459,6 +461,10 @@ async def update_security_profile(
             if body.allow_dont_ask_again is None:
                 raise ValidationError("allow_dont_ask_again must be true or false")
             values["allow_dont_ask_again"] = body.allow_dont_ask_again
+        if "allow_secret_questions" in changes:
+            if body.allow_secret_questions is None:
+                raise ValidationError("allow_secret_questions must be true or false")
+            values["allow_secret_questions"] = body.allow_secret_questions
         for field in _CHAT_POLICY_FIELDS:
             if field not in changes:
                 continue
@@ -688,3 +694,21 @@ async def profile_names(db: AsyncSession, ids: Iterable[UUID | None]) -> dict[UU
         select(SecurityProfile.id, SecurityProfile.name).where(SecurityProfile.id.in_(wanted))
     )
     return {pid: name for pid, name in rows.all()}
+
+
+async def allows_secret_questions(user_id: UUID) -> bool:
+    """Whether the model may ask *user_id* for a secret (``ask_user`` with ``secret``): their
+    effective profile's ``allow_secret_questions`` (their own profile, else their
+    highest-precedence group's). No profile: allowed."""
+    async with session() as db:
+        profile_id = (await db.execute(select(effective_profile_id(user_id)))).scalar_one()
+        if profile_id is None:
+            return True
+        allowed = (
+            await db.execute(
+                select(SecurityProfile.allow_secret_questions).where(
+                    SecurityProfile.id == profile_id
+                )
+            )
+        ).scalar_one_or_none()
+        return True if allowed is None else bool(allowed)

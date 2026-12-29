@@ -52,6 +52,7 @@ from backend.constants import (
 )
 from backend.db.constants import TurnStatus
 from backend.db.models.conversations import Conversation, Message
+from backend.services import turn_secrets
 from backend.services._session import session
 from backend.services.paused_turns import EndedPause, _read_state
 
@@ -413,6 +414,8 @@ async def requeue_dead_turns_in(db, scope: tuple) -> DeadTurns:
                 turn_wait_reason=None,
                 heartbeat_ended=True,
                 turn_runner_id=None,
+                # The turn failed for good: the secrets typed for it go.
+                **turn_secrets.clear_statement(),
             )
             .returning(Message.id, Message.conversation_id)
             .execution_options(synchronize_session=False)
@@ -520,6 +523,7 @@ async def end_queued_turn(user_id: UUID, conversation_id: UUID) -> EndedPause | 
                     turn_wait_reason=None,
                     turn_checkpoint=None,
                     heartbeat_ended=True,
+                    **turn_secrets.clear_statement(),
                 )
                 .returning(Message.id, Message.sequence)
                 .execution_options(synchronize_session=False)

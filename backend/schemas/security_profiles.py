@@ -75,6 +75,9 @@ class SecurityProfileCreate(_ChatPolicyFields):
     # again" on a tool card? Off: the card shows Approve / Decline only and their
     # existing grants are kept but ignored.
     allow_dont_ask_again: bool = True
+    # May the model ask the users this profile reaches for a secret (a password, a one-time code)
+    # that a tool of the turn uses and the model never sees? Off: the question is refused.
+    allow_secret_questions: bool = True
     servers: list[SecurityProfileServerEntryIn] = []
     tools: list[SecurityProfileToolEntryIn] = []
 
@@ -87,6 +90,7 @@ class SecurityProfileUpdate(BaseModel):
     description: str | None = None
     restrict_servers: bool | None = None
     allow_dont_ask_again: bool | None = None
+    allow_secret_questions: bool | None = None
     chat_policy_override: bool | None = None
     chat_policy_enabled: bool | None = None
     chat_policy_whitelist: str | None = None
@@ -128,6 +132,7 @@ class SecurityProfileResponse(_ChatPolicyFields):
     description: str | None
     restrict_servers: bool
     allow_dont_ask_again: bool
+    allow_secret_questions: bool
     servers: list[SecurityProfileServerEntry]
     tools: list[SecurityProfileToolEntry]
     warnings: list[SecurityProfileWarning]
