@@ -157,7 +157,7 @@ python scripts/docker-context.py  # Simulate the Docker build context without
 **Backend tests (pytest + Testcontainers):**
 
 ```bash
-pytest -n auto --dist loadfile backend/tests/   # All backend tests, in parallel (what `make test`, the pre-push hook and CI run).
+pytest -n auto --dist loadfile backend/tests/   # All backend tests, in parallel (what `make test` and CI run).
                                              #   Export TEST_DATABASE_URL and TEST_DATABASE_URL_ASYNC first, pointing
                                              #   at one of collhive_test_a..g — the shared default `collhive_test` no longer exists
                                              #   locally, by design, so an unconfigured run fails fast instead of colliding. CI

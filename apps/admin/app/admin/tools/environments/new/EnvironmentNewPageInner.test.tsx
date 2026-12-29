@@ -55,8 +55,8 @@ function routeFetch(onPost: (body: unknown) => Response) {
 }
 
 // These two tests drive ~35 form interactions through the whole page. They take
-// 1.5-3 s alone but still exceeded 20 s when the pre-push hook ran next to the
-// backend suite, so the budget is generous: it only has to catch
+// 1.5-3 s alone but still exceeded 20 s under load (a full suite beside
+// other work), so the budget is generous: it only has to catch
 // a hang, and a hang is caught well inside a minute.
 const LONG_FORM_TEST_TIMEOUT_MS = 60_000;
 
@@ -217,7 +217,7 @@ describe("EnvironmentNewPageInner", () => {
     "an only-when group: insert and rename reach inside it, and it turns back into plain arguments",
     async () => {
       // No per-keystroke delay, and room for a loaded host: it timed out at
-      // 5.16 s under a full pre-push run.
+      // 5.16 s under a full suite beside other work.
       const user = userEvent.setup({ delay: null });
       routeFetch(() => jsonResponse({ id: "x" }, 201));
       renderPage();
