@@ -36,7 +36,7 @@ export const USER_CHOICE_SKIPPED_TEXT = "No answer, skipped";
 export const USER_CHOICE_SECRET_MAX_CHARS = 1024;
 /** Said on a secret card: what is typed does not reach the assistant. */
 export const USER_CHOICE_SECRET_PRIVACY =
-  "The assistant will not see what you type. It is passed to the tool for this request only and is not kept.";
+  "The assistant will not see what you type. It goes to the tool for this request only, and CollHive deletes it when the request ends.";
 export const USER_CHOICE_SECRET_FIELD_LABEL = "Value";
 /** Said (politely, to a screen reader) when a secret card appears. */
 export const USER_CHOICE_SECRET_ANNOUNCEMENT = "The assistant is asking you for a secret.";
