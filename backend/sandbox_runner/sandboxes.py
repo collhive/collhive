@@ -248,6 +248,20 @@ def sandbox_image_tag(environment_id: str, definition_hash: str) -> str:
     return image_tag(environment_id, definition_hash)
 
 
+def stdin_values(stdin: bytes | None) -> list[str]:
+    """The secret values on a call's *stdin* (``{"collhive_stdin": 1, "inputs": {name: {value,
+    origin}}}``), for the live view's text lines to be scrubbed of. Never raises."""
+    if not stdin:
+        return []
+    try:
+        inputs = json.loads(stdin).get("inputs", {})
+        return [
+            i["value"] for i in inputs.values() if isinstance(i.get("value"), str) and i["value"]
+        ]
+    except (ValueError, AttributeError, TypeError, KeyError):
+        return []
+
+
 def _labels(summary: Mapping[str, Any]) -> Mapping[str, str]:
     return summary.get("Labels") or (summary.get("Config") or {}).get("Labels") or {}
 
@@ -1007,7 +1021,7 @@ class SandboxService:
         *,
         declared: bool = False,
         call_id: str | None = None,
-        env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> ExecResponse:
         """Run *argv* in the sandbox. A sandbox with daemons first waits for them (see
         `_daemon_gate`; *declared*: the command is a declared tool, which a daemon that will not
@@ -1015,10 +1029,10 @@ class SandboxService:
         the runner starts the channel's relay first (as the sandbox user), the command finds
         `COLLHIVE_STREAM` and `collhive-stream`, and the response says what it streamed. A
         channel that cannot start never stops the command: it runs with none. With a *call_id*
-        the command can be stopped on purpose (`cancel_exec`). *env*: variables for this one
-        command (a tool's secret inputs); never logged."""
+        the command can be stopped on purpose (`cancel_exec`). *stdin*: what the command
+        reads on its stdin (a tool's secret inputs); never logged."""
         if call_id is None:
-            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, env)
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin)
         key = (sandbox_id, call_id)
         if self._recalled(self._stopped_calls, key):
             # Its stop arrived first (and restarted the daemons): it never runs.
@@ -1027,7 +1041,7 @@ class SandboxService:
         entry = _ExecEntry(task=asyncio.current_task())
         self._execs[key] = entry
         try:
-            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, env)
+            return await self._exec_stream(sandbox_id, argv, timeout, stream, declared, stdin)
         finally:
             entry.finished.set()
             if self._execs.get(key) is entry:
@@ -1074,10 +1088,10 @@ class SandboxService:
         timeout: float,
         stream: StreamSpec | None,
         declared: bool,
-        env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> ExecResponse:
         if stream is None:
-            return await self._exec_command(sandbox_id, argv, timeout, env, declared=declared)
+            return await self._exec_command(sandbox_id, argv, timeout, stdin, declared=declared)
         await self._live(sandbox_id)
         backend = self._backend(sandbox_id)
         directory = stream_directory(stream.call_id)
@@ -1087,18 +1101,15 @@ class SandboxService:
             stream,
             user=None,
             directory=directory,
-            scrub=list((env or {}).values()),
+            scrub=stdin_values(stdin),
         )
         try:
             response = await self._exec_command(
                 sandbox_id,
                 argv,
                 timeout,
-                env={
-                    **(env or {}),
-                    **(stream_env(stream, directory) if call_stream is not None else {}),
-                }
-                or None,
+                stdin=stdin,
+                stream_env=stream_env(stream, directory) if call_stream is not None else None,
                 declared=declared,
                 streaming=call_stream is not None,
             )
@@ -1121,8 +1132,9 @@ class SandboxService:
         sandbox_id: str,
         argv: list[str],
         timeout: float,
-        env: Mapping[str, str] | None = None,
+        stdin: bytes | None = None,
         *,
+        stream_env: Mapping[str, str] | None = None,
         declared: bool = False,
         streaming: bool = False,
     ) -> ExecResponse:
@@ -1141,11 +1153,18 @@ class SandboxService:
             backend = self._backend(sandbox_id)
             if streaming:
                 result = await backend.run_streaming(
-                    argv, timeout=timeout, env={**(env or {}), **(daemons_env or {})}
+                    argv,
+                    timeout=timeout,
+                    env={**(stream_env or {}), **(daemons_env or {})},
+                    **({"stdin": stdin} if stdin else {}),
                 )
             else:
-                merged = {**(env or {}), **(daemons_env or {})}
-                result = await backend.run(argv, timeout=timeout, env=merged or None)
+                result = await backend.run(
+                    argv,
+                    timeout=timeout,
+                    env=daemons_env or None,
+                    **({"stdin": stdin} if stdin else {}),
+                )
         except WorkspaceTimeoutError as exc:
             # A timeout leaves the daemons exactly as they are: only the command was stopped.
             return ExecResponse(

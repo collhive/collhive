@@ -81,6 +81,7 @@ from backend.environments.validation import (
     EnvironmentDefinitionError,
     ToolDefinition,
     is_well_formed_argv_group,
+    validate_secret_workspace,
     validate_settings,
     validate_tools,
 )
@@ -185,7 +186,11 @@ def _validate(
     stream_max_fps: int,
     stream_max_frame_bytes: int,
     tools: list[EnvironmentToolSpec] | None,
+    exec_tool_enabled: bool = False,
+    stored_input_schemas: list[dict[str, Any]] | None = None,
 ) -> None:
+    """*stored_input_schemas*: the input schemas of the tools already stored, for a patch that
+    sends no ``tools`` (the workspace's tools are then those)."""
     try:
         validate_settings(
             display_name=display_name,
@@ -207,6 +212,12 @@ def _validate(
         )
         if tools is not None:
             validate_tools(_definitions(tools))
+        validate_secret_workspace(
+            exec_tool_enabled=exec_tool_enabled,
+            input_schemas=(
+                [t.input_schema for t in tools] if tools is not None else stored_input_schemas or []
+            ),
+        )
     except EnvironmentDefinitionError as exc:
         raise _refusal(exc) from exc
 
@@ -440,6 +451,7 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         stream_max_fps=body.stream_max_fps,
         stream_max_frame_bytes=body.stream_max_frame_bytes,
         tools=body.tools,
+        exec_tool_enabled=body.exec_tool_enabled,
     )
 
 
@@ -622,6 +634,8 @@ async def update_execution_environment(
                 "stream_max_frame_bytes", environment.stream_max_frame_bytes
             ),
             tools=body.tools,
+            exec_tool_enabled=effective("exec_tool_enabled", environment.exec_tool_enabled),
+            stored_input_schemas=[t.input_schema for t in await _tools_of(db, environment_id)],
         )
 
         hash_before = definition_image_hash(environment)

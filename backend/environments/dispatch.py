@@ -119,6 +119,7 @@ from backend.environments.context import (
 from backend.environments.files import human_size, sanitize_filename
 from backend.environments.helper_sync import HelperSyncError, sync_helpers
 from backend.environments.helpers import referenced_helper_names
+from backend.environments.manifest import takes_secrets
 from backend.environments.render import ArgvRenderError, render_argv
 from backend.environments.sandbox_size import SandboxSize
 from backend.environments.sniff import sniff_media_type
@@ -713,7 +714,7 @@ async def _run(
     args: dict[str, Any],
     row: SessionRow,
     live: live_view.LiveCall | None = None,
-    secret_env: dict[str, str] | None = None,
+    secret_stdin: bytes | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one call in the sandbox. Returns ``(result, destroyed)`` —
     *destroyed* when the runner had to destroy the sandbox. Raises
@@ -748,7 +749,7 @@ async def _run(
                 row.runner_id,
                 stop=stop,
                 daemons=has_daemons,
-                secret_env=secret_env,
+                secret_stdin=secret_stdin,
             )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
@@ -784,7 +785,7 @@ async def _run_call(
     *,
     stop: ExecStop | None = None,
     daemons: bool = False,
-    secret_env: dict[str, str] | None = None,
+    secret_stdin: bytes | None = None,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -836,9 +837,9 @@ async def _run_call(
         daemon_options["stop"] = stop
     if daemons:
         daemon_options["daemons"] = True
-    if secret_env and tool != EnvironmentBuiltinTool.EXEC:
-        # Only a declared tool's command gets its secret inputs, as its environment.
-        daemon_options["env"] = dict(secret_env)
+    if secret_stdin and tool != EnvironmentBuiltinTool.EXEC:
+        # Only a declared tool's command gets its secret inputs, on its stdin.
+        daemon_options["stdin"] = secret_stdin
     try:
         if spec is not None:
             await live_view.announce(
@@ -1255,7 +1256,7 @@ async def dispatch_environment_tool(
     seq_ref: list[int],
     attachment_refs: list[AttachmentRef] | None = None,
     persona_id: Any = None,
-    secret_env: dict[str, str] | None = None,
+    secret_stdin: bytes | None = None,
 ) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
@@ -1272,10 +1273,10 @@ async def dispatch_environment_tool(
     (``backend/environments/helper_sync.py``), and a helper the call names by
     path is stamped as used.
 
-    *secret_env* is the value of the call's secret inputs, already swapped in by the caller
-    (``backend.environments.secret_inputs``): the environment variables of this one command
-    (``COLLHIVE_SECRET_<INPUT>`` and ``..._ORIGIN``), never argv, never recorded. Only a declared
-    tool is given any."""
+    *secret_stdin* is the value of the call's secret inputs, already swapped in by the caller
+    (``backend.environments.secret_inputs``): what this one command reads on its stdin, never
+    argv, the environment or a file, never recorded. Only a declared tool is given any, and
+    never in a workspace that offers model-written code (``takes_secrets``)."""
     owner = turn_session_owner.get()
     if owner is None:
         raise ModelRetry(NO_OWNER_MESSAGE)
@@ -1289,6 +1290,22 @@ async def dispatch_environment_tool(
         raise ModelRetry(unavailable)
     trace = _Trace(audit_event_id, seq_ref)
     args = dict(arguments or {})
+    # A workspace that takes secrets runs no code the model wrote: never the command tool nor
+    # file writing, no helpers; and no secret is delivered where the stored row offers `exec`.
+    secret_workspace = takes_secrets(spec.input_schema for spec in env.tools.values())
+    if secret_workspace:
+        if tool in (EnvironmentBuiltinTool.EXEC, EnvironmentBuiltinTool.WRITE_FILE):
+            raise ModelRetry(f"The «{env.display_name}» environment has no {tool} tool.")
+        if secret_stdin and env.exec_tool_enabled:
+            logger.error(
+                "refused to deliver a secret: environment %s takes secrets but its row offers exec",
+                env.environment_id,
+            )
+            raise ModelRetry(
+                "This call was refused: the workspace takes secrets but offers the command "
+                "tool. Tell the user to ask an admin to turn the command tool off."
+            )
+        persona_id = None  # no helpers are synced into it
 
     if tool in (EnvironmentBuiltinTool.SESSION_END, EnvironmentBuiltinTool.SESSION_START):
         _refuse_unknown({}, args)
@@ -1364,7 +1381,7 @@ async def dispatch_environment_tool(
                     live = live_view.LiveCall(
                         live_view.environment_stream_spec(env, tool, str(uuid.uuid4())), user_id
                     )
-                    result, destroyed = await _run(env, tool, args, row, live, secret_env)
+                    result, destroyed = await _run(env, tool, args, row, live, secret_stdin)
                     if live.spec is not None:
                         _settle_live(env, tool, live, trace)
                     if helper_names:

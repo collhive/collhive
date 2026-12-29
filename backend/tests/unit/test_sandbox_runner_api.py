@@ -200,6 +200,38 @@ async def test_exec_runs_argv_and_reports_the_result(runner):
 
 
 @pytest.mark.asyncio
+async def test_exec_stdin_reaches_the_command_and_is_never_logged(runner, caplog):
+    import base64
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    sandbox_id = await runner.create()
+    secret = "hunter2-correct-horse"
+    document = base64.b64encode(f'{{"value":"{secret}"}}'.encode()).decode()
+    response = await runner.http.post(
+        f"/sandboxes/{sandbox_id}/exec",
+        json={"argv": ["sh", "-c", "cat | wc -c"], "timeout": 10, "stdin": document},
+    )
+    assert response.status_code == 200
+    assert response.json()["stdout"].strip() == str(len(f'{{"value":"{secret}"}}'))
+    assert secret not in caplog.text and document not in caplog.text
+    # No stdin, no feed: the command sees EOF at once, as it always did.
+    plain = await runner.exec(sandbox_id, ["sh", "-c", "cat | wc -c"])
+    assert plain.json()["stdout"].strip() == "0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stdin", ["not base64!", "", "AAAA" * 30000])
+async def test_exec_refuses_a_bad_stdin_without_echoing_it(runner, stdin):
+    sandbox_id = await runner.create()
+    response = await runner.http.post(
+        f"/sandboxes/{sandbox_id}/exec", json={"argv": ["true"], "timeout": 1, "stdin": stdin}
+    )
+    assert response.status_code == 422
+    assert stdin[:30] not in response.text or stdin == ""
+
+
+@pytest.mark.asyncio
 async def test_exec_kills_at_the_output_cap(runner):
     sandbox_id = await runner.create()
     response = await runner.exec(sandbox_id, ["yes"])

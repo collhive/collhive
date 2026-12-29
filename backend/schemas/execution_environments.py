@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from backend.constants import (
     DEFAULT_ENVIRONMENT_BASE_IMAGE,
@@ -104,6 +104,15 @@ class EnvironmentToolSpec(BaseModel):
 
 class EnvironmentToolResponse(EnvironmentToolSpec):
     position: int
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def takes_secret(self) -> list[str]:
+        """The inputs that take a secret the employee types (``x-collhive-secret``): the assistant
+        never sees the value; empty for a tool that takes none."""
+        from backend.environments.manifest import declared_secret_inputs
+
+        return declared_secret_inputs(self.input_schema)
 
 
 class EnvironmentFile(BaseModel):
@@ -387,6 +396,16 @@ class ExecutionEnvironmentResponse(BaseModel):
     stream_max_fps: int
     stream_max_frame_bytes: int
     tools: list[EnvironmentToolResponse]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def takes_secrets(self) -> bool:
+        """A declared tool has a secret input: the workspace then offers no model-written code
+        (no command tool, no file writing, no helpers)."""
+        from backend.environments.manifest import takes_secrets
+
+        return takes_secrets(t.input_schema for t in self.tools)
+
     # The synthesised manifest's tool names, in manifest order: the built-ins
     # and the declared tools.
     manifest_tool_names: list[str]

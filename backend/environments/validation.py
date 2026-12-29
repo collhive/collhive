@@ -48,6 +48,7 @@ uses it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -79,6 +80,7 @@ from backend.constants import (
     STREAM_MAX_FPS_MIN,
     STREAM_MAX_FRAME_BYTES_MAX,
     STREAM_MAX_FRAME_BYTES_MIN,
+    WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE,
 )
 from backend.environments.build_files import FileError, check_files
 from backend.environments.helper_files import (
@@ -97,6 +99,7 @@ from backend.environments.image import (
 from backend.environments.manifest import (
     RESERVED_TOOL_NAMES,
     SECRET_KEYWORD,
+    takes_secrets,
 )
 from backend.environments.manifest import (
     declared_secret_inputs as secret_inputs,
@@ -153,6 +156,7 @@ EnvironmentRefusalCode = Literal[
     "secret_input_invalid",
     "secret_input_in_argv",
     "too_many_secret_inputs",
+    "workspace_takes_secrets",
     "argv_template_invalid",
     "argv_program_templated",
     "argv_placeholder_unknown",
@@ -343,6 +347,17 @@ def _validate_helper_files(helpers: list[dict[str, Any]]) -> None:
             refusal_field(exc, helpers),
             str(exc),
         ) from exc
+
+
+def validate_secret_workspace(
+    *, exec_tool_enabled: bool, input_schemas: Iterable[dict[str, Any]]
+) -> None:
+    """A workspace that takes secrets (``takes_secrets``) keeps the command tool off: no code
+    written by the assistant may run where a secret is delivered."""
+    if exec_tool_enabled and takes_secrets(input_schemas):
+        raise EnvironmentDefinitionError(
+            "workspace_takes_secrets", "exec_tool_enabled", WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE
+        )
 
 
 def validate_settings(
@@ -678,20 +693,6 @@ def validate_input_schema(schema: Any, field: str) -> list[str]:
             f"A tool declares at most {ENVIRONMENT_TOOL_SECRET_INPUTS_MAX} secret inputs, "
             f"got {len(secrets)}.",
         )
-    # Each secret reaches the tool as COLLHIVE_SECRET_<NAME> and COLLHIVE_SECRET_<NAME>_ORIGIN:
-    # two names that upper-case alike, or one that is another's ORIGIN variable, would collide.
-    variables: set[str] = set()
-    for secret in secrets:
-        upper = secret.upper()
-        for variable in (upper, f"{upper}_ORIGIN"):
-            if variable in variables:
-                raise EnvironmentDefinitionError(
-                    "secret_input_invalid",
-                    f"{field}.properties.{secret}",
-                    f"The secret parameter {secret!r} would share its environment variable "
-                    "with another secret parameter.",
-                )
-            variables.add(variable)
     return list(properties)
 
 
@@ -796,7 +797,7 @@ def validate_argv_template(template: Any, input_schema: Any, field: str) -> None
 
     secrets = set(secret_inputs(input_schema))
     # A secret never goes into argv, where every process in the sandbox could read it: it
-    # reaches the tool through the environment, so it is the one parameter no token uses.
+    # reaches the tool on its stdin, so it is the one parameter no token uses.
     used: set[str] = set(secrets)
 
     def check_token(token: str, at: str) -> None:
@@ -805,8 +806,8 @@ def validate_argv_template(template: Any, input_schema: Any, field: str) -> None
                 raise EnvironmentDefinitionError(
                     "secret_input_in_argv",
                     at,
-                    f"The parameter {name!r} is a secret: it is delivered in the environment "
-                    f"variable COLLHIVE_SECRET_{name.upper()}, never as an argv {{placeholder}}.",
+                    f"The parameter {name!r} is a secret: the tool reads it on stdin, "
+                    "never as an argv {placeholder}.",
                 )
             if name not in properties:
                 raise EnvironmentDefinitionError(
@@ -850,9 +851,8 @@ def validate_argv_template(template: Any, input_schema: Any, field: str) -> None
             raise EnvironmentDefinitionError(
                 "secret_input_in_argv",
                 f"{at}.when",
-                f"The parameter {when!r} is a secret: it is delivered in the environment "
-                f"variable COLLHIVE_SECRET_{when.upper()}, never used in argv, a group's "
-                "condition included.",
+                f"The parameter {when!r} is a secret: the tool reads it on stdin, "
+                "never used in argv, a group's condition included.",
             )
         if when not in properties:
             raise EnvironmentDefinitionError(

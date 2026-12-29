@@ -130,7 +130,7 @@ def test_an_error_text_is_one_bounded_line_without_control_characters():
         ("garbage", 137, "exited with code 137"),
         ("[1, 2]", 0, "not a JSON document"),
         ('{"runtime": "python", "context_api": 1, "tools": NaN}', 0, "not a JSON document"),
-        (_document([_tool()], context_api=7), 0, "context API 7"),
+        (_document([_tool()], context_api=8), 0, "context API 8"),
         (json.dumps({"runtime": "python", "context_api": 1}), 0, "no 'tools' list"),
         (_document([_tool()]), None, "exited with code None"),
     ],

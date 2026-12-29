@@ -1339,11 +1339,11 @@ async def _swap_secret_inputs(
     placeholder. A declared input is read from the tool's manifest; everything else is only
     scanned, so a placeholder outside a declared input is refused for every kind of tool."""
     declared: tuple[str, ...] = ()
-    deliver = "env"
+    deliver = "stdin"
     if server.kind in (McpServerKind.ENVIRONMENT, McpServerKind.SERVICE):
         meta = (await resolve_server_tools(db, server)).get(mcp_tool)
         declared = tuple((meta or {}).get("secret_inputs") or ())
-        deliver = "env" if server.kind == McpServerKind.ENVIRONMENT else "argument"
+        deliver = "stdin" if server.kind == McpServerKind.ENVIRONMENT else "argument"
     gathered = turn_gathered.get()
     session_of_turn = turn_session_owner.get()
     conversation_id = (
@@ -5986,7 +5986,7 @@ class PersonaSubagent:
                     seq_ref=seq_ref,
                     attachment_refs=attachment_refs,
                     persona_id=persona.id,
-                    secret_env=swap.env or None,
+                    secret_stdin=swap.stdin,
                 )
             elif mcp_server.kind == McpServerKind.SERVICE:
                 # The call runs as the employee in the

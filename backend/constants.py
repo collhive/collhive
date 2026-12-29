@@ -4008,14 +4008,25 @@ ASK_USER_SECRET_MAX_PER_TURN = 4
 ASK_USER_SECRET_PLACEHOLDER_PREFIX = "secret:"
 # A tool may declare at most this many inputs as secret (``x-collhive-secret``).
 ENVIRONMENT_TOOL_SECRET_INPUTS_MAX = 2
-# The environment variables a workspace tool's secret inputs reach it through:
-# ``COLLHIVE_SECRET_<INPUT>`` and ``COLLHIVE_SECRET_<INPUT>_ORIGIN``.
-ENVIRONMENT_SECRET_ENV_PREFIX = "COLLHIVE_SECRET_"
-# What the runner's per-call ``env`` may hold: how many variables, and the longest value.
-SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES = 8
-SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS = 4096
+# A workspace tool's secret inputs reach it on its stdin, as one JSON object
+# ``{"collhive_stdin": 1, "inputs": {"<input>": {"value": ..., "origin": ...}}}``; the runner's exec
+# request carries it as ``stdin`` (base64 of at most this many bytes).
+ENVIRONMENT_SECRET_STDIN_VERSION = 1
+SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES = 64 * 1024
 # What a delivered secret is replaced with wherever it shows in a call's result.
 SECRET_SCRUB_MARKER = "[secret]"
+# A workspace that takes secrets (a declared tool has a secret input) offers no model-written code:
+# the command tool stays off, file writing is not offered, helpers are neither synced nor saved.
+WORKSPACE_TAKES_SECRETS_EXEC_MESSAGE = (
+    "This workspace takes secrets, so the command tool must stay off."
+)
+WORKSPACE_TAKES_SECRETS_HELPERS_MESSAGE = (
+    "Helpers are off in this workspace because it takes secrets: no code written by the "
+    "assistant runs there."
+)
+WORKSPACE_TAKES_SECRETS_NOTICE = (
+    "The command tool, file writing and helpers are off because this workspace takes secrets."
+)
 USER_CHOICE_EXPIRY_SECONDS = 24 * 60 * 60
 
 # Decisions 2026-10-31: "Ask before running". A tool that asks pauses

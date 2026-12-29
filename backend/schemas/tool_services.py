@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, computed_field, field_validator
 
 from backend.constants import (
     DEFAULT_ENVIRONMENT_BASE_IMAGE,
@@ -257,6 +257,15 @@ class ServiceToolResponse(BaseModel):
     streams: bool = False
     live_view_override: bool | None = None
     streams_by_definition: bool = False
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def takes_secret(self) -> list[str]:
+        """The inputs that take a secret the employee types (``x-collhive-secret``): the assistant
+        never sees the value; empty for a tool that takes none."""
+        from backend.environments.manifest import declared_secret_inputs
+
+        return declared_secret_inputs(self.input_schema)
 
 
 class ServiceToolSettingBody(BaseModel):

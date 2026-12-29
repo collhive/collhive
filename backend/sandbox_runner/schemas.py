@@ -12,6 +12,7 @@ every one of those itself (`docker_backend.build_container_create_body`).
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Annotated, Any, Literal
 
@@ -36,7 +37,6 @@ from backend.constants import (
     ENVIRONMENT_MAX_NPM_PACKAGES,
     ENVIRONMENT_MAX_PACKAGES,
     ENVIRONMENT_MAX_PIP_PACKAGES,
-    ENVIRONMENT_SECRET_ENV_PREFIX,
     ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS,
     HELPER_FILE_MAX_BYTES,
     HELPER_FILES_MAX_COUNT,
@@ -45,8 +45,7 @@ from backend.constants import (
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
     SANDBOX_MEMORY_MIB_MIN,
-    SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES,
-    SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS,
+    SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
     SERVICE_CALL_NPROC_MAX,
@@ -109,7 +108,6 @@ _HASH_PATTERN = r"^[a-f0-9]{8,128}$"
 _IMAGE_HASH_PATTERN = r"^[a-f0-9]{64}$"
 _BASE_IMAGE_MAX_CHARS = 512
 _ARGV_ITEM_MAX_CHARS = 32 * 1024
-_EXEC_ENV_NAME = re.compile(re.escape(ENVIRONMENT_SECRET_ENV_PREFIX) + r"[A-Z0-9_]{1,95}")
 _PROTECTED_TAG = re.compile(r"collhive-env/[a-z0-9][a-z0-9_.-]{0,127}:[a-f0-9]{64}")
 
 
@@ -442,6 +440,9 @@ class StreamSummary(BaseModel):
 
 
 class ExecRequest(_Request):
+    # An error names the field, never its input: ``env`` holds a typed secret.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     argv: list[str] = Field(min_length=1, max_length=ENVIRONMENT_ARGV_MAX_TOKENS)
     timeout: float = Field(gt=0, le=ENVIRONMENT_TOOL_TIMEOUT_MAX_SECONDS)
     # An environment tool that may stream (sent only for one that does).
@@ -453,27 +454,25 @@ class ExecRequest(_Request):
     # The caller's name for this command, so it can be stopped on purpose (`POST
     # /sandboxes/{id}/exec/{call_id}/cancel`). Sent only for a sandbox with daemons.
     call_id: str | None = Field(default=None, pattern=STREAM_CALL_ID_PATTERN)
-    # Variables for this one command, set only for a declared tool that takes a secret the
-    # employee typed (``COLLHIVE_SECRET_<INPUT>`` and ``..._ORIGIN``). Sent only when present,
-    # so every other call is the request it always was; never logged, never put in argv.
-    env: dict[str, str] | None = None
+    # What the command reads on its stdin (base64 of at most ``SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES``
+    # bytes), set only for a declared tool that takes a secret the employee typed. Sent only when
+    # present, so every other call is the request it always was (stdin at EOF); never logged, and
+    # never put in argv, the environment or a file.
+    stdin: str | None = None
 
-    @field_validator("env")
+    @field_validator("stdin")
     @classmethod
-    def _env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+    def _stdin_bounded(cls, value: str | None) -> str | None:
         if value is None:
             return value
-        if not 0 < len(value) <= SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES:
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError):
+            raise ValueError("stdin is not base64") from None
+        if not 0 < len(raw) <= SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES:
             raise ValueError(
-                f"env holds 1 to {SANDBOX_RUNNER_EXEC_ENV_MAX_ENTRIES} variables, not {len(value)}"
+                f"stdin holds 1 to {SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES} bytes, not {len(raw)}"
             )
-        for name, item in value.items():
-            if not _EXEC_ENV_NAME.fullmatch(name):
-                raise ValueError(
-                    f"an env name must be {ENVIRONMENT_SECRET_ENV_PREFIX}<NAME> in capitals"
-                )
-            if len(item) > SANDBOX_RUNNER_EXEC_ENV_VALUE_MAX_CHARS or "\x00" in item:
-                raise ValueError("an env value is too long or holds a NUL byte")
         return value
 
     @model_validator(mode="after")

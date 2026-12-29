@@ -38,6 +38,7 @@ sessions through it; the chat path's environment tools
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import ssl
 import uuid
@@ -306,10 +307,10 @@ class SandboxRunnerPredatesDaemonsClientError(SandboxRunnerRequestError):
         return self.detail
 
 
-class SandboxRunnerPredatesSecretEnvClientError(SandboxRunnerRequestError):
-    """`POST /sandboxes/{id}/exec` refused a call with a secret: the runner predates the per-call
-    `env` and rejects the field as unknown. The command is never run without its secret (and the
-    secret is never put anywhere else). `str()` says what to do."""
+class SandboxRunnerPredatesSecretStdinClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes/{id}/exec` refused a call with a secret: the runner predates the exec
+    request's `stdin` and rejects the field as unknown. The command is never run without its
+    secret (and the secret is never put anywhere else). `str()` says what to do."""
 
     def __init__(self, runner_name: str | None, body: Any = None) -> None:
         who = f"The sandbox runner «{runner_name}»" if runner_name else "The sandbox runner"
@@ -368,16 +369,16 @@ def _call_exclusions(request: CallRequest) -> set[str] | None:
     return out or None
 
 
-def _names_exec_env(body: Any) -> bool:
-    """Whether a 422 body says an exec request's ``env`` is an unknown field
-    (``extra_forbidden``): what a runner that predates per-call variables answers."""
+def _names_exec_stdin(body: Any) -> bool:
+    """Whether a 422 body says an exec request's ``stdin`` is an unknown field
+    (``extra_forbidden``): what a runner that predates a secret on stdin answers."""
     detail = body.get("detail") if isinstance(body, dict) else None
     if not isinstance(detail, list):
         return False
     return any(
         isinstance(item, dict)
         and isinstance(item.get("loc"), list)
-        and item["loc"][-1:] == ["env"]
+        and item["loc"][-1:] == ["stdin"]
         and item.get("type") == "extra_forbidden"
         for item in detail
     )
@@ -900,12 +901,12 @@ class SandboxRunnerClient:
         declared: bool = False,
         stop: ExecStop | None = None,
         daemons: bool = False,
-        env: dict[str, str] | None = None,
+        stdin: bytes | None = None,
     ) -> ExecResponse:
-        """Run a command. *env*: variables for this one command (a declared tool's secret
-        inputs), sent only when given so every other request is what it always was; a runner that
+        """Run a command. *stdin*: what it reads on stdin (a declared tool's secret inputs),
+        sent only when given so every other request is what it always was; a runner that
         predates them is refused with a message saying so
-        (`SandboxRunnerPredatesSecretEnvClientError`),
+        (`SandboxRunnerPredatesSecretStdinClientError`),
         and the value is never logged. With *stream* it may stream a live view (the response's
         `stream` says
         what it did); without, the request is what it always was, byte for byte. *declared*: a
@@ -922,15 +923,15 @@ class SandboxRunnerClient:
             stream=stream,
             declared=declared,
             call_id=None if stop is None else stop.call_id,
-            env=env or None,
+            stdin=base64.b64encode(stdin).decode() if stdin else None,
         )
         excluded = {"stream"} if stream is None else set()
         if not declared:
             excluded.add("declared")
         if stop is None:
             excluded.add("call_id")
-        if not env:
-            excluded.add("env")
+        if not stdin:
+            excluded.add("stdin")
         send = self._model(
             ExecResponse,
             "POST",
@@ -949,8 +950,8 @@ class SandboxRunnerClient:
             not_ready = _daemon_not_ready(exc)
             if not_ready is not None:
                 raise not_ready from exc
-            if env and exc.status_code == 422 and _names_exec_env(exc.body):
-                raise SandboxRunnerPredatesSecretEnvClientError(self._runner_name, None) from exc
+            if stdin and exc.status_code == 422 and _names_exec_stdin(exc.body):
+                raise SandboxRunnerPredatesSecretStdinClientError(self._runner_name, None) from exc
             raise
 
     async def _exec_stoppable(

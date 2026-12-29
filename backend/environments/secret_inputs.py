@@ -19,9 +19,9 @@ Anything else is refused back to the model with a sentence, as is a declared inp
 value, and a placeholder of this turn in ANY other input (an undeclared one, an ``exec`` command, a
 file tool, another tool's argument). The value is delivered:
 
-* a **workspace tool** gets ``COLLHIVE_SECRET_<INPUT>`` and ``COLLHIVE_SECRET_<INPUT>_ORIGIN`` in
-  the
-  environment of its one command (the runner's per-call ``env``), nothing in argv or ``/work``;
+* a **workspace tool** gets one JSON object on the stdin of its one command (the runner's exec
+  ``stdin``): ``{"collhive_stdin": 1, "inputs": {"<input>": {"value": ..., "origin": ...}}}``;
+  nothing goes in argv, the environment or a file;
 * a **code service** gets the real value as the parameter and ``context.secret_origin(name)``.
 
 ``SecretSwap.scrub`` then replaces every exact occurrence of a delivered value in the call's result
@@ -45,7 +45,7 @@ from pydantic_ai import ModelRetry
 
 from backend.constants import (
     ASK_USER_SECRET_PLACEHOLDER_PREFIX,
-    ENVIRONMENT_SECRET_ENV_PREFIX,
+    ENVIRONMENT_SECRET_STDIN_VERSION,
     SECRET_SCRUB_MARKER,
 )
 from backend.services import turn_secrets
@@ -56,18 +56,14 @@ _PLACEHOLDER = re.compile(re.escape(ASK_USER_SECRET_PLACEHOLDER_PREFIX) + r"(\d+
 GONE_MESSAGE = "That secret is no longer available; ask the user again."
 
 
-def _env_name(input_name: str) -> str:
-    return f"{ENVIRONMENT_SECRET_ENV_PREFIX}{input_name.upper()}"
-
-
 @dataclass(frozen=True)
 class SecretSwap:
     """What a call carries after the swap. ``arguments`` is what to dispatch with: for a workspace
-    tool the secret inputs are removed (they travel in ``env``), for a code service they hold the
+    tool the secret inputs are removed (they travel on ``stdin``), for a code service they hold the
     real values. ``values`` is every delivered value, for the scrub; never in ``repr``."""
 
     arguments: dict[str, Any]
-    env: dict[str, str] = field(default_factory=dict, repr=False)
+    stdin: bytes | None = field(default=None, repr=False)
     origins: dict[str, str] = field(default_factory=dict)
     values: tuple[str, ...] = field(default=(), repr=False)
 
@@ -146,6 +142,15 @@ class SecretSwap:
             pending.extend([current.__cause__, current.__context__])
 
 
+def stdin_document(inputs: dict[str, dict[str, str]]) -> bytes:
+    """What a declared workspace tool reads on stdin: one JSON object, UTF-8."""
+    return json.dumps(
+        {"collhive_stdin": ENVIRONMENT_SECRET_STDIN_VERSION, "inputs": inputs},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
+
+
 def no_swap(arguments: dict[str, Any]) -> SecretSwap:
     return SecretSwap(arguments=arguments)
 
@@ -186,8 +191,8 @@ async def prepare(
     deliver: str,
 ) -> SecretSwap:
     """The swap for one call of *tool* with the model's *arguments*. *declared* is the tool's secret
-    inputs (empty for a tool that takes none, a built-in, an ``exec``...). *deliver* is ``env`` (a
-    workspace tool: the values go to the command's environment and leave the arguments) or
+    inputs (empty for a tool that takes none, a built-in, an ``exec``...). *deliver* is ``stdin`` (a
+    workspace tool: the values go to the command's stdin and leave the arguments) or
     ``argument`` (a code service: the values replace the placeholders in the arguments). Raises
     ``ModelRetry`` - the sentence the model reads - for every refusal."""
     declared_set = set(declared)
@@ -239,21 +244,21 @@ async def prepare(
     if not delivered:
         return no_swap(dict(arguments))
     swapped = dict(arguments)
-    env: dict[str, str] = {}
+    stdin_inputs: dict[str, dict[str, str]] = {}
     origins: dict[str, str] = {}
     for name, secret in delivered.items():
-        if deliver == "env":
+        if deliver == "stdin":
             del swapped[name]
-            env[_env_name(name)] = secret.value
+            stdin_inputs[name] = {"value": secret.value}
             if secret.origin:
-                env[f"{_env_name(name)}_ORIGIN"] = secret.origin
+                stdin_inputs[name]["origin"] = secret.origin
         else:
             swapped[name] = secret.value
         if secret.origin:
             origins[name] = secret.origin
     return SecretSwap(
         arguments=swapped,
-        env=env,
+        stdin=stdin_document(stdin_inputs) if stdin_inputs else None,
         origins=origins,
         values=tuple(s.value for s in delivered.values()),
     )

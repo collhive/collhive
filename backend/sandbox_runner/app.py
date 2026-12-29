@@ -53,6 +53,7 @@ protocol, for no gain over one long request.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -418,7 +419,7 @@ def create_runner_app(
                 **({"stream": body.stream} if body.stream is not None else {}),
                 **({"declared": True} if body.declared else {}),
                 **({"call_id": body.call_id} if body.call_id is not None else {}),
-                **({"env": body.env} if body.env else {}),
+                **({"stdin": base64.b64decode(body.stdin)} if body.stdin else {}),
             ),
         )
 
