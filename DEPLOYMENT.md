@@ -66,37 +66,140 @@ Each release publishes on its GitHub Releases page: a `docker-compose.yml`
 with the image references pinned to that exact release, a matching
 `env.example` (named without the leading dot the repo's own `.env.example`
 has — GitHub rewrites a dot-prefixed asset filename on upload, so the
-release workflow renames it before attaching it; see the leading-dot asset note in `update.sh`
+release workflow renames it before attaching it; see the leading-dot asset note in `collhive.sh`
 below if you're scripting against a release's assets directly), the
 default `Caddyfile` this release's images were built and tested against
 (needed the moment a release's `reverse_proxy` upstreams
-change, which this repo has no way to detect for you), `update.sh` (issue
-see "Upgrading a running deployment" below; you only need to
-download this once, it self-updates on every later run), and release notes
+change, which this repo has no way to detect for you), `collhive.sh` (the
+install and update script; see below), `update.sh` (a few-line stand-in that
+runs `collhive.sh update`, so older habits and cron jobs keep working),
+`SHA256SUMS` (a checksum for each of the other assets) and release notes
 listing the image digests.
 
 The images are public on GHCR (`ghcr.io/collhive/collhive-backend`,
 `collhive-studio` and `collhive-web`), so pulling them needs no `docker login`
 and no GitHub token.
 
-In an empty directory:
+### Installing with the script
+
+For the default setup — the bundled Postgres, Caddy with automatic HTTPS, and
+optionally the sandbox runner — `collhive.sh install` does every step of the
+manual recipe below. It needs Linux with Docker Engine and Compose v2; it never
+installs Docker itself (it stops and links [Docker's install
+guide](https://docs.docker.com/engine/install/)).
+
+Two steps, download and then run, so you can read the script before it runs
+(never pipe it into a shell, which would also run half a script after a broken
+download):
 
 ```bash
-# Download docker-compose.yml, env.example, Caddyfile and update.sh from
-# the release page into this directory. If you've customised Caddyfile,
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/collhive.sh
+bash collhive.sh install
+```
+
+`releases/latest` is the newest **production** release. For a QA build, download
+`collhive.sh` from that release's own page and run `bash collhive.sh install --qa`
+(or `--version X.Y.Z`).
+
+To check the download against the release's checksums first:
+
+```bash
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS    # expect: collhive.sh: OK
+```
+
+This catches a truncated or mismatched file; it is not a signature, so the
+checksums are only as trustworthy as the release page they come from. The script
+runs the same check on everything it downloads afterwards.
+
+**What it checks** (each failure stops with one line saying what to fix): the
+host is Linux; `curl`, `openssl`, `sha256sum` and `jq` are present; `docker` is
+present, the daemon answers, the current user can use it (otherwise it names the
+`docker` group, or says to run with `sudo`) and Compose is v2.20 or newer; at
+least 2 GB of memory (it warns under 4 GB) and 10 GB free on the install
+folder's filesystem; ports 80 and 443 are free (it names the process holding
+them when it can).
+
+**What it asks:**
+
+- the install folder, suggesting `/opt/collhive` (created with `sudo mkdir` and
+  a `chown` to you only if its parent isn't yours, and it says so). It refuses a
+  folder that already holds a `.env`, a `docker-compose.yml` or a `data/` folder
+  and points to `collhive.sh update`;
+- the chat domain and the Studio domain: valid hostnames, and different. Each is
+  resolved and compared with this host's public address; a mismatch is a warning
+  ("certificates will fail until DNS points here"), not a stop;
+- the certificate (ACME) email and the bootstrap admin's email;
+- whether to turn on the sandbox runner for workspaces (default no; if yes it
+  reads the host's `docker` group id for `DOCKER_GID`);
+- the release: the latest production one, unless `--qa` or `--version X.Y.Z`;
+- then a summary of the answers and "Continue?". All questions are read from the
+  terminal (`/dev/tty`), so `bash collhive.sh install` works from a pipe too.
+
+**What it writes.** It generates `MESSAGE_ENCRYPTION_KEY`, `PGCRYPTO_KEY` and
+`WEB_SESSION_SIGNING_KEY` with `openssl rand -hex 32` and the Postgres password
+with `openssl rand -hex 24`. First it shows the key-custody warning (the first
+two keys can never be changed; losing them loses every stored message and
+credential) and you type `yes` to go on. It offers to keep a copy of those two
+keys in `collhive-keys.txt` in the folder (mode 0600 — **move it off the
+server**). The keys are never printed or logged, and never passed as an argument
+to another command. It then writes `.env` from the release's `env.example`,
+changing only the lines it owns — the domains, the emails, the keys, the
+Postgres password, and, with the sandbox runner on, `COMPOSE_PROFILES=environments`,
+`DOCKER_GID`, `SANDBOX_RUNNER_URL` and a generated `SANDBOX_RUNNER_TOKEN` —
+every other line stays as the example has it, mode 0600. It downloads the
+release's `docker-compose.yml`, `Caddyfile`, `env.example`, `collhive.sh` and
+`update.sh` into the folder (each checked against `SHA256SUMS` first; nothing is
+created if a check fails), creates `data/blobs` owned by `10001:10001` (with
+`sudo` only for that step, and it says why), pulls the images, starts the stack
+and waits for the backend to be healthy.
+
+**What it prints.** The chat URL, the Studio URL and the bootstrap admin's
+one-time setup link, which it reads from the backend's log (the one line the
+first-boot seed writes — see "First boot: local accounts" below; if it isn't
+found it prints the `python -m backend.cli bootstrap-admin` command that makes
+a new one), and three next steps: sign in, set up single sign-on in System →
+Identity & SSO, and add definition sources.
+
+**If it fails after the stack started,** it prints the command for the logs
+(`docker compose -f docker-compose.yml logs --tail=100` in the folder) and
+leaves everything in place — it deletes nothing. A re-run refuses because
+`.env` exists: delete the folder for a clean start, or use `collhive.sh update`.
+
+**Unattended.** `--non-interactive` never reads the terminal: every answer comes
+from a flag or its environment variable and the first missing one is named. The
+flags are `--dir` (`COLLHIVE_INSTALL_DIR`), `--domain` (`DOMAIN`), `--admin-domain`
+(`ADMIN_DOMAIN`), `--acme-email` (`ACME_EMAIL`), `--admin-email`
+(`BOOTSTRAP_ADMIN_EMAIL`), `--sandbox-runner` / `--no-sandbox-runner`, `--qa` /
+`--version`, and `--yes`, which accepts the key-custody step without typing
+(needed with `--non-interactive`). `--dry-run` prints every action and touches
+nothing. `collhive.sh install --help` lists them all.
+
+Out of scope for the script, still manual below: an external Postgres, your own
+proxy (see "Replacing Caddy with an existing ingress"), internal hosts with no
+public DNS (see "Internal / no public DNS"), and SSO (set in Studio afterwards).
+
+### Installing by hand
+
+For a setup the script doesn't cover. In an empty directory:
+
+```bash
+# Download docker-compose.yml, env.example, Caddyfile and collhive.sh from
+# the release page into this directory (SHA256SUMS lists a checksum for each).
+# If you've customised Caddyfile,
 # merge this release's changes into your copy instead of overwriting it
 # wholesale — see "Upgrading to the next release" below if you're upgrading
 # rather than installing fresh.
-chmod +x update.sh   # future upgrades are then just ./update.sh
+chmod +x collhive.sh   # future upgrades are then just ./collhive.sh update
 cp env.example .env
 # Fill in .env — DOMAIN, ADMIN_DOMAIN, ACME_EMAIL, the Postgres credentials,
 # and the three generated keys are what you need for the default,
 # Caddy-fronted, bundled-Postgres topology. DOMAIN and ADMIN_DOMAIN MUST be
 # two different hostnames — the same value on both makes Caddy refuse to
-# start ("ambiguous site definition"); this is caught twice over: update.sh's own preflight refuses to proceed if they match on an
+# start ("ambiguous site definition"); this is caught twice over: collhive.sh update's own preflight refuses to proceed if they match on an
 # UPGRADE, and the backend container itself refuses to boot if they match
 # on a FRESH install too (docker-entrypoint.sh — this section's own `docker
-# compose up -d` below never runs update.sh at all, so that first check
+# compose up -d` below never runs collhive.sh at all, so that first check
 # alone wouldn't have caught a first-time misconfiguration). DATABASE_URL and PUBLIC_URL are
 # commented out on purpose — they derive sensible defaults from the values
 # above; uncomment either only if you need to override it (see each
@@ -114,8 +217,9 @@ cp env.example .env
 # root-owned, and the backend runs as a non-root user (fixed uid/gid
 # 10001:10001 — see backend/Dockerfile) that then cannot write to it — the
 # container crash-loops on its own entrypoint check instead of starting.
-# Create it with the right ownership FIRST — `update.sh` does this
-# automatically on every later upgrade; a fresh install (this one) needs
+# Create it with the right ownership FIRST — `collhive.sh update` does this
+# automatically on every later upgrade, and `collhive.sh install` on a fresh
+# one; a by-hand install (this one) needs
 # it done by hand, once:
 mkdir -p ./data/blobs && sudo chown -R 10001:10001 ./data/blobs
 # No sudo / not root? There is no world-writable fallback (a world-LISTABLE blob root would let any local user on
@@ -166,34 +270,73 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
 ### Upgrading a running deployment
 
 ```bash
-./update.sh
+./collhive.sh update
 ```
 
+An install made before `collhive.sh` existed has only `update.sh`. Download
+`collhive.sh` and `SHA256SUMS` from the release page into the deployment
+directory (next to `.env`), check it, then run it:
+
+```bash
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/collhive.sh
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x collhive.sh && ./collhive.sh update
+```
+
+`./update.sh` keeps working too: after an upgrade, a second run fetches
+`collhive.sh` (an install that is already current exits "Already on X" first).
+
 Run from the deployment directory (where `.env`, `docker-compose.yml` and
-`Caddyfile` already live). `update.sh` is a release asset — every release
+`Caddyfile` already live). `collhive.sh` is a release asset — every release
 attaches it alongside `docker-compose.yml`, `env.example` and `Caddyfile`
-(see "Installing a published release" above), and it self-updates on every
-successful run, so once you've downloaded it the first time you never need
-to fetch it again by hand. Options: `./update.sh 0.3.0` for a specific
-version, `./update.sh --qa` for the latest QA (prerelease) build instead of
+(see "Installing a published release" above); `collhive.sh install` puts it in
+the install folder, and every successful update replaces it with the copy from
+the release it installs, so you never need to fetch it again by hand.
+**`./update.sh` still works**: it is a few-line stand-in that runs
+`collhive.sh update` with every argument unchanged (fetching `collhive.sh`
+from its own release, checked against `SHA256SUMS`, if it is not next to it
+yet), so existing cron jobs and habits need no change.
+
+Options: `./collhive.sh update 0.3.0` for a specific
+version, `./collhive.sh update --qa` for the latest QA (prerelease) build instead of
 the latest production one (see the downgrade note in step 2 below —
-promoting a QA build can make a later `--qa` resolve BACKWARDS), `./update.sh
---dry-run` to preview every command it would run without touching anything,
-`./update.sh --no-backup` to skip the pre-update dump, `./update.sh --force`
-to reinstall even if you're already on the target version, `./update.sh
---allow-downgrade` to install an older version than what's running (refused
-by default), `./update.sh --accept-caddyfile` to break out of the Caddyfile
+promoting a QA build can make a later `--qa` resolve BACKWARDS), `--dry-run`
+to preview every command it would run without touching anything,
+`--no-backup` to skip the pre-update dump, `--force`
+to reinstall even if you're already on the target version,
+`--allow-downgrade` to install an older version than what's running (refused
+by default), `--accept-caddyfile` to break out of the Caddyfile
 guard (step 5 below) when it can't resolve a baseline to compare against,
-`./update.sh --strict-probe` to make an unreachable hostname after the
-upgrade fail the whole thing (step 7 below; off by default). `./update.sh
---help` lists all of them.
+`--strict-probe` to make an unreachable hostname after the
+upgrade fail the whole thing (step 7 below; off by default), and `--yes`
+(below). `./collhive.sh update --help` lists all of them.
+
+**Interactive in a terminal.** When both stdin and stdout are terminals — for a
+plain update, `--qa` or a version alike — `collhive.sh update` first shows the
+version you are running and the target release's notes (the first 40 lines of
+its GitHub release body), asks "Update to X?" (default no), and then, for each
+setting this release added to `env.example` that your `.env` lacks, shows its
+comment and default and asks for a value. Enter keeps the default; the value is
+appended to `.env` (written atomically, mode kept at 0600), and nothing is added
+when the default is unset. A setting whose name suggests a secret is read
+without echo and never shown back. Then the normal update runs. The other flags
+(`--no-backup`, `--force`, `--allow-downgrade`, `--accept-caddyfile`,
+`--strict-probe`) do not change whether it asks.
+
+**Scripted and cron updates need no change.** Without a terminal (cron, CI, a
+pipe) it asks nothing and runs as `update.sh` always did, with the same exit
+codes (its output gains the "Verified N files" checksum line, or a warning when a
+release has no `SHA256SUMS`), and warns about new `env.example` settings instead of
+asking. For a run in a terminal that should not ask either, pass `--yes`: it
+accepts the defaults and adds no new settings. `--dry-run` never asks.
 
 The backend entrypoint runs `alembic upgrade head` before binding a port, so
 schema migrations apply automatically and a failed migration aborts the
 container rather than starting against a half-migrated database — this is
-true whether you run `update.sh` or the manual recipe below.
+true whether you run `collhive.sh update` or the manual recipe below.
 
-#### What update.sh does
+#### What collhive.sh update does
 
 1. **Preflight** — `docker`/`docker compose` present, `.env`/
    `docker-compose.yml`/`Caddyfile` present in the current directory. If a
@@ -256,8 +399,16 @@ true whether you run `update.sh` or the manual recipe below.
    that are in `.env` right now — this script does not back those up
    anywhere; see "Backups" below for where they belong.
 4. **Download the release assets** — `docker-compose.yml`, `Caddyfile`,
-   `env.example`, `update.sh` — into a temp directory, then verifies each
-   one actually landed. Each asset is found by name in the release's
+   `env.example`, `update.sh`, `collhive.sh` and the release's `SHA256SUMS` —
+   into a temp directory, then verifies each one actually landed and checks
+   every asset against `SHA256SUMS` with `sha256sum -c`: a mismatch, or an asset
+   the list has no entry for, stops the update before anything is installed. A
+   release that carries `collhive.sh` but no `SHA256SUMS` is refused (and
+   `install` always requires one); only an older release that predates
+   `collhive.sh` (reached with `--allow-downgrade`) is let through with a
+   warning, and it leaves the `collhive.sh` you have in place. In a terminal this step (and the
+   questions about new settings) runs before the backup, as part of the
+   interactive start above. Each asset is found by name in the release's
    metadata and downloaded from its public URL; a required asset the
    release lacks dies with its name. `env.example`
    specifically is looked for under three possible names (`env.example`,
@@ -277,7 +428,7 @@ true whether you run `update.sh` or the manual recipe below.
    that section below) runs FIRST, before touching anything: it compares
    your current `Caddyfile` against a baseline — a dotfile it writes
    alongside it (`.caddyfile-installed-by-update.sh`) recording exactly what
-   IT last installed, if this deployment has been updated by `update.sh`
+   IT last installed, if this deployment has been updated by `collhive.sh update`
    before; otherwise, it downloads the Caddyfile from the release matching
    your CURRENTLY-installed version and compares against that instead
    (never assumes "unchanged" with no baseline to check). If it matches the
@@ -294,7 +445,7 @@ true whether you run `update.sh` or the manual recipe below.
    couldn't be resolved at all (GitHub unreachable or rate-limited, `--assets-dir` set, or
    the currently-installed release has no Caddyfile asset), the stop message says so
    explicitly and is worded differently from the "genuinely differs" case, since the advice differs
-   too: **`./update.sh --accept-caddyfile`** installs the release's
+   too: **`./collhive.sh update --accept-caddyfile`** installs the release's
    Caddyfile without comparing it against anything and records it as the
    new baseline — use it once you've confirmed (by hand, or by reviewing
    `Caddyfile.new` from the failed run) that doing so is correct. Without
@@ -310,7 +461,7 @@ true whether you run `update.sh` or the manual recipe below.
    crash-loop** (without it, Docker
    creates the directory root-owned on first use and the non-root backend
    container can't write to it). If BOTH `chown` and `sudo -n chown` fail,
-   `update.sh` stops HERE — before touching `docker compose` at all —
+   `collhive.sh update` stops HERE — before touching `docker compose` at all —
    printing the exact `sudo chown -R 10001:10001 <path>` command to run by
    hand (deliberately no `chmod 1777`
    world-writable fallback — that would make the directory world-
@@ -349,7 +500,7 @@ true whether you run `update.sh` or the manual recipe below.
    Caddy if they're set in `.env` (`https://`, or `http://` if
    `PUBLIC_URL` is `http://`; `-k` under the "Internal / no public DNS"
    Local CA recipe) — but *this* probe is **advisory by default, not
-   fatal**: the host running `update.sh` often can't reach its own public
+   fatal**: the host running `collhive.sh update` often can't reach its own public
    hostname (no NAT hairpinning on most cloud hosts, split-horizon/internal
    DNS, or `curl` simply not being installed there), so an unreachable
    hostname prints a WARNING naming the likely cause and the upgrade still
@@ -368,25 +519,25 @@ true whether you run `update.sh` or the manual recipe below.
    restore the STAMPED `.bak.<timestamp>` files, `docker compose up -d
    postgres` + `pg_restore` (if a backup was taken — the pre-upgrade dump
    from step 3), then `docker compose up -d --remove-orphans`.
-8. **Self-update** — replaces `update.sh` itself with the copy just
-   downloaded, last, only once everything above succeeded.
+8. **Self-update** — replaces `collhive.sh` and the `update.sh` stand-in with the
+   copies just downloaded, last, only once everything above succeeded.
 
-`./update.sh --assets-dir DIR` skips GitHub and the registry entirely,
-taking all four assets from a local directory instead (requires an explicit
+`./collhive.sh update --assets-dir DIR` skips GitHub and the registry entirely,
+taking the assets (and a `SHA256SUMS`, when the directory has one) from a local directory instead (requires an explicit
 version — there's no release to resolve "latest"/`--qa` against) and
 skipping `docker compose pull` too, on the assumption the referenced images
 are already present locally. This is for offline installs and CI, not
 something a normal upgrade needs. Because it can't reach GitHub, it also
 can't resolve step 5's "no baseline yet" Caddyfile lookup — the very first
-`--assets-dir` run against a deployment `update.sh` has never managed
+`--assets-dir` run against a deployment `collhive.sh` has never managed
 before will always treat the Caddyfile as customised and stop; pass
 `--accept-caddyfile` once you've confirmed the Caddyfile it's about to
 install is correct (this is exactly what the CI docker-build job's own
-smoke does, and what `scripts/test-update-sh.sh` exercises directly).
+smoke does, and what `scripts/test-collhive-sh.sh` exercises directly).
 
 #### Manual upgrade (fallback)
 
-`update.sh` is the recommended path; the recipe it automates is still here
+`collhive.sh update` is the recommended path; the recipe it automates is still here
 for when you'd rather not run a script (or are upgrading a deployment from
 before this script existed):
 
@@ -1037,12 +1188,12 @@ COMPOSE_PROFILES=chat-runners      # comma-joined with environments when both: c
 CHAT_RUNNER_REPLICAS=3             # how many chat-runner containers to keep (default 1)
 ```
 
-and `docker compose up -d`. **Set them in `.env`, not on the command line**: `update.sh` reads `COMPOSE_PROFILES` (from the environment or `.env`), passes it to every compose call, recreates the services of those profiles with the new image on each update and fails the update if one is not running afterwards. A one-off `docker compose --profile chat-runners up -d --scale chat-runner=3` is not remembered, so the next update would drop the profile's services back to old code or to one replica. The same holds for the `environments` profile (`sandbox-runner`, `egress-proxy`): put it in `COMPOSE_PROFILES` too.
+and `docker compose up -d`. **Set them in `.env`, not on the command line**: `collhive.sh update` reads `COMPOSE_PROFILES` (from the environment or `.env`), passes it to every compose call, recreates the services of those profiles with the new image on each update and fails the update if one is not running afterwards. A one-off `docker compose --profile chat-runners up -d --scale chat-runner=3` is not remembered, so the next update would drop the profile's services back to old code or to one replica. The same holds for the `environments` profile (`sandbox-runner`, `egress-proxy`): put it in `COMPOSE_PROFILES` too.
 
 - **What the `chat-runner` service is.** The same image, `PROCESS_ROLE=worker`, `WORKER_ROLES=chat`, `python -m backend.worker`: no HTTP, no migrations (it waits for the backend's). Each replica adds `CHAT_RUNNER_CONCURRENCY` slots, so total capacity is slots x runners (the in-process one counts). Remove the profile (or set the replicas to `0`) to return to the single-container shape. The per-user limit of running turns (admin-set, default 5) holds across all runners.
 - **What it needs.** The **same `PGCRYPTO_KEY` and `MESSAGE_ENCRYPTION_KEY`** as the backend (compose requires both; it decrypts the users' messages and credentials, and in production it refuses to start with the dev default), the **same attachment mount** (`BLOB_DATA_PATH` -> `/data/blobs`, the identical files the backend writes), `DATABASE_URL`, `BUS_DATABASE_URL` when `DATABASE_URL` goes through PgBouncer in transaction mode (its LISTEN connection must be direct, as for the web tier), and the `sandbox` network (it reads the runners from the database; no runner variables are needed, joined by the shipped service) when environments are on. The compose service passes `CHAT_RUNNER_CONCURRENCY` and `CHAT_RUNNER_POLL_SECONDS` through.
 - **Connections.** Each chat-runner replica holds **one LISTEN connection** (outside its pool, like the web tier's) plus a small pool: computed from the slot cap at one connection per 2 slots plus 2 headroom (`32` slots -> `18`; `DB_POOL_SIZE` overrides; `DB_MAX_OVERFLOW` still adds up to 10). A turn holds a pooled connection only for its short database work, never across a model, tool or sandbox wait, so slots are not connections (measured with 32 turns busy at once: see the figures in ARCHITECTURE.md "Runner workers"). The heartbeats and checkpoints share this pool, which is why it is sized with room to spare. Budget per replica: `pool_size + max_overflow + 1` = 29 with the defaults; add it to the `max_connections` budget under "The live bus".
-- **No runner alive.** Prompts are **not** refused and the web tier does **not** run them: they stay queued and the tab says "Waiting for the server to start your turn"; they start when a runner returns. This is what a split deployment with `PROCESS_ROLE=web` and no `chat` worker looks like - the admin dashboard's **Chat runners** panel says "No chat runner is running - prompts are waiting", and `GET /api/health` reports `checks.chat_runner: down` (also when a queued turn that a runner COULD take - its user is under their running-turns limit - has waited past `CHAT_QUEUE_STALL_SECONDS`, default 60; a user waiting behind their own limit is not a stall). **That check is informational for the container**: the container healthcheck and `update.sh`'s upgrade gate call `GET /api/health?probe=liveness`, which judges only the database and the bus, so a deployment with no runner (or a busy queue) stays healthy and can be upgraded. The full `/api/health` (and the dashboard's status pill) still goes `degraded` for it.
+- **No runner alive.** Prompts are **not** refused and the web tier does **not** run them: they stay queued and the tab says "Waiting for the server to start your turn"; they start when a runner returns. This is what a split deployment with `PROCESS_ROLE=web` and no `chat` worker looks like - the admin dashboard's **Chat runners** panel says "No chat runner is running - prompts are waiting", and `GET /api/health` reports `checks.chat_runner: down` (also when a queued turn that a runner COULD take - its user is under their running-turns limit - has waited past `CHAT_QUEUE_STALL_SECONDS`, default 60; a user waiting behind their own limit is not a stall). **That check is informational for the container**: the container healthcheck and `collhive.sh update`'s upgrade gate call `GET /api/health?probe=liveness`, which judges only the database and the bus, so a deployment with no runner (or a busy queue) stays healthy and can be upgraded. The full `/api/health` (and the dashboard's status pill) still goes `degraded` for it.
 - **A runner dies or is stopped.** A graceful stop (`docker compose stop`, within `stop_grace_period`) hands the turns it did not finish back to the queue with their checkpoints (not counted); a crash is noticed when the turn's heartbeat is older than 75 s by any runner's poll, a page load, or a new prompt: the turn is put back from its checkpoint and **continued by another runner** (a tool call in flight at the time is not sent again; the model is told its result was lost), at most **2 times**; after that it ends failed with Continue and Retry offered. A turn that merely missed its beats (a starved process) and was put back stops at its next beat or checkpoint, stores nothing and dispatches nothing more: the run that holds the claim owns the prompt. A rolling restart of the runners therefore loses nothing.
 - **Tuning.** `CHAT_RUNNER_CONCURRENCY` (slots per runner), `CHAT_RUNNER_POLL_SECONDS` (queue poll; NOTIFY gives the fast pickup, the poll guarantees one), `CHAT_QUEUE_STALL_SECONDS` (the health threshold; backend). All are validated at start: a bad value refuses to boot naming the variable.
 - **Logs.** The replicas share the `backend_logs` volume like `backend` and `worker`; use `docker compose logs chat-runner` per replica.
@@ -1072,7 +1223,7 @@ The backend with `SANDBOX_RUNNER_URL` set, and the runner itself, refuse to boot
 - **Every runner needs its own egress proxy** on its own Docker daemon (the proxy must share the runner's daemon and rules volume), so a remote runner host runs both `sandbox-runner` and `egress-proxy`.
 - Images are built on each runner, so moving an environment or service to another runner rebuilds it there.
 - A record whose runner is down fails its calls, naming the runner. CollHive never moves work to another runner by itself.
-- **Upgrade the runners together with CollHive.** A remote runner runs the same image; update it in the same release (`update.sh` does not reach it; see the guide's [Upgrading](docs/guides/remote-runner.md#upgrading)). An older runner refuses settings it doesn't know: for example, a service with more than 64 threads per call fails to start with "The sandbox runner «name» predates threads per call; update it".
+- **Upgrade the runners together with CollHive.** A remote runner runs the same image; update it in the same release (`collhive.sh update` does not reach it; see the guide's [Upgrading](docs/guides/remote-runner.md#upgrading)). An older runner refuses settings it doesn't know: for example, a service with more than 64 threads per call fails to start with "The sandbox runner «name» predates threads per call; update it".
 
 **A runner on another host:** recommended when environments run untrusted, internet-facing work, because a sandbox escape then lands on a machine with nothing valuable on it. **The step-by-step guide is [Adding a remote sandbox runner](docs/guides/remote-runner.md)**: the runner host's compose file, the TLS certificate (a private CA or a public one), the token, the firewall, a cloud-init script, adding it in CollHive, upgrades, token rotation, removal and troubleshooting. In short:
 - The runner host runs both `sandbox-runner` and `egress-proxy` from CollHive's backend image, at CollHive's version. The runner serves TLS (`SANDBOX_RUNNER_TLS_CERT` / `SANDBOX_RUNNER_TLS_KEY`, both or neither) on `SANDBOX_RUNNER_BIND`, published to the CollHive hosts only.

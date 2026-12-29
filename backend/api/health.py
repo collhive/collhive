@@ -18,7 +18,7 @@ class HealthResponse(BaseModel):
 async def health(probe: Literal["full", "liveness"] = "full") -> HealthResponse:
     """The platform's health.
 
-    ``probe=liveness`` (the container healthcheck and ``update.sh``'s upgrade
+    ``probe=liveness`` (the container healthcheck and ``collhive.sh update``'s upgrade
     gate) judges the PROCESS only: the database and the bus. The default also
     reports ``chat_runner`` - no runner alive, or chat
     turns waiting too long - which drives ``degraded`` and the dashboard pill but
