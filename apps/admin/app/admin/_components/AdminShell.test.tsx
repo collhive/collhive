@@ -72,7 +72,7 @@ vi.mock("@/lib/client", () => ({
 
 // Import after mocks so vi.mock hoisting applies.
 import { usePathname } from "next/navigation";
-import { AdminShell } from "./AdminShell";
+import { AdminShell, agentWidthCss } from "./AdminShell";
 import { PageHeader } from "./PageHeader";
 
 // Helper: wrap with real AuthProvider and render the shell with given pathname.
@@ -593,5 +593,32 @@ describe("AdminShell account block (name, role, Sign out, ThemeSwitch; GET /api/
 
     expect(screen.getByText("Signed in")).toBeInTheDocument();
     expect(screen.queryByText("Admin")).not.toBeInTheDocument();
+  });
+});
+
+describe("AdminShell assistant panel width and the right safe-area inset", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  function panelAndMain() {
+    const panel = document.querySelector<HTMLElement>(".admin-agent-panel");
+    const main = screen.getByTestId("page-content").closest("main");
+    if (!panel || !main) throw new Error("panel or main not found");
+    return { panel, main };
+  }
+
+  it.each([
+    ["open", "0", "320px"],
+    ["collapsed", "1", "48px"],
+  ])("%s: the panel's width and main's right margin both add the inset to %s", async (_state, stored, px) => {
+    localStorage.setItem("admin_assistant_collapsed", stored);
+    renderLayout("/admin", "my-valid-token");
+    await act(async () => {});
+    const { panel, main } = panelAndMain();
+    const expected = `calc(${px} + env(safe-area-inset-right))`;
+    expect(agentWidthCss(stored === "1")).toBe(expected);
+    expect(panel.getAttribute("style")).toContain(`width: ${expected}`);
+    expect(main.getAttribute("style")).toContain(`margin-right: ${expected}`);
   });
 });

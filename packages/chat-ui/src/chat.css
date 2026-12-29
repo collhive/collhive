@@ -10,6 +10,16 @@
 @import "./chat-md.css";
 @import "./chat-bubbles.css";
 
+/* Installed (standalone) layout: the root layout sets `viewport-fit=cover`, so the page
+   reaches under the notch, the rounded corners and the home bar. The web app's <body>
+   keeps its content (the header, the sidebar, the composer, the drawers) inside the safe
+   area. The insets are 0 in a normal browser tab. The page behind them is the ground. */
+.chat-safe-area {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
 /* Composer input: the focus ring is the accent border plus a 2px accent wash
    (`.cinput.focus`); the placeholder is secondary text, not the browser's grey. */
 .chat-input:focus,

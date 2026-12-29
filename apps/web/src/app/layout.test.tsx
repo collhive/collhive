@@ -12,7 +12,7 @@ vi.mock("../lib/branding", () => ({
   loadBranding: vi.fn(async () => ({ ok: false })),
 }));
 
-import RootLayout from "./layout";
+import RootLayout, { metadata, viewport } from "./layout";
 
 async function renderLayoutHtml(): Promise<string> {
   return renderToStaticMarkup(await RootLayout({ children: <main>chat</main> }));
@@ -61,5 +61,39 @@ describe("RootLayout theme bootstrap", () => {
     localStorage.setItem("collhive_admin_theme", "light");
     new Function(bootstrapSource(await renderLayoutHtml()))();
     expect(document.documentElement.getAttribute("data-theme")).toBe("system");
+  });
+});
+
+describe("RootLayout as an installable app", () => {
+  it("names the home-screen app and sets the icons and the Apple tags", () => {
+    expect(metadata.appleWebApp).toEqual({
+      capable: true,
+      title: "CollHive",
+      statusBarStyle: "default",
+    });
+    expect(metadata.other).toMatchObject({ "apple-mobile-web-app-capable": "yes" });
+    expect(JSON.stringify(metadata.icons)).toContain("/icons/apple-touch-icon.png");
+    expect(JSON.stringify(metadata.icons)).toContain("/icons/icon-192.png");
+  });
+
+  it("covers the notch and sets the bar colour for light and dark", () => {
+    expect(viewport.viewportFit).toBe("cover");
+    expect(viewport.themeColor).toHaveLength(2);
+  });
+
+  it("keeps the tenant's title, and the safe-area class is on <body>", async () => {
+    const html = await renderLayoutHtml();
+    expect(html).toContain("<title>CollHive</title>");
+    expect(html).toMatch(/<body[^>]*class="chat-safe-area"/);
+    // The viewport meta now comes from the `viewport` export, not a hand-written tag.
+    expect(html).not.toContain('name="viewport"');
+  });
+});
+
+describe("RootLayout worker registration", () => {
+  it("skips the sign-in pages", async () => {
+    const tree = await RootLayout({ children: <main>chat</main> });
+    const html = JSON.stringify(tree, (_k, v) => (typeof v === "function" ? undefined : v));
+    expect(html).toContain('"skipPathPrefixes":["/login","/setup","/signed-out"]');
   });
 });

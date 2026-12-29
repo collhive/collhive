@@ -57,6 +57,11 @@ RUN npm run build --workspace=@collhive/api-client
 ARG BACKEND_URL=http://backend:8000
 ENV BACKEND_URL=$BACKEND_URL
 
+# Which release this is: the installed app's service worker carries it in its cache name, so a
+# new release replaces the old worker. Unset = "dev" (a build from a plain source tree).
+ARG RELEASE_COMMIT=
+ENV RELEASE_COMMIT=$RELEASE_COMMIT
+
 RUN npm run build --workspace=@collhive/web
 
 # ---------------------------------------------------------------------------
@@ -77,9 +82,9 @@ WORKDIR /app
 #                                                                standalone,
 #                                                                copied
 #                                                                separately
-# apps/web has NO public/ directory in this repo (verified — `ls
-# apps/web/public` fails) — there is deliberately no COPY for it here;
-# adding one would break the build with a "no such file" COPY error.
+# apps/web/public holds the installable app's files (the service worker, the
+# offline page, the icons); `next build` standalone does not copy it, so it
+# is copied separately below, like the static assets.
 # Workspace packages (@collhive/chat-ui, @collhive/types, @collhive/api-client,
 # etc.) are NOT traced into a separate node_modules/@collhive/ — this app's
 # Turbopack build bundles them directly into the compiled server chunks
@@ -89,6 +94,7 @@ WORKDIR /app
 # no "Cannot find module" errors.
 COPY --from=builder --chown=collhive:collhive /repo/apps/web/.next/standalone ./
 COPY --from=builder --chown=collhive:collhive /repo/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=collhive:collhive /repo/apps/web/public ./apps/web/public
 
 ENV NODE_ENV=production \
     PORT=3001 \

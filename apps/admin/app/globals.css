@@ -92,6 +92,22 @@
   height: 100dvh;
 }
 
+/* Installed (standalone) layout: the root layout sets `viewport-fit=cover`, so the page
+   reaches under the notch and the home bar. Studio's frame (header, sidebar, main) keeps
+   its content inside the safe area. The assistant panel is fixed to the right edge (a rail
+   when collapsed, the open panel otherwise), so IT takes the right inset, once; the frame
+   takes none on the right, or a landscape phone would be padded twice beside the panel.
+   The insets are 0 in a normal browser tab. */
+.admin-frame {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.admin-agent-panel {
+  padding-top: env(safe-area-inset-top);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
 @media (prefers-color-scheme: light) {
   /* Mirrors tokens.css's own "system" media block — see its header
      comment for why this requires the LITERAL "system" attribute value,

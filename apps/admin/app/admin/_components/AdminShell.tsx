@@ -244,6 +244,9 @@ function breadcrumbParentHref(pathname: string, matchedItem: NavItem): string {
 
 const AGENT_PANEL_WIDTH = 320;
 const AGENT_PANEL_COLLAPSED = 48;
+export function agentWidthCss(collapsed: boolean): string {
+  return `calc(${collapsed ? AGENT_PANEL_COLLAPSED : AGENT_PANEL_WIDTH}px + env(safe-area-inset-right))`;
+}
 // 220px — the design's `.sidebar` spec.
 const SIDEBAR_WIDTH = 220;
 const SIDEBAR_COLLAPSED = 48;
@@ -360,7 +363,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const showLoading = !ready && !isUnguarded;
   const chromeVisibility = showLoading ? "hidden" : "visible";
 
-  const agentWidth = agentCollapsed ? AGENT_PANEL_COLLAPSED : AGENT_PANEL_WIDTH;
+  // The fixed panel sits on the right edge, so its width and the main column's right margin both
+  // include the right safe-area inset (0 in a browser tab): on a landscape phone the rail still
+  // has its full 48px of content beside the notch, and main ends where the panel begins.
+  const agentWidth = agentWidthCss(agentCollapsed);
   const sideWidth = sidebarCollapsed ? SIDEBAR_COLLAPSED : SIDEBAR_WIDTH;
   const breadcrumbMatch = activeBreadcrumbMatch(pathname);
   const breadcrumbLabel = breadcrumbMatch?.label ?? null;
@@ -665,7 +671,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
         {/* ── Agent Panel ───────────────────────────────────────── */}
         <div
-          className="fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
+          className="admin-agent-panel fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
           style={{
             width: agentWidth,
             background: "var(--color-chrome)",
