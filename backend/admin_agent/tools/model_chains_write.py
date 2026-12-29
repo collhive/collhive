@@ -57,6 +57,8 @@ class DeleteModelChainInput(BaseModel):
 def _usage_label(usage: ModelChainUsage) -> str:
     if usage.kind == "persona":
         return f"the persona {usage.name!r}"
+    if usage.kind == "persona_check":
+        return f"the persona {usage.name!r}"  # the name already ends "(Answer check)"
     if usage.kind == "skill":
         return f"the skill {usage.name!r}'s model override"
     return f"the {usage.name} setting"

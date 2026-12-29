@@ -37,6 +37,7 @@ from backend.db.models.governance import AdminAction, AgentTraceEvent, AuditEven
 from backend.db.models.groups import Group, GroupMember, GroupPersona  # noqa: F401
 from backend.db.models.identity import User  # noqa: F401
 from backend.db.models.model_settings import (  # noqa: F401
+    PersonaCheckModelEntry,
     PersonaModelEntry,
     SkillModelEntry,
     SystemModelEntry,

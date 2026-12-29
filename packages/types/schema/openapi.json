@@ -30872,6 +30872,7 @@
             "type": "string",
             "enum": [
               "persona",
+              "persona_check",
               "skill",
               "system"
             ],
@@ -32366,6 +32367,21 @@
             "type": "array",
             "title": "Models"
           },
+          "check_models": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ModelListModelEntry"
+                },
+                {
+                  "$ref": "#/components/schemas/ModelListChainEntry"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Check Models",
+            "default": []
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
@@ -32470,6 +32486,20 @@
             "type": "array",
             "title": "Models"
           },
+          "check_models": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ModelListModelEntry"
+                },
+                {
+                  "$ref": "#/components/schemas/ModelListChainEntry"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Check Models"
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -32548,6 +32578,7 @@
           "prompt",
           "icon_url",
           "models",
+          "check_models",
           "enabled",
           "skill_count",
           "automation_count",
@@ -32647,6 +32678,27 @@
               }
             ],
             "title": "Models"
+          },
+          "check_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ModelListModelEntry"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelListChainEntry"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Models"
           },
           "enabled": {
             "anyOf": [
@@ -32779,6 +32831,20 @@
             "type": "array",
             "title": "Models"
           },
+          "check_models": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ModelListModelEntry"
+                },
+                {
+                  "$ref": "#/components/schemas/ModelListChainEntry"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Check Models"
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -32868,6 +32934,7 @@
           "prompt",
           "icon_url",
           "models",
+          "check_models",
           "enabled",
           "created_at",
           "updated_at",

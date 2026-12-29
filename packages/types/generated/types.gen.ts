@@ -8577,7 +8577,7 @@ export type ModelChainUsage = {
     /**
      * Kind
      */
-    kind: 'persona' | 'skill' | 'system';
+    kind: 'persona' | 'persona_check' | 'skill' | 'system';
     /**
      * Id
      */
@@ -9456,6 +9456,10 @@ export type PersonaCreate = {
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
+     * Check Models
+     */
+    check_models?: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
      * Enabled
      */
     enabled?: boolean;
@@ -9507,6 +9511,10 @@ export type PersonaListItem = {
      * Models
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
+     * Check Models
+     */
+    check_models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
      * Enabled
      */
@@ -9596,6 +9604,10 @@ export type PersonaPatch = {
      */
     models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
     /**
+     * Check Models
+     */
+    check_models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
+    /**
      * Enabled
      */
     enabled?: boolean | null;
@@ -9662,6 +9674,10 @@ export type PersonaResponse = {
      * Models
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
+     * Check Models
+     */
+    check_models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
      * Enabled
      */
