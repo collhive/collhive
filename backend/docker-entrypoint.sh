@@ -10,8 +10,8 @@ set -euo pipefail
 # DOMAIN and
 # ADMIN_DOMAIN power Caddy's two site blocks (../Caddyfile) — when equal, Caddy
 # crash-loops with "ambiguous site definition" while every OTHER container, including
-# this one, reports healthy. update.sh's own preflight (see there) catches this before an
-# UPGRADE — but a fresh install that runs a bare `docker compose up` never runs update.sh
+# this one, reports healthy. collhive.sh update's own preflight (see there) catches this before an
+# UPGRADE — but a fresh install that runs a bare `docker compose up` never runs collhive.sh
 # at all, so that guard alone leaves a first-time misconfiguration to crash-loop Caddy
 # silently. DOMAIN/ADMIN_DOMAIN are compose-level values (Caddy's own environment), not
 # something this container is given any OTHER way to reconstruct (no admin-side URL is
@@ -19,7 +19,7 @@ set -euo pipefail
 # default (never REQUIRED: a caddy-less "Replacing Caddy with an existing ingress"
 # topology may leave ADMIN_DOMAIN unset, and that is not this container's problem to
 # enforce). Runs before the PROCESS_ROLE branch below, so every mode (web/worker/all)
-# catches it the same way, and normalises the same way update.sh's own preflight does:
+# catches it the same way, and normalises the same way collhive.sh update's own preflight does:
 # lowercased via `tr` (not bash 4+'s `${var,,}` — no reason to assume this image's
 # /bin/bash is >= 4) with a trailing root-zone dot stripped (DNS treats "a.com." and
 # "a.com" as the same name).

@@ -29,34 +29,18 @@
 
 ## Run it in production (Docker)
 
-The published stack is five containers behind one reverse proxy: Postgres, the backend, the admin portal, the employee web chat, and Caddy (the only exposed service, on 80/443, with automatic HTTPS). You need a host with Docker Compose (Linux, macOS, or Windows via WSL2) and two DNS names pointing at it (one for the chat, one for the admin portal). The images are public on the GitHub Container Registry, so no registry login or token is needed. Prefer to build the images yourself? See [DEPLOYMENT.md § Building from source](DEPLOYMENT.md#building-from-source-development).
+The published stack is five containers behind one reverse proxy: Postgres, the backend, the admin portal, the employee web chat, and Caddy (the only exposed service, on 80/443, with automatic HTTPS). You need a Linux host with Docker Engine and Compose v2 (the install script is Linux only; on another host, follow the manual steps in DEPLOYMENT.md) and two DNS names pointing at it (one for the chat, one for the admin portal). The images are public on the GitHub Container Registry, so no registry login or token is needed. Prefer to build the images yourself? See [DEPLOYMENT.md § Building from source](DEPLOYMENT.md#building-from-source-development).
+
+Two steps — download the script, then run it (read it first if you like; DEPLOYMENT.md shows how to check it against the release's `SHA256SUMS`):
 
 ```bash
-# 1. In an empty directory: download docker-compose.yml and .env.example from the
-#    release you want (https://github.com/collhive/collhive/releases), then
-cp .env.example .env
-#    Fill in .env: your two domains, PUBLIC_URL, the three secrets
-#    (PGCRYPTO_KEY, MESSAGE_ENCRYPTION_KEY, WEB_SESSION_SIGNING_KEY — generate
-#    each with `openssl rand -hex 32`; the first two are set once and never
-#    rotated, read the KEY CUSTODY note at the top of the file), and a
-#    bootstrap admin (required unless you also configure an OIDC issuer —
-#    the backend refuses to start with no way to sign in):
-#      BOOTSTRAP_ADMIN_EMAIL=admin@example.com
-
-# 2. Start
-docker compose pull
-docker compose up -d
+curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/collhive.sh
+bash collhive.sh install
 ```
 
-On first boot the backend applies the database migrations, creates the bootstrap admin, and logs a **one-time setup link**:
+`collhive.sh install` checks the machine (Docker Engine and Compose v2, memory, disk, ports 80/443), asks where to install (suggesting `/opt/collhive`), your two domains, a certificate email, the first admin's email and whether to turn on the sandbox runner, generates the keys (with a warning that the first two can never be changed), writes `.env`, starts the stack, and prints the chat and Studio URLs and the first admin's **one-time setup link**. Open the link, set a password, and sign in at `https://<admin domain>/admin/login`. From **System → Identity & SSO** you can connect an OpenID Connect provider and choose whether the workspace accepts local accounts, SSO, or both. Missed the link? `docker compose exec backend python -m backend.cli bootstrap-admin --email admin@example.com` mints a new one. Everything the wizard asks and writes, its unattended mode (`--non-interactive`), and the manual steps for setups it does not cover (an external Postgres, your own proxy) are in [DEPLOYMENT.md § Installing a published release](DEPLOYMENT.md#installing-a-published-release).
 
-```bash
-docker compose logs backend | grep "BOOTSTRAP ADMIN SETUP LINK"
-```
-
-Open it, set a password, and sign in at `https://<admin domain>/admin/login`. From **System → Identity & SSO** you can connect an OpenID Connect provider and choose whether the workspace accepts local accounts, SSO, or both. Missed the link? `docker compose exec backend python -m backend.cli bootstrap-admin --email admin@example.com` mints a new one.
-
-**Upgrading** is `./update.sh` — a release asset that downloads the newer release's compose file and Caddyfile, backs up your current ones, pulls the new images, and waits for the backend to report healthy; migrations run automatically and a failing migration stops the container instead of starting on a half-migrated database. See [DEPLOYMENT.md § Upgrading a running deployment](DEPLOYMENT.md#upgrading-a-running-deployment) for the full walkthrough. Never regenerate `PGCRYPTO_KEY` or `MESSAGE_ENCRYPTION_KEY`.
+**Upgrading** is `./collhive.sh update` (and `./update.sh` still works; an install that predates `collhive.sh` has only `update.sh`: download `collhive.sh` from the release page next to `.env` and check it against `SHA256SUMS`, as in DEPLOYMENT.md). It downloads the newer release's compose file and Caddyfile, backs up your current ones, pulls the new images, and waits for the backend to report healthy; in a terminal it first shows the release notes and asks to confirm, and offers any new settings. Migrations run automatically and a failing migration stops the container instead of starting on a half-migrated database. See [DEPLOYMENT.md § Upgrading a running deployment](DEPLOYMENT.md#upgrading-a-running-deployment) for the full walkthrough. Never regenerate `PGCRYPTO_KEY` or `MESSAGE_ENCRYPTION_KEY`.
 
 The full deployment reference is [DEPLOYMENT.md](DEPLOYMENT.md): what each container does and why there are two hostnames, release tags and how to verify the image you are running, using an external Postgres, exposing the backend for the desktop and mobile apps, running behind your own ingress, backups and restore, and troubleshooting.
 

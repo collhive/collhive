@@ -240,59 +240,84 @@ jobs:
             echo
             echo "### Installing"
             echo
-            echo "Download \`docker-compose.yml\`, \`env.example\` and \`Caddyfile\` below, then:"
+            echo "Download \`collhive.sh\` from this release, read it, then run it. It fetches the"
+            echo "rest of the release (compose file, \`env.example\`, \`Caddyfile\`), checks each file"
+            echo "against \`SHA256SUMS\`, asks a few questions and starts the stack:"
             echo
             echo '```bash'
-            echo "cp env.example .env   # fill it in first"
-            echo "docker compose pull && docker compose up -d"
+            echo "curl -fsSLO https://github.com/${{ github.repository }}/releases/download/v$V/collhive.sh"
+            echo "bash collhive.sh install --version $V"
             echo '```'
+            echo
+            echo "To check \`collhive.sh\` itself first, download \`SHA256SUMS\` from this release and run"
+            echo "\`sha256sum -c --ignore-missing SHA256SUMS\` next to it."
             echo
             echo "### Upgrading an existing deployment"
             echo
-            echo "Download \`update.sh\` below into your deployment directory (where \`.env\`,"
-            echo "\`docker-compose.yml\` and \`Caddyfile\` already live), then:"
+            echo "In your deployment directory (where \`.env\`, \`docker-compose.yml\` and \`Caddyfile\`"
+            echo "already live), run:"
             echo
             echo '```bash'
-            echo "chmod +x update.sh"
-            echo "./update.sh --qa      # this release"
+            echo "./collhive.sh update --qa      # this release"
             echo '```'
             echo
-            echo "See \`DEPLOYMENT.md\`'s \"Upgrading a running deployment\" / \"What update.sh"
+            echo "\`./update.sh --qa\` still works: it is a stand-in that runs \`collhive.sh update\`,"
+            echo "fetching \`collhive.sh\` first when it is not there yet."
+            echo
+            echo "See \`DEPLOYMENT.md\`'s \"Upgrading a running deployment\" / \"What collhive.sh update"
             echo "does\" for the full walkthrough — including the Caddyfile customisation"
             echo "guard it applies automatically (the rename hazard: replacing only"
             echo "\`docker-compose.yml\` and not \`Caddyfile\` by hand can take both hostnames"
             echo "down). Also: regenerating \`PGCRYPTO_KEY\` or \`MESSAGE_ENCRYPTION_KEY\`"
-            echo "destroys all encrypted data, silently — \`update.sh\` never touches either."
+            echo "destroys all encrypted data, silently — \`collhive.sh\` never touches either."
             echo
             echo "Source: \`${{ github.sha }}\`"
           } > release-notes.md
 
       # GitHub rewrites a leading-dot asset filename on upload -- an asset
       # uploaded as `.env.example` comes back on the release page named
-      # `default.env.example`, which update.sh's ASSET_NAMES never matched. Uploading it
-      # under a dotless name instead avoids the rewrite entirely; update.sh stays
+      # `default.env.example`, which collhive.sh's ASSET_NAMES never matched. Uploading it
+      # under a dotless name instead avoids the rewrite entirely; collhive.sh stays
       # tolerant of the rewritten name too (and of the literal `.env.example`).
       - name: Prepare the env.example asset (GitHub renames leading-dot filenames)
         run: cp .env.example env.example
 
-      # update.sh is attached as a fifth asset alongside the three above.
-      # `chmod +x` isn't preserved by a GitHub release asset download either way (it's just
-      # bytes over HTTP), so DEPLOYMENT.md's install/upgrade steps tell the operator to set
-      # the bit themselves after downloading. Checked here, not earlier in this job, because
-      # it needs nothing this job built (no compose file, no images) -- it's independent
-      # script validation and could in principle run first, but living right next to the
-      # step that attaches it keeps "what gets shellchecked" and "what gets shipped" visibly
-      # the same five files.
-      - name: Validate update.sh before attaching it as a release asset
+      # collhive.sh and the update.sh stand-in are attached next to the three above, and a
+      # SHA256SUMS over all five. `chmod +x` isn't preserved by a GitHub release asset download
+      # either way (it's just bytes over HTTP), so DEPLOYMENT.md's steps run the script with
+      # `bash` or tell the operator to set the bit. Validated here, before the release is
+      # created, so what gets shellchecked and tested is visibly what gets shipped.
+      - name: Validate collhive.sh and update.sh before attaching them as release assets
         run: |
-          bash -n update.sh
+          bash -n collhive.sh update.sh scripts/test-collhive-sh.sh
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck update.sh scripts/test-update-sh.sh
+            shellcheck collhive.sh update.sh scripts/test-collhive-sh.sh
           else
             echo "::warning::shellcheck not found on this runner -- falling back to 'bash -n' only."
           fi
-          bash -n scripts/test-update-sh.sh
-          ./scripts/test-update-sh.sh
+          ./scripts/test-collhive-sh.sh
+
+      # The release's version goes into the copies this release attaches (the one line each
+      # script keeps for it): `collhive.sh --version` prints it, and the update.sh stand-in
+      # fetches collhive.sh from this very release. Done AFTER the harness above, which runs
+      # the scripts as they are in the repository, and BEFORE the checksums.
+      - name: Stamp the release version into collhive.sh and update.sh
+        env:
+          V: ${{ steps.validate.outputs.version }}
+        run: |
+          sed -i "s/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION=\"$V\"/" collhive.sh update.sh
+          grep -n '^COLLHIVE_SH_VERSION=' collhive.sh update.sh
+          bash -n collhive.sh update.sh
+          test "$(bash collhive.sh --version)" = "collhive.sh $V"
+
+      # One checksum list over every asset attached below. collhive.sh checks each file it
+      # downloads against it, and the update.sh stand-in checks the collhive.sh it fetches.
+      # promote-prod.yml only flips this release's flags and notes: the assets and this list
+      # stay exactly as they are here.
+      - name: Write SHA256SUMS over the release assets
+        run: |
+          sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create the GitHub pre-release
         env:
@@ -305,4 +330,6 @@ jobs:
             docker-compose.yml \
             env.example \
             Caddyfile \
-            update.sh
+            collhive.sh \
+            update.sh \
+            SHA256SUMS
