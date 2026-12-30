@@ -356,6 +356,82 @@ async def test_invalid_token_rejected():
 
 
 # ---------------------------------------------------------------------------
+# The token in the FIRST FRAME (the URL carries none, so no log does)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_valid_token_in_the_first_frame_runs_the_turn(session_factory):
+    admin = await _make_user(session_factory, is_admin=True)
+    token = await _make_bearer_token(session_factory, admin)
+
+    async def _fake_run(**kwargs):
+        assert kwargs["actor"].id == admin.id
+        return AdminAgentResponse(text="Hi there.", actions=[])
+
+    patcher, mock_instance = _mock_admin_agent(_fake_run)
+    ws = FakeWebSocket(
+        frames=[
+            {"type": "auth", "token": token},
+            {"type": "prompt", "prompt": "hello", "detailed": False},
+        ]
+    )
+    with patcher:
+        await _run_and_capture(ws, None)  # no `?token=`
+
+    assert not ws.closed
+    assert [f["type"] for f in ws.sent] == ["text", "done"]
+    mock_instance.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_non_admin_token_in_the_first_frame_is_refused(session_factory):
+    user = await _make_user(session_factory, is_admin=False)
+    token = await _make_bearer_token(session_factory, user)
+    patcher, mock_instance = _mock_admin_agent()
+    ws = FakeWebSocket(frames=[{"type": "auth", "token": token}, {"type": "prompt", "prompt": "x"}])
+    with patcher:
+        await _run_and_capture(ws, None)
+    assert (ws.close_code, ws.close_reason) == (4001, "Unauthorized")
+    mock_instance.run.assert_not_awaited()
+    assert ws.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frames",
+    [
+        [{"type": "auth", "token": "totally-not-a-real-token"}],
+        [{"type": "auth"}],
+        [{"type": "auth", "token": ""}],
+        [{"type": "auth", "token": 7}],
+        [{"type": "prompt", "prompt": "no auth first"}],
+    ],
+)
+async def test_a_wrong_or_malformed_first_frame_closes_unauthorized(frames):
+    patcher, mock_instance = _mock_admin_agent()
+    ws = FakeWebSocket(frames=list(frames))
+    with patcher:
+        await _run_and_capture(ws, None)
+    assert (ws.close_code, ws.close_reason) == (4001, "Unauthorized")
+    mock_instance.run.assert_not_awaited()
+    assert ws.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_first_frame_closes_unauthorized(monkeypatch):
+    from backend.api import ws_router
+
+    monkeypatch.setattr(ws_router, "WS_AUTH_FRAME_TIMEOUT_SECONDS", 0.2)
+    patcher, mock_instance = _mock_admin_agent()
+    ws = FakeWebSocket()  # nothing ever arrives
+    with patcher:
+        await _run_and_capture(ws, None)
+    assert (ws.close_code, ws.close_reason) == (4001, "Unauthorized")
+    mock_instance.run.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
 # 5. Valid token but NON-admin role -> rejected, no turn runs
 #    (the security core of this change — a non-admin must never get a working
 #    admin-agent socket even with an otherwise-valid session).

@@ -80,6 +80,8 @@ from collections.abc import Awaitable, Callable, Coroutine
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from backend.constants import WS_AUTH_FRAME_TIMEOUT_SECONDS
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -242,6 +244,24 @@ TurnHandler = Callable[[dict], Coroutine[None, None, None]]
 # ---------------------------------------------------------------------------
 # Frame router
 # ---------------------------------------------------------------------------
+
+
+async def read_auth_frame(websocket: WebSocket) -> str:
+    """Read the session token a client sends as its FIRST frame, ``{"type":"auth","token":"..."}``.
+
+    The token travels in a frame, not in the URL, because a URL is written to access logs
+    (uvicorn's own WebSocket line, a proxy's). Raises ``ValueError`` when the frame is missing,
+    late (``WS_AUTH_FRAME_TIMEOUT_SECONDS``), not JSON or not an auth frame; the caller closes
+    the socket exactly as it does for a bad token. The frame is never logged.
+    """
+    try:
+        frame = await asyncio.wait_for(websocket.receive_json(), WS_AUTH_FRAME_TIMEOUT_SECONDS)
+    except Exception:
+        raise ValueError("Missing auth credentials") from None
+    token = frame.get("token") if isinstance(frame, dict) and frame.get("type") == "auth" else None
+    if not isinstance(token, str) or not token:
+        raise ValueError("Missing auth credentials")
+    return token
 
 
 class FrameRouter:

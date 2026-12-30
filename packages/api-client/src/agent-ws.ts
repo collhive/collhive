@@ -11,8 +11,9 @@ import type {
  * `POST /api/admin/agent` stream — one socket carries many turns, mirroring
  * `connectChat` (`./chat.ts`) for the employee chat WS.
  *
- * Auth: bearer token only, passed as `?token=` (the admin portal never uses
- * the web app's cookie session) — mirrors `connectChat`'s token branch.
+ * Auth: bearer token only (the admin portal never uses the web app's cookie
+ * session), sent as the first frame `{"type":"auth","token":...}` — never in the
+ * URL, which servers and proxies log. Mirrors `connectChat`'s token branch.
  */
 export function connectAdminAgent(
   config: ClientConfig,
@@ -22,10 +23,12 @@ export function connectAdminAgent(
     .replace(/\/$/, "")
     .replace(/^https?/, (p) => (p === "https" ? "wss" : "ws"));
   const token = config.getToken();
-  const qs = token ? `?token=${encodeURIComponent(token)}` : "";
-  const ws = new WebSocket(`${base}/ws/admin/agent${qs}`);
+  const ws = new WebSocket(`${base}/ws/admin/agent`);
 
-  ws.onopen = () => handlers.onOpen?.();
+  ws.onopen = () => {
+    if (token) ws.send(JSON.stringify({ type: "auth", token }));
+    handlers.onOpen?.();
+  };
   ws.onerror = (e) => handlers.onSocketError?.(e);
   ws.onclose = (e) => handlers.onClose?.(e);
   ws.onmessage = (e) => {

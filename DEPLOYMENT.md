@@ -1410,6 +1410,10 @@ Alembic migrates forward only. A dump taken on a newer release restored
 under an older image will fail or corrupt — always restore onto an image at
 least as new as the one the dump came from.
 
+### Session tokens in logs (WebSocket URLs)
+
+Older releases sent the session token in the WebSocket URL (`/ws/admin/agent?token=…`), so uvicorn's access line wrote it to the container log and `backend/logs/app.log`. The token now travels in the socket's first frame, and every log line redacts a `token=` query value even from an older client (the `?token=` form is deprecated and removed in 0.3.0). The shipped Caddyfile writes no access log; if you add one, drop or filter the query string. If logs written by an older release were shipped or pasted anywhere, sign everyone out by rotating `WEB_SESSION_SIGNING_KEY` (there is no admin action for it); every user then signs in again.
+
 ## Upgrading: never rotate keys
 
 When you pull a new release, you will get a new `.env.example` alongside it.

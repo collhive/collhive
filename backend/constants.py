@@ -461,6 +461,12 @@ MCP_SDK_LOG_LEVEL = "CRITICAL"
 # wait for a human who never answers before giving up.
 ADMIN_CONFIRM_TIMEOUT_SECONDS = 300.0
 
+# How long a WebSocket that carries its session token in the first frame
+# (`{"type":"auth","token":"..."}`, backend.api.ws_router.read_auth_frame) waits for
+# that frame after the upgrade. A missing, invalid or late frame closes the socket
+# with 4001 "Unauthorized", the same as a bad token always has.
+WS_AUTH_FRAME_TIMEOUT_SECONDS = 10.0
+
 # How long GET /api/health waits for the database to answer SELECT 1 before
 # reporting the "database" check as down (backend/services/health.py). Was an
 # inline default in backend/api/health.py before the probe moved.
