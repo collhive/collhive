@@ -60,6 +60,8 @@ class FakeWebSocket {
   readyState = FakeWebSocket.CONNECTING;
   url: string;
   sent: string[] = [];
+  /** The first-frame auth tokens this socket sent (kept out of `sent`, which holds turn frames). */
+  authTokens: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -73,6 +75,11 @@ class FakeWebSocket {
   send(data: string) {
     if (this.readyState !== FakeWebSocket.OPEN) {
       throw new Error("FakeWebSocket: send() called while not OPEN");
+    }
+    const frame = JSON.parse(data) as { type?: string; token?: string };
+    if (frame.type === "auth") {
+      this.authTokens.push(frame.token ?? "");
+      return;
     }
     this.sent.push(data);
   }
@@ -97,16 +104,16 @@ function wrapper({ children }: { children: ReactNode }) {
   return <AuthProvider>{children}</AuthProvider>;
 }
 
-/** Wait for (and return) the WS instance that carries the real auth token. */
+/** Wait for (and return) the first WS instance (a token-less socket is never opened). */
 async function waitForAuthenticatedSocket(): Promise<FakeWebSocket> {
-  await waitFor(() => {
-    expect(FakeWebSocket.instances.some((ws) => ws.url.includes("token=test-admin-token"))).toBe(
-      true
-    );
-  });
-  const ws = FakeWebSocket.instances.find((w) => w.url.includes("token=test-admin-token"));
-  if (!ws) throw new Error("authenticated socket not found");
-  return ws;
+  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
+  return FakeWebSocket.instances[0];
+}
+
+/** Wait for (and return) the socket opened after the first one (a reconnect). */
+async function waitForReconnectedSocket(): Promise<FakeWebSocket> {
+  await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1));
+  return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
 }
 
 beforeEach(() => {
@@ -127,7 +134,24 @@ describe("useAdminAgent WebSocket transport", () => {
     renderHook(() => useAdminAgent(), { wrapper });
 
     const ws = await waitForAuthenticatedSocket();
-    expect(ws.url).toBe("ws://localhost:8000/ws/admin/agent?token=test-admin-token");
+    expect(ws.url).toBe("ws://localhost:8000/ws/admin/agent");
+    expect(ws.url).not.toContain("token");
+  });
+
+  it("sends the bearer token as the first frame on open, and again on a reconnect", async () => {
+    const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
+      wrapper,
+    });
+    const ws = await waitForAuthenticatedSocket();
+    expect(ws.authTokens).toEqual([]);
+    act(() => ws.simulateOpen());
+    expect(ws.authTokens).toEqual(["test-admin-token"]);
+
+    act(() => result.current.auth.setToken("refreshed-token"));
+    const ws2 = await waitForReconnectedSocket();
+    expect(ws2.url).not.toContain("token");
+    act(() => ws2.simulateOpen());
+    expect(ws2.authTokens).toEqual(["refreshed-token"]);
   });
 
   it("sends the prompt frame and routes text/action/done frames back to the turn", async () => {
@@ -548,10 +572,7 @@ describe("useAdminAgent history reload on a token change", () => {
     expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
 
     act(() => result.current.auth.setToken("refreshed-token"));
-    await waitFor(() =>
-      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
-    );
-    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
+    const ws2 = await waitForReconnectedSocket();
     act(() => ws2?.simulateOpen());
     await waitFor(() => expect(result.current.agent.ready).toBe(true));
     expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
@@ -569,9 +590,7 @@ describe("useAdminAgent history reload on a token change", () => {
     });
     expect(result.current.agent.isStreaming).toBe(true);
     act(() => result.current.auth.setToken("refreshed-token"));
-    await waitFor(() =>
-      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
-    );
+    await waitForReconnectedSocket();
     await act(async () => {});
     // The saved copy (empty here) must not wipe the turn the admin just made.
     const turns = result.current.agent.turns;
@@ -582,8 +601,8 @@ describe("useAdminAgent history reload on a token change", () => {
     );
     expect(result.current.agent.isStreaming).toBe(false);
 
-    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
-    act(() => ws2?.simulateOpen());
+    const ws2 = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    act(() => ws2.simulateOpen());
     await waitFor(() => expect(result.current.agent.ready).toBe(true));
     let accepted = false;
     act(() => {

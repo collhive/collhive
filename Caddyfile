@@ -128,6 +128,10 @@
 # directives being added to either site block without silently changing
 # the fallback's precedence.
 
+# No `log` directive on purpose: Caddy writes no access log by default, and one would record the
+# URL of every request. If you add one, filter the query string out of it
+# (`log { format filter { wrap json; request>uri query { replace token REDACTED } } }`); the WebSocket clients no longer put a session
+# token in the URL, but the deprecated `?token=` form is still accepted. See DEPLOYMENT.md.
 {$DOMAIN} {
 	handle /api/* {
 		reverse_proxy backend:8000

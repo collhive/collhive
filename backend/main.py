@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 def _setup_file_logging() -> None:
     from backend.constants import DEFAULT_LOG_LEVEL, ENV_LOG_DIR, ENV_LOG_LEVEL, env_str
-    from backend.telemetry.logging import JsonFormatter
+    from backend.telemetry.logging import JsonFormatter, install_token_redaction
 
     log_dir_raw = env_str(ENV_LOG_DIR, "")
     if log_dir_raw:
@@ -46,6 +46,7 @@ def _setup_file_logging() -> None:
     root_logger.addHandler(file_handler)
 
     logging.getLogger("backend").addHandler(console_handler)
+    install_token_redaction(file_handler, console_handler)
 
 
 # MUST run before any backend.* import so module-level env reads (e.g. db/session.py)
