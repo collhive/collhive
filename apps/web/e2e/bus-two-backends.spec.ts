@@ -5,6 +5,7 @@ import { startBackendProxy } from "./fixtures/backendProxy";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The bus: two copies of the backend, one database. A chat turn
@@ -65,8 +66,7 @@ test.describe("the bus across two backends", () => {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 200 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Write the long answer.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Write the long answer.");
       await expect(page.getByText(lead, { exact: false })).toBeVisible({ timeout: 20000 });
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 

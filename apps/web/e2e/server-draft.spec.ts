@@ -41,8 +41,7 @@ test.describe("a draft saved on the server", () => {
 
       // A real conversation to put the draft in.
       mockLlm.script([{ type: "text", content: reply }]);
-      await field.fill("Start a conversation.");
-      await field.press("Enter");
+      await sendMessage(field, "Start a conversation.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // Nothing typed: no button. Typed: the button, the pill, the announcement.
@@ -82,7 +81,7 @@ test.describe("a draft saved on the server", () => {
 
       // A send removes the draft, here and after a reload.
       mockLlm.script([{ type: "text", content: reply2 }]);
-      await sendMessage(page, field, "Now the real message.");
+      await sendMessage(field, "Now the real message.");
       await expect(pill).toHaveCount(0);
       await expect(page.getByText(reply2)).toBeVisible({ timeout: 20000 });
       await page.reload();

@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The Answer check, end to end in the employee web app on the shared mock LLM: a persona
@@ -29,8 +30,7 @@ test("check an answer: the button, the verdict, the issues and the reload", asyn
     await waitForChatReady(page);
     mockLlm.script([{ type: "text", content: answer }]);
     const composer = page.getByPlaceholder("Message…");
-    await composer.fill("What is the capital of Australia?");
-    await composer.press("Enter");
+    await sendMessage(composer, "What is the capital of Australia?");
     const bubble = page.getByTestId("assistant-bubble");
     await expect(bubble.getByText(answer)).toBeVisible({ timeout: 20000 });
 

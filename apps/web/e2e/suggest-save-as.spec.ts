@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { selectPersona } from "./fixtures/personaPicker";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { setToolsDontAsk } from "./fixtures/toolAsk";
 
 /**
@@ -70,8 +71,7 @@ test.describe("the model offers to save what just happened", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Build me the weekly report.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Build me the weekly report.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered both attached tools.
@@ -161,8 +161,7 @@ test.describe("the model offers to save what just happened", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Prepare the Monday digest.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Prepare the Monday digest.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
       await expect(page.getByTestId("save-as-chip-use")).toHaveText("Automate this");
 

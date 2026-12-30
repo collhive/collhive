@@ -101,8 +101,7 @@ test.describe("Markdown parse in a Web Worker", () => {
       // 1. A normal answer past the UI-thread limit: formatted by the real worker.
       mockLlm.script([{ type: "text", content: normal, chunkSize: 2000 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Give me the worker report.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Give me the worker report.");
       const bubble = page.getByTestId("assistant-bubble").first();
       await expect(bubble.getByRole("heading", { name: `Worker report ${suffix}` })).toBeVisible({
         timeout: 30000,
@@ -111,7 +110,7 @@ test.describe("Markdown parse in a Web Worker", () => {
 
       // 2. A slow one: the text shows plain, the page stays responsive while it is parsed.
       mockLlm.script([{ type: "text", content: slow, chunkSize: 30000 }]);
-      await sendMessage(page, composer, "Give me the slow one.");
+      await sendMessage(composer, "Give me the slow one.");
       const slowBubble = page.getByTestId("assistant-bubble").nth(1);
       await expect(slowBubble).toContainText(`SLOW ${suffix}`, { timeout: 30000 });
       // While the worker is busy: typing and clicking answer promptly.

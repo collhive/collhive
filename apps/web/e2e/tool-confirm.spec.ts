@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * (decisions 2026-10-31) — a tool that asks before running, end to end in the
@@ -65,8 +66,7 @@ test.describe("the assistant asks before it runs a write tool", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Teach yourself a weekly digest skill.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Teach yourself a weekly digest skill.");
 
       // The turn pauses on the card; nothing has run and nothing is answered yet.
       const card = page.getByRole("group", { name: "Approve this action?" });
@@ -137,8 +137,7 @@ test.describe("the assistant asks before it runs a write tool", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Teach yourself a weekly digest skill.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Teach yourself a weekly digest skill.");
 
       const card = page.getByRole("group", { name: "Approve this action?" });
       await expect(card).toBeVisible({ timeout: 20000 });

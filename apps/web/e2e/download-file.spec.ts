@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * (decision 2026-10-20) — the built-in `download_file` tool, end to
@@ -67,8 +68,7 @@ test.describe("download_file hands the user a file card", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Give me the totals as a file.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Give me the totals as a file.");
 
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 

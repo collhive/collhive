@@ -6,6 +6,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { selectPersona } from "./fixtures/personaPicker";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { setToolsDontAsk } from "./fixtures/toolAsk";
 
 /**
@@ -91,8 +92,7 @@ test.describe("the secret reveal box", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Create an automation that runs when my webhook is called.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Create an automation that runs when my webhook is called.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The box: masked, under the answer, with the footnote.

@@ -8,6 +8,7 @@ import {
 import { loginAsDevAdmin } from "./fixtures/login";
 import { selectPersona } from "./fixtures/personaPicker";
 import { seedChatSkillForDevAdmin } from "./fixtures/seedChatSkill";
+import { sendMessage } from "./fixtures/sendMessage";
 import { getCapturedTraceEvents, installChatSocketCapture } from "./fixtures/wsCapture";
 
 /**
@@ -65,8 +66,7 @@ test.describe("a real chat turn reaches a persona on the mock LLM", () => {
       await page.getByPlaceholder("Message…").waitFor();
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Please handle this for me.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Please handle this for me.");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 
