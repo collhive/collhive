@@ -56,7 +56,7 @@ test("the Assistant's composer: improve my prompt, Use and Undo, Keep mine", asy
     const requestsBefore = mockLlm.requests().length;
     await improve.click();
     const panel = page.getByTestId("improve-prompt-panel");
-    await expect(panel).toBeVisible({ timeout: 20000 });
+    await expect(panel.getByTestId("improve-prompt-rewrite")).toBeVisible({ timeout: 20000 });
     await expect(panel.getByTestId("improve-prompt-change")).toHaveText([
       "Named the page",
       "Said what counts as unused",
@@ -79,7 +79,7 @@ test("the Assistant's composer: improve my prompt, Use and Undo, Keep mine", asy
     // ---- Keep mine ----
     script(["Tidied the wording"]);
     await improve.click();
-    await expect(panel).toBeVisible({ timeout: 20000 });
+    await expect(panel.getByTestId("improve-prompt-rewrite")).toBeVisible({ timeout: 20000 });
     await panel.getByRole("button", { name: "Keep mine" }).click();
     await expect(panel).toHaveCount(0);
     await expect(box).toHaveValue(draft);

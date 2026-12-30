@@ -323,7 +323,7 @@ describe("ChatScreen — Improve my prompt", () => {
     await boot();
     await typeDraft("  Summarise the sales figures \n");
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     await waitFor(() => expect(composer().value).toBe(RESULT.rewrite));
     expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
@@ -337,7 +337,7 @@ describe("ChatScreen — Improve my prompt", () => {
     const ws = await boot();
     await typeDraft();
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     await waitFor(() => expect(composer().value).toBe(RESULT.rewrite));
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
@@ -354,7 +354,7 @@ describe("ChatScreen — Improve my prompt", () => {
     await boot();
     await typeDraft();
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
     expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
     expect(composer().value).toBe("Summarise the sales figures");
@@ -366,7 +366,7 @@ describe("ChatScreen — Improve my prompt", () => {
     await boot();
     await typeDraft();
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("improve-prompt-panel")).toBeNull());
     expect(composer().value).toBe("Summarise the sales figures");
@@ -390,7 +390,7 @@ describe("ChatScreen — Improve my prompt", () => {
     await act(async () => {
       release(new Response(JSON.stringify(RESULT), { status: 200 }));
     });
-    expect(await screen.findByTestId("improve-prompt-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("improve-prompt-rewrite")).toBeInTheDocument();
   });
 
   it("a later click is a new call on the current draft", async () => {
@@ -398,11 +398,11 @@ describe("ChatScreen — Improve my prompt", () => {
     await boot();
     await typeDraft();
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
     await typeDraft("Another draft");
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     expect(server.calls.map((c) => c.draft)).toEqual([
       "Summarise the sales figures",
       "Another draft",
@@ -480,7 +480,7 @@ describe("ChatScreen — Improve my prompt", () => {
     await waitFor(() => expect(screen.getByText("Quarterly review")).toBeInTheDocument());
     await typeDraft();
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     expect(server.calls).toEqual([
       {
         draft: "Summarise the sales figures",
@@ -532,7 +532,7 @@ describe("ChatScreen — Improve my prompt", () => {
     fireEvent.keyDown(composer(), { key: "ArrowUp" });
     await waitFor(() => expect(composer().value).toBe("older sent prompt"));
     await clickImprove();
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     await waitFor(() => expect(composer().value).toBe("older sent prompt"));
     // A walk still running would step on past "older sent prompt"; a fresh one starts at the

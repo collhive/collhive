@@ -71,7 +71,7 @@ test("improve my prompt: the button, the panel, Use and Undo, Keep mine and a re
     ]);
     await improve.click();
     const panel = page.getByTestId("improve-prompt-panel");
-    await expect(panel).toBeVisible({ timeout: 20000 });
+    await expect(panel.getByTestId("improve-prompt-rewrite")).toBeVisible({ timeout: 20000 });
     await expect(panel.getByTestId("improve-prompt-change")).toHaveText([
       "Said which quarter",
       "Asked for a table",
@@ -98,7 +98,7 @@ test("improve my prompt: the button, the panel, Use and Undo, Keep mine and a re
       },
     ]);
     await improve.click();
-    await expect(panel).toBeVisible({ timeout: 20000 });
+    await expect(panel.getByTestId("improve-prompt-rewrite")).toBeVisible({ timeout: 20000 });
     await panel.getByRole("button", { name: "Keep mine" }).click();
     await expect(panel).toHaveCount(0);
     await expect(composer).toHaveValue(draft);

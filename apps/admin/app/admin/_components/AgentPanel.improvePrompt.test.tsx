@@ -87,7 +87,8 @@ describe("AgentPanel — Improve my prompt", () => {
     await renderPanel(true);
     type("list unused models");
     fireEvent.click(improveBtn() as HTMLElement);
-    expect(await screen.findByTestId("improve-prompt-panel")).toHaveTextContent("Named the page");
+    await screen.findByTestId("improve-prompt-rewrite");
+    expect(screen.getByTestId("improve-prompt-panel")).toHaveTextContent("Named the page");
     expect(mockImprove).toHaveBeenCalledWith({
       draft: "list unused models",
       page: "/admin/models",
@@ -100,7 +101,7 @@ describe("AgentPanel — Improve my prompt", () => {
     await renderPanel(true);
     type(" list unused models\n");
     fireEvent.click(improveBtn() as HTMLElement);
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     expect(box().value).toBe(RESULT.rewrite);
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -112,13 +113,13 @@ describe("AgentPanel — Improve my prompt", () => {
     await renderPanel(true);
     type("list unused models");
     fireEvent.click(improveBtn() as HTMLElement);
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
     expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
     expect(box().value).toBe("list unused models");
 
     fireEvent.click(improveBtn() as HTMLElement);
-    await screen.findByTestId("improve-prompt-panel");
+    await screen.findByTestId("improve-prompt-rewrite");
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(mockSend).toHaveBeenCalledWith(RESULT.rewrite, expect.anything());
