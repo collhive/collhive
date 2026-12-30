@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { expandWorkforcePersona, selectPersona } from "./fixtures/personaPicker";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { setToolsDontAsk } from "./fixtures/toolAsk";
 
 /**
@@ -81,8 +82,7 @@ test.describe("the model sets up and removes an automation", () => {
         { type: "text", content: createdReply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Set up a Monday 9am digest automation.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Set up a Monday 9am digest automation.");
       await expect(page.getByText(createdReply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered exactly the two attached tools.

@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The built-in (decision 2026-10-21) `suggest_next_prompt` tool, end to
@@ -55,8 +56,7 @@ test.describe("the model suggests the employee's next message", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Plan my week.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Plan my week.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered the tool.
@@ -163,8 +163,7 @@ test.describe("the model suggests the employee's next message", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Review the plan.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Review the plan.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       const field = page.locator("textarea.chat-input");

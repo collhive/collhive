@@ -9,8 +9,12 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * `response` frame. So a spec can no longer use "the textarea is usable" as
  * its "previous turn finished" wait: a `fill` + Enter that lands mid-turn is
  * not sent. Send is enabled only once the engine can send again, so waiting on
- * it after filling is the real signal. Use this for every message after the
- * first in a page session.
+ * it after filling is the real signal. Use this for EVERY message, the first
+ * included: on a fresh page the "Message…" placeholder (and Send) only appear
+ * once the persona list has loaded and the only persona is selected, and until
+ * then Enter is ignored, so a fill + Enter right after load is dropped and the
+ * reply never comes. `waitForChatReady` does not cover that, since it accepts
+ * the "Choose who to talk to" placeholder too.
  */
 export async function sendMessage(page: Page, textarea: Locator, text: string): Promise<void> {
   await textarea.fill(text);

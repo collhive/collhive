@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId, toolEnum } from "./fixtures/mockModel";
 import { selectPersona } from "./fixtures/personaPicker";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { getCapturedTraceEvents, installChatSocketCapture } from "./fixtures/wsCapture";
 
 /**
@@ -77,8 +78,7 @@ test.describe("consult_persona handoff renders in the chat UI", () => {
       await selectPersona(page, personaB.personaName);
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Where do we stand on the Meridian renewal?");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Where do we stand on the Meridian renewal?");
 
       await expect(page.getByText(finalAnswer)).toBeVisible({ timeout: 15000 });
 
@@ -167,8 +167,7 @@ test.describe("consult_persona handoff renders in the chat UI", () => {
       await selectPersona(page, personaC.personaName);
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Just a simple question.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Just a simple question.");
 
       await expect(page.getByText("No consult needed for this one.")).toBeVisible({
         timeout: 15000,

@@ -13,6 +13,7 @@ import {
   type SeededPersona,
   seedPersonaForDevAdmin,
 } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import {
   getCapturedChatFrames,
   getCapturedTraceEvents,
@@ -97,8 +98,7 @@ test.describe("route by persona", () => {
       mockLlm.script([{ type: "text", content: replyText }]);
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Can you look into this for me?");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Can you look into this for me?");
 
       // A real reply renders.
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });

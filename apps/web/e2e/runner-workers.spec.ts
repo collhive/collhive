@@ -6,6 +6,7 @@ import { chatWorker } from "./fixtures/chatWorker";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * Runner workers - the web tier runs no chat turn. A backend in
@@ -69,8 +70,7 @@ test.describe("runner workers", () => {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: first, chunkSize: 8, chunkDelayMs: 60 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Answer on the worker.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Answer on the worker.");
       await expect(page.getByText(first)).toBeVisible({ timeout: 30000 });
       await expect(page.getByTestId("waiting-to-start")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
@@ -79,8 +79,7 @@ test.describe("runner workers", () => {
       await worker.stop();
       await expect.poll(aliveRunners, { timeout: 30000 }).toBe(0);
       mockLlm.script([{ type: "text", content: second, chunkSize: 8, chunkDelayMs: 60 }]);
-      await composer.fill("Answer once a runner is back.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Answer once a runner is back.");
       const waiting = page.getByTestId("waiting-to-start");
       await expect(waiting).toHaveText(WAITING_TEXT, { timeout: 20000 });
       // Not refused (no error), still Stop (it leaves the queue), and nothing ran it.

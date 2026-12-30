@@ -44,8 +44,7 @@ test.describe("a conversation opened before paints from the cache", () => {
       const composer = page.getByPlaceholder("Message…");
       await selectPersona(page, seeded.personaName);
       mockLlm.script([{ type: "text", content: replyA }]);
-      await composer.fill("Tell me about alpha.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Tell me about alpha.");
       await expect(page.getByText(replyA)).toBeVisible({ timeout: 20000 });
       await page.getByRole("button", { name: "+ New", exact: true }).click();
       await selectPersona(page, seeded.personaName);

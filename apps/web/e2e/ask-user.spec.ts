@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * (decisions 2026-10-29) — the built-in `ask_user` tool, end to end in the
@@ -75,8 +76,7 @@ test.describe("the model asks the employee to choose", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Update the contract.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Update the contract.");
 
       // The turn pauses on the card; nothing is answered yet.
       const card = page.getByRole("group", { name: question });
@@ -159,8 +159,7 @@ test.describe("the model asks the employee to choose", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Should I proceed?");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Should I proceed?");
 
       const card = page.getByRole("group", { name: question });
       await expect(card).toBeVisible({ timeout: 20000 });

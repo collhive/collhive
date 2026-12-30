@@ -59,8 +59,7 @@ test("approve and don't ask again: no card next time, until it is revoked in Set
 
     // Turn 1: three choices, the broader approval first (the tool is not destructive).
     script(1);
-    await composer.fill("Teach yourself digest skill 1.");
-    await composer.press("Enter");
+    await sendMessage(page, composer, "Teach yourself digest skill 1.");
     const card = page.getByRole("group", { name: "Approve this action?" });
     await expect(card).toBeVisible({ timeout: 20000 });
     await expect(card.getByRole("button")).toHaveText([

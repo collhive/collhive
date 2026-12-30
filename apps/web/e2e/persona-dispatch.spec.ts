@@ -80,8 +80,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
       // instead of failing it: "Needs your desktop", with Stop.
       mockLlm.script([{ type: "tool_calls", calls: [{ name: "lookup_account", arguments: {} }] }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Look up the Meridian account.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Look up the Meridian account.");
       await expect(page.getByText(/Needs your desktop/)).toBeVisible({ timeout: 20000 });
 
       // No routing call: the persona's own run made the one request, and it
@@ -140,8 +139,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
 
       mockLlm.script([{ type: "text", content: replyText, chunkSize: 12, chunkDelayMs: 120 }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Tell me about the Meridian account.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Tell me about the Meridian account.");
 
       // Progressive rendering: while no `response` frame has arrived, the page
       // already shows the answer's first part (the backend holds back its first

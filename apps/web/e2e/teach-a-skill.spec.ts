@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId, toolEnum } from "./fixtures/mockModel";
 import { expandWorkforcePersona, selectPersona } from "./fixtures/personaPicker";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { getCapturedTraceEvents, installChatSocketCapture } from "./fixtures/wsCapture";
 
 const MARKER = "Private skill: only you can see and use it.";
@@ -106,8 +107,7 @@ test.describe("Teach a skill", () => {
       await expect(picker.getByTestId("skill-picker-row")).toHaveCount(1);
       await textarea.press("Enter");
       await expect(page.getByTestId("invoked-skill-chip")).toContainText(skillName);
-      await textarea.fill("Use my skill, please.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Use my skill, please.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
       const routed = await getCapturedTraceEvents(page, "group_routed");
       expect(routed.at(-1)?.payload.persona_name).toBe(personaName);

@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { selectPersona } from "./fixtures/personaPicker";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { getCapturedChatFrames, installChatSocketCapture } from "./fixtures/wsCapture";
 
 /**
@@ -58,8 +59,7 @@ test("two personas answer one message in turn, one bubble each", async ({ page }
     await selectPersona(page, personaB.personaName);
 
     const textarea = page.getByPlaceholder("Message…");
-    await textarea.fill("Plan the launch and cost it.");
-    await textarea.press("Enter");
+    await sendMessage(page, textarea, "Plan the launch and cost it.");
 
     await expect(page.getByText(alphaAnswer)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(betaAnswer)).toBeVisible({ timeout: 15000 });

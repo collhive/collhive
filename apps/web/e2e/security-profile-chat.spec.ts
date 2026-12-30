@@ -102,8 +102,7 @@ test.describe("a security profile denies one tool in chat", () => {
       // One persona: no routing call — its own run calls the tool.
       mockLlm.script([{ type: "tool_calls", calls: [{ name: readTool, arguments: {} }] }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Read my notes, please.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Read my notes, please.");
       // The allowed tool is local, there is no desktop: the turn pauses at it.
       await expect(page.getByText(/Needs your desktop/)).toBeVisible({ timeout: 20000 });
 

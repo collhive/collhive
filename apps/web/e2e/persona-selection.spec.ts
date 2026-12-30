@@ -78,8 +78,7 @@ test.describe("persona selection from connections", () => {
       mockLlm.script([{ type: "text", content: replyText }]);
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Please handle this for me.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Please handle this for me.");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 
@@ -219,8 +218,7 @@ test.describe("persona selection from connections", () => {
       ]);
 
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Please handle this for me.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Please handle this for me.");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 
@@ -271,8 +269,7 @@ test.describe("persona selection from connections", () => {
 
       mockLlm.script([{ type: "text", content: reply1 }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("First message.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "First message.");
       await expect(page.getByText(reply1)).toBeVisible({ timeout: 15000 });
 
       // The admin disconnects the user from A — it drops out of the
@@ -325,8 +322,7 @@ test.describe("persona selection from connections", () => {
 
       mockLlm.script([{ type: "text", content: reply1 }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("First message.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "First message.");
       await expect(page.getByText(reply1)).toBeVisible({ timeout: 15000 });
 
       // The admin disables A — the conversation's only persona drops out.

@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * A turn that reaches its persona's soft tool-call limit
@@ -56,8 +57,7 @@ test.describe("paused chat turns", () => {
         { type: "tool_calls", calls: [{ name: "list_my_skills", arguments: { again: true } }] },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("List my skills twice.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "List my skills twice.");
       await expect(page.getByTestId("tool-limit-prompt")).toBeVisible({ timeout: 30000 });
       await expect(page.getByText(question)).toBeVisible();
       await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible();

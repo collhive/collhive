@@ -8,6 +8,7 @@ import {
   type SeededPersona,
   seedPersonaForDevAdmin,
 } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { getCapturedChatFrames, installChatSocketCapture } from "./fixtures/wsCapture";
 
 /**
@@ -81,8 +82,7 @@ async function ask(
 ) {
   mockLlm.script([{ type: "text", content: reply }]);
   const composer = page.getByPlaceholder("Message…");
-  await composer.fill("What is the plan?");
-  await composer.press("Enter");
+  await sendMessage(page, composer, "What is the plan?");
   await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 }
 

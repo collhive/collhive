@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * An answer is drawn as Markdown with CollHive's own styles, end to
@@ -56,8 +57,7 @@ test.describe("formatted answers", () => {
 
       mockLlm.script([{ type: "text", content: answer, chunkSize: 24 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Give me a **report**.");
-      await composer.press("Enter");
+      await sendMessage(page, composer, "Give me a **report**.");
 
       const bubble = page.getByTestId("assistant-bubble");
       await expect(bubble.getByRole("heading", { name: `Q3 summary ${suffix}` })).toBeVisible({

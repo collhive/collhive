@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The composer's prompt history, end to end in the employee web app on the
@@ -37,8 +38,7 @@ test.describe("prompt history in the composer", () => {
         [second, `E2E Chat history reply two ${suffix}`],
       ]) {
         mockLlm.script([{ type: "text", content: reply }]);
-        await field.fill(prompt);
-        await field.press("Enter");
+        await sendMessage(page, field, prompt);
         await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
       }
 

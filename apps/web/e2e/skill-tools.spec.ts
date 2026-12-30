@@ -5,6 +5,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { expandWorkforcePersona, selectPersona } from "./fixtures/personaPicker";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { setToolsDontAsk } from "./fixtures/toolAsk";
 
 /**
@@ -67,8 +68,7 @@ test.describe("the model teaches the persona a skill", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Teach yourself a weekly digest skill.");
-      await textarea.press("Enter");
+      await sendMessage(page, textarea, "Teach yourself a weekly digest skill.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered exactly the one attached tool.
