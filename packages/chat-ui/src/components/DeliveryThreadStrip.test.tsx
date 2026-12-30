@@ -10,6 +10,7 @@
 import type { AutomationDeliveryOut, EmployeePersona } from "@collhive/types";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DeliveryThreadStrip from "./DeliveryThreadStrip";
 
@@ -235,5 +236,59 @@ describe("DeliveryThreadStrip collapse", () => {
     expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
       "delivery thread"
     );
+  });
+
+  it("keeps focus on the toggle after collapsing and after expanding", async () => {
+    render(
+      <DeliveryThreadStrip
+        delivery={makeDelivery({ status: "error" })}
+        persona={undefined}
+        onOpenAutomation={vi.fn()}
+      />
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
+  it("is already collapsed on the first render at a phone width with no choice", () => {
+    setWidth(390);
+    const html = renderToString(
+      <DeliveryThreadStrip
+        delivery={makeDelivery()}
+        persona={makePersona()}
+        onOpenAutomation={vi.fn()}
+      />
+    );
+    expect(html).toContain("Expand run details");
+    expect(html).not.toContain("delivery thread");
+  });
+
+  it("shows a status word beside the dot when collapsed, except for a successful run", () => {
+    setWidth(390);
+    const { unmount } = renderStrip("error");
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("error");
+    unmount();
+    renderStrip("success");
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain("ok");
+  });
+
+  it("a choice made on screen holds when the window is resized across the breakpoint", async () => {
+    renderStrip();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    act(() => {
+      setWidth(1400);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
+      "delivery thread"
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    act(() => {
+      setWidth(390);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("delivery thread");
   });
 });

@@ -7,6 +7,7 @@ import {
   formatRunDateTime,
   formatStatusLabel,
   formatTokenUsage,
+  isOkStatus,
   runStatusColorToken,
 } from "../runFormatting";
 import PersonaAvatar from "./PersonaAvatar";
@@ -45,14 +46,14 @@ interface Props {
 /**
  * Collapsed or not: the viewer's stored choice (one for every automation chat on
  * this device), else the window width — collapsed on a phone, followed live until
- * a choice is made. Starts expanded and reads storage and width in an effect, so
- * the first client render matches the server's HTML.
+ * a choice is made. The strip only mounts once a conversation and its delivery
+ * have loaded in the browser, so storage and width are read in the initializers:
+ * the first paint is already the right state, with no expanded flash on a phone.
  */
 function useStripCollapsed(): [boolean, () => void] {
-  const [choice, setChoice] = useState<boolean | undefined>(undefined);
-  const [narrow, setNarrow] = useState(false);
+  const [choice, setChoice] = useState<boolean | undefined>(() => getDeliveryStripCollapsed());
+  const [narrow, setNarrow] = useState(() => isNarrowWindow());
   useEffect(() => {
-    setChoice(getDeliveryStripCollapsed());
     const update = () => setNarrow(isNarrowWindow());
     update();
     window.addEventListener("resize", update);
@@ -73,6 +74,7 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
   const Chevron = collapsed ? ChevronDown : ChevronUp;
   const toggleButton = (
     <button
+      key="strip-toggle"
       type="button"
       data-testid="delivery-thread-strip-toggle"
       onClick={toggle}
@@ -81,7 +83,12 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
       style={{
         display: "inline-flex",
         alignItems: "center",
+        justifyContent: "center",
         flexShrink: 0,
+        // A 32 px tap target; the negative margin keeps the line as tall as the icon.
+        minWidth: 32,
+        minHeight: 32,
+        margin: -7,
         color: "var(--color-text-secondary)",
         background: "none",
         border: "none",
@@ -122,6 +129,19 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
         >
           {delivery.display_name}
         </span>
+        {!isOkStatus(delivery.status) && (
+          <span
+            style={{
+              flexShrink: 0,
+              fontSize: 11,
+              color: "var(--color-text-secondary)",
+              fontFamily: "var(--font-mono)",
+              letterSpacing: "0.04em",
+            }}
+          >
+            {statusLabel}
+          </span>
+        )}
         <span
           role="img"
           aria-label={`Status: ${statusLabel}`}
