@@ -14,6 +14,12 @@ import { downloadBlob } from "@/lib/definitions";
 import type { AdminFileChip, AdminTurn } from "./adminTurn";
 import { chipOf, hydrateTurns } from "./hydrateTurns";
 
+/** Where the panel's socket stands: opening (or reopening), open, or given up on. */
+export type AdminAgentConnectionState = "connecting" | "open" | "lost";
+
+export const CONNECTION_LOST_DETAIL =
+  "Connection lost before the answer arrived. Reload the page to see what was saved.";
+
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
 export function useAdminAgent() {
@@ -26,6 +32,41 @@ export function useAdminAgent() {
   const { token } = useAuth();
   const [turns, setTurns] = useState<AdminTurn[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  // The panel is ready to take a prompt only when its socket is open AND the
+  // saved conversation has loaded (or failed to): a prompt sent earlier either
+  // threw "not open" or was wiped when the history landed over it.
+  const [connection, setConnection] = useState<AdminAgentConnectionState>("connecting");
+  const socketOpen = connection === "open";
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  // Prompts sent so far, the count when the screen last matched the saved
+  // conversation, and resets so far: a history load never overwrites turns
+  // made (or cleared) after it began or since the last load.
+  const sendCountRef = useRef(0);
+  const loadedSendCountRef = useRef(0);
+  const resetCountRef = useRef(0);
+  const streamingRef = useRef(false);
+  streamingRef.current = isStreaming;
+  /** A turn still waiting on its answer when the socket it ran on goes away. */
+  const failPendingTurn = useCallback(() => {
+    if (!streamingRef.current) return;
+    const id = lastTurnIdRef.current;
+    if (id) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === id && t.status === "pending"
+            ? {
+                ...t,
+                status: "error",
+                errorDetail: CONNECTION_LOST_DETAIL,
+                pendingConfirm: undefined,
+              }
+            : t
+        )
+      );
+    }
+    streamingRef.current = false;
+    setIsStreaming(false);
+  }, []);
   const lastTurnIdRef = useRef<string | null>(null);
   const bufferRef = useRef("");
   const connectionRef = useRef<AdminAgentConnection | null>(null);
@@ -44,13 +85,33 @@ export function useAdminAgent() {
 
   useEffect(() => {
     if (!token) return;
+    let stale = false;
+    const resetsBefore = resetCountRef.current;
+    setHistoryLoaded(false);
     clientRef.current.admin
       .getAdminConversation()
       .then((conv) => {
-        const hydrated = hydrateTurns(conv.messages);
-        setTurns(hydrated);
+        if (stale) return;
+        // A token refresh re-runs this load while the conversation is already
+        // on screen. Once anything was sent, such a reload does NOT replace
+        // the screen, until a Reset or a page reload: the answer is stored
+        // only after `done` is sent, so a reload right after `done` could
+        // replace a real answer with "No reply was stored". Before the first
+        // send the screen matches the saved conversation, and the replace is
+        // safe (and never a prepend, which would show every turn twice). A
+        // Reset that ran meanwhile would be undone by this load, so skip too.
+        if (sendCountRef.current !== loadedSendCountRef.current) return;
+        if (resetCountRef.current !== resetsBefore) return;
+        loadedSendCountRef.current = sendCountRef.current;
+        setTurns(hydrateTurns(conv.messages));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!stale) setHistoryLoaded(true);
+      });
+    return () => {
+      stale = true;
+    };
     // Re-runs when the token loads/changes; client read via ref so unrelated
     // re-renders don't refetch.
   }, [token]);
@@ -80,16 +141,22 @@ export function useAdminAgent() {
         onOpen() {
           if (destroyed || activeConnIdRef.current !== connId) return;
           attempts = 0;
+          setConnection("open");
         },
         onClose(event) {
           // Ignore a superseded socket's close entirely — it must NOT touch the
           // live connectionRef (that spurious null was the "Not connected" bug).
           if (destroyed || activeConnIdRef.current !== connId) return;
+          failPendingTurn();
           const code = event?.code ?? 1006;
           if (shouldReconnect(code) && attempts < RECONNECT_DELAYS_MS.length) {
+            setConnection("connecting");
             const delay = RECONNECT_DELAYS_MS[attempts];
             attempts++;
             reconnectTimer = setTimeout(connect, delay);
+          } else {
+            // 4001/1000/1003, or the retries are used up: nothing will reopen it.
+            setConnection("lost");
           }
         },
         onSocketError() {
@@ -172,16 +239,28 @@ export function useAdminAgent() {
 
     return () => {
       destroyed = true;
+      setConnection("connecting");
+      failPendingTurn();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       connectionRef.current?.close();
       connectionRef.current = null;
     };
     // Keyed on `token`: connect when it arrives, reconnect on re-auth, tear down
     // on sign-out. Client read via ref so re-renders don't churn the socket.
-  }, [token]);
+  }, [token, failPendingTurn]);
 
+  const ready = socketOpen && historyLoaded;
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+
+  /** Send a prompt. Returns false, doing nothing, while the panel is not ready. */
   const send = useCallback(
-    (text: string, opts?: { detailed?: boolean; debug?: boolean; files?: AdminFileChip[] }) => {
+    (
+      text: string,
+      opts?: { detailed?: boolean; debug?: boolean; files?: AdminFileChip[] }
+    ): boolean => {
+      if (!readyRef.current) return false;
+      sendCountRef.current += 1;
       const turnId = newId();
       lastTurnIdRef.current = turnId;
       bufferRef.current = "";
@@ -214,6 +293,7 @@ export function useAdminAgent() {
         );
         setIsStreaming(false);
       }
+      return true;
     },
     []
   );
@@ -228,7 +308,10 @@ export function useAdminAgent() {
   );
 
   const reset = useCallback(async () => {
+    resetCountRef.current += 1;
     await client.admin.resetAdminConversation();
+    // Screen and server are both empty now, so they match again.
+    loadedSendCountRef.current = sendCountRef.current;
     setTurns([]);
   }, [client]);
 
@@ -239,5 +322,5 @@ export function useAdminAgent() {
     );
   }, []);
 
-  return { turns, isStreaming, send, reset, respondConfirm, downloadFile };
+  return { turns, isStreaming, ready, connection, send, reset, respondConfirm, downloadFile };
 }
