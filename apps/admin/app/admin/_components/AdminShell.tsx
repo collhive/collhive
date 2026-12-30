@@ -314,7 +314,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     [pathname, publishPageTitle]
   );
 
-  const isUnguarded = UNGUARDED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const isUnguarded = UNGUARDED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
 
   useEffect(() => {
     if (ready && !token && !isUnguarded) {
@@ -401,149 +403,156 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
         {/* ── Sidebar ───────────────────────────────────────────── */}
-        <aside
-          className="flex shrink-0 flex-col rounded-none border-r transition-[width] duration-200"
-          style={{
-            width: sideWidth,
-            background: "var(--color-chrome)",
-            borderColor: "var(--color-border-dark)",
-            visibility: chromeVisibility,
-          }}
-        >
-          <div
-            className="flex h-14 shrink-0 items-center gap-3 overflow-hidden border-b px-4"
-            style={{ borderColor: "var(--color-border-dark)" }}
+        {/* On the sign-in and setup routes the chrome is not rendered at all: a bare
+            `false` keeps its slot in the children array, so `<main>` and `children`
+            keep their position and are not remounted when a sign-in brings it back. */}
+        {!isUnguarded && (
+          <aside
+            className="flex shrink-0 flex-col rounded-none border-r transition-[width] duration-200"
+            style={{
+              width: sideWidth,
+              background: "var(--color-chrome)",
+              borderColor: "var(--color-border-dark)",
+              visibility: chromeVisibility,
+            }}
           >
-            <BrandMark className="h-5 w-5 shrink-0" />
-            {!sidebarCollapsed && (
-              <span
-                className="text-sm font-bold"
-                style={{ letterSpacing: "0.12em", color: "var(--color-text-primary)" }}
-              >
-                COLLHIVE STUDIO
-              </span>
-            )}
-          </div>
-
-          <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2">
-            {NAV_GROUPS.map((group) => {
-              // Group headings are non-interactive labels, not links or
-              // collapsibles — and carry no information
-              // once collapsed to icon-only, so they don't render then.
-              const headingId = group.label ? `nav-group-${group.label.toLowerCase()}` : undefined;
-              const showHeading = Boolean(group.label) && !sidebarCollapsed;
-              return (
-                // biome-ignore lint/a11y/useSemanticElements: a <fieldset> would render form-control chrome (border/legend) around a nav list; role="group" on a div is the correct ARIA-in-HTML pattern for a labelled nav section
-                <div
-                  key={group.label ?? "root"}
-                  className="flex flex-col gap-0.5"
-                  role="group"
-                  aria-labelledby={showHeading ? headingId : undefined}
-                >
-                  {showHeading && (
-                    <div
-                      id={headingId}
-                      className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase"
-                      // Explicit 0.08em, not the `tracking-wider` utility
-                      // (same root
-                      // cause as the dev-bypass pill: this Tailwind v4 app's `tracking-*`
-                      // utilities aren't wired to its own `--tracking-*`
-                      // tokens). Matches the group label style of the design.
-                      style={{ letterSpacing: "0.08em", color: "var(--color-text-muted)" }}
-                    >
-                      {group.label}
-                    </div>
-                  )}
-                  {group.items.map(({ href, label, icon: Icon, id, activePrefix }) => {
-                    const isActive = isNavItemActive(pathname, activePrefix);
-                    return (
-                      <Link
-                        key={href}
-                        href={href}
-                        data-agent-id={id}
-                        className="flex h-9 items-center gap-2.5 rounded-none px-3 text-[13px] font-medium transition-colors"
-                        style={{
-                          color: isActive
-                            ? "var(--color-accent-text)"
-                            : "var(--color-text-secondary)",
-                          background: isActive
-                            ? "color-mix(in srgb, var(--color-warm-authority) 10%, transparent)"
-                            : "transparent",
-                          borderLeft: isActive
-                            ? "2px solid var(--color-warm-authority)"
-                            : "2px solid transparent",
-                        }}
-                      >
-                        <Icon size={18} className="shrink-0" />
-                        {!sidebarCollapsed && <span className="truncate">{label}</span>}
-                      </Link>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </nav>
-
-          {/* ── Account block (name, role, Sign out, ThemeSwitch) ──── */}
-          <div
-            className="shrink-0 border-t p-2"
-            style={{ borderColor: "var(--color-border-dark)" }}
-          >
-            <div className="flex items-center gap-2 p-1">
-              <span
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-none font-mono text-[10px]"
-                style={{
-                  background: "color-mix(in srgb, var(--color-warm-authority) 22%, transparent)",
-                  color: "var(--color-accent-text)",
-                }}
-              >
-                {currentAdmin.initials}
-              </span>
+            <div
+              className="flex h-14 shrink-0 items-center gap-3 overflow-hidden border-b px-4"
+              style={{ borderColor: "var(--color-border-dark)" }}
+            >
+              <BrandMark className="h-5 w-5 shrink-0" />
               {!sidebarCollapsed && (
-                <div className="min-w-0 flex-1">
-                  <div
-                    className="truncate text-[11.5px]"
-                    style={{ color: "var(--color-text-primary)" }}
-                  >
-                    {currentAdmin.label}
-                  </div>
-                  {currentAdmin.role && (
-                    // No border: --color-border-
-                    // accent failed 3:1 in light against this pill's ground
-                    // when this was decided (it has cleared 3:1 since the
-                    // color-contrast fix), and nothing else here carries the "this is a
-                    // pill" boundary redundantly. A
-                    // background wash replaces it as the sole visual
-                    // boundary instead, same idiom as the assistant-toggle
-                    // button below.
-                    <span
-                      className="mt-1 inline-flex items-center rounded-none px-1.5 py-0.5 text-[10px] font-semibold"
-                      style={{
-                        color: "var(--color-accent-text)",
-                        background:
-                          "color-mix(in srgb, var(--color-warm-authority) 12%, transparent)",
-                      }}
-                    >
-                      {currentAdmin.role}
-                    </span>
-                  )}
-                </div>
+                <span
+                  className="text-sm font-bold"
+                  style={{ letterSpacing: "0.12em", color: "var(--color-text-primary)" }}
+                >
+                  COLLHIVE STUDIO
+                </span>
               )}
             </div>
-            <ThemeSwitch collapsed={sidebarCollapsed} />
-            <SignOutButton collapsed={sidebarCollapsed} />
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            className="flex h-10 shrink-0 items-center justify-center rounded-none border-t text-sm transition-colors"
-            style={{ borderColor: "var(--color-border-dark)", color: "var(--color-text-muted)" }}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-          </button>
-        </aside>
+            <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2">
+              {NAV_GROUPS.map((group) => {
+                // Group headings are non-interactive labels, not links or
+                // collapsibles — and carry no information
+                // once collapsed to icon-only, so they don't render then.
+                const headingId = group.label
+                  ? `nav-group-${group.label.toLowerCase()}`
+                  : undefined;
+                const showHeading = Boolean(group.label) && !sidebarCollapsed;
+                return (
+                  // biome-ignore lint/a11y/useSemanticElements: a <fieldset> would render form-control chrome (border/legend) around a nav list; role="group" on a div is the correct ARIA-in-HTML pattern for a labelled nav section
+                  <div
+                    key={group.label ?? "root"}
+                    className="flex flex-col gap-0.5"
+                    role="group"
+                    aria-labelledby={showHeading ? headingId : undefined}
+                  >
+                    {showHeading && (
+                      <div
+                        id={headingId}
+                        className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase"
+                        // Explicit 0.08em, not the `tracking-wider` utility
+                        // (same root
+                        // cause as the dev-bypass pill: this Tailwind v4 app's `tracking-*`
+                        // utilities aren't wired to its own `--tracking-*`
+                        // tokens). Matches the group label style of the design.
+                        style={{ letterSpacing: "0.08em", color: "var(--color-text-muted)" }}
+                      >
+                        {group.label}
+                      </div>
+                    )}
+                    {group.items.map(({ href, label, icon: Icon, id, activePrefix }) => {
+                      const isActive = isNavItemActive(pathname, activePrefix);
+                      return (
+                        <Link
+                          key={href}
+                          href={href}
+                          data-agent-id={id}
+                          className="flex h-9 items-center gap-2.5 rounded-none px-3 text-[13px] font-medium transition-colors"
+                          style={{
+                            color: isActive
+                              ? "var(--color-accent-text)"
+                              : "var(--color-text-secondary)",
+                            background: isActive
+                              ? "color-mix(in srgb, var(--color-warm-authority) 10%, transparent)"
+                              : "transparent",
+                            borderLeft: isActive
+                              ? "2px solid var(--color-warm-authority)"
+                              : "2px solid transparent",
+                          }}
+                        >
+                          <Icon size={18} className="shrink-0" />
+                          {!sidebarCollapsed && <span className="truncate">{label}</span>}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </nav>
+
+            {/* ── Account block (name, role, Sign out, ThemeSwitch) ──── */}
+            <div
+              className="shrink-0 border-t p-2"
+              style={{ borderColor: "var(--color-border-dark)" }}
+            >
+              <div className="flex items-center gap-2 p-1">
+                <span
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-none font-mono text-[10px]"
+                  style={{
+                    background: "color-mix(in srgb, var(--color-warm-authority) 22%, transparent)",
+                    color: "var(--color-accent-text)",
+                  }}
+                >
+                  {currentAdmin.initials}
+                </span>
+                {!sidebarCollapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate text-[11.5px]"
+                      style={{ color: "var(--color-text-primary)" }}
+                    >
+                      {currentAdmin.label}
+                    </div>
+                    {currentAdmin.role && (
+                      // No border: --color-border-
+                      // accent failed 3:1 in light against this pill's ground
+                      // when this was decided (it has cleared 3:1 since the
+                      // color-contrast fix), and nothing else here carries the "this is a
+                      // pill" boundary redundantly. A
+                      // background wash replaces it as the sole visual
+                      // boundary instead, same idiom as the assistant-toggle
+                      // button below.
+                      <span
+                        className="mt-1 inline-flex items-center rounded-none px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          color: "var(--color-accent-text)",
+                          background:
+                            "color-mix(in srgb, var(--color-warm-authority) 12%, transparent)",
+                        }}
+                      >
+                        {currentAdmin.role}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <ThemeSwitch collapsed={sidebarCollapsed} />
+              <SignOutButton collapsed={sidebarCollapsed} />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              className="flex h-10 shrink-0 items-center justify-center rounded-none border-t text-sm transition-colors"
+              style={{ borderColor: "var(--color-border-dark)", color: "var(--color-text-muted)" }}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              {sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+            </button>
+          </aside>
+        )}
 
         {/* ── Main content ──────────────────────────────────────── */}
         <main
@@ -553,176 +562,186 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             // viewport the main column scrolls them instead of clipping.
             isUnguarded ? "overflow-y-auto" : "overflow-clip"
           }`}
-          style={{ marginRight: agentWidth, visibility: chromeVisibility }}
+          style={{
+            marginRight: isUnguarded ? "env(safe-area-inset-right)" : agentWidth,
+            visibility: chromeVisibility,
+          }}
         >
           {/* ── Top bar — breadcrumb, environment pill, assistant toggle ── */}
-          <div
-            className="flex shrink-0 items-center gap-4 rounded-none border-b px-6"
-            style={{ height: TOPBAR_HEIGHT, borderColor: "var(--color-border-dark)" }}
-          >
+          {!isUnguarded && (
             <div
-              data-testid="topbar-breadcrumb"
-              className="flex-shrink-0 whitespace-nowrap text-[13px]"
-              style={{ color: "var(--color-text-secondary)" }}
+              className="flex shrink-0 items-center gap-4 rounded-none border-b px-6"
+              style={{ height: TOPBAR_HEIGHT, borderColor: "var(--color-border-dark)" }}
             >
-              {breadcrumbLabel && pageTitle && breadcrumbMatch ? (
-                // Two levels — the top nav item plain,
-                // the current page's own title bold, for a
-                // multi-level breadcrumb (e.g. "Workforce / Access"). Only the LAST
-                // segment is bold — matches every one-level route too
-                // (the `else` branch below), which is just this same
-                // rule with a single segment.
-                //
-                // The non-terminal segment is a real `<Link>` — previously
-                // inert text everywhere, so a route with no page-level
-                // back-link of its own (e.g. /admin/users/new,
-                // /admin/providers/new,
-                // /admin/tools/mcp-servers/new, /admin/automations/blocks/new,
-                // /admin/automations/workflows/new) had no click target
-                // back to the section's list at all — only
-                // /admin/personas/new had a dedicated back-link. One fix here closes it for all of them at once, and
-                // means a future new create/edit route needs nothing
-                // extra to get the same back-nav for free.
-                <>
-                  <Link
-                    href={breadcrumbParentHref(pathname, breadcrumbMatch)}
-                    className="hover:underline"
-                    style={{ color: "var(--color-text-secondary)" }}
-                  >
-                    {breadcrumbLabel}
-                  </Link>
-                  <span className="mx-2" style={{ color: "var(--color-text-muted)" }}>
-                    /
-                  </span>
-                  <b className="font-semibold" style={{ color: "var(--color-text-primary)" }}>
-                    {pageTitle}
-                  </b>
-                </>
-              ) : (
-                breadcrumbLabel && (
-                  <b className="font-semibold" style={{ color: "var(--color-text-primary)" }}>
-                    {breadcrumbLabel}
-                  </b>
-                )
-              )}
-            </div>
-            <div className="flex flex-1 items-center justify-end gap-3">
-              {/* Folds the old full-width "DEV AUTH BYPASS" banner into the
+              <div
+                data-testid="topbar-breadcrumb"
+                className="flex-shrink-0 whitespace-nowrap text-[13px]"
+                style={{ color: "var(--color-text-secondary)" }}
+              >
+                {breadcrumbLabel && pageTitle && breadcrumbMatch ? (
+                  // Two levels — the top nav item plain,
+                  // the current page's own title bold, for a
+                  // multi-level breadcrumb (e.g. "Workforce / Access"). Only the LAST
+                  // segment is bold — matches every one-level route too
+                  // (the `else` branch below), which is just this same
+                  // rule with a single segment.
+                  //
+                  // The non-terminal segment is a real `<Link>` — previously
+                  // inert text everywhere, so a route with no page-level
+                  // back-link of its own (e.g. /admin/users/new,
+                  // /admin/providers/new,
+                  // /admin/tools/mcp-servers/new, /admin/automations/blocks/new,
+                  // /admin/automations/workflows/new) had no click target
+                  // back to the section's list at all — only
+                  // /admin/personas/new had a dedicated back-link. One fix here closes it for all of them at once, and
+                  // means a future new create/edit route needs nothing
+                  // extra to get the same back-nav for free.
+                  <>
+                    <Link
+                      href={breadcrumbParentHref(pathname, breadcrumbMatch)}
+                      className="hover:underline"
+                      style={{ color: "var(--color-text-secondary)" }}
+                    >
+                      {breadcrumbLabel}
+                    </Link>
+                    <span className="mx-2" style={{ color: "var(--color-text-muted)" }}>
+                      /
+                    </span>
+                    <b className="font-semibold" style={{ color: "var(--color-text-primary)" }}>
+                      {pageTitle}
+                    </b>
+                  </>
+                ) : (
+                  breadcrumbLabel && (
+                    <b className="font-semibold" style={{ color: "var(--color-text-primary)" }}>
+                      {breadcrumbLabel}
+                    </b>
+                  )
+                )}
+              </div>
+              <div className="flex flex-1 items-center justify-end gap-3">
+                {/* Folds the old full-width "DEV AUTH BYPASS" banner into the
                 top bar's environment-pill slot — same
                 text, same condition, now a pill instead of a strip above
                 the page content. */}
-              {isDevBypass && (
-                <span
-                  data-testid="dev-bypass-pill"
-                  className="flex h-[26px] shrink-0 items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
+                {isDevBypass && (
+                  <span
+                    data-testid="dev-bypass-pill"
+                    className="flex h-[26px] shrink-0 items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
+                    style={{
+                      color: "var(--color-attention)",
+                      borderColor: "color-mix(in srgb, var(--color-attention) 40%, transparent)",
+                      // --pill-wash-attention (globals.css), not a literal
+                      // color-mix() (caught
+                      // by the widened contrast walk's light-theme pass): at
+                      // a flat 8% wash in both themes this measured 4.416:1 in
+                      // light, just under the 4.5:1 floor. The design
+                      // treats this exact pill the same way: the wash drops to transparent in light (border +
+                      // text carry the colour on the bare surface, 4.96:1),
+                      // dark keeps its literal 8% unscoped. See globals.css's
+                      // `--pill-wash-*` block for the full rationale.
+                      background: "var(--pill-wash-attention)",
+                      // Explicit 0.06em rather than
+                      // the `tracking-wide` UTILITY: Tailwind v4's tracking-*
+                      // classes in this app aren't wired to this project's own
+                      // --tracking-* tokens (see UX.md's pre-existing note on
+                      // the group-heading label, same root cause) — sidesteps
+                      // it here by setting the exact value directly instead of
+                      // relying on a utility class that renders something else.
+                      letterSpacing: "0.06em",
+                    }}
+                  >
+                    DEV AUTH BYPASS — not connected to a real identity provider
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAgentCollapsed((v) => !v)}
+                  data-agent-id="assistant-toggle"
+                  aria-label={
+                    agentCollapsed ? "Expand assistant panel" : "Collapse assistant panel"
+                  }
+                  aria-pressed={!agentCollapsed}
+                  className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-none"
                   style={{
-                    color: "var(--color-attention)",
-                    borderColor: "color-mix(in srgb, var(--color-attention) 40%, transparent)",
-                    // --pill-wash-attention (globals.css), not a literal
-                    // color-mix() (caught
-                    // by the widened contrast walk's light-theme pass): at
-                    // a flat 8% wash in both themes this measured 4.416:1 in
-                    // light, just under the 4.5:1 floor. The design
-                    // treats this exact pill the same way: the wash drops to transparent in light (border +
-                    // text carry the colour on the bare surface, 4.96:1),
-                    // dark keeps its literal 8% unscoped. See globals.css's
-                    // `--pill-wash-*` block for the full rationale.
-                    background: "var(--pill-wash-attention)",
-                    // Explicit 0.06em rather than
-                    // the `tracking-wide` UTILITY: Tailwind v4's tracking-*
-                    // classes in this app aren't wired to this project's own
-                    // --tracking-* tokens (see UX.md's pre-existing note on
-                    // the group-heading label, same root cause) — sidesteps
-                    // it here by setting the exact value directly instead of
-                    // relying on a utility class that renders something else.
-                    letterSpacing: "0.06em",
+                    // No border: --color-border-
+                    // accent failed 3:1 in light here too when this was decided
+                    // (it has cleared 3:1). The
+                    // background wash (already present for the active state)
+                    // is the visual boundary now, not the border.
+                    color: agentCollapsed
+                      ? "var(--color-text-secondary)"
+                      : "var(--color-accent-text)",
+                    background: agentCollapsed
+                      ? "transparent"
+                      : "color-mix(in srgb, var(--color-warm-authority) 12%, transparent)",
                   }}
                 >
-                  DEV AUTH BYPASS — not connected to a real identity provider
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setAgentCollapsed((v) => !v)}
-                data-agent-id="assistant-toggle"
-                aria-label={agentCollapsed ? "Expand assistant panel" : "Collapse assistant panel"}
-                aria-pressed={!agentCollapsed}
-                className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-none"
-                style={{
-                  // No border: --color-border-
-                  // accent failed 3:1 in light here too when this was decided
-                  // (it has cleared 3:1). The
-                  // background wash (already present for the active state)
-                  // is the visual boundary now, not the border.
-                  color: agentCollapsed
-                    ? "var(--color-text-secondary)"
-                    : "var(--color-accent-text)",
-                  background: agentCollapsed
-                    ? "transparent"
-                    : "color-mix(in srgb, var(--color-warm-authority) 12%, transparent)",
-                }}
-              >
-                <MessageSquare size={16} />
-              </button>
+                  <MessageSquare size={16} />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
           {children}
         </main>
 
         {/* ── Agent Panel ───────────────────────────────────────── */}
-        <div
-          className="admin-agent-panel fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
-          style={{
-            width: agentWidth,
-            background: "var(--color-chrome)",
-            borderColor: "var(--color-border-dark)",
-            zIndex: 40,
-            visibility: chromeVisibility,
-          }}
-        >
-          {/* Collapsed: just an expand affordance. */}
-          {agentCollapsed && (
-            <button
-              type="button"
-              onClick={() => setAgentCollapsed(false)}
-              className="flex h-full w-full items-center justify-center transition-colors"
-              style={{ color: "var(--color-text-muted)" }}
-              aria-label="Expand assistant panel"
-            >
-              <ChevronLeft size={18} />
-            </button>
-          )}
-          {/* Expanded: the panel header. */}
-          {!agentCollapsed && (
-            <div
-              className="flex shrink-0 items-center gap-3 border-b px-4 py-3"
-              style={{ borderColor: "var(--color-border-dark)" }}
-            >
-              <BrandMark className="h-4 w-4 shrink-0" />
-              <span
-                className="flex-1 text-sm font-semibold"
-                style={{ color: "var(--color-text-primary)" }}
-              >
-                Studio Assistant
-              </span>
+        {/* Not rendered signed out, so AgentPanel never opens its socket there. */}
+        {!isUnguarded && (
+          <div
+            className="admin-agent-panel fixed inset-y-0 right-0 flex flex-col rounded-none border-l transition-[width] duration-200"
+            style={{
+              width: agentWidth,
+              background: "var(--color-chrome)",
+              borderColor: "var(--color-border-dark)",
+              zIndex: 40,
+              visibility: chromeVisibility,
+            }}
+          >
+            {/* Collapsed: just an expand affordance. */}
+            {agentCollapsed && (
               <button
                 type="button"
-                onClick={() => setAgentCollapsed(true)}
-                className="transition-colors"
+                onClick={() => setAgentCollapsed(false)}
+                className="flex h-full w-full items-center justify-center transition-colors"
                 style={{ color: "var(--color-text-muted)" }}
-                aria-label="Collapse assistant panel"
+                aria-label="Expand assistant panel"
               >
-                <ChevronRight size={16} />
+                <ChevronLeft size={18} />
               </button>
-            </div>
-          )}
-          {/* AgentPanel stays MOUNTED across collapse/expand (only hidden with CSS)
+            )}
+            {/* Expanded: the panel header. */}
+            {!agentCollapsed && (
+              <div
+                className="flex shrink-0 items-center gap-3 border-b px-4 py-3"
+                style={{ borderColor: "var(--color-border-dark)" }}
+              >
+                <BrandMark className="h-4 w-4 shrink-0" />
+                <span
+                  className="flex-1 text-sm font-semibold"
+                  style={{ color: "var(--color-text-primary)" }}
+                >
+                  Studio Assistant
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAgentCollapsed(true)}
+                  className="transition-colors"
+                  style={{ color: "var(--color-text-muted)" }}
+                  aria-label="Collapse assistant panel"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+            )}
+            {/* AgentPanel stays MOUNTED across collapse/expand (only hidden with CSS)
             so its WebSocket + conversation state survive the toggle — unmounting
             it here used to tear down the socket (WS). */}
-          <div className={agentCollapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-            <AgentPanel className="flex-1 overflow-hidden" />
+            <div className={agentCollapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+              <AgentPanel className="flex-1 overflow-hidden" />
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </PageTitleContext.Provider>
   );
