@@ -33,14 +33,15 @@ from backend.tests.integration.test_environment_jobs_docker import (  # noqa: F4
 from backend.tests.integration.test_user_personas_service import make_user
 
 SECRET = "docker-secret-value-8812"
-# Prints the setting, the size of the secret read from stdin (not the value), and whether the value
-# is anywhere in the process's environment: the document's own "secrets" key is read with sed.
+# The tool prints what it was given and nothing else, so the checks are in Python: the setting's
+# own line, the stdin document, and then the whole environment after a marker. The command
+# template reads braces as placeholders, so the shell has none. A secret value in the output comes
+# back as "[secret API_KEY]" (the workspace's scrub), which can only appear where the real value was
+# printed: the test's own text never contains the value.
 SCRIPT = (
-    'doc="$(cat)"; '
-    'echo "retries=$COLLHIVE_SETTING_RETRIES"; '
-    'echo "stdin-has-secret=$(printf %s "$doc" | grep -c "\\"API_KEY\\":\\"[^\\"]\\{4,\\}\\"")"; '
-    f'echo "env-has-secret=$(env | grep -c {SECRET})"'
+    'doc="$(cat)"; echo "retries=$COLLHIVE_SETTING_RETRIES"; echo "stdin=$doc"; echo "--env--"; env'
 )
+MARK = "[secret API_KEY]"
 
 
 def tool() -> EnvironmentToolSpec:
@@ -93,10 +94,13 @@ async def test_a_tool_gets_its_settings_in_a_real_sandbox(
 
     first = await call()
     assert first["exit_code"] == 0, first
-    assert "retries=3" in first["stdout"]
-    assert "stdin-has-secret=1" in first["stdout"]
-    assert "env-has-secret=0" in first["stdout"]
+    before_env, _, env_part = first["stdout"].partition("--env--")
+    assert "retries=3" in before_env  # the setting is in the environment
+    assert "COLLHIVE_SETTING_RETRIES=3" in env_part
+    assert MARK in before_env.split("stdin=", 1)[1]  # the secret was on stdin
+    assert MARK not in env_part and "API_KEY" not in env_part  # and never in the environment
     assert SECRET not in json.dumps(first)
 
     await settings_svc.update_settings(admin, environment.id, SettingsPatch(values={"RETRIES": 9}))
-    assert "retries=9" in (await call())["stdout"]
+    second = (await call())["stdout"]
+    assert "retries=9" in second and "COLLHIVE_SETTING_RETRIES=9" in second
