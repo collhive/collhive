@@ -845,7 +845,7 @@ export function McpServersPageInner() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-8">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="MCP servers"
         description="Connections to external tool providers — native MCP servers, local processes and API wrappers."

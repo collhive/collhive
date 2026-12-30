@@ -74,7 +74,8 @@ export function TabStrip({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="flex shrink-0 items-center gap-6 border-b"
+      data-scroll-x
+      className="flex shrink-0 items-center gap-6 overflow-x-auto border-b"
       style={{ borderColor: "var(--color-border-dark)" }}
     >
       {tabs.map((tab, index) => {
@@ -94,7 +95,7 @@ export function TabStrip({
             data-agent-id={`${idPrefix}-tab-${tab.key}`}
             onClick={() => onSelect(tab.key)}
             onKeyDown={(e) => onKeyDown(e, index)}
-            className="-mb-px px-0.5 py-3 text-[13px]"
+            className="-mb-px shrink-0 whitespace-nowrap px-0.5 py-3 text-[13px]"
             style={{
               fontWeight: active ? 600 : 400,
               color: active ? "var(--color-accent-text)" : "var(--color-text-secondary)",

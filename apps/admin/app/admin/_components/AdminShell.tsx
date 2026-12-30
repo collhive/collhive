@@ -562,7 +562,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           >
             <div
               data-testid="topbar-breadcrumb"
-              className="flex-shrink-0 whitespace-nowrap text-[13px]"
+              className="min-w-0 truncate whitespace-nowrap text-[13px]"
               style={{ color: "var(--color-text-secondary)" }}
             >
               {breadcrumbLabel && pageTitle && breadcrumbMatch ? (
@@ -606,7 +606,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 )
               )}
             </div>
-            <div className="flex flex-1 items-center justify-end gap-3">
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-3">
               {/* Folds the old full-width "DEV AUTH BYPASS" banner into the
                 top bar's environment-pill slot — same
                 text, same condition, now a pill instead of a strip above
@@ -614,7 +614,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               {isDevBypass && (
                 <span
                   data-testid="dev-bypass-pill"
-                  className="flex h-[26px] shrink-0 items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
+                  // min-w-0 + truncate: on a phone the pill gives way instead of widening the top bar.
+                  className="flex h-[26px] min-w-0 items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
                   style={{
                     color: "var(--color-attention)",
                     borderColor: "color-mix(in srgb, var(--color-attention) 40%, transparent)",
@@ -638,7 +639,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                     letterSpacing: "0.06em",
                   }}
                 >
-                  DEV AUTH BYPASS — not connected to a real identity provider
+                  <span className="truncate">
+                    DEV AUTH BYPASS — not connected to a real identity provider
+                  </span>
                 </span>
               )}
               <button

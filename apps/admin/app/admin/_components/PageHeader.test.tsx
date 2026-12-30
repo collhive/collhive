@@ -26,4 +26,22 @@ describe("PageHeader", () => {
     render(<PageHeader title="Users" actions={<button type="button">New user</button>} />);
     expect(screen.getByRole("button", { name: "New user" })).toBeInTheDocument();
   });
+
+  it("wraps: the row and the actions container can wrap, the title block has a minimum width", () => {
+    render(
+      <PageHeader
+        title="Services"
+        description="Tools you write once."
+        actions={<button type="button">Import</button>}
+      />
+    );
+    const row = screen.getByTestId("page-header");
+    expect(row.className).toContain("flex-wrap");
+    const actions = screen.getByTestId("page-header-actions");
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).not.toContain("shrink-0");
+    expect(screen.getByRole("heading", { level: 1 }).parentElement?.className).toMatch(
+      /min-w-\[min\(16rem,100%\)\]/
+    );
+  });
 });

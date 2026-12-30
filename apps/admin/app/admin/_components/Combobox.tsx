@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useAnchorRect } from "./useAnchorRect";
 
 export interface ComboboxOption {
   value: string;
@@ -35,6 +36,9 @@ export function Combobox({
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The list is placed `fixed` under the input: a table's scroll frame (an inline panel
+  // under a row) would clip or scroll an absolutely positioned one.
+  const inputRect = useAnchorRect(inputRef, open);
 
   // Derive the display label for the current value when the panel is closed.
   const matchedOption = options.find((o) => o.value === value);
@@ -174,10 +178,10 @@ export function Combobox({
           id={listboxId}
           role="listbox"
           style={{
-            position: "absolute",
-            top: "calc(100% + 4px)",
-            left: 0,
-            right: 0,
+            position: "fixed",
+            top: inputRect ? inputRect.bottom + 4 : 0,
+            left: inputRect?.left ?? 0,
+            width: inputRect?.width,
             zIndex: 100,
             background: "var(--color-surface-elevated)",
             border: "1px solid var(--color-border-dark)",

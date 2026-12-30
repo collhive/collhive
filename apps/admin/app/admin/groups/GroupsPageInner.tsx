@@ -234,7 +234,7 @@ export function GroupsPageInner() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Groups"
         description="Give a set of users the same access: personas, a security profile, DEBUG, Show usage and, if you choose, admin. Members are added here; a user's own settings always count too."

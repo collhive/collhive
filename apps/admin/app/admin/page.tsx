@@ -154,7 +154,7 @@ export default function OverviewPage() {
   const activeAutomations = blueprints.reduce((sum, b) => sum + b.enabled_instance_count, 0);
 
   return (
-    <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Overview"
         description="Platform status across personas, automations, and providers."
@@ -165,7 +165,7 @@ export default function OverviewPage() {
 
       <div
         className="grid gap-4"
-        style={{ gridTemplateColumns: "repeat(4, 1fr)" }}
+        style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(9rem, 100%), 1fr))" }}
         data-testid="overview-metric-row"
       >
         <MetricCard value={loading ? "—" : userTotal} label="Users" />
@@ -201,7 +201,10 @@ export default function OverviewPage() {
         </Btn>
       </div>
 
-      <div className="grid gap-4" style={{ gridTemplateColumns: "1fr 1fr" }}>
+      <div
+        className="grid gap-4"
+        style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(20rem, 100%), 1fr))" }}
+      >
         <Card
           header={{
             title: (

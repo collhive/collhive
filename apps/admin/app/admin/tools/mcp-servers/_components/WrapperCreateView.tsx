@@ -49,7 +49,7 @@ export function WrapperCreateView({
             Import from OpenAPI spec
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto p-8">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-8">
           <OpenApiImportForm onCreated={onCreated} />
         </div>
       </div>
@@ -77,7 +77,7 @@ export function WrapperCreateView({
             New manual wrapper
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto p-8">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-8">
           <ManualWrapperForm onSaved={onCreated} onCancel={() => setStep("picker")} />
         </div>
       </div>
@@ -107,7 +107,7 @@ export function WrapperCreateView({
           </span>
         </div>
       )}
-      <div className="flex flex-1 items-center justify-center overflow-y-auto p-8">
+      <div className="flex flex-1 items-center justify-center overflow-y-auto p-4 sm:p-8">
         <div className="w-full max-w-sm">
           <h2
             className="mb-1 text-base font-semibold text-[var(--color-text-primary)]"

@@ -2,12 +2,19 @@
 
 import { MoreVertical } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useAnchorRect } from "./useAnchorRect";
 
 /**
  * RowMenu — the design's `.kebab`/`.kebabmenu`: a per-row overflow menu,
  * 28px trigger, 172px popover on `--color-surface-elevated`, an optional
  * separator before a `danger`-styled item (the design's own "Change role
  * / Deactivate / — / Delete" example).
+ *
+ * The popover is portalled to `document.body` and placed `fixed` beside its trigger
+ * (right edges aligned, kept inside the viewport, flipped above when there is no room
+ * below), because a table's scroll frame (`DataTable`) clips whatever is positioned
+ * inside it.
  *
  * Full keyboard support, the standard `menu`/`menuitem` pattern (not a
  * native `<select>` or `ConfirmModal`'s own focus-trap machinery — this
@@ -88,6 +95,26 @@ export function rowMenuTriggerId(rowId: string): string {
   return `rowmenu-trigger-${rowId}`;
 }
 
+const MENU_WIDTH = 172;
+const MENU_ITEM_HEIGHT = 34;
+const MENU_EDGE = 8;
+
+/** Fixed placement for the popover: right edges aligned, inside the viewport, flipped above when below is too short. */
+function menuPosition(trigger: DOMRect | null, itemCount: number): React.CSSProperties {
+  if (!trigger) return { position: "fixed", visibility: "hidden", top: 0, left: 0 };
+  const height = itemCount * MENU_ITEM_HEIGHT + 4;
+  const left = Math.max(
+    MENU_EDGE,
+    Math.min(trigger.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - MENU_EDGE)
+  );
+  const below = trigger.bottom + 4;
+  const top =
+    below + height > window.innerHeight && trigger.top - 4 - height >= 0
+      ? trigger.top - 4 - height
+      : below;
+  return { position: "fixed", top, left };
+}
+
 export function RowMenu({
   items,
   "aria-label": ariaLabel,
@@ -107,6 +134,7 @@ export function RowMenu({
   // one page (one per table row) never collide, independent of whether
   // the caller passed `triggerId`.
   const reasonIdBase = useId();
+  const triggerRect = useAnchorRect(triggerRef, open);
 
   useEffect(() => {
     if (!open) return;
@@ -158,129 +186,137 @@ export function RowMenu({
       >
         <MoreVertical size={16} />
       </button>
-      {open && (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label={ariaLabel}
-          className="absolute right-0 top-8 z-10 w-[172px] overflow-hidden rounded-none text-left"
-          style={{
-            background: "var(--color-surface-elevated)",
-            border: "1px solid var(--color-border-dark)",
-            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.45)",
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              close(true);
-            } else if (e.key === "Tab") {
-              close(false);
-              // No further branch below can run with zero items — guard
-              // once, here, rather than in each: `(i + 1) % items.length` is `NaN`
-              // when `items.length === 0`, and every arrow/Home/End
-              // branch shares that same divisor.
-            } else if (items.length > 0) {
-              if (e.key === "ArrowDown") {
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={ariaLabel}
+            className="z-[100] w-[172px] overflow-hidden rounded-none text-left"
+            style={{
+              // The first render after opening has no measured rectangle yet: read it directly, so
+              // the menu is never hidden when the effect below moves focus into it.
+              ...menuPosition(
+                triggerRect ?? triggerRef.current?.getBoundingClientRect() ?? null,
+                items.length
+              ),
+              background: "var(--color-surface-elevated)",
+              border: "1px solid var(--color-border-dark)",
+              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.45)",
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
                 e.preventDefault();
-                setActiveIndex((i) => (i + 1) % items.length);
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIndex((i) => (i - 1 + items.length) % items.length);
-              } else if (e.key === "Home") {
-                e.preventDefault();
-                setActiveIndex(0);
-              } else if (e.key === "End") {
-                e.preventDefault();
-                setActiveIndex(items.length - 1);
+                close(true);
+              } else if (e.key === "Tab") {
+                close(false);
+                // No further branch below can run with zero items — guard
+                // once, here, rather than in each: `(i + 1) % items.length` is `NaN`
+                // when `items.length === 0`, and every arrow/Home/End
+                // branch shares that same divisor.
+              } else if (items.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIndex((i) => (i + 1) % items.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIndex((i) => (i - 1 + items.length) % items.length);
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  setActiveIndex(0);
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  setActiveIndex(items.length - 1);
+                }
               }
-            }
-          }}
-        >
-          {items.map((item, i) => (
-            // Role="none": role="menu"'s owned children must each be
-            // menuitem/menuitemcheckbox/menuitemradio/group/separator —
-            // a plain <div> here (just a grouping convenience for the
-            // optional separator above the button) failed
-            // aria-required-children (measured: [role="menu"]'s three
-            // children were all {DIV, role:null}). role="none" removes
-            // this wrapper from the accessibility tree, exposing its
-            // <button role="menuitem"> child (and the separator, given
-            // its own role below) as if they were direct children of
-            // the menu.
-            <div key={item.label} role="none">
-              {item.separatorBefore && (
-                // <hr>, not a <div role="separator"> (biome's own
-                // useSemanticElements/useFocusableInteractive/
-                // useAriaPropsForRole findings on the first version of
-                // this fix): <hr> carries an implicit separator role
-                // that needs no extra ARIA props and no tabIndex to be
-                // valid — a bare role="separator" div does.
-                <hr
-                  className="my-0.5 h-px border-0"
-                  style={{ background: "var(--color-border-dark)" }}
-                />
-              )}
-              <button
-                ref={(el) => {
-                  itemRefs.current[i] = el;
-                }}
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                aria-disabled={item.disabled ? "true" : undefined}
-                aria-describedby={item.disabled ? `${reasonIdBase}-reason-${i}` : undefined}
-                data-agent-id={item.dataAgentId}
-                title={item.disabled ? (item.disabledReason ?? item.label) : undefined}
-                onClick={() => {
-                  // APG disabled-menu-item pattern: a disabled item stays focusable —
-                  // see this file's own header doc — so activation is
-                  // guarded HERE rather than by a native `disabled`
-                  // attribute. A no-op: neither onSelect fires nor does
-                  // the menu close, so the item stays exactly where the
-                  // user left it.
-                  if (item.disabled) return;
-                  // Close(true), not close(false): the menu item itself is
-                  // about to unmount, and without an explicit refocus
-                  // the browser drops focus to <body> — measured live.
-                  // Refocusing the trigger here is safe even when
-                  // `onSelect` opens its own focus-managing surface (a
-                  // `ConfirmModal`, or a band using
-                  // `useInlineFocusTrap`): that surface's own mount-time
-                  // auto-focus runs in the same commit, right after, and
-                  // simply takes focus back — this line only matters for
-                  // an item whose `onSelect` does NOT grab focus itself.
-                  close(true);
-                  item.onSelect();
-                }}
-                className={`flex h-[34px] w-full items-center gap-2 px-3 text-xs ${
-                  item.disabled ? "cursor-not-allowed opacity-40" : ""
-                }`}
-                style={{
-                  color: item.danger ? "var(--color-error)" : "var(--color-text-secondary)",
-                }}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-              {item.disabled && (
-                // A SIBLING of the button, not a child — aria-describedby resolves an id
-                // anywhere in the document, and keeping this OUTSIDE the
-                // button matters: the accessible-NAME computation for a
-                // button recurses into its own subtree, so a copy of
-                // the reason text living INSIDE it would get appended to
-                // the item's name (measured: "Reset credential Reset
-                // credential" when disabledReason falls back to the
-                // label) — silently breaking every name-based query AND
-                // muddling what a screen reader announces as the item's
-                // NAME versus its DESCRIPTION.
-                <span id={`${reasonIdBase}-reason-${i}`} className="sr-only">
-                  {item.disabledReason ?? item.label}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+            }}
+          >
+            {items.map((item, i) => (
+              // Role="none": role="menu"'s owned children must each be
+              // menuitem/menuitemcheckbox/menuitemradio/group/separator —
+              // a plain <div> here (just a grouping convenience for the
+              // optional separator above the button) failed
+              // aria-required-children (measured: [role="menu"]'s three
+              // children were all {DIV, role:null}). role="none" removes
+              // this wrapper from the accessibility tree, exposing its
+              // <button role="menuitem"> child (and the separator, given
+              // its own role below) as if they were direct children of
+              // the menu.
+              <div key={item.label} role="none">
+                {item.separatorBefore && (
+                  // <hr>, not a <div role="separator"> (biome's own
+                  // useSemanticElements/useFocusableInteractive/
+                  // useAriaPropsForRole findings on the first version of
+                  // this fix): <hr> carries an implicit separator role
+                  // that needs no extra ARIA props and no tabIndex to be
+                  // valid — a bare role="separator" div does.
+                  <hr
+                    className="my-0.5 h-px border-0"
+                    style={{ background: "var(--color-border-dark)" }}
+                  />
+                )}
+                <button
+                  ref={(el) => {
+                    itemRefs.current[i] = el;
+                  }}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-disabled={item.disabled ? "true" : undefined}
+                  aria-describedby={item.disabled ? `${reasonIdBase}-reason-${i}` : undefined}
+                  data-agent-id={item.dataAgentId}
+                  title={item.disabled ? (item.disabledReason ?? item.label) : undefined}
+                  onClick={() => {
+                    // APG disabled-menu-item pattern: a disabled item stays focusable —
+                    // see this file's own header doc — so activation is
+                    // guarded HERE rather than by a native `disabled`
+                    // attribute. A no-op: neither onSelect fires nor does
+                    // the menu close, so the item stays exactly where the
+                    // user left it.
+                    if (item.disabled) return;
+                    // Close(true), not close(false): the menu item itself is
+                    // about to unmount, and without an explicit refocus
+                    // the browser drops focus to <body> — measured live.
+                    // Refocusing the trigger here is safe even when
+                    // `onSelect` opens its own focus-managing surface (a
+                    // `ConfirmModal`, or a band using
+                    // `useInlineFocusTrap`): that surface's own mount-time
+                    // auto-focus runs in the same commit, right after, and
+                    // simply takes focus back — this line only matters for
+                    // an item whose `onSelect` does NOT grab focus itself.
+                    close(true);
+                    item.onSelect();
+                  }}
+                  className={`flex h-[34px] w-full items-center gap-2 px-3 text-xs ${
+                    item.disabled ? "cursor-not-allowed opacity-40" : ""
+                  }`}
+                  style={{
+                    color: item.danger ? "var(--color-error)" : "var(--color-text-secondary)",
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+                {item.disabled && (
+                  // A SIBLING of the button, not a child — aria-describedby resolves an id
+                  // anywhere in the document, and keeping this OUTSIDE the
+                  // button matters: the accessible-NAME computation for a
+                  // button recurses into its own subtree, so a copy of
+                  // the reason text living INSIDE it would get appended to
+                  // the item's name (measured: "Reset credential Reset
+                  // credential" when disabledReason falls back to the
+                  // label) — silently breaking every name-based query AND
+                  // muddling what a screen reader announces as the item's
+                  // NAME versus its DESCRIPTION.
+                  <span id={`${reasonIdBase}-reason-${i}`} className="sr-only">
+                    {item.disabledReason ?? item.label}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -179,10 +179,19 @@ export function DataTable<T>({
   };
 
   return (
-    <div>
+    // min-w-0: as a flex/grid item the table's own width must not set the page's minimum.
+    <div className="min-w-0">
+      {/* The scroll frame: a table wider than the page column scrolls here, never the
+          page. Popovers inside a row (RowMenu, tooltips) are placed `fixed` so this
+          frame does not clip them. No tab stop of its own: the buttons, links and
+          kebabs inside it are the keyboard's way to the scrolled-off columns (the
+          browser scrolls a focused cell into view), and a stop on the frame itself
+          came before every kebab in the Tab order. */}
       <div
+        data-testid="data-table-frame"
+        data-scroll-x
         className="rounded-none"
-        style={{ border: "1px solid var(--color-border-dark)", overflow: "visible" }}
+        style={{ border: "1px solid var(--color-border-dark)", overflowX: "auto" }}
       >
         <table
           aria-label={ariaLabel}

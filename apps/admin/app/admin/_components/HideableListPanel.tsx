@@ -71,7 +71,7 @@ export function HideableListPanel({
 
   return (
     <aside
-      className={`flex ${widthClass} shrink-0 flex-col border-r`}
+      className={`flex ${widthClass} max-w-[60%] shrink-0 flex-col border-r`}
       style={{ borderColor: "var(--color-border-dark)" }}
       data-agent-id={dataAgentId}
     >

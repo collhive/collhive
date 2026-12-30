@@ -87,7 +87,7 @@ export function UserNewPageInner() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <PageHeader
           title="New user"
           description="Create a local account and share its one-time setup link so they can set a password."

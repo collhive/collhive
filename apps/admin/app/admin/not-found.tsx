@@ -15,7 +15,7 @@ import Link from "next/link";
 // a segment-level not-found.tsx alone does not do this).
 export default function AdminNotFound() {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-8 text-center">
+    <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-4 sm:p-8 text-center">
       <Compass size={32} style={{ color: "var(--color-text-muted)" }} />
       <div>
         <h1 className="text-lg font-semibold text-[var(--color-text-primary)]">Page not found</h1>

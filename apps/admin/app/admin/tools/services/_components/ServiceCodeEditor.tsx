@@ -56,7 +56,7 @@ export function ServiceCodeEditor({
         onChange={(e) => onChange(e.target.value)}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        className="font-mono"
+        className="w-full max-w-full font-mono"
         style={{
           ...fieldControlStyle({ focused, error: Boolean(error), multiline: true }),
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",

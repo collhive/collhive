@@ -132,7 +132,7 @@ export default function BrandingPage() {
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <div className="flex flex-1 overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-y-auto p-8">
+        <div className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-8">
           <PageHeader title="Branding" description="Customise the look and feel for your users." />
 
           <div className="grid max-w-[1180px] grid-cols-2 gap-8">

@@ -407,4 +407,42 @@ describe("DataTable", () => {
       expect(row.style.background).toBe("");
     });
   });
+
+  it("scrolls sideways in its own frame, adds no tab stop before the row controls, and keeps the border on the frame", () => {
+    render(
+      <DataTable
+        columns={COLUMNS}
+        rows={ROWS}
+        getRowId={(r) => r.id}
+        page={1}
+        pageSize={50}
+        totalCount={2}
+        onPageChange={() => {}}
+      />
+    );
+    const frame = screen.getByTestId("data-table-frame");
+    expect(frame.style.overflowX).toBe("auto");
+    expect(frame.hasAttribute("tabindex")).toBe(false);
+    expect(frame.style.border).not.toBe("");
+    expect(frame).toContainElement(screen.getByRole("table"));
+  });
+
+  it("renders the row menu popover outside the scroll frame, so the frame cannot clip it", () => {
+    render(
+      <DataTable
+        columns={COLUMNS}
+        rows={ROWS}
+        getRowId={(r) => r.id}
+        rowMenu={() => [{ label: "Deactivate", onSelect: () => {} }]}
+        page={1}
+        pageSize={50}
+        totalCount={2}
+        onPageChange={() => {}}
+      />
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Row actions" })[0]);
+    const menu = screen.getByRole("menu");
+    expect(screen.getByTestId("data-table-frame")).not.toContainElement(menu);
+    expect(menu.style.position).toBe("fixed");
+  });
 });

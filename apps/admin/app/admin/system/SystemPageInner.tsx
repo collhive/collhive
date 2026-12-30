@@ -456,11 +456,12 @@ export function SystemPageInner() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <PageHeader title="System" description="Platform-level configuration." />
 
         <div
-          className="mb-6 flex gap-1 rounded-none border p-1"
+          data-scroll-x
+          className="mb-6 flex max-w-full gap-1 overflow-x-auto rounded-none border p-1"
           style={{
             background: "color-mix(in srgb, var(--color-text-primary) 3%, transparent)",
             borderColor: "var(--color-border-dark)",
@@ -480,7 +481,7 @@ export function SystemPageInner() {
               type="button"
               key={id}
               onClick={() => selectTab(id)}
-              className="flex items-center gap-2 rounded-none px-4 py-2 text-sm font-medium transition-colors"
+              className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none px-4 py-2 text-sm font-medium transition-colors"
               style={{
                 background:
                   tab === id

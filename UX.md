@@ -770,6 +770,13 @@ font-family: --font-mono
 font-size: --text-xs
 ```
 
+**Narrow screens.** The page column is what is left between the two 48px rails, about 270–290px on a phone, and a page body always fits it: the document and the main column never scroll sideways, whatever the content.
+
+- **Page header.** `PageHeader` is a wrapping row. The title block keeps a 16rem minimum (never more than the column); when the title block and the actions do not fit side by side, the actions drop to their own row below the title and description, left-aligned, and wrap among themselves. The test is the column's width, not the window's, so the Assistant panel opening or closing moves the break. On a wide column nothing changes.
+- **Tables.** `DataTable` sits in a scroll frame (`overflow-x: auto`, the table's border on the frame; no tab stop of its own, the controls inside it are the way in for the keyboard). A table wider than the column scrolls inside that frame and never widens the page. The row menu (`RowMenu`) is portalled to `document.body` and placed `fixed` beside its kebab (right edges aligned, kept inside the window, flipped above near the bottom), so the frame cannot clip it; other popovers that live in a cell or under a row (`Combobox` list, the Users warning tooltip) use fixed placement too (`useAnchorRect`). Trade-off: inside the frame the sticky header row sticks to the frame, not to the page scroll.
+- **Other widening parts.** Tab strips (`SectionTabs`, `TabStrip`, the Audit and System segment tabs) scroll sideways in their own strip; two-column page layouts use `repeat(auto-fit, minmax(min(20rem, 100%), 1fr))` and stack when the column is narrow; page panels use `p-4` below the `sm` breakpoint and `p-8` from it; a master-detail list panel is at most 60% of the width; the top bar's breadcrumb and the dev-bypass pill truncate.
+- **Checked by** `apps/admin/e2e/narrow-screen-pages.spec.ts`, which visits every Studio page with its own route at 390×844 with both rails collapsed.
+
 ### Sidebar Navigation
 
 ```

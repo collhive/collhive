@@ -37,7 +37,7 @@ export function PlatformTab({
           {saveError}
         </p>
       )}
-      <div className="grid grid-cols-2 gap-8">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(20rem,100%),1fr))] gap-8">
         <div className="space-y-6">
           <Field label="Update Channel" id="system-update-channel">
             <select
@@ -149,11 +149,13 @@ export function PlatformTab({
                   ["Last Migration", config.last_migration ?? "—"],
                   ["Updated At", new Date(config.updated_at).toLocaleString()],
                 ].map(([k, v]) => (
-                  <div key={k} className="flex items-center justify-between">
+                  <div key={k} className="flex flex-wrap items-center justify-between gap-x-3">
                     <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
                       {k}
                     </span>
-                    <span className="font-mono text-xs text-[var(--color-text-primary)]">{v}</span>
+                    <span className="font-mono text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+                      {v}
+                    </span>
                   </div>
                 ))}
               </div>
