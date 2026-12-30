@@ -8,9 +8,10 @@
  * and confirms the assertion actually goes red for the right reason.
  */
 import type { AutomationDeliveryOut, EmployeePersona } from "@collhive/types";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { renderToString } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DeliveryThreadStrip from "./DeliveryThreadStrip";
 
 function makeDelivery(overrides: Partial<AutomationDeliveryOut> = {}): AutomationDeliveryOut {
@@ -140,5 +141,170 @@ describe("DeliveryThreadStrip", () => {
     );
     await user.click(screen.getByText("view automation ›"));
     expect(onOpenAutomation).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("DeliveryThreadStrip collapse", () => {
+  const setWidth = (w: number) => {
+    Object.defineProperty(window, "innerWidth", { value: w, configurable: true, writable: true });
+  };
+  const renderStrip = (status = "success") =>
+    render(
+      <DeliveryThreadStrip
+        delivery={makeDelivery({ status })}
+        persona={makePersona()}
+        onOpenAutomation={vi.fn()}
+      />
+    );
+
+  beforeEach(() => {
+    localStorage.clear();
+    setWidth(1280);
+  });
+  afterEach(() => setWidth(1024));
+
+  it("is expanded with no choice at a wide width, with an accessible toggle", () => {
+    renderStrip();
+    const strip = screen.getByTestId("delivery-thread-strip");
+    expect(strip.textContent).toContain("delivery thread");
+    const btn = screen.getByRole("button", { name: "Collapse run details" });
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(btn.tagName).toBe("BUTTON");
+  });
+
+  it("is collapsed with no choice at a phone width: name and status dot, no detail line", () => {
+    setWidth(390);
+    renderStrip("error");
+    const strip = screen.getByTestId("delivery-thread-strip");
+    expect(strip.textContent).toContain("Daily Digest");
+    expect(strip.textContent).not.toContain("delivery thread");
+    expect(screen.queryByText("view automation ›")).toBeNull();
+    expect(screen.getByRole("img", { name: "Status: error" })).toBeTruthy();
+    const btn = screen.getByRole("button", { name: "Expand run details" });
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps a failed run's status visible when collapsed", async () => {
+    renderStrip("rbac_denied");
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(screen.getByRole("img", { name: "Status: rbac denied" })).toBeTruthy();
+  });
+
+  it("toggles and stores the choice", async () => {
+    renderStrip();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
+      "delivery thread"
+    );
+    expect(JSON.parse(localStorage.getItem("collhive.user-settings") ?? "{}")).toMatchObject({
+      deliveryStripCollapsed: true,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("delivery thread");
+    expect(JSON.parse(localStorage.getItem("collhive.user-settings") ?? "{}")).toMatchObject({
+      deliveryStripCollapsed: false,
+    });
+  });
+
+  it("a stored choice wins at any width", () => {
+    localStorage.setItem(
+      "collhive.user-settings",
+      JSON.stringify({ deliveryStripCollapsed: false })
+    );
+    setWidth(390);
+    const { unmount } = renderStrip();
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("delivery thread");
+    unmount();
+    localStorage.setItem(
+      "collhive.user-settings",
+      JSON.stringify({ deliveryStripCollapsed: true })
+    );
+    setWidth(1280);
+    renderStrip();
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
+      "delivery thread"
+    );
+  });
+
+  it("follows the width live until a choice is made", () => {
+    renderStrip();
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("delivery thread");
+    act(() => {
+      setWidth(390);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
+      "delivery thread"
+    );
+  });
+
+  it("keeps focus on the toggle after collapsing and after expanding", async () => {
+    render(
+      <DeliveryThreadStrip
+        delivery={makeDelivery({ status: "error" })}
+        persona={undefined}
+        onOpenAutomation={vi.fn()}
+      />
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
+  it("keeps focus on the toggle for a successful run with a persona", async () => {
+    renderStrip();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
+  it("keeps the toggle as the strip's last child in both states", async () => {
+    renderStrip();
+    const strip = screen.getByTestId("delivery-thread-strip");
+    expect(strip.lastElementChild).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(strip.lastElementChild).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
+  it("is already collapsed on the first render at a phone width with no choice", () => {
+    setWidth(390);
+    const html = renderToString(
+      <DeliveryThreadStrip
+        delivery={makeDelivery()}
+        persona={makePersona()}
+        onOpenAutomation={vi.fn()}
+      />
+    );
+    expect(html).toContain("Expand run details");
+    expect(html).not.toContain("delivery thread");
+  });
+
+  it("shows a status word beside the dot when collapsed, except for a successful run", () => {
+    setWidth(390);
+    const { unmount } = renderStrip("error");
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("error");
+    unmount();
+    renderStrip("success");
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain("ok");
+  });
+
+  it("a choice made on screen holds when the window is resized across the breakpoint", async () => {
+    renderStrip();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    act(() => {
+      setWidth(1400);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("delivery-thread-strip").textContent).not.toContain(
+      "delivery thread"
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    act(() => {
+      setWidth(390);
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByTestId("delivery-thread-strip").textContent).toContain("delivery thread");
   });
 });

@@ -112,6 +112,61 @@ test.describe("delivery thread", () => {
       // genuinely decryptable assistant message).
       await expect(page.getByText(/E2E seeded delivery message/)).toBeVisible();
 
+      // Desktop width, no choice yet: the strip starts expanded.
+      await expect(page.getByTestId("delivery-thread-strip-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+
+      // Phone width, no choice yet: it starts collapsed to one line (name + status dot),
+      // expanding it survives a reload, and a stored choice wins back at desktop width.
+      await page.setViewportSize({ width: 390, height: 844 });
+      const toggle = page.getByTestId("delivery-thread-strip-toggle");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(strip).toContainText(seededDelivery.displayName);
+      await expect(strip).not.toContainText("delivery thread");
+      await expect(strip.getByRole("img", { name: "Status: ok" })).toBeVisible();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(strip).toContainText("delivery thread");
+      await page.reload();
+      await waitForChatReady(page);
+      await expect(page.getByTestId("delivery-thread-strip-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(page.getByTestId("delivery-thread-strip")).toContainText("delivery thread");
+      // The narrowest phone, a long automation name: the expanded strip must keep its
+      // toggle inside the chat column (the column clips overflow) and clickable.
+      psql(
+        `UPDATE automations SET display_name = 'A very long automation name that must not push the toggle out of the column ${Date.now()}' ` +
+          `WHERE display_name = '${seededDelivery.displayName}';`
+      );
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.reload();
+      await waitForChatReady(page);
+      const narrowStrip = page.getByTestId("delivery-thread-strip");
+      const narrowToggle = page.getByTestId("delivery-thread-strip-toggle");
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "true");
+      await expect(narrowStrip).toContainText("very long automation name");
+      const stripBox = await narrowStrip.boundingBox();
+      const toggleBox = await narrowToggle.boundingBox();
+      if (!stripBox || !toggleBox) throw new Error("strip or toggle has no box");
+      expect(toggleBox.x).toBeGreaterThanOrEqual(stripBox.x);
+      expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(stripBox.x + stripBox.width + 0.5);
+      expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(320);
+      await narrowToggle.click();
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "false");
+      await narrowToggle.click();
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "true");
+      await page.evaluate(() => {
+        const key = "collhive.user-settings";
+        const cur = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+        delete cur.deliveryStripCollapsed;
+        window.localStorage.setItem(key, JSON.stringify(cur));
+      });
+      await page.setViewportSize({ width: 1280, height: 720 });
+
       // Conversational follow-up: routing always runs, over
       // the thread's pinned persona's skills — so the routing call (to the
       // seeded persona's own skill), then the persona subagent's reply.
