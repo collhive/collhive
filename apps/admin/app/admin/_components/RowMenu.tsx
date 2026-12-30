@@ -3,7 +3,8 @@
 import { MoreVertical } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useAnchorRect } from "./useAnchorRect";
+import { focusNextTabbableAfter } from "./tabOrder";
+import { useAnchorRect, useCloseOnAnchorScroll } from "./useAnchorRect";
 
 /**
  * RowMenu — the design's `.kebab`/`.kebabmenu`: a per-row overflow menu,
@@ -134,11 +135,12 @@ export function RowMenu({
   // one page (one per table row) never collide, independent of whether
   // the caller passed `triggerId`.
   const reasonIdBase = useId();
+  const menuId = useId();
   const triggerRect = useAnchorRect(triggerRef, open);
 
   useEffect(() => {
     if (!open) return;
-    itemRefs.current[activeIndex]?.focus();
+    itemRefs.current[activeIndex]?.focus({ preventScroll: true });
   }, [open, activeIndex]);
 
   useEffect(() => {
@@ -151,6 +153,10 @@ export function RowMenu({
     document.addEventListener("mousedown", onMouseDown);
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [open]);
+
+  // The popover is `fixed` beside its kebab: a scroll that moves the kebab (the page, the
+  // table frame, a scrolling ancestor) would leave it floating away, so it closes.
+  useCloseOnAnchorScroll(triggerRef, menuRef, open, () => setOpen(false));
 
   function close(refocusTrigger: boolean) {
     setOpen(false);
@@ -166,6 +172,7 @@ export function RowMenu({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         onClick={() => {
           setActiveIndex(0);
           setOpen((v) => !v);
@@ -190,6 +197,7 @@ export function RowMenu({
         createPortal(
           <div
             ref={menuRef}
+            id={menuId}
             role="menu"
             aria-label={ariaLabel}
             className="z-[100] w-[172px] overflow-hidden rounded-none text-left"
@@ -209,7 +217,15 @@ export function RowMenu({
                 e.preventDefault();
                 close(true);
               } else if (e.key === "Tab") {
+                // The menu sits at the end of <body>, so the browser's own Tab would land at
+                // the far end of the page: put focus back where the menu came from instead.
+                e.preventDefault();
                 close(false);
+                const trigger = triggerRef.current;
+                if (trigger) {
+                  if (e.shiftKey) trigger.focus();
+                  else if (!focusNextTabbableAfter(trigger, menuRef.current)) trigger.focus();
+                }
                 // No further branch below can run with zero items — guard
                 // once, here, rather than in each: `(i + 1) % items.length` is `NaN`
                 // when `items.length === 0`, and every arrow/Home/End

@@ -155,14 +155,16 @@ export default function AutomationComposerToolbar({
   return (
     <div
       style={{
-        height: 48,
+        // Wraps on a narrow column so Validate and Save stay reachable.
+        minHeight: 48,
         flexShrink: 0,
         background: "var(--color-composer-chrome)",
         borderBottom: "1px solid var(--color-composer-hairline)",
-        padding: "0 16px",
+        padding: "6px 16px",
         display: "flex",
+        flexWrap: "wrap",
         alignItems: "center",
-        gap: 12,
+        gap: "6px 12px",
         fontFamily: "var(--font-composer-sans)",
       }}
     >

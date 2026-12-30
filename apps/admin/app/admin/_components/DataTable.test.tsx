@@ -3,8 +3,8 @@
  * (click + aria-sort), pagination label/boundaries, loading/empty
  * states, and the optional kebab RowMenu column.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataTable } from "./DataTable";
 
 interface Row {
@@ -425,6 +425,62 @@ describe("DataTable", () => {
     expect(frame.hasAttribute("tabindex")).toBe(false);
     expect(frame.style.border).not.toBe("");
     expect(frame).toContainElement(screen.getByRole("table"));
+  });
+
+  describe("keyboard reach of the frame", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    function renderObserved(scrollWidth: number, clientWidth: number) {
+      let trigger: () => void = () => {};
+      class FakeResizeObserver {
+        constructor(cb: () => void) {
+          trigger = cb;
+        }
+        observe() {}
+        disconnect() {}
+      }
+      vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+      let sw = scrollWidth;
+      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(() => sw);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(clientWidth);
+      render(
+        <DataTable
+          aria-label="Users"
+          columns={COLUMNS}
+          rows={ROWS}
+          getRowId={(r) => r.id}
+          page={1}
+          pageSize={50}
+          totalCount={2}
+          onPageChange={() => {}}
+        />
+      );
+      return {
+        resize(next: number) {
+          sw = next;
+          act(() => trigger());
+        },
+      };
+    }
+
+    it("is a labelled, focusable region while the table is wider than the frame", () => {
+      renderObserved(900, 300);
+      const frame = screen.getByTestId("data-table-frame");
+      expect(frame).toHaveAttribute("tabindex", "0");
+      expect(frame).toHaveAttribute("role", "region");
+      expect(frame).toHaveAttribute("aria-label", "Users");
+    });
+
+    it("adds no tab stop while the table fits, and follows a resize both ways", () => {
+      const view = renderObserved(300, 300);
+      const frame = screen.getByTestId("data-table-frame");
+      expect(frame).not.toHaveAttribute("tabindex");
+      expect(frame).not.toHaveAttribute("role");
+      view.resize(900);
+      expect(frame).toHaveAttribute("tabindex", "0");
+      view.resize(300);
+      expect(frame).not.toHaveAttribute("tabindex");
+    });
   });
 
   it("renders the row menu popover outside the scroll frame, so the frame cannot clip it", () => {

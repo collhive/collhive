@@ -615,7 +615,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 <span
                   data-testid="dev-bypass-pill"
                   // min-w-0 + truncate: on a phone the pill gives way instead of widening the top bar.
-                  className="flex h-[26px] min-w-0 items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
+                  className="flex h-[26px] min-w-[7rem] items-center rounded-none border px-2 text-[10px] font-semibold uppercase"
                   style={{
                     color: "var(--color-attention)",
                     borderColor: "color-mix(in srgb, var(--color-attention) 40%, transparent)",

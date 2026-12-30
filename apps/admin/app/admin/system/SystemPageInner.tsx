@@ -461,7 +461,7 @@ export function SystemPageInner() {
 
         <div
           data-scroll-x
-          className="mb-6 flex max-w-full gap-1 overflow-x-auto rounded-none border p-1"
+          className="mb-6 flex max-w-full gap-1 overflow-x-auto rounded-none border p-1 sm:flex-wrap sm:overflow-visible"
           style={{
             background: "color-mix(in srgb, var(--color-text-primary) 3%, transparent)",
             borderColor: "var(--color-border-dark)",

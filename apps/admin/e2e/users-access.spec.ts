@@ -242,6 +242,60 @@ test.describe("keyboard-only: change role and reset credential", () => {
     }
   });
 
+  test("Tab and Shift+Tab out of an open row menu land beside the kebab, not at the page's ends", async ({
+    page,
+  }) => {
+    const client = adminApiClient();
+    let userId: string | null = null;
+    try {
+      const created = await client.admin.createUser({
+        email: `e2e-users-access-kbd-tabout-${Date.now()}@example.com`,
+        display_name: "E2E Users Keyboard Tab Out",
+        role: "user",
+      });
+      userId = created.user.id;
+
+      await loginAsDevAdmin(page);
+      await page.goto("/admin/users");
+      const row = page.locator(`[data-agent-id="${userId}"]`);
+      await expect(row).toBeVisible();
+      const kebab = row.getByRole("button", { name: /Actions for/ });
+
+      // Shift+Tab: back to the kebab itself, menu closed.
+      await kebab.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("menuitem", { name: "Change role" })).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(kebab).toBeFocused();
+      await expect(page.getByRole("menu")).toHaveCount(0);
+
+      // Tab: the next tabbable element after the kebab in document order (the menu lives at
+      // the end of <body>, so a plain Tab would jump to the far end of the page).
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("menuitem", { name: "Change role" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      const where = await page.evaluate((id) => {
+        const trigger = document.querySelector(
+          `[data-agent-id="${id}"] button[aria-haspopup="menu"]`
+        );
+        const active = document.activeElement;
+        return {
+          sameElement: active === trigger,
+          inMenu: Boolean(active?.closest("[role=menu]")),
+          after: trigger
+            ? Boolean(
+                active && trigger.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING
+              )
+            : false,
+        };
+      }, userId);
+      expect(where).toEqual({ sameElement: false, inMenu: false, after: true });
+    } finally {
+      if (userId) deleteUserDirectly(userId);
+    }
+  });
+
   test("reset credential: keyboard-only through the ConfirmModal to the reveal band and Done", async ({
     page,
   }) => {

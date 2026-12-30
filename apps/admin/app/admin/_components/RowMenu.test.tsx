@@ -203,4 +203,57 @@ describe("RowMenu", () => {
       "Reset credential"
     );
   });
+
+  it("links the trigger to its portalled menu (aria-controls and id) while open", () => {
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    const trigger = screen.getByRole("button", { name: "Row actions" });
+    expect(trigger).not.toHaveAttribute("aria-controls");
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(menu.id).not.toBe("");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+  });
+
+  it("Shift+Tab closes the menu and focuses the trigger", () => {
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    const trigger = screen.getByRole("button", { name: "Row actions" });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Tab", shiftKey: true });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("Tab closes the menu and focuses the next tabbable after the trigger, not the end of the page", () => {
+    render(
+      <div>
+        <RowMenu items={items()} aria-label="Row actions" />
+        <button type="button">Next control</button>
+      </div>
+    );
+    // jsdom has no layout: give every element a box so it counts as visible.
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
+      {},
+    ] as unknown as DOMRectList);
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Tab" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next control" })).toHaveFocus();
+    vi.restoreAllMocks();
+  });
+
+  it("closes when a scroll moves the kebab; a scroll inside the menu, or one that leaves it in place, does not", () => {
+    let top = 100;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ top, bottom: top + 28, left: 10, right: 38, width: 28, height: 28 }) as DOMRect
+    );
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    fireEvent.scroll(screen.getByRole("menu"));
+    fireEvent.scroll(document); // the kebab did not move
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    top = 60; // the page scrolled, the kebab moved
+    fireEvent.scroll(document);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
 });

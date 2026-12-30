@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useAnchorRect } from "./useAnchorRect";
+import { useAnchorRect, useCloseOnAnchorScroll } from "./useAnchorRect";
+
+const LIST_MAX_HEIGHT = 220;
 
 export interface ComboboxOption {
   value: string;
@@ -39,6 +41,17 @@ export function Combobox({
   // The list is placed `fixed` under the input: a table's scroll frame (an inline panel
   // under a row) would clip or scroll an absolutely positioned one.
   const inputRect = useAnchorRect(inputRef, open);
+  const listboxRef = useRef<HTMLDivElement>(null);
+
+  // The list is `fixed` under the input: a scroll that moves the input (page, table frame,
+  // any scrolling ancestor) would leave it floating away, so it closes, as a click outside does.
+  useCloseOnAnchorScroll(inputRef, listboxRef, open, () => setOpen(false));
+
+  // Opens above the input when there is no room below it and more room above.
+  const openAbove =
+    inputRect !== null &&
+    inputRect.bottom + 4 + LIST_MAX_HEIGHT > window.innerHeight &&
+    inputRect.top > window.innerHeight - inputRect.bottom;
 
   // Derive the display label for the current value when the panel is closed.
   const matchedOption = options.find((o) => o.value === value);
@@ -176,10 +189,13 @@ export function Combobox({
       {open && (
         <div
           id={listboxId}
+          ref={listboxRef}
           role="listbox"
           style={{
             position: "fixed",
-            top: inputRect ? inputRect.bottom + 4 : 0,
+            ...(openAbove && inputRect
+              ? { bottom: window.innerHeight - inputRect.top + 4 }
+              : { top: inputRect ? inputRect.bottom + 4 : 0 }),
             left: inputRect?.left ?? 0,
             width: inputRect?.width,
             zIndex: 100,
@@ -187,7 +203,7 @@ export function Combobox({
             border: "1px solid var(--color-border-dark)",
             borderRadius: 0,
             boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
-            maxHeight: "220px",
+            maxHeight: `${LIST_MAX_HEIGHT}px`,
             overflowY: "auto",
           }}
         >

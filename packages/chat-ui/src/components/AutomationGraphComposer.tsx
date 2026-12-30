@@ -567,8 +567,8 @@ export default function AutomationGraphComposer({
               {draftState.saveError.message}
             </div>
           )}
-          <div style={{ display: "flex", gap: 15, alignItems: "flex-start" }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 15, alignItems: "flex-start" }}>
+            <div style={{ flex: "1 1 200px", minWidth: 0, maxWidth: "100%" }}>
               {view === "board" ? (
                 <AutomationBoard
                   automation={graphSource}
