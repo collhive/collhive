@@ -504,9 +504,13 @@ jobs:
           cp Caddyfile /tmp/update-smoke/assets/Caddyfile
           cp .env.example /tmp/update-smoke/assets/env.example
           cp collhive.sh /tmp/update-smoke/assets/
+          # The retired update.sh shim every release still attaches for older collhive.sh versions.
+          printf '%s\n' '#!/usr/bin/env bash' \
+            '# Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.' \
+            'exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"' > /tmp/update-smoke/assets/update.sh
           # The release's checksum list, as release-qa.yml writes it: collhive.sh checks every
           # asset against it before using it.
-          (cd /tmp/update-smoke/assets && sha256sum docker-compose.yml Caddyfile env.example collhive.sh > SHA256SUMS)
+          (cd /tmp/update-smoke/assets && sha256sum docker-compose.yml Caddyfile env.example collhive.sh update.sh > SHA256SUMS)
 
           # The fake deployment dir collhive.sh runs from. Its OWN docker-compose.yml starts
           # out with a distinct (older) backend tag so the install step has something real
@@ -644,8 +648,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/install-assets"
           cp docker-compose.prod.yml "$RUNNER_TEMP/install-assets/docker-compose.yml"
           cp Caddyfile collhive.sh "$RUNNER_TEMP/install-assets/"
+          # The retired update.sh shim every release still attaches for older collhive.sh versions.
+          printf '%s\n' '#!/usr/bin/env bash' \
+            '# Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.' \
+            'exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"' > "$RUNNER_TEMP/install-assets"/update.sh
           cp .env.example "$RUNNER_TEMP/install-assets/env.example"
-          (cd "$RUNNER_TEMP/install-assets" && sha256sum docker-compose.yml env.example Caddyfile collhive.sh > SHA256SUMS)
+          (cd "$RUNNER_TEMP/install-assets" && sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS)
 
       # Ports 80 and 443 must be free for the wizard's own check (and for Caddy).
       - name: Free ports 80 and 443

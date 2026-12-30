@@ -308,13 +308,26 @@ jobs:
           bash -n collhive.sh
           test "$(bash collhive.sh --version)" = "collhive.sh $V"
 
+      # Older collhive.sh versions (before update.sh was retired) require an update.sh asset next
+      # to the others and refuse a release without it, so one more is attached: a shim that only
+      # runs `collhive.sh update`. The current collhive.sh never downloads it and deletes the one
+      # an older version left in the install folder.
+      - name: Write the retired update.sh shim
+        run: |
+          cat > update.sh <<'SHIM'
+          #!/usr/bin/env bash
+          # Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.
+          exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"
+          SHIM
+          chmod +x update.sh
+
       # One checksum list over every asset attached below. collhive.sh checks each file it
       # downloads against it.
       # promote-prod.yml only flips this release's flags and notes: the assets and this list
       # stay exactly as they are here.
       - name: Write SHA256SUMS over the release assets
         run: |
-          sha256sum docker-compose.yml env.example Caddyfile collhive.sh > SHA256SUMS
+          sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create the GitHub pre-release
@@ -329,4 +342,5 @@ jobs:
             env.example \
             Caddyfile \
             collhive.sh \
+            update.sh \
             SHA256SUMS

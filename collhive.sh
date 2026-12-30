@@ -191,11 +191,19 @@ LOG_BUFFER=""
 LOG_FILE=""
 # Set when a run leaves nothing worth keeping (nothing to do, declined, a precondition).
 LOG_DISCARD=false
+# `update` keeps no log for a run that stops before it has changed anything (a refusal, a failed
+# check): DISCARD_BEFORE_CHANGE is set by it, UPDATE_CHANGED once a file was written.
+DISCARD_BEFORE_CHANGE=false
+UPDATE_CHANGED=false
 TEE_PID=""
 IS_TTY=false
 if [[ -t 1 && "${TERM:-}" != "dumb" ]]; then IS_TTY=true; fi
 # A plain progress line at most this often, where there is no terminal to update in place.
 PROGRESS_INTERVAL_SECONDS="${PROGRESS_INTERVAL_SECONDS:-30}"
+if ! [[ "$PROGRESS_INTERVAL_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  printf '[collhive] ERROR: PROGRESS_INTERVAL_SECONDS must be a positive integer number of seconds (got %q).\n' "$PROGRESS_INTERVAL_SECONDS" >&2
+  exit 1
+fi
 STEP_LABEL=""
 STEP_T0=0
 STEP_LAST=0
@@ -260,6 +268,7 @@ _say_stdin() {
 
 die() {
   local line="[collhive] ERROR: $*"
+  if $DISCARD_BEFORE_CHANGE && ! $UPDATE_CHANGED; then LOG_DISCARD=true; fi
   if $QUIET; then
     _log_only "$line"
     _step_unpaint
@@ -1277,6 +1286,7 @@ _env_comment_block() {
 # space, " #") is single-quoted.
 _append_env_var() {
   local key="$1" value="$2" tmp mode
+  UPDATE_CHANGED=true
   if _needs_env_quoting "$value"; then
     value="'${value}'"
   fi
@@ -2066,6 +2076,7 @@ cmd_update() {
   TMP_DIR=$(mktemp -d)
   trap '_update_exit' EXIT
   STAMP="$(date +%Y%m%d-%H%M%S)"
+  DISCARD_BEFORE_CHANGE=true
 
   # From here on the run has a log file (not in a dry run, which touches nothing): the full
   # output goes there, the terminal shows one line per step.
@@ -2144,6 +2155,8 @@ cmd_update() {
     fi
   fi
 
+  # From here on files are written, so the log is kept whatever happens.
+  UPDATE_CHANGED=true
   if $NO_BACKUP; then
     log "--no-backup: skipping the pre-update dump."
     step_skip "Skipped the database backup (--no-backup)"

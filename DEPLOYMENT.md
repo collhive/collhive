@@ -296,7 +296,10 @@ attaches it alongside `docker-compose.yml`, `env.example` and `Caddyfile`
 the install folder, and every successful update replaces it with the copy from
 the release it installs, so you never need to fetch it again by hand.
 A leftover `update.sh` in the folder is deleted by the update, with one line:
-"Removed update.sh: it is retired; use ./collhive.sh update".
+"Removed update.sh: it is retired; use ./collhive.sh update". Change any cron job
+or script that calls `./update.sh` to `./collhive.sh update`, since the first
+update deletes it. (Releases still attach a tiny `update.sh` that only runs
+`collhive.sh update`, so that an older `collhive.sh` can update to them.)
 
 Options: `./collhive.sh update 0.3.0` for a specific
 version, `./collhive.sh update --qa` for the latest QA (prerelease) build instead of
@@ -351,7 +354,9 @@ the checksum lines and the reminders. It is created with mode `0600` because it
 names your hostnames, it never holds a value from `.env` (keys, passwords) and
 never the setup link, and the **last line of the output names it**, on success
 and on failure. A run that did nothing (already up to date, declined at the
-question, or stopped by a check before anything changed) keeps no log.
+question, or stopped by a check before anything was written, such as a
+refused downgrade or a failed preflight) keeps no log; once the first file is
+written or an image is pulled, the log is kept.
 `--verbose` (`-v`) prints all of it to the terminal as well, as the log holds
 it. `--dry-run` writes no log and prints every command it would run.
 
