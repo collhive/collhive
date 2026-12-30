@@ -2,8 +2,10 @@
 export type { LocalUserSettings, PersonaCardSection } from "@collhive/chat-core";
 export {
   clearSetting,
+  getDeliveryStripCollapsed,
   getPersonaCardSection,
   getSetting,
+  setDeliveryStripCollapsed,
   setPersonaCardSection,
   setSetting,
 } from "@collhive/chat-core";

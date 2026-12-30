@@ -7,12 +7,14 @@ import {
   clearSetting,
   dropComposerText,
   getComposerText,
+  getDeliveryStripCollapsed,
   getLastConversation,
   getPersonaCardSection,
   getSetting,
   NEW_CHAT_REMEMBERED,
   setComposerText,
   setComposerUser,
+  setDeliveryStripCollapsed,
   setLastConversation,
   setPersonaCardSection,
   setSetting,
@@ -271,5 +273,32 @@ describe("persona card sections", () => {
       localStorage.setItem("collhive.user-settings", '{"lastConversation":{"u1":5}}');
       expect(getLastConversation("u1")).toBeNull();
     });
+  });
+});
+
+describe("delivery strip collapse", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("is undefined until a choice is made", () => {
+    expect(getDeliveryStripCollapsed()).toBeUndefined();
+  });
+
+  it("stores true and false, keeping other settings", () => {
+    setSetting("sidebarCollapsed", true);
+    setDeliveryStripCollapsed(true);
+    expect(getDeliveryStripCollapsed()).toBe(true);
+    setDeliveryStripCollapsed(false);
+    expect(getDeliveryStripCollapsed()).toBe(false);
+    expect(getSetting("sidebarCollapsed")).toBe(true);
+  });
+
+  it("ignores a stored value that is not a boolean", () => {
+    localStorage.setItem(
+      "collhive.user-settings",
+      JSON.stringify({ deliveryStripCollapsed: "yes" })
+    );
+    expect(getDeliveryStripCollapsed()).toBeUndefined();
   });
 });

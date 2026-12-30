@@ -64,6 +64,7 @@ import { usePersonas } from "../hooks/usePersonas";
 import { useSkills } from "../hooks/useSkills";
 import { useWorkforceOpenKeys } from "../hooks/useWorkforceOpenKeys";
 import { getSetting, setSetting } from "../localUserSettings";
+import { isNarrowWindow } from "../narrowWindow";
 import { focusIsOnAControl, latestQuestionCard } from "../questionCard";
 import AttachButton from "./AttachButton";
 import AttachmentThumbnailRow from "./AttachmentThumbnailRow";
@@ -139,10 +140,6 @@ const visuallyHiddenStyle: React.CSSProperties = {
 
 // The chat column's top bar; the hidden conversation sits under it.
 const TOP_BAR_HEIGHT = 48;
-
-function isNarrowWindow(): boolean {
-  return typeof window !== "undefined" && window.innerWidth < 768;
-}
 
 function getSidebarCollapsed(): boolean {
   const stored = getSetting("sidebarCollapsed");
