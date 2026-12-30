@@ -68,6 +68,7 @@ function makeSystemConfig(overrides: Partial<SystemConfigResponse> = {}): System
     history_max_tokens: 16000,
     summarise_older_messages: true,
     automations_allow_writes: true,
+    push_notifications_enabled: true,
     summary_max_tokens: 2000,
     updated_at: "2026-06-29T00:00:00Z",
     ...overrides,
@@ -1248,5 +1249,55 @@ describe("SystemPage — the tab lives in the address", () => {
     renderPage();
     await screen.findByLabelText(/Update Channel/i);
     expect(screen.queryByText(/^Edit /)).toBeNull();
+  });
+});
+
+describe("SystemPage — Phone and desktop notifications", () => {
+  function patchBodies(): Record<string, unknown>[] {
+    return fetchStub.mock.calls
+      .filter(
+        ([url, init]: [string, RequestInit?]) =>
+          url.includes("/api/admin/system/config") && init?.method === "PATCH"
+      )
+      .map(([, init]: [string, RequestInit?]) => JSON.parse(init?.body as string));
+  }
+
+  async function openChatData(system = makeSystemConfig()) {
+    fetchStub.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes("/api/admin/system/config")) {
+        if (init?.method === "PATCH") {
+          return Promise.resolve(jsonResponse({ ...system, ...JSON.parse(init?.body as string) }));
+        }
+        return Promise.resolve(jsonResponse(system));
+      }
+      if (url.includes("/api/admin/tenant/config")) {
+        return Promise.resolve(jsonResponse(makeTenantConfig()));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Chat & Data/i }));
+    return screen.findByRole("switch", { name: "Phone and desktop notifications" });
+  }
+
+  it("is on by default and says what a notification carries", async () => {
+    const toggle = await openChatData();
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText(/never\s+the message/i)).toBeInTheDocument();
+  });
+
+  it("turns off and saves it", async () => {
+    const toggle = await openChatData();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patchBodies()).toHaveLength(1));
+    expect(patchBodies()[0]).toMatchObject({ push_notifications_enabled: false });
+    await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+  });
+
+  it("shows a stored off value", async () => {
+    const toggle = await openChatData(makeSystemConfig({ push_notifications_enabled: false }));
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 });

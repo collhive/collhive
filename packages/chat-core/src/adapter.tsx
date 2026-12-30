@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext } from "react";
+import type { PushDevice } from "./pushDevice";
 
 /** Mirrors Transport from @collhive/api-client — duplicated to avoid a build dependency on the dist. */
 export interface Transport {
@@ -99,6 +100,12 @@ export interface PlatformAdapter {
    * bootstrap script); absent on Electron, which stays dark until it gets a theme switch.
    */
   getThemeStorageKey?(): string;
+  /**
+   * This device's Web Push subscription (`./pushDevice`). Presence gates the settings
+   * menu's "Notifications" item: implemented by the web adapter; absent on Electron and mobile,
+   * which have no Web Push.
+   */
+  push?: PushDevice;
   /**
    * Save downloaded bytes under a name (a file an execution
    * environment delivered). Absent on web and Electron, whose renderer saves

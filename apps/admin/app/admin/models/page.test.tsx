@@ -120,6 +120,7 @@ const SYSTEM_CONFIG: SystemConfigResponse = {
   history_max_tokens: 16000,
   summarise_older_messages: true,
   automations_allow_writes: true,
+  push_notifications_enabled: true,
   summary_max_tokens: 2000,
   updated_at: "2026-06-29T00:00:00Z",
 };

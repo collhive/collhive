@@ -36,6 +36,7 @@ function deriveSystemDraft(sys: SystemConfigResponse): SystemConfigPatch {
     tool_error_policy: sys.tool_error_policy,
     ask_before_tool: sys.ask_before_tool,
     automations_allow_writes: sys.automations_allow_writes,
+    push_notifications_enabled: sys.push_notifications_enabled,
     environment_max_sandboxes_total: sys.environment_max_sandboxes_total,
     chat_user_running_turns_limit: sys.chat_user_running_turns_limit,
     chat_max_personas_per_turn: sys.chat_max_personas_per_turn,
@@ -105,6 +106,7 @@ const CHAT_DATA_SYSTEM_KEYS = [
   "tool_error_policy",
   "ask_before_tool",
   "automations_allow_writes",
+  "push_notifications_enabled",
   "chat_user_running_turns_limit",
   "chat_max_personas_per_turn",
   "history_max_tokens",
@@ -321,7 +323,7 @@ export function SystemPageInner() {
   }
 
   // Chat & Data tab writes to BOTH tenant_config (detailed view / retention) and
-  // system_config (tool_error_policy, automations_allow_writes, chat_user_running_turns_limit, chat_max_personas_per_turn, history_max_tokens, summarise_older_messages, summary_max_tokens) — the tab is organized by BEHAVIOUR, the
+  // system_config (tool_error_policy, automations_allow_writes, push_notifications_enabled, chat_user_running_turns_limit, chat_max_personas_per_turn, history_max_tokens, summarise_older_messages, summary_max_tokens) — the tab is organized by BEHAVIOUR, the
   // fields it edits live on two different backend tables.
   async function saveChatDataTab() {
     // The turn limit's inline error says what to fix; nothing is sent until it
@@ -342,6 +344,7 @@ export function SystemPageInner() {
           tool_error_policy: systemDraft.tool_error_policy,
           ask_before_tool: systemDraft.ask_before_tool,
           automations_allow_writes: systemDraft.automations_allow_writes,
+          push_notifications_enabled: systemDraft.push_notifications_enabled,
           chat_user_running_turns_limit: systemDraft.chat_user_running_turns_limit,
           chat_max_personas_per_turn: systemDraft.chat_max_personas_per_turn,
           history_max_tokens: systemDraft.history_max_tokens,

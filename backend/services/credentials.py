@@ -58,7 +58,8 @@ async def rekey_credentials(actor: Actor) -> None:
     Raises ``ValidationError`` (HTTP 400) unless the backend is in dual-key
     mode (``PGCRYPTO_KEY_NEW`` set and non-empty). All of the re-encrypt
     statements (OAuth tokens, provider keys, MCP server secrets, service
-    secrets, definition source tokens) commit atomically — a failure leaves everything under the old
+    secrets, definition source tokens, runner tokens, notification subscriptions and the
+    VAPID key) commit atomically — a failure leaves everything under the old
     key, never half-rekeyed. Key material is never logged, audited, or
     returned.
     """
@@ -124,6 +125,22 @@ async def rekey_credentials(actor: Actor) -> None:
             ),
             {"old": old_key, "new": new_key},
         )
+        await db.execute(
+            text(
+                "UPDATE push_subscriptions SET"
+                " endpoint = pgp_sym_encrypt(pgp_sym_decrypt(endpoint, :old), :new),"
+                " p256dh = pgp_sym_encrypt(pgp_sym_decrypt(p256dh, :old), :new),"
+                " auth = pgp_sym_encrypt(pgp_sym_decrypt(auth, :old), :new)"
+            ),
+            {"old": old_key, "new": new_key},
+        )
+        await db.execute(
+            text(
+                "UPDATE push_vapid_keys"
+                " SET private_key = pgp_sym_encrypt(pgp_sym_decrypt(private_key, :old), :new)"
+            ),
+            {"old": old_key, "new": new_key},
+        )
         await db.commit()
         clear_model_cache()
         write_admin_action(
@@ -138,5 +155,7 @@ async def rekey_credentials(actor: Actor) -> None:
                 "service_secrets",
                 "definition_sources",
                 "sandbox_runners",
+                "push_subscriptions",
+                "push_vapid_keys",
             ],
         )

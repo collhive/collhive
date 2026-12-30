@@ -45,6 +45,7 @@ function makeConfig(overrides: Partial<SystemConfigResponse> = {}): SystemConfig
     prompt_improvement_models: [],
     summarise_older_messages: true,
     automations_allow_writes: true,
+    push_notifications_enabled: true,
     summary_max_tokens: 2000,
     last_migration: null,
     maintenance_mode: false,

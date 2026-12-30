@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from backend import constants
+from backend.db.constants import ConversationActivity
 from backend.tests.fixtures.waits import idle, until
 from backend.turns import (
     InProcessTurnRunner,
@@ -26,18 +27,26 @@ from backend.turns import (
 @pytest.fixture(autouse=True)
 def _no_database_for_the_closing_activity():
     """Hermetic file: a body that stored a prompt but set no outcome makes the
-    runner read the closing activity from the database - none here."""
+    runner read the closing activity from the database - none here. Yields the
+    notifications the runner asked for (``notify_turn``'s arguments) instead of sending them."""
 
     async def _none(*_args, **_kwargs):
         return None
+
+    notified: list[tuple] = []
+
+    async def _notify(user_id, conversation_id, kind, persona_name):
+        notified.append((user_id, conversation_id, kind.value, persona_name))
+        return 0
 
     with (
         patch("backend.services.conversation_activity.conversation_activity", _none),
         # a Stop for a conversation this runner has no turn for asks the
         # database whether another process runs one - none here.
         patch("backend.services.active_turns.read_live_turn", _none),
+        patch("backend.services.push_notifications.notify_turn", _notify),
     ):
-        yield
+        yield notified
 
 
 class Viewer:
@@ -716,3 +725,59 @@ async def test_a_step_noted_as_it_starts_is_what_the_snapshot_names():
     await until(lambda: runner.snapshot(user, conv).chain_step == 3)
     gate.set()
     await idle(runner)
+
+
+# --- phone and desktop notifications -----------------------------------------------------------
+
+
+def _ending(conv, outcome, *, persona: str | None = "Sales", pause: str | None = None):
+    async def body(ctx: TurnContext) -> None:
+        ctx.bind_conversation(conv)
+        await ctx.acquire_slot(5)
+        if persona is not None:
+            await ctx.send({"type": "routed", "persona_id": "p", "persona_name": persona})
+        if pause is not None:
+            ctx.pause(pause)
+        else:
+            ctx.set_outcome(outcome)
+
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "pause", "expected"),
+    [
+        (ConversationActivity.READY, None, "answer"),
+        (ConversationActivity.FAILED, None, "failed"),
+        (None, "tool_confirm", "waiting_approval"),
+        (None, "user_choice", "waiting_question"),
+        (None, "tool_limit", "waiting_continue"),
+        (ConversationActivity.STOPPED, None, None),
+    ],
+)
+async def test_a_turn_end_or_pause_asks_for_the_matching_notification(
+    _no_database_for_the_closing_activity, outcome, pause, expected
+):
+    notified = _no_database_for_the_closing_activity
+    runner = InProcessTurnRunner(2)
+    user, conv = uuid.uuid4(), uuid.uuid4()
+    runner.start(request(user, conv, Viewer(), _ending(conv, outcome, pause=pause)))
+    await idle(runner)
+    await until(lambda: expected is None or bool(notified))
+    assert notified == ([] if expected is None else [(user, conv, expected, "Sales")])
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_no_persona_name_still_asks_and_a_busy_dot_never_does(
+    _no_database_for_the_closing_activity,
+):
+    notified = _no_database_for_the_closing_activity
+    runner = InProcessTurnRunner(2)
+    user, conv = uuid.uuid4(), uuid.uuid4()
+    runner.start(
+        request(user, conv, Viewer(), _ending(conv, ConversationActivity.READY, persona=None))
+    )
+    await idle(runner)
+    await until(lambda: bool(notified))
+    assert notified == [(user, conv, "answer", None)]

@@ -75,6 +75,9 @@ class SystemConfigPatch(BaseModel):
     # "Allow automations to write" - off makes every automation read-only
     # (approvals kept but inert). ``null`` leaves it unchanged.
     automations_allow_writes: bool | None = None
+    # "Phone and desktop notifications" - off sends nothing and hides the chat's Notifications
+    # item (subscriptions stay, unused). ``null`` leaves it unchanged.
+    push_notifications_enabled: bool | None = None
     # Decision 2026-10-14: the most execution-environment
     # sandboxes running at once, across every environment. The bounds are
     # checked here — the REST body and the Admin Assistant's
@@ -142,6 +145,7 @@ class SystemConfigResponse(BaseModel):
     tool_error_policy: ToolErrorPolicy
     ask_before_tool: AskBeforeTool
     automations_allow_writes: bool
+    push_notifications_enabled: bool
     environment_max_sandboxes_total: int
     chat_user_running_turns_limit: int
     chat_max_personas_per_turn: int

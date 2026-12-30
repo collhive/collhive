@@ -31,6 +31,7 @@ interface Core {
     preload?: Promise<Response | undefined>
   ): Promise<Response>;
   install(scope: unknown): void;
+  OPEN_CONVERSATION_MESSAGE: string;
 }
 
 const core = createRequire(import.meta.url)("../../public/sw.js") as Core;
@@ -356,5 +357,125 @@ describe("activation and updates", () => {
     let answered = false;
     listeners.fetch({ request: req("/api/conversations"), respondWith: () => (answered = true) });
     expect(answered).toBe(false);
+  });
+});
+
+describe("push notifications", () => {
+  const CONVERSATION = "0b0f8e2e-3f55-4c1a-9a53-2f6d5f0e4c11";
+
+  type Listener = (e: unknown) => void;
+  function installWorker(clientsApi: unknown) {
+    const listeners: Record<string, Listener> = {};
+    const shown: { title: string; options: Record<string, unknown> }[] = [];
+    core.install({
+      location: { href: `${ORIGIN}/sw.js?v=abc123`, origin: ORIGIN },
+      caches: new FakeCaches(),
+      clients: clientsApi,
+      registration: {
+        showNotification: async (title: string, options: Record<string, unknown>) => {
+          shown.push({ title, options });
+        },
+      },
+      addEventListener: (type: string, fn: Listener) => {
+        listeners[type] = fn;
+      },
+    });
+    return { listeners, shown };
+  }
+
+  async function push(listeners: Record<string, Listener>, data: unknown) {
+    let work: Promise<unknown> = Promise.resolve();
+    listeners.push({ data, waitUntil: (p: Promise<unknown>) => (work = p) });
+    await work;
+  }
+
+  async function click(
+    listeners: Record<string, Listener>,
+    notificationData: unknown,
+    closed: string[] = []
+  ) {
+    let work: Promise<unknown> = Promise.resolve();
+    listeners.notificationclick({
+      notification: { data: notificationData, close: () => closed.push("closed") },
+      waitUntil: (p: Promise<unknown>) => (work = p),
+    });
+    await work;
+  }
+
+  const payload = {
+    title: "Sales: your answer is ready",
+    body: "Q3 forecast",
+    tag: CONVERSATION,
+    data: { url: `/?conversation=${CONVERSATION}` },
+  };
+
+  it("shows the notification a push carries, tagged with its conversation", async () => {
+    const { listeners, shown } = installWorker({});
+    await push(listeners, { json: () => payload });
+    expect(shown).toEqual([
+      {
+        title: "Sales: your answer is ready",
+        options: {
+          body: "Q3 forecast",
+          tag: CONVERSATION,
+          renotify: true,
+          data: { url: `/?conversation=${CONVERSATION}` },
+        },
+      },
+    ]);
+  });
+
+  it("still shows something when the payload is empty or unreadable", async () => {
+    const { listeners, shown } = installWorker({});
+    await push(listeners, null);
+    await push(listeners, {
+      json: () => {
+        throw new Error("not json");
+      },
+    });
+    expect(shown.map((n) => n.title)).toEqual(["CollHive", "CollHive"]);
+    expect(shown[0].options).toMatchObject({ body: "", renotify: false, data: { url: "/" } });
+  });
+
+  it("focuses an open window and tells it which conversation to show", async () => {
+    const messages: unknown[] = [];
+    const win = {
+      url: `${ORIGIN}/`,
+      focused: false,
+      focus: async () => win,
+      postMessage: (m: unknown) => messages.push(m),
+    };
+    const opened: string[] = [];
+    const { listeners } = installWorker({
+      matchAll: async () => [win],
+      openWindow: async (u: string) => opened.push(u),
+    });
+    const closed: string[] = [];
+    await click(listeners, payload.data, closed);
+    expect(closed).toEqual(["closed"]);
+    expect(messages).toEqual([
+      { type: core.OPEN_CONVERSATION_MESSAGE, conversationId: CONVERSATION },
+    ]);
+    expect(opened).toEqual([]);
+  });
+
+  it("opens a window on the conversation when none is open", async () => {
+    const opened: string[] = [];
+    const { listeners } = installWorker({
+      matchAll: async () => [{ url: "https://other.example/", focus: async () => {} }],
+      openWindow: async (u: string) => opened.push(u),
+    });
+    await click(listeners, payload.data);
+    expect(opened).toEqual([`${ORIGIN}/?conversation=${CONVERSATION}`]);
+  });
+
+  it("never opens an address on another origin", async () => {
+    const opened: string[] = [];
+    const { listeners } = installWorker({
+      matchAll: async () => [],
+      openWindow: async (u: string) => opened.push(u),
+    });
+    await click(listeners, { url: "https://evil.example/phish" });
+    expect(opened).toEqual([`${ORIGIN}/`]);
   });
 });

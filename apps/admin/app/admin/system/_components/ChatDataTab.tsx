@@ -110,6 +110,23 @@ export function ChatDataTab({
               Security profiles, access and the employee&apos;s tool view still apply to every call.
             </p>
           </div>
+          <div className="mt-6 space-y-4">
+            <Toggle
+              id="system-push-notifications"
+              checked={systemDraft.push_notifications_enabled ?? true}
+              onChange={(v) => onSystemDraftChange({ push_notifications_enabled: v })}
+              label="Phone and desktop notifications"
+            />
+            <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              On: an employee can turn on notifications for a device from the chat&apos;s settings
+              menu. A notification names the persona or automation and the conversation title, never
+              the message, and is sent only when no device of theirs has that conversation open. It
+              goes through the browser&apos;s own push service (Google, Apple, Mozilla or
+              Microsoft), so this server needs outbound HTTPS to it. Off: the Notifications item is
+              hidden and nothing is sent; devices already registered are kept and work again when
+              you turn this back on.
+            </p>
+          </div>
         </div>
 
         <div className="border-t pt-6" style={{ borderColor: "var(--color-border-dark)" }}>

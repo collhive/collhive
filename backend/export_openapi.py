@@ -22,6 +22,7 @@ from backend.admin_agent.agent import AdminAgentResponse  # noqa: E402
 from backend.api.schemas.chat import (  # noqa: E402
     ChatFrame,
     ChatIncomingMessage,
+    PresenceFrame,
     StopFrame,
     ToolConfirmReply,
     ToolLimitReply,
@@ -70,6 +71,7 @@ _extra_models: list[type] = [
     UserChoiceReply,
     StopFrame,
     WatchFrame,
+    PresenceFrame,
     RoutedPayload,
     ClarificationRequestedPayload,
     RbacCheckPayload,

@@ -3491,6 +3491,21 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     clientRef.current?.markConversationSeen(conversationId).catch(() => {});
   }
 
+  /**
+   * Tell the server which conversation this device's page shows and whether it is visible, so a
+   * device that is looking at a conversation is not notified about it (phone and desktop
+   * notifications). *device* is the id of this device's push subscription. Best effort, no reply.
+   */
+  function sendPresence(device: string, conversationId: string | null, visible: boolean) {
+    const conn = connectionRef.current;
+    if (wsStatus !== "open" || !conn) return;
+    try {
+      conn.sendRaw({ type: "presence", device, conversation_id: conversationId, visible });
+    } catch {
+      // The socket closed under us: the reconnect reports again.
+    }
+  }
+
   const pending = anyTurnInFlight(turns);
   const canStop = wsStatus === "open" && canStopTurns(turns) && !!openConversationId;
   const showToggle = viewMode === "default_on" || viewMode === "default_off";
@@ -3749,6 +3764,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     stopTurn,
     canStop,
     markSeen,
+    sendPresence,
     retryTurn,
     resumeTurn,
     continueTurn,

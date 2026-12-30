@@ -48,6 +48,9 @@ class MeResponse(BaseModel):
     # Whether the composer offers "Improve my prompt": true when an admin has set the Prompt
     # improvement model list (Models). A boolean only, never the model.
     can_improve_prompt: bool = False
+    # Whether the workspace allows phone and desktop notifications: the chat shows its
+    # Notifications item only then.
+    push_notifications_enabled: bool = True
 
     model_config = {"from_attributes": True}
 
@@ -92,6 +95,7 @@ def build_me_response(profile: me_service.MeProfile) -> MeResponse:
         last_seen_at=profile.last_seen_at,
         created_at=profile.created_at,
         can_improve_prompt=profile.prompt_improvement,
+        push_notifications_enabled=profile.push_notifications,
     )
 
 

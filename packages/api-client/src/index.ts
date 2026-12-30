@@ -151,6 +151,10 @@ import type {
   ProviderResponse,
   ProviderRotateKey,
   ProviderTestResult,
+  PushConfigOut,
+  PushSettingsOut,
+  PushSettingsPatch,
+  PushSubscribeRequest,
   RefreshSpecDiff,
   SandboxRunnerCreate,
   SandboxRunnerPatch,
@@ -577,6 +581,23 @@ export function createClient(config: ClientConfig) {
     // (`prompt_improvement_failed`).
     improvePrompt: (body: PromptImprovementRequest): Promise<PromptImprovementOut> =>
       http("POST", "/api/prompt-improvement", { body }),
+
+    // Phone and desktop notifications. A device is addressed by the SHA-256 (hex) of its push
+    // endpoint, never by the endpoint. 404 for a device that is not the caller's; removing one is
+    // idempotent (204).
+    getPushConfig: (): Promise<PushConfigOut> => http("GET", "/api/push/config"),
+
+    subscribePush: (body: PushSubscribeRequest): Promise<PushSettingsOut> =>
+      http("POST", "/api/push/subscriptions", { body }),
+
+    getPushSettings: (endpointHash: string): Promise<PushSettingsOut> =>
+      http("GET", `/api/push/subscriptions/${encodeURIComponent(endpointHash)}`),
+
+    updatePushSettings: (endpointHash: string, body: PushSettingsPatch): Promise<PushSettingsOut> =>
+      http("PATCH", `/api/push/subscriptions/${encodeURIComponent(endpointHash)}`, { body }),
+
+    deletePushSubscription: (endpointHash: string): Promise<void> =>
+      http("DELETE", `/api/push/subscriptions/${encodeURIComponent(endpointHash)}`),
 
     // One answer's Answer check state (null when it offers none).
     readAnswerCheck: (conversationId: string, messageId: string): Promise<AnswerCheckOut | null> =>

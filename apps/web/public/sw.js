@@ -12,6 +12,10 @@
  *   - Everything else goes straight to the network and is never stored: /api/*,
  *     WebSockets, page HTML, /auth/*, any request with an Authorization header,
  *     anything cross-origin, and attachment downloads.
+ *   - Web Push: a `push` event shows the notification the server sent (a title, a
+ *     body, a tag and the conversation's address: names and titles only, never message
+ *     content); tapping it focuses an open chat and tells it which conversation to show,
+ *     or opens one. Nothing from a push is stored.
  *   - The cache name carries the build id (the `?v=` the page registers this
  *     script with), so a new release's worker deletes every other cache on
  *     activate and takes over at once.
@@ -153,6 +157,77 @@
     }
   }
 
+  const OPEN_CONVERSATION_MESSAGE = "collhive:open-conversation";
+  const FALLBACK_TITLE = "CollHive";
+
+  /** What a push payload shows; an unreadable one still shows something, as a browser requires. */
+  function parsePush(data) {
+    let payload = null;
+    try {
+      payload = data ? data.json() : null;
+    } catch {
+      payload = null;
+    }
+    if (!payload || typeof payload !== "object") payload = {};
+    const target = payload.data && typeof payload.data.url === "string" ? payload.data.url : "/";
+    return {
+      title: typeof payload.title === "string" && payload.title ? payload.title : FALLBACK_TITLE,
+      options: {
+        body: typeof payload.body === "string" ? payload.body : "",
+        tag: typeof payload.tag === "string" && payload.tag ? payload.tag : undefined,
+        // The same tag replaces the earlier notification of a conversation, so a repeat re-alerts.
+        renotify: typeof payload.tag === "string" && !!payload.tag,
+        data: { url: target },
+      },
+    };
+  }
+
+  /** The address a tapped notification opens: same-origin paths only, else the app's root. */
+  function targetOf(notificationData, origin) {
+    const raw = notificationData?.url;
+    try {
+      const url = new URL(typeof raw === "string" ? raw : "/", origin);
+      return url.origin === origin ? url.href : new URL("/", origin).href;
+    } catch {
+      return new URL("/", origin).href;
+    }
+  }
+
+  /** The conversation a target address names (`?conversation=<id>`), or null. */
+  function conversationOf(href) {
+    try {
+      return new URL(href).searchParams.get("conversation");
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A tapped notification: an open window of the app is focused and told which conversation to
+   * show; with none open, a window is opened on the conversation's address.
+   */
+  async function openFromNotification(clientsApi, notificationData, origin) {
+    const href = targetOf(notificationData, origin);
+    const windows = await clientsApi.matchAll({ type: "window", includeUncontrolled: true });
+    const mine = windows.filter((w) => {
+      try {
+        return new URL(w.url).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+    const open = mine.find((w) => w.focused) || mine[0];
+    if (open) {
+      const focused = open.focus ? await open.focus() : open;
+      const conversationId = conversationOf(href);
+      if (conversationId) {
+        (focused || open).postMessage({ type: OPEN_CONVERSATION_MESSAGE, conversationId });
+      }
+      return;
+    }
+    await clientsApi.openWindow(href);
+  }
+
   function install(scope) {
     const cacheName = cacheNameFor(buildIdOf(scope.location.href));
 
@@ -173,6 +248,18 @@
             return preload ? preload.enable().catch(() => {}) : undefined;
           })
           .then(() => scope.clients.claim())
+      );
+    });
+
+    scope.addEventListener("push", (event) => {
+      const shown = parsePush(event.data);
+      event.waitUntil(scope.registration.showNotification(shown.title, shown.options));
+    });
+
+    scope.addEventListener("notificationclick", (event) => {
+      event.notification.close();
+      event.waitUntil(
+        openFromNotification(scope.clients, event.notification.data, scope.location.origin)
       );
     });
 
@@ -216,6 +303,10 @@
     deleteOtherCaches: deleteOtherCaches,
     serveStatic: serveStatic,
     serveNavigation: serveNavigation,
+    parsePush: parsePush,
+    targetOf: targetOf,
+    openFromNotification: openFromNotification,
+    OPEN_CONVERSATION_MESSAGE: OPEN_CONVERSATION_MESSAGE,
     install: install,
   };
 });

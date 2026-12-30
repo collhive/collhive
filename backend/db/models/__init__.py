@@ -60,6 +60,7 @@ from backend.db.models.providers import (  # noqa: F401 (no FK deps — must com
     ModelChain,
     ModelChainMember,
 )
+from backend.db.models.push import PushSubscription, PushVapidKey  # noqa: F401
 from backend.db.models.security_profiles import (  # noqa: F401
     SecurityProfile,
     SecurityProfileServer,

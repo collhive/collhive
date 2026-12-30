@@ -222,6 +222,10 @@ async def update_system_config(actor: Actor, patch: SystemConfigPatch) -> System
         if "automations_allow_writes" in data and data["automations_allow_writes"] is None:
             del data["automations_allow_writes"]
 
+        # The notifications switch - null leaves it as is.
+        if "push_notifications_enabled" in data and data["push_notifications_enabled"] is None:
+            del data["push_notifications_enabled"]
+
         # The history cost cap - null leaves it as is.
         if "history_max_tokens" in data:
             if data["history_max_tokens"] is None:

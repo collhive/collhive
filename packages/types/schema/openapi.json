@@ -3559,6 +3559,223 @@
         ]
       }
     },
+    "/api/push/config": {
+      "get": {
+        "tags": [
+          "push"
+        ],
+        "summary": "Get Push Config",
+        "operationId": "get_push_config_api_push_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfigOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/push/subscriptions": {
+      "post": {
+        "tags": [
+          "push"
+        ],
+        "summary": "Subscribe",
+        "description": "Register this device (or refresh it): 422 for an endpoint that is not a public https URL,\nfor keys that are not a push subscription's, and when the caller has the most devices.",
+        "operationId": "subscribe_api_push_subscriptions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSettingsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/push/subscriptions/{endpoint_hash}": {
+      "get": {
+        "tags": [
+          "push"
+        ],
+        "summary": "Get Subscription",
+        "operationId": "get_subscription_api_push_subscriptions__endpoint_hash__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "endpoint_hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Endpoint Hash"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSettingsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "push"
+        ],
+        "summary": "Update Subscription",
+        "operationId": "update_subscription_api_push_subscriptions__endpoint_hash__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "endpoint_hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Endpoint Hash"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSettingsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSettingsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "push"
+        ],
+        "summary": "Delete Subscription",
+        "description": "Turn notifications off for this device (also what signing out does); 204 whether or not\nthe device was registered.",
+        "operationId": "delete_subscription_api_push_subscriptions__endpoint_hash__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "endpoint_hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Endpoint Hash"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/dashboard": {
       "get": {
         "tags": [
@@ -31128,6 +31345,11 @@
             "type": "boolean",
             "title": "Can Improve Prompt",
             "default": false
+          },
+          "push_notifications_enabled": {
+            "type": "boolean",
+            "title": "Push Notifications Enabled",
+            "default": true
           }
         },
         "type": "object",
@@ -35273,6 +35495,147 @@
           "reachable"
         ],
         "title": "ProviderTestResult"
+      },
+      "PushConfigOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "public_key": {
+            "type": "string",
+            "title": "Public Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "public_key"
+        ],
+        "title": "PushConfigOut",
+        "description": "What the chat needs to subscribe: whether the workspace allows notifications, and the\ninstall's public (VAPID) key."
+      },
+      "PushSettingsOut": {
+        "properties": {
+          "endpoint_hash": {
+            "type": "string",
+            "title": "Endpoint Hash"
+          },
+          "notify_answers": {
+            "type": "boolean",
+            "title": "Notify Answers"
+          },
+          "notify_waiting": {
+            "type": "boolean",
+            "title": "Notify Waiting"
+          },
+          "notify_automations": {
+            "type": "boolean",
+            "title": "Notify Automations"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint_hash",
+          "notify_answers",
+          "notify_waiting",
+          "notify_automations"
+        ],
+        "title": "PushSettingsOut",
+        "description": "One device's choices. ``label`` is what the browser said it is; no endpoint, no keys."
+      },
+      "PushSettingsPatch": {
+        "properties": {
+          "notify_answers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Answers"
+          },
+          "notify_waiting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Waiting"
+          },
+          "notify_automations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Automations"
+          }
+        },
+        "type": "object",
+        "title": "PushSettingsPatch",
+        "description": "The boxes to change; one left out (or null) stays as it is."
+      },
+      "PushSubscribeRequest": {
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Endpoint"
+          },
+          "p256dh": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "P256Dh"
+          },
+          "auth": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Auth"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint",
+          "p256dh",
+          "auth"
+        ],
+        "title": "PushSubscribeRequest",
+        "description": "This browser's push subscription, as ``PushSubscription.toJSON()`` gives it (flattened),\nand a readable label for the device (\"Safari on iPhone\")."
       },
       "QueuedTurnOut": {
         "properties": {
@@ -42608,6 +42971,17 @@
             ],
             "title": "Automations Allow Writes"
           },
+          "push_notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Notifications Enabled"
+          },
           "environment_max_sandboxes_total": {
             "anyOf": [
               {
@@ -42862,6 +43236,10 @@
             "type": "boolean",
             "title": "Automations Allow Writes"
           },
+          "push_notifications_enabled": {
+            "type": "boolean",
+            "title": "Push Notifications Enabled"
+          },
           "environment_max_sandboxes_total": {
             "type": "integer",
             "title": "Environment Max Sandboxes Total"
@@ -42914,6 +43292,7 @@
           "tool_error_policy",
           "ask_before_tool",
           "automations_allow_writes",
+          "push_notifications_enabled",
           "environment_max_sandboxes_total",
           "chat_user_running_turns_limit",
           "chat_max_personas_per_turn",
@@ -46604,6 +46983,44 @@
           "conversation_id"
         ],
         "title": "WatchFrame",
+        "type": "object"
+      },
+      "PresenceFrame": {
+        "description": "Client -> server: the chat page of a device with notifications on says which\nconversation it shows and whether the page is visible, when either changes and every\n``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while visible. A device whose last report is fresh and names\na conversation is not sent a notification about that conversation. ``device`` is the SHA-256\n(hex) of the device's push endpoint. No reply.",
+        "properties": {
+          "type": {
+            "const": "presence",
+            "default": "presence",
+            "title": "Type",
+            "type": "string"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Conversation Id"
+          },
+          "visible": {
+            "title": "Visible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "device",
+          "visible"
+        ],
+        "title": "PresenceFrame",
         "type": "object"
       },
       "RoutedPayload": {

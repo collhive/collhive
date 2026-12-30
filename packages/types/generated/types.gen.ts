@@ -8383,6 +8383,10 @@ export type MeResponse = {
      * Can Improve Prompt
      */
     can_improve_prompt?: boolean;
+    /**
+     * Push Notifications Enabled
+     */
+    push_notifications_enabled?: boolean;
 };
 
 /**
@@ -10783,6 +10787,96 @@ export type ProviderTestResult = {
      * Error
      */
     error?: string | null;
+};
+
+/**
+ * PushConfigOut
+ *
+ * What the chat needs to subscribe: whether the workspace allows notifications, and the
+ * install's public (VAPID) key.
+ */
+export type PushConfigOut = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Public Key
+     */
+    public_key: string;
+};
+
+/**
+ * PushSettingsOut
+ *
+ * One device's choices. ``label`` is what the browser said it is; no endpoint, no keys.
+ */
+export type PushSettingsOut = {
+    /**
+     * Endpoint Hash
+     */
+    endpoint_hash: string;
+    /**
+     * Notify Answers
+     */
+    notify_answers: boolean;
+    /**
+     * Notify Waiting
+     */
+    notify_waiting: boolean;
+    /**
+     * Notify Automations
+     */
+    notify_automations: boolean;
+    /**
+     * Label
+     */
+    label?: string | null;
+};
+
+/**
+ * PushSettingsPatch
+ *
+ * The boxes to change; one left out (or null) stays as it is.
+ */
+export type PushSettingsPatch = {
+    /**
+     * Notify Answers
+     */
+    notify_answers?: boolean | null;
+    /**
+     * Notify Waiting
+     */
+    notify_waiting?: boolean | null;
+    /**
+     * Notify Automations
+     */
+    notify_automations?: boolean | null;
+};
+
+/**
+ * PushSubscribeRequest
+ *
+ * This browser's push subscription, as ``PushSubscription.toJSON()`` gives it (flattened),
+ * and a readable label for the device ("Safari on iPhone").
+ */
+export type PushSubscribeRequest = {
+    /**
+     * Endpoint
+     */
+    endpoint: string;
+    /**
+     * P256Dh
+     */
+    p256dh: string;
+    /**
+     * Auth
+     */
+    auth: string;
+    /**
+     * Label
+     */
+    label?: string | null;
 };
 
 /**
@@ -14700,6 +14794,10 @@ export type SystemConfigPatch = {
      */
     automations_allow_writes?: boolean | null;
     /**
+     * Push Notifications Enabled
+     */
+    push_notifications_enabled?: boolean | null;
+    /**
      * Environment Max Sandboxes Total
      */
     environment_max_sandboxes_total?: number | null;
@@ -14800,6 +14898,10 @@ export type SystemConfigResponse = {
      * Automations Allow Writes
      */
     automations_allow_writes: boolean;
+    /**
+     * Push Notifications Enabled
+     */
+    push_notifications_enabled: boolean;
     /**
      * Environment Max Sandboxes Total
      */
@@ -17045,6 +17147,34 @@ export type WatchFrame = {
      * Conversation Id
      */
     conversation_id: string;
+};
+
+/**
+ * PresenceFrame
+ *
+ * Client -> server: the chat page of a device with notifications on says which
+ * conversation it shows and whether the page is visible, when either changes and every
+ * ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while visible. A device whose last report is fresh and names
+ * a conversation is not sent a notification about that conversation. ``device`` is the SHA-256
+ * (hex) of the device's push endpoint. No reply.
+ */
+export type PresenceFrame = {
+    /**
+     * Type
+     */
+    type?: 'presence';
+    /**
+     * Device
+     */
+    device: string;
+    /**
+     * Conversation Id
+     */
+    conversation_id?: string | null;
+    /**
+     * Visible
+     */
+    visible: boolean;
 };
 
 /**
@@ -21853,6 +21983,137 @@ export type ImprovePromptApiPromptImprovementPostResponses = {
 };
 
 export type ImprovePromptApiPromptImprovementPostResponse = ImprovePromptApiPromptImprovementPostResponses[keyof ImprovePromptApiPromptImprovementPostResponses];
+
+export type GetPushConfigApiPushConfigGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/push/config';
+};
+
+export type GetPushConfigApiPushConfigGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: PushConfigOut;
+};
+
+export type GetPushConfigApiPushConfigGetResponse = GetPushConfigApiPushConfigGetResponses[keyof GetPushConfigApiPushConfigGetResponses];
+
+export type SubscribeApiPushSubscriptionsPostData = {
+    body: PushSubscribeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/push/subscriptions';
+};
+
+export type SubscribeApiPushSubscriptionsPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SubscribeApiPushSubscriptionsPostError = SubscribeApiPushSubscriptionsPostErrors[keyof SubscribeApiPushSubscriptionsPostErrors];
+
+export type SubscribeApiPushSubscriptionsPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PushSettingsOut;
+};
+
+export type SubscribeApiPushSubscriptionsPostResponse = SubscribeApiPushSubscriptionsPostResponses[keyof SubscribeApiPushSubscriptionsPostResponses];
+
+export type DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Endpoint Hash
+         */
+        endpoint_hash: string;
+    };
+    query?: never;
+    url: '/api/push/subscriptions/{endpoint_hash}';
+};
+
+export type DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteError = DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteErrors[keyof DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteErrors];
+
+export type DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteResponse = DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteResponses[keyof DeleteSubscriptionApiPushSubscriptionsEndpointHashDeleteResponses];
+
+export type GetSubscriptionApiPushSubscriptionsEndpointHashGetData = {
+    body?: never;
+    path: {
+        /**
+         * Endpoint Hash
+         */
+        endpoint_hash: string;
+    };
+    query?: never;
+    url: '/api/push/subscriptions/{endpoint_hash}';
+};
+
+export type GetSubscriptionApiPushSubscriptionsEndpointHashGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSubscriptionApiPushSubscriptionsEndpointHashGetError = GetSubscriptionApiPushSubscriptionsEndpointHashGetErrors[keyof GetSubscriptionApiPushSubscriptionsEndpointHashGetErrors];
+
+export type GetSubscriptionApiPushSubscriptionsEndpointHashGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: PushSettingsOut;
+};
+
+export type GetSubscriptionApiPushSubscriptionsEndpointHashGetResponse = GetSubscriptionApiPushSubscriptionsEndpointHashGetResponses[keyof GetSubscriptionApiPushSubscriptionsEndpointHashGetResponses];
+
+export type UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchData = {
+    body: PushSettingsPatch;
+    path: {
+        /**
+         * Endpoint Hash
+         */
+        endpoint_hash: string;
+    };
+    query?: never;
+    url: '/api/push/subscriptions/{endpoint_hash}';
+};
+
+export type UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchError = UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchErrors[keyof UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchErrors];
+
+export type UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: PushSettingsOut;
+};
+
+export type UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchResponse = UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchResponses[keyof UpdateSubscriptionApiPushSubscriptionsEndpointHashPatchResponses];
 
 export type GetDashboardApiDashboardGetData = {
     body?: never;

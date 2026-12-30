@@ -671,6 +671,19 @@ class WatchFrame(BaseModel):
     conversation_id: UUID
 
 
+class PresenceFrame(BaseModel):
+    """Client -> server: the chat page of a device with notifications on says which
+    conversation it shows and whether the page is visible, when either changes and every
+    ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while visible. A device whose last report is fresh and names
+    a conversation is not sent a notification about that conversation. ``device`` is the SHA-256
+    (hex) of the device's push endpoint. No reply."""
+
+    type: Literal["presence"] = "presence"
+    device: str
+    conversation_id: UUID | None = None
+    visible: bool
+
+
 class ConversationActivityFrame(BaseModel):
     """User channel: a conversation's sidebar dot
     changed. Sent to every chat socket of the owner (and no one else) on every

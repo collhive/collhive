@@ -133,8 +133,11 @@ WATCH_FRAME_TYPE = "watch"
 UNWATCH_FRAME_TYPE = "unwatch"
 # The owner has seen a conversation's latest reply.
 SEEN_FRAME_TYPE = "conversation_seen"
+# The chat page reports which conversation it shows and whether the page is visible (a device
+# with notifications on is not notified of a conversation it is looking at).
+PRESENCE_FRAME_TYPE = "presence"
 RUNNER_FRAME_TYPES: frozenset[str] = frozenset(
-    {STOP_FRAME_TYPE, WATCH_FRAME_TYPE, UNWATCH_FRAME_TYPE, SEEN_FRAME_TYPE}
+    {STOP_FRAME_TYPE, WATCH_FRAME_TYPE, UNWATCH_FRAME_TYPE, SEEN_FRAME_TYPE, PRESENCE_FRAME_TYPE}
 )
 
 

@@ -4426,3 +4426,37 @@ LIVE_VIEW_FILE_NAME_MAX_CHARS = 64
 SERVICE_STREAM_MIN_RUNTIME_VERSION = 3
 # The part a relay reads at most from the runner (a frame at its ceiling and its head).
 LIVE_VIEW_PART_MAX_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 1024
+
+# --- phone and desktop notifications (Web Push) ---------------------------------------------------
+# Decision 2026-12-30: the installed chat can notify the employee when a turn finished or waits
+# for them, or an automation delivered or failed (`backend/services/push_notifications.py`).
+#: How long a push service keeps an undelivered notification (RFC 8030 `TTL`): a stale "answer
+#: ready" is not delivered hours later.
+PUSH_TTL_SECONDS = 300
+#: Timeout of one send to a push service, and the most sends of one event run at once.
+PUSH_SEND_TIMEOUT_SECONDS = 10.0
+PUSH_SEND_CONCURRENCY = 8
+#: A device counts as "looking at the conversation" while its last presence report is this fresh;
+#: the chat repeats the report at `PUSH_PRESENCE_HEARTBEAT_SECONDS`, so a socket that died
+#: without saying so stops suppressing notifications after at most this long.
+PUSH_PRESENCE_FRESH_SECONDS = 150
+PUSH_PRESENCE_HEARTBEAT_SECONDS = 60
+#: The most devices one employee may register, and the bounds of what a client may send.
+PUSH_SUBSCRIPTIONS_PER_USER_MAX = 20
+PUSH_ENDPOINT_MAX_CHARS = 2048
+PUSH_KEY_MAX_CHARS = 256
+PUSH_LABEL_MAX_CHARS = 100
+#: The notification's text is cut to these (a title never carries message content).
+PUSH_TITLE_MAX_CHARS = 120
+PUSH_BODY_MAX_CHARS = 160
+#: The VAPID `sub` claim when the workspace has no public URL, and the token's lifetime (the
+#: push services accept up to 24 hours).
+PUSH_VAPID_FALLBACK_SUBJECT = "https://collhive.invalid"
+PUSH_VAPID_TOKEN_SECONDS = 12 * 3600
+#: Where a notification about an automation run with no conversation of its own opens.
+PUSH_FALLBACK_PATH = "/"
+#: A push endpoint must be https on a public host. Only a development install (ENVIRONMENT unset,
+#: development, dev or test) may allow any http/loopback endpoint, to test against a local stub
+#: push service; in any other environment this variable is ignored.
+ENV_PUSH_ALLOW_LOCAL_ENDPOINTS = "PUSH_ALLOW_LOCAL_ENDPOINTS"
+DEFAULT_PUSH_ALLOW_LOCAL_ENDPOINTS = False
