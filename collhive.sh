@@ -197,7 +197,9 @@ DISCARD_BEFORE_CHANGE=false
 UPDATE_CHANGED=false
 TEE_PID=""
 IS_TTY=false
-if [[ -t 1 && "${TERM:-}" != "dumb" ]]; then IS_TTY=true; fi
+# A terminal that is dumb, or whose type is unknown (TERM unset), gets plain lines: it cannot
+# be trusted to honour the escape sequence that rewrites a line.
+if [[ -t 1 && "${TERM:-dumb}" != "dumb" ]]; then IS_TTY=true; fi
 # A plain progress line at most this often, where there is no terminal to update in place.
 PROGRESS_INTERVAL_SECONDS="${PROGRESS_INTERVAL_SECONDS:-30}"
 if ! [[ "$PROGRESS_INTERVAL_SECONDS" =~ ^[1-9][0-9]*$ ]]; then

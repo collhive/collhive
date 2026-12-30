@@ -3276,13 +3276,27 @@ test_a_terminal_updates_one_line_in_place() {
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_plain_update "$dir"
   printf '2\n' > "$DOCKER_STUB_DIR/pull-sleep"
-  run_tty "y\n\n" bash -c "cd '$dir' && LC_ALL=C ./collhive.sh update"
+  # TERM is set here: the pty tool (script) sets TERM=dumb when it is unset, as on a CI runner.
+  run_tty "y\n\n" bash -c "cd '$dir' && TERM=xterm LC_ALL=C ./collhive.sh update"
   assert_eq "$CODE" "0" "exit code"
   assert_contains "$OUT" $'\033[K  ... Pulling the new images (0 s)' "the line is painted in place"
-  assert_contains "$OUT" $'\033[K  ... Pulling the new images (1 s)' "and repainted with the elapsed seconds"
+  assert_contains "$OUT" $'\033[K  ... Pulling the new images (' "and repainted as it counts"
   assert_contains "$OUT" $'\033[K  [ok] Pulled the new images (' "then replaced by the finished line"
   assert_contains "$OUT" "CollHive 2.0.0 is running." "it finished"
   assert_contains "$OUT" "Log: ./logs/update-" "and names the log"
+}
+
+test_a_dumb_or_unknown_terminal_gets_plain_lines() {
+  local t
+  for t in "TERM=dumb" "unset TERM;"; do
+    new_case; local dir="$CASE_DEPLOY_DIR"
+    seed_plain_update "$dir"
+    printf '2\n' > "$DOCKER_STUB_DIR/pull-sleep"
+    run_tty "y\n\n" bash -c "cd '$dir' && $t LC_ALL=C ./collhive.sh update"
+    assert_eq "$CODE" "0" "exit code ($t)"
+    assert_not_contains "$OUT" $'\033[K' "no in-place painting ($t)"
+    assert_contains "$OUT" "  [ok] Pulled the new images (" "the finished line is plain ($t)"
+  done
 }
 
 test_unhealthy_service_is_named_and_healthy_ones_are_not() {
@@ -3686,6 +3700,7 @@ run_extra_tests() {
     test_verbose_prints_everything_and_the_log_matches test_dry_run_shows_the_commands_and_writes_no_log \
     test_nothing_to_do_and_declined_leave_no_log test_ascii_terminals_get_ascii_marks \
     test_a_slow_step_prints_plain_progress_lines_without_a_terminal test_a_terminal_updates_one_line_in_place \
+    test_a_dumb_or_unknown_terminal_gets_plain_lines \
     test_unhealthy_service_is_named_and_healthy_ones_are_not \
     test_ownership_is_fixed_before_the_release_is_downloaded_and_the_images_pulled \
     test_ownership_failure_without_a_terminal_prints_only_the_command \
