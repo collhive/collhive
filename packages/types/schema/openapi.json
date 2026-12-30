@@ -19023,7 +19023,7 @@
           "draft"
         ],
         "title": "AdminPromptImprovementRequest",
-        "description": "``POST /api/admin/prompt-improvement`` (the Studio Assistant's prompt box)."
+        "description": "``POST /api/admin/agent/prompt-improvement`` (the Studio Assistant's prompt box)."
       },
       "AdminUserConversationsSummary": {
         "properties": {

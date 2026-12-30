@@ -60,6 +60,9 @@ from backend.agents.llm import (
 from backend.agents.tool_result_cap import shorten_text
 from backend.constants import (
     CHARS_PER_TOKEN,
+    PERSONA_REQUIRED_DROPPED_OUT_DETAIL,
+    PERSONA_REQUIRED_MONITORING_DETAIL,
+    PERSONA_REQUIRED_NEVER_SELECTED_DETAIL,
     PROMPT_IMPROVEMENT_AGENT_PURPOSE,
     PROMPT_IMPROVEMENT_FILE_NAME_CHARS,
     PROMPT_IMPROVEMENT_HISTORY_MESSAGE_CHARS,
@@ -75,7 +78,7 @@ from backend.constants import (
     PROMPT_IMPROVEMENT_TEMPERATURE,
     PROMPT_IMPROVEMENT_WINDOW_SHARE,
 )
-from backend.db.constants import AuditStatus, SystemModelSetting, TraceActor
+from backend.db.constants import AuditStatus, SystemModelSetting, TraceActor, TraceEventType
 from backend.db.models.personas import Persona
 from backend.providers.labels import model_label
 from backend.providers.registry import ModelNotFoundError, ModelUnavailableError, resolve_model
@@ -91,13 +94,17 @@ from backend.services._conversations_persistence import (
     load_conversation_owned_by,
     load_history_for_llm,
 )
-from backend.services._conversations_personas import resolve_validated_persona_selection
+from backend.services._conversations_personas import (
+    is_monitoring_conversation,
+    resolve_validated_persona_selection,
+    selection_state,
+)
 from backend.services._session import session
 from backend.services._supervisor import live_selection, offers_for_personas
 from backend.services.actor import Actor
 from backend.services.errors import ConflictError, NotFoundError, ServiceError
 from backend.services.usage_cost import snapshot_of
-from backend.telemetry.writer import write_audit_event
+from backend.telemetry.writer import write_audit_event, write_trace_event
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +112,7 @@ logger = logging.getLogger(__name__)
 IMPROVEMENT_OFF = "prompt_improvement_off"
 IMPROVEMENT_RUNNING = "improvement_running"
 PROMPT_TOO_LONG = "prompt_too_long"
+PERSONA_REQUIRED = "persona_required"
 SKILL_NOT_INVOCABLE = "skill_not_invocable"
 
 # Characters the instructions and the fixed framing take, for the budget below.
@@ -203,20 +211,38 @@ async def is_enabled(db: AsyncSession) -> bool:
 # -- the prompt ---------------------------------------------------------------------
 
 
+_BLOCK_FRAME_CHARS = 60  # the tags and the separators around one context block
+
+
 def _one_line(text: str, limit: int) -> str:
     return shorten_text(" ".join(text.split()), limit, "f")
 
 
-def _files_block(files: list[PromptFileIn]) -> str:
+def _files_block(files: list[PromptFileIn], limit: int | None = None) -> str:
+    """The attached files by name, type and size; fewer of them when *limit* is short."""
     if not files:
         return ""
+    block = _files_block_all(files)
+    if limit is None or len(block) <= limit:
+        return block
+    shown = len(files)
+    while shown > 0:
+        shown -= 1
+        block = _files_block_all(files[:shown], more=len(files) - shown)
+        if len(block) <= limit:
+            return block
+    return ""
+
+
+def _files_block_all(files: list[PromptFileIn], more: int = 0) -> str:
     lines = []
     for f in files[:PROMPT_IMPROVEMENT_MAX_FILES]:
         size = f"{f.size} bytes" if f.size is not None else "size unknown"
         kind = _one_line(f.media_type or "unknown type", 100)
         lines.append(f"- {_one_line(f.name, PROMPT_IMPROVEMENT_FILE_NAME_CHARS)} ({kind}, {size})")
-    if len(files) > PROMPT_IMPROVEMENT_MAX_FILES:
-        lines.append(f"- and {len(files) - PROMPT_IMPROVEMENT_MAX_FILES} more files")
+    extra = more + max(0, len(files) - PROMPT_IMPROVEMENT_MAX_FILES)
+    if extra:
+        lines.append(f"- and {extra} more files")
     return (
         "<files>\nThe person attached these files (their content is not shown to you):\n"
         + "\n".join(lines)
@@ -224,11 +250,17 @@ def _files_block(files: list[PromptFileIn]) -> str:
     )
 
 
-def _history_block(history: Any) -> str:
-    """The last messages, newest kept first within the total, and the conversation's summary
-    when it stands for messages older than the ones shown."""
-    if history is None:
+def _history_block(history: Any, limit: int | None = None) -> str:
+    """The last messages, newest kept first within the total (and within *limit* characters
+    when given), and the conversation's summary when it stands for messages older than the ones
+    shown, cut to what the messages leave."""
+    if history is None or (limit is not None and limit <= 0):
         return ""
+    total = (
+        PROMPT_IMPROVEMENT_HISTORY_TOTAL_CHARS
+        if limit is None
+        else min(PROMPT_IMPROVEMENT_HISTORY_TOTAL_CHARS, limit)
+    )
     items = list(history)
     sequences = list(getattr(history, "sequences", None) or [])
     if len(sequences) != len(items):
@@ -247,7 +279,7 @@ def _history_block(history: Any) -> str:
             f"{item['role']}: "
             f"{shorten_text(str(item['content']), PROMPT_IMPROVEMENT_HISTORY_MESSAGE_CHARS, 'h')}"
         )
-        if used + len(line) > PROMPT_IMPROVEMENT_HISTORY_TOTAL_CHARS:
+        if used + len(line) > total:
             break
         used += len(line)
         kept.append((seq, line))
@@ -261,21 +293,32 @@ def _history_block(history: Any) -> str:
         and summary.text
         and (first_shown is None or (summary.through or 0) < first_shown)
     ):
-        parts.append(
-            summary_block(shorten_text(summary.text, PROMPT_IMPROVEMENT_SUMMARY_CHARS, "s"))
-        )
+        room = PROMPT_IMPROVEMENT_SUMMARY_CHARS
+        if limit is not None:
+            room = min(room, limit - used - _BLOCK_FRAME_CHARS)
+        if room > 0:
+            parts.append(summary_block(shorten_text(summary.text, room, "s")))
     parts.extend(line for _, line in kept)
     return f"<conversation>\n{chr(10).join(parts)}\n</conversation>" if parts else ""
 
 
-def _personas_block(personas: list[Persona]) -> str:
+def _personas_block(personas: list[Persona], limit: int | None = None) -> str:
+    """The personas the prompt goes to; descriptions only while they fit in *limit*."""
     if not personas:
         return ""
-    lines = []
-    for p in personas:
-        desc = _one_line(p.description or "", PROMPT_IMPROVEMENT_PERSONA_DESCRIPTION_CHARS)
-        lines.append(f"- {_one_line(p.name, 120)}" + (f": {desc}" if desc else ""))
-    return "<personas>\nThe prompt will be sent to:\n" + "\n".join(lines) + "\n</personas>"
+    for with_descriptions in (True, False):
+        lines = []
+        for p in personas:
+            desc = (
+                _one_line(p.description or "", PROMPT_IMPROVEMENT_PERSONA_DESCRIPTION_CHARS)
+                if with_descriptions
+                else ""
+            )
+            lines.append(f"- {_one_line(p.name, 120)}" + (f": {desc}" if desc else ""))
+        block = "<personas>\nThe prompt will be sent to:\n" + "\n".join(lines) + "\n</personas>"
+        if limit is None or len(block) <= limit:
+            return block
+    return ""
 
 
 def _skill_block(skill: Any) -> str:
@@ -305,14 +348,27 @@ def build_prompt(
     history: Any = None,
     files: list[PromptFileIn] | None = None,
     page: str | None = None,
+    budget: int | None = None,
 ) -> str:
-    """The user message of the call: the context blocks, then the draft."""
+    """The user message of the call: the context blocks, then the draft. *budget* is the
+    characters left for the context (``_check_size``'s spare): the skill and the page always
+    stay, then the history is filled newest first, then its summary, then the persona
+    descriptions, then the files, each only as far as it fits."""
+    skill_text, page_text = _skill_block(skill), _page_block(page)
+    room = None if budget is None else budget - len(skill_text) - len(page_text)
+    history_text = _history_block(history, room)
+    if room is not None:
+        room -= len(history_text)
+    personas_text = _personas_block(personas or [], room)
+    if room is not None:
+        room -= len(personas_text)
+    files_text = _files_block(files or [], room)
     blocks = [
-        _personas_block(personas or []),
-        _skill_block(skill),
-        _page_block(page),
-        _history_block(history),
-        _files_block(files or []),
+        personas_text,
+        skill_text,
+        page_text,
+        history_text,
+        files_text,
         f"<draft>\n{draft}\n</draft>\n\nImprove the draft.",
     ]
     return "\n\n".join(b for b in blocks if b)
@@ -424,7 +480,7 @@ async def _plan_employee(actor: Actor, request: PromptImprovementRequest) -> _Pl
     async with session() as db:
         resolved = await _resolve_model(db)
         instructions = instructions_for(actor.detail_level)
-        _check_size(draft, resolved, instructions)
+        spare = _check_size(draft, resolved, instructions)
 
         conv = None
         if request.conversation_id is not None:
@@ -439,6 +495,17 @@ async def _plan_employee(actor: Actor, request: PromptImprovementRequest) -> _Pl
             personas = await live_selection(db, conv.id, user_id)
         else:
             personas = []
+        if not personas:
+            # As a turn: no persona to talk to is refused before any model runs.
+            if conv is None:
+                detail = "Choose a persona to start a conversation."
+            elif await selection_state(db, user_id, conv.id) == "dropped_out":
+                detail = PERSONA_REQUIRED_DROPPED_OUT_DETAIL
+            elif await is_monitoring_conversation(db, conv.id):
+                detail = PERSONA_REQUIRED_MONITORING_DETAIL
+            else:
+                detail = PERSONA_REQUIRED_NEVER_SELECTED_DETAIL
+            raise _refusal(PERSONA_REQUIRED, detail)
 
         skill = None
         guard_persona: Persona | None = None
@@ -460,7 +527,12 @@ async def _plan_employee(actor: Actor, request: PromptImprovementRequest) -> _Pl
                 db, None, persona=guard_persona, skill=skill
             )
         user_prompt = build_prompt(
-            draft, personas=personas, skill=skill, history=history, files=request.files
+            draft,
+            personas=personas,
+            skill=skill,
+            history=history,
+            files=request.files,
+            budget=spare,
         )
         return _Plan(
             user_prompt=user_prompt,
@@ -486,10 +558,14 @@ async def improve_for_admin(
         async with session() as db:
             resolved = await _resolve_model(db)
             instructions = instructions_for(actor.detail_level)
-            _check_size(draft, resolved, instructions)
+            spare = _check_size(draft, resolved, instructions)
             conv_history = await _admin_history(db, actor.id)
             user_prompt = build_prompt(
-                draft, history=conv_history, files=request.files, page=request.page
+                draft,
+                history=conv_history,
+                files=request.files,
+                page=request.page,
+                budget=spare,
             )
             plan = _Plan(
                 user_prompt=user_prompt,
@@ -527,6 +603,12 @@ async def _perform(actor: Actor, plan: _Plan, *, files: list[PromptFileIn]) -> P
     try:
         if plan.policy is not None:
             blocked_message = await _guard(actor, plan, audit_id, seq, usage_out)
+            if blocked_message is not None:
+                # Only that the policy blocked it: never the guard's reason, which reads the draft.
+                write_trace_event(
+                    audit_id, seq[0], TraceEventType.POLICY_BLOCKED, TraceActor.PROMPT_IMPROVER, {}
+                )
+                seq[0] += 1
         if blocked_message is None:
             called_model = True
             agent: Agent[None, _Output] = Agent(
@@ -553,7 +635,14 @@ async def _perform(actor: Actor, plan: _Plan, *, files: list[PromptFileIn]) -> P
     except (ModelNotFoundError, ModelUnavailableError):
         failure = "model_unavailable"
     except Exception as exc:  # noqa: BLE001 - any failure of the call is "no suggestion"
-        logger.warning("Prompt improvement for user %s failed", actor.id, exc_info=True)
+        # The exception's text and traceback can carry the model's invalid output or a provider
+        # message echoing the draft: log the kind and the model only.
+        logger.warning(
+            "Prompt improvement for user %s failed (%s, model %s)",
+            actor.id,
+            type(exc).__name__,
+            plan.model_id,
+        )
         failure = type(exc).__name__
     finally:
         trace_without_content_ctx.reset(token)
@@ -566,7 +655,11 @@ async def _perform(actor: Actor, plan: _Plan, *, files: list[PromptFileIn]) -> P
     write_audit_event(
         actor.id,
         actor.role,
-        AuditStatus.SUCCESS if failure is None else AuditStatus.ERROR,
+        AuditStatus.ERROR
+        if failure is not None
+        else AuditStatus.POLICY_BLOCKED
+        if blocked_message is not None
+        else AuditStatus.SUCCESS,
         event_id=audit_id,
         conversation_id=plan.conversation_id,
         prompt_improvement=True,
@@ -605,11 +698,13 @@ async def _guard(
             actor=TraceActor.PROMPT_IMPROVER,
             backups=plan.guard_backups,
         )
-    except Exception:  # noqa: BLE001 - a guard that cannot run lets the draft through, as in a turn
+    except Exception as exc:  # noqa: BLE001 - a guard that cannot run lets the draft through, as in a turn
+        # Fail-open as in a turn, but without the traceback: a provider's message can echo the
+        # draft.
         logger.warning(
-            "Chat-policy guard failed for user %s — proceeding as allowed (fail-open)",
+            "Chat-policy guard failed for user %s (%s) — proceeding as allowed (fail-open)",
             actor.id,
-            exc_info=True,
+            type(exc).__name__,
         )
         return None
     return None if verdict.allowed else plan.policy.refusal_message
@@ -620,6 +715,7 @@ __all__ = [
     "IMPROVEMENT_RUNNING",
     "INSTRUCTIONS",
     "PROMPT_TOO_LONG",
+    "PERSONA_REQUIRED",
     "SKILL_NOT_INVOCABLE",
     "PromptImprovementFailedError",
     "build_prompt",

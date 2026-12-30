@@ -12,6 +12,7 @@ import { PlatformAdapterProvider } from "@collhive/chat-core";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeConversation, makeGroup } from "../testing/conversationGroups";
 import ChatScreen from "./ChatScreen";
 
 // ---------------------------------------------------------------------------
@@ -80,6 +81,7 @@ const SKILL_BRIEF = {
 const server = {
   enabled: true,
   calls: [] as Record<string, unknown>[],
+  conversations: [] as ReturnType<typeof makeConversation>[],
   answer: (): Promise<Response> => Promise.resolve(new Response("{}", { status: 500 })),
 };
 
@@ -91,6 +93,36 @@ function makeFakeFetch(personas: unknown[] = [SALES_OPS]) {
   return vi.fn().mockImplementation((input: string | Request | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
+    if (url.includes("/api/conversations/prompt-history")) {
+      const item = (text: string) => ({
+        message_id: `m-${text}`,
+        conversation_id: "c1",
+        text,
+        persona_id: PERSONA_ID,
+        skill_id: null,
+        sent_at: "2026-12-06T10:00:00Z",
+      });
+      return json({
+        items: [item("newest sent prompt"), item("older sent prompt")],
+        truncated: false,
+      });
+    }
+    const detail = url.match(/\/api\/conversations\/([^/?]+)$/);
+    if (detail && detail[1] !== "groups") {
+      const row = server.conversations.find((c) => c.id === detail[1]);
+      return json({
+        ...row,
+        is_monitoring: false,
+        messages: [],
+        active_turn: null,
+        personas: [{ id: PERSONA_ID, name: "Sales Ops", icon_url: null, available: true }],
+      });
+    }
+    if (url.includes("/api/conversations/groups")) {
+      return json(
+        server.conversations.length > 0 ? [makeGroup({ conversations: server.conversations })] : []
+      );
+    }
     if (url.includes("/api/prompt-improvement")) {
       server.calls.push(JSON.parse(String(init?.body ?? "{}")));
       return server.answer();
@@ -137,7 +169,7 @@ function makeFakeFetch(personas: unknown[] = [SALES_OPS]) {
       return Promise.resolve(new Response("[]", { status: 200 }));
     }
     if (url.includes("/api/conversations")) {
-      return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+      return json(server.conversations);
     }
     return Promise.resolve(new Response(JSON.stringify({ detail: "not found" }), { status: 404 }));
   });
@@ -186,6 +218,8 @@ beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   server.enabled = true;
   server.calls = [];
+  server.conversations = [];
+  localStorage.clear();
   server.answer = () => json({});
 });
 
@@ -338,7 +372,7 @@ describe("ChatScreen — Improve my prompt", () => {
     expect(composer().value).toBe("Summarise the sales figures");
   });
 
-  it("ignores a click while one call runs, and drops a result that arrives after Esc", async () => {
+  it("ignores a click while one call runs and shows the result when it ends", async () => {
     let release: (r: Response) => void = () => {};
     server.answer = () =>
       new Promise<Response>((resolve) => {
@@ -353,12 +387,10 @@ describe("ChatScreen — Improve my prompt", () => {
       improveButton().click();
     });
     expect(server.calls).toHaveLength(1);
-    fireEvent.keyDown(document, { key: "Escape" });
     await act(async () => {
       release(new Response(JSON.stringify(RESULT), { status: 200 }));
     });
-    expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
-    expect(composer().value).toBe("Summarise the sales figures");
+    expect(await screen.findByTestId("improve-prompt-panel")).toBeInTheDocument();
   });
 
   it("a later click is a new call on the current draft", async () => {
@@ -438,5 +470,83 @@ describe("ChatScreen — Improve my prompt", () => {
     button.focus();
     expect(document.activeElement).toBe(button);
     expect(button.tagName).toBe("BUTTON");
+  });
+
+  it("an open conversation's request names it, and sends no persona list of its own", async () => {
+    server.conversations = [makeConversation({ id: "conv-1", title: "Quarterly review" })];
+    server.answer = () => json(RESULT);
+    await boot();
+    fireEvent.click(await screen.findByText("Quarterly review"));
+    await waitFor(() => expect(screen.getByText("Quarterly review")).toBeInTheDocument());
+    await typeDraft();
+    await clickImprove();
+    await screen.findByTestId("improve-prompt-panel");
+    expect(server.calls).toEqual([
+      {
+        draft: "Summarise the sales figures",
+        persona_ids: [],
+        conversation_id: "conv-1",
+        files: [],
+      },
+    ]);
+  });
+
+  it("a switch of conversation while a call runs closes it and drops the late result", async () => {
+    server.conversations = [
+      makeConversation({ id: "conv-1", title: "Quarterly review" }),
+      makeConversation({ id: "conv-2", title: "Renewals" }),
+    ];
+    let release: (r: Response) => void = () => {};
+    server.answer = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    await boot();
+    fireEvent.click(await screen.findByText("Quarterly review"));
+    await typeDraft();
+    await clickImprove();
+    await waitFor(() => expect(improveButton().disabled).toBe(true));
+    fireEvent.click(screen.getByText("Renewals"));
+    await act(async () => {
+      release(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
+    fireEvent.click(screen.getByText("Quarterly review"));
+    await waitFor(() => expect(screen.queryByTestId("improve-prompt-panel")).toBeNull());
+  });
+
+  it("↑ after Use starts a fresh prompt-history walk instead of continuing the old one", async () => {
+    // The rewrite is word for word the prompt the walk last recalled, so only the walk
+    // itself (not the box's text) can tell the two apart.
+    server.answer = () =>
+      json({ ...RESULT, changes: [{ text: "Reworded" }], rewrite: "older sent prompt" });
+    await boot();
+    await typeDraft();
+    fireEvent.keyDown(composer(), { key: "ArrowUp" });
+    await waitFor(() => expect(composer().value).toBe("newest sent prompt"));
+    fireEvent.keyDown(composer(), { key: "ArrowUp" });
+    await waitFor(() => expect(composer().value).toBe("older sent prompt"));
+    fireEvent.change(composer(), { target: { value: "older sent prompt, edited" } });
+    fireEvent.keyDown(composer(), { key: "ArrowUp" }); // the edit ended that walk: a new one
+    await waitFor(() => expect(composer().value).toBe("newest sent prompt"));
+    fireEvent.keyDown(composer(), { key: "ArrowUp" });
+    await waitFor(() => expect(composer().value).toBe("older sent prompt"));
+    await clickImprove();
+    await screen.findByTestId("improve-prompt-panel");
+    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await waitFor(() => expect(composer().value).toBe("older sent prompt"));
+    // A walk still running would step on past "older sent prompt"; a fresh one starts at the
+    // newest.
+    fireEvent.keyDown(composer(), { key: "ArrowUp" });
+    await waitFor(() => expect(composer().value).toBe("newest sent prompt"));
+  });
+
+  it("Esc is the `/` picker's and the ghost suggestion's until the panel is drawn", async () => {
+    await boot();
+    await typeDraft("/");
+    const picker = await screen.findByTestId("skill-picker");
+    expect(picker).toBeInTheDocument();
+    fireEvent.keyDown(composer(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("skill-picker")).toBeNull());
   });
 });

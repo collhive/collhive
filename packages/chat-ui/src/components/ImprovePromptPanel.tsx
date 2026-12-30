@@ -37,16 +37,16 @@ const secondaryButton = {
 export default function ImprovePromptPanel({ phase, onUse, onKeep, onRetry }: Props) {
   const panelRef = useRef<HTMLElement>(null);
   const open = phase.kind === "result" || phase.kind === "error";
-  const active = phase.kind !== "idle";
 
   // The panel takes focus when it opens, so Esc and the keyboard act on it.
   useEffect(() => {
     if (open) panelRef.current?.focus();
   }, [open]);
 
-  // Esc closes it, also while the call is still running (its late result is then dropped).
+  // Esc closes it, and is listened for only while the panel is drawn: before that it belongs to
+  // the `/` picker and the ghost suggestion.
   useEffect(() => {
-    if (!active) return;
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -55,7 +55,7 @@ export default function ImprovePromptPanel({ phase, onUse, onKeep, onRetry }: Pr
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [active, onKeep]);
+  }, [open, onKeep]);
 
   if (phase.kind !== "result" && phase.kind !== "error") return null;
 

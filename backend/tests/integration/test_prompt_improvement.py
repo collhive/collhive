@@ -42,6 +42,7 @@ from backend.db.constants import (
     ENV_TEST_DATABASE_URL_ASYNC,
     AuditStatus,
     SystemModelSetting,
+    TraceEventType,
 )
 from backend.db.models.conversations import Conversation
 from backend.db.models.platform import SystemConfig
@@ -153,6 +154,7 @@ async def _world(db, *, enabled=True, improver: _Improver | None = None) -> _Wor
     w.conv = await conversation_selecting(db, w.user.id, w.persona.id)
     w.audits: list[dict] = []
     w.traces: list[tuple] = []
+    w.own_traces: list[tuple] = []
     return w
 
 
@@ -167,18 +169,22 @@ def _patches(w):
     def _trace(*args, **kwargs):
         w.traces.append((args, kwargs))
 
+    def _own_trace(*args, **kwargs):
+        w.own_traces.append((args, kwargs))
+
     return (
         patch("backend.services.prompt_improvement.resolve_model", side_effect=_resolve),
         patch("backend.services.prompt_improvement.write_audit_event", side_effect=_audit),
         patch("backend.agents.llm.write_trace_event", side_effect=_trace),
         patch("backend.agents.llm.write_trace_event_streamed_as"),
+        patch("backend.services.prompt_improvement.write_trace_event", side_effect=_own_trace),
     )
 
 
 async def _improve(w, db, **kw):
     body = {"draft": DRAFT, "persona_ids": [w.persona.id], **kw}
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
         return await svc.improve_for_employee(w.actor, PromptImprovementRequest(**body))
 
 
@@ -405,8 +411,8 @@ async def test_a_skill_the_personas_do_not_offer_is_refused(db):
 @pytest.mark.asyncio
 async def test_the_conversations_own_selection_is_used_when_none_is_sent(db):
     w = await _world(db)
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
         await svc.improve_for_employee(
             w.actor, PromptImprovementRequest(draft=DRAFT, conversation_id=w.conv.id)
         )
@@ -496,6 +502,11 @@ async def test_a_blocked_draft_returns_the_policys_refusal_and_makes_no_improvem
     (audit,) = w.audits
     assert audit["prompt_improvement"] is True and audit["subagent_model_id"] is None
     assert audit["token_usage"]["input_tokens"] > 0
+    # Audited as a policy block, with a trace row that names no reason (it would read the draft).
+    assert audit["args"][2] == AuditStatus.POLICY_BLOCKED
+    ((args, _),) = w.own_traces
+    assert args[2] == TraceEventType.POLICY_BLOCKED and args[4] == {}
+    assert "off topic" not in json.dumps(w.own_traces, default=str)
 
 
 @pytest.mark.asyncio
@@ -548,8 +559,8 @@ async def test_the_studio_assistants_call_sees_its_conversation_the_page_and_the
     await persist_admin_assistant_message(db, conv, "Which kind of provider?")
     await _policy_on(db)  # the Assistant has no chat policy
 
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
         out = await svc.improve_for_admin(
             actor,
             AdminPromptImprovementRequest(
@@ -629,8 +640,8 @@ async def _get(app, path):
 async def test_the_employee_endpoint_answers_and_maps_the_refusals(db):
     w = await _world(db)
     app = _app(w.actor)
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
         ok = await _post(
             app,
             "/api/prompt-improvement",
@@ -667,9 +678,13 @@ async def test_the_employee_endpoint_answers_and_maps_the_refusals(db):
 @pytest.mark.asyncio
 async def test_a_failed_call_is_a_502_with_a_sentence(db):
     w = await _world(db, improver=_Improver({"changes": "no"}))
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
-        r = await _post(_app(w.actor), "/api/prompt-improvement", {"draft": DRAFT})
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
+        r = await _post(
+            _app(w.actor),
+            "/api/prompt-improvement",
+            {"draft": DRAFT, "persona_ids": [str(w.persona.id)]},
+        )
     assert r.status_code == 502
     assert (
         r.json()["detail"]["code"] == "prompt_improvement_failed" and r.json()["detail"]["message"]
@@ -679,8 +694,8 @@ async def test_a_failed_call_is_a_502_with_a_sentence(db):
 @pytest.mark.asyncio
 async def test_the_admin_endpoint_is_admin_only(db):
     w = await _world(db)
-    p1, p2, p3, p4 = _patches(w)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
         denied = await _post(_app(w.actor), "/api/admin/agent/prompt-improvement", {"draft": DRAFT})
         assert denied.status_code == 403
         admin = make_actor(await make_user(db, is_admin=True))
@@ -702,3 +717,91 @@ async def test_clients_learn_the_switch_from_me_as_a_boolean_never_the_model(db)
         me = (await _get(app, "/api/me")).json()
         assert me["can_improve_prompt"] is True
         assert "prompt_improvement_models" not in me
+
+
+# -- no persona to talk to -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_no_persona_and_no_conversation_is_refused_before_any_model_runs(db):
+    w = await _world(db)
+    with pytest.raises(ConflictError) as exc:
+        await _improve(w, db, persona_ids=[])
+    assert exc.value.detail["code"] == "persona_required"
+    assert w.improver.calls == 0 and w.audits == []
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_whose_personas_all_dropped_out_is_refused(db):
+    from backend.constants import (
+        PERSONA_REQUIRED_DROPPED_OUT_DETAIL,
+        PERSONA_REQUIRED_NEVER_SELECTED_DETAIL,
+    )
+
+    w = await _world(db)
+    w.persona.enabled = False  # every selected persona is gone
+    await db.flush()
+    with pytest.raises(ConflictError) as exc:
+        await _improve(w, db, persona_ids=[], conversation_id=w.conv.id)
+    assert exc.value.detail["code"] == "persona_required"
+    assert exc.value.detail["message"] == PERSONA_REQUIRED_DROPPED_OUT_DETAIL
+    never = await conversation_selecting(db, w.user.id)  # one that never had a selection
+    with pytest.raises(ConflictError) as exc:
+        await _improve(w, db, persona_ids=[], conversation_id=never.id)
+    assert exc.value.detail["message"] == PERSONA_REQUIRED_NEVER_SELECTED_DETAIL
+    assert w.improver.calls == 0 and w.audits == []
+
+
+# -- the log never carries the draft -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_failure_logs_the_kind_and_never_words_of_the_draft(db, caplog):
+    import logging
+
+    secret = "ZEBRAFISH-ACQUISITION-PLAN"
+    w = await _world(db, improver=_Improver(RuntimeError(f"provider echoed: {secret}")))
+    await _policy_on(db)
+    guard = _Guard(allowed=False, fail=True)
+    with caplog.at_level(logging.DEBUG), pytest.raises(svc.PromptImprovementFailedError):
+        await _improve_guarded(w, db, guard, draft=f"Plan the {secret} for me")
+    text = "\n".join(
+        r.getMessage() + (str(r.exc_info[1]) if r.exc_info else "") for r in caplog.records
+    )
+    assert "Prompt improvement for user" in text and "failed" in text
+    assert secret not in text and "guard exploded" not in text
+    assert not [r for r in caplog.records if r.exc_info and r.name.endswith("prompt_improvement")]
+
+
+# -- the context is sized to the window ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_context_is_filled_within_the_windows_budget_newest_history_first(db):
+    spare_target = 1500
+    window = (len(svc.instructions_for(None)) + svc._FRAME_CHARS + len(DRAFT) + spare_target) // 2
+    w = await _world(db, improver=_Improver(window=window))
+    for seq in range(1, 9):
+        await _message(
+            db, w.conv, seq, "user" if seq % 2 else "assistant", f"MSG-{seq} " + "w" * 400
+        )
+    out = await _improve(
+        w,
+        db,
+        conversation_id=w.conv.id,
+        files=[PromptFileIn(name=f"file-{i}.txt", size=1) for i in range(15)],
+    )
+    assert out.rewrite == REWRITE
+    (prompt,) = w.improver.prompts
+    context = prompt.split("<draft>")[0]
+    assert len(context) <= spare_target + 100
+    assert "MSG-8 " in prompt and "MSG-1 " not in prompt  # the newest kept, the oldest dropped
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_refuses_no_persona_with_a_409_code(db):
+    w = await _world(db)
+    p1, p2, p3, p4, p5 = _patches(w)
+    with p1, p2, p3, p4, p5:
+        r = await _post(_app(w.actor), "/api/prompt-improvement", {"draft": DRAFT})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "persona_required"

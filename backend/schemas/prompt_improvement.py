@@ -57,7 +57,7 @@ class PromptImprovementRequest(_PromptImprovementBase):
 
 
 class AdminPromptImprovementRequest(_PromptImprovementBase):
-    """``POST /api/admin/prompt-improvement`` (the Studio Assistant's prompt box)."""
+    """``POST /api/admin/agent/prompt-improvement`` (the Studio Assistant's prompt box)."""
 
     page: str | None = Field(
         default=None,

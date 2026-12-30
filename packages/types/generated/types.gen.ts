@@ -754,7 +754,7 @@ export type AdminGroupUsageVisibilityRequest = {
 /**
  * AdminPromptImprovementRequest
  *
- * ``POST /api/admin/prompt-improvement`` (the Studio Assistant's prompt box).
+ * ``POST /api/admin/agent/prompt-improvement`` (the Studio Assistant's prompt box).
  */
 export type AdminPromptImprovementRequest = {
     /**
