@@ -147,7 +147,7 @@ describe("AdminShell signed-out pages show only their card", () => {
   it.each([
     "/admin/login",
     "/admin/setup/some-token-value",
-  ])("%s has no sidebar, top bar or Assistant (its panel, and so its socket, is never mounted)", async (path) => {
+  ])("%s has no sidebar, top bar or Assistant (the Assistant panel is not mounted; the socket is already refused without a token)", async (path) => {
     renderLayout(path);
     await act(async () => {});
     expect(screen.getByTestId("page-content")).toBeInTheDocument();
@@ -156,7 +156,7 @@ describe("AdminShell signed-out pages show only their card", () => {
     expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument();
     expect(screen.queryByText("Studio Assistant")).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/assistant panel/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("main")).toHaveStyle({ marginRight: "0px" });
+    expect(screen.getByRole("main")).toHaveStyle({ marginRight: "env(safe-area-inset-right)" });
   });
 
   it("a signed-in page still has the sidebar, top bar and Assistant", async () => {
@@ -165,6 +165,40 @@ describe("AdminShell signed-out pages show only their card", () => {
     expect(screen.getByRole("navigation")).toBeInTheDocument();
     expect(screen.getByTestId("topbar-breadcrumb")).toBeInTheDocument();
     expect(screen.getByTestId("agent-panel")).toBeInTheDocument();
+  });
+});
+
+describe("AdminShell unguarded route matching is exact", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mockPush.mockClear();
+  });
+
+  it.each([
+    "/admin/login",
+    "/admin/login/",
+    "/admin/setup/some-token-value",
+  ])("%s counts as unguarded (no redirect, no chrome)", async (path) => {
+    renderLayout(path);
+    await act(async () => {});
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    "/admin/loginfoo",
+    "/admin/setupfoo",
+  ])("%s is a guarded route: chrome inside, signed-in admin keeps the full shell", async (path) => {
+    renderLayout(path, "my-valid-token");
+    await act(async () => {});
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-panel")).toBeInTheDocument();
+  });
+
+  it("/admin/loginfoo with no token redirects to the login page", async () => {
+    renderLayout("/admin/loginfoo");
+    await act(async () => {});
+    expect(mockPush).toHaveBeenCalledWith("/admin/login");
   });
 });
 

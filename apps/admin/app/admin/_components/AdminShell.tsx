@@ -314,7 +314,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     [pathname, publishPageTitle]
   );
 
-  const isUnguarded = UNGUARDED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const isUnguarded = UNGUARDED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
 
   useEffect(() => {
     if (ready && !token && !isUnguarded) {
@@ -560,7 +562,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             // viewport the main column scrolls them instead of clipping.
             isUnguarded ? "overflow-y-auto" : "overflow-clip"
           }`}
-          style={{ marginRight: isUnguarded ? 0 : agentWidth, visibility: chromeVisibility }}
+          style={{
+            marginRight: isUnguarded ? "env(safe-area-inset-right)" : agentWidth,
+            visibility: chromeVisibility,
+          }}
         >
           {/* ── Top bar — breadcrumb, environment pill, assistant toggle ── */}
           {!isUnguarded && (

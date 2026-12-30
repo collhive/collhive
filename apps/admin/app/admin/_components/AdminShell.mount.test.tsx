@@ -133,7 +133,7 @@ describe("AdminShell — single stable tree across the ready flip", () => {
     expect(screen.getByTestId("page-content")).toBeVisible();
   });
 
-  // (b2) Signing in moves from the bare login route to the full chrome: the
+  // Signing in moves from the bare login route to the full chrome: the
   // chrome appears around `children`, which must not be remounted.
   it("does not remount children when sign-in switches from bare to full chrome", async () => {
     const { usePathname } = await import("next/navigation");

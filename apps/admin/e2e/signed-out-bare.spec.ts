@@ -3,7 +3,7 @@ import { loginAsDevAdmin } from "./fixtures/login";
 
 /**
  * Signed out, Studio shows only the sign-in card, like the employee chat: no
- * navigation, no top bar, no Assistant (and no Assistant socket). Signing in
+ * navigation, no top bar, no Assistant panel. Signing in
  * brings the chrome back without a reload.
  */
 test("the sign-in page is only its card, and sign-in brings the chrome back", async ({ page }) => {
@@ -22,7 +22,8 @@ test("the sign-in page is only its card, and sign-in brings the chrome back", as
   await expect(page.locator(".admin-agent-panel")).toHaveCount(0);
   await expect(page.getByText("Studio Assistant")).toHaveCount(0);
 
-  // A fresh load looks the same, and opens no Assistant socket.
+  // A fresh load looks the same. The panel is not mounted here; the socket is
+  // already refused without a token, so the socket check below is a backstop.
   sockets.length = 0;
   await page.goto("/admin/login");
   await expect(page.getByRole("button", { name: "Sign in as dev admin" })).toBeVisible();
