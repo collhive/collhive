@@ -208,7 +208,7 @@ for (const theme of ["dark", "light"] as const) {
 
     // 5. A real turn: user + assistant bubble, then DETAILED trace and DEBUG.
     mockLlm.script([{ type: "text", content: `Contrast reply ${theme}` }]);
-    await sendMessage(page, composer, "Find 45 minutes with Dana on Thursday.");
+    await sendMessage(composer, "Find 45 minutes with Dana on Thursday.");
     await expect(page.getByText(`Contrast reply ${theme}`)).toBeVisible({ timeout: 15000 });
     await sample(page, theme, "thread", failures, report);
 
@@ -243,7 +243,7 @@ for (const theme of ["dark", "light"] as const) {
     if ((await debugSwitch.getAttribute("aria-checked")) !== "true") await debugSwitch.click();
     await expect(debugSwitch).toHaveAttribute("aria-checked", "true");
     mockLlm.script([{ type: "text", content: `Contrast debug reply ${theme}` }]);
-    await sendMessage(page, composer, "And with DEBUG on?");
+    await sendMessage(composer, "And with DEBUG on?");
     await expect(page.getByText(`Contrast debug reply ${theme}`, { exact: true })).toBeVisible({
       timeout: 15000,
     });
@@ -357,7 +357,7 @@ for (const theme of ["dark", "light"] as const) {
         },
         { type: "text", content: `Contrast file reply ${theme}` },
       ]);
-      await sendMessage(page, composer, "Give me the totals as a file.");
+      await sendMessage(composer, "Give me the totals as a file.");
       await expect(page.getByRole("button", { name: /^Download totals\.csv, / })).toBeVisible({
         timeout: 20000,
       });
@@ -473,7 +473,7 @@ for (const theme of ["dark", "light"] as const) {
         await page.reload();
         await selectPersona(page, seeded[0].personaName);
         synthetic = frames;
-        await sendMessage(page, composer, `Trigger ${label}`);
+        await sendMessage(composer, `Trigger ${label}`);
         await expect(page.getByText(expected).first()).toBeVisible({ timeout: 10000 });
         await sample(page, theme, label, failures, report);
       }

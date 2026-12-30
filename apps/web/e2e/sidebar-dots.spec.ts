@@ -76,7 +76,7 @@ test.describe("sidebar dots", () => {
       await selectPersona(a, seeded.personaName);
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 150 }]);
       const composer = a.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Write the long answer.");
+      await sendMessage(composer, "Write the long answer.");
       await expect(a.getByText(/E2E Chat sidebar dots/)).toBeVisible({ timeout: 20000 });
       await rowOf(a, "Older chat").click();
 

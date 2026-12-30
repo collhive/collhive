@@ -82,7 +82,7 @@ async function ask(
 ) {
   mockLlm.script([{ type: "text", content: reply }]);
   const composer = page.getByPlaceholder("Message…");
-  await sendMessage(page, composer, "What is the plan?");
+  await sendMessage(composer, "What is the plan?");
   await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 }
 

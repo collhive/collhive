@@ -59,7 +59,7 @@ test("approve and don't ask again: no card next time, until it is revoked in Set
 
     // Turn 1: three choices, the broader approval first (the tool is not destructive).
     script(1);
-    await sendMessage(page, composer, "Teach yourself digest skill 1.");
+    await sendMessage(composer, "Teach yourself digest skill 1.");
     const card = page.getByRole("group", { name: "Approve this action?" });
     await expect(card).toBeVisible({ timeout: 20000 });
     await expect(card.getByRole("button")).toHaveText([
@@ -74,7 +74,7 @@ test("approve and don't ask again: no card next time, until it is revoked in Set
 
     // Turn 2, a new turn and new arguments: the tool runs with no card.
     script(2);
-    await sendMessage(page, composer, "Teach yourself digest skill 2.");
+    await sendMessage(composer, "Teach yourself digest skill 2.");
     await expect(page.getByText(reply(2))).toBeVisible({ timeout: 20000 });
     expect(await hasSkill(2)).toBe(true);
     await expect(page.getByRole("group", { name: "Approve this action?" })).toHaveCount(0);
@@ -94,7 +94,7 @@ test("approve and don't ask again: no card next time, until it is revoked in Set
 
     // Turn 3: the card is back.
     script(3);
-    await sendMessage(page, composer, "Teach yourself digest skill 3.");
+    await sendMessage(composer, "Teach yourself digest skill 3.");
     const again = page.getByRole("group", { name: "Approve this action?" });
     await expect(again).toBeVisible({ timeout: 20000 });
     expect(await hasSkill(3)).toBe(false);

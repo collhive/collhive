@@ -104,7 +104,7 @@ test.describe("tool-less skills answer from their instructions", () => {
       await expect(page.getByTestId("skill-picker-row")).toHaveCount(1);
       await textarea.press("Enter");
       await expect(page.getByTestId("invoked-skill-chip")).toContainText(skillName);
-      await sendMessage(page, textarea, "hi.");
+      await sendMessage(textarea, "hi.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
 
       const requests = [...mockLlm.requests()] as CapturedRequest[];
@@ -159,9 +159,11 @@ test.describe("tool-less skills answer from their instructions", () => {
 
       mockLlm.script([{ type: "text", content: reply }]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "/");
+      await textarea.fill("/");
+      await expect(page.getByTestId("skill-picker-row").first()).toBeVisible();
+      await textarea.press("Enter");
       await expect(page.getByTestId("invoked-skill-chip")).toContainText(seeded.skillDisplayName);
-      await sendMessage(page, textarea, "Use the skill, please.");
+      await sendMessage(textarea, "Use the skill, please.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
 
       const requests = [...mockLlm.requests()] as CapturedRequest[];

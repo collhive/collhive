@@ -68,7 +68,7 @@ test.describe("the model teaches the persona a skill", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Teach yourself a weekly digest skill.");
+      await sendMessage(textarea, "Teach yourself a weekly digest skill.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered exactly the one attached tool.

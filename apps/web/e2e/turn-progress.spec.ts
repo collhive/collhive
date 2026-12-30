@@ -76,7 +76,7 @@ test.describe("the running line and the turn's dot, Detailed view off", () => {
         { type: "text", content: reply, startDelayMs: 6000 },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Give me the totals as a file.");
+      await sendMessage(textarea, "Give me the totals as a file.");
 
       const bubbleColumn = page.getByTestId("assistant-bubble").locator("..");
       // While the model is still writing its answer, the line reads "Reading

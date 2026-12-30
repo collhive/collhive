@@ -59,7 +59,7 @@ test.describe("a rolling summary keeps the start of a long chat", () => {
       const composer = () => page.getByPlaceholder("Message…");
       const ask = async (text: string) => {
         // Send is enabled only once the previous turn has closed.
-        await sendMessage(page, composer(), text);
+        await sendMessage(composer(), text);
       };
 
       // --- 1. two turns that fit: no summary yet --------------------------------------

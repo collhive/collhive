@@ -66,7 +66,7 @@ test.describe("a real chat turn reaches a persona on the mock LLM", () => {
       await page.getByPlaceholder("Message…").waitFor();
 
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Please handle this for me.");
+      await sendMessage(textarea, "Please handle this for me.");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 

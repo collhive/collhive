@@ -82,7 +82,7 @@ test.describe("Continue a failed turn from where it stopped", () => {
         failure,
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Make me a weekly digest skill.");
+      await sendMessage(composer, "Make me a weekly digest skill.");
       const continueButton = page.getByRole("button", { name: "Continue", exact: true });
       await expect(continueButton).toBeVisible({ timeout: 30000 });
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
@@ -155,7 +155,7 @@ test.describe("Continue a failed turn from where it stopped", () => {
       // --- 5. a prompt that failed before any tool call offers Retry alone -------------
       mockLlm.script([failure]);
       const composer2 = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer2, "Anything else?");
+      await sendMessage(composer2, "Anything else?");
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible({
         timeout: 30000,
       });

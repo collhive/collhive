@@ -92,11 +92,7 @@ test.describe("the secret reveal box", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(
-        page,
-        textarea,
-        "Create an automation that runs when my webhook is called."
-      );
+      await sendMessage(textarea, "Create an automation that runs when my webhook is called.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The box: masked, under the answer, with the footnote.

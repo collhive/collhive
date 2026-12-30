@@ -79,7 +79,7 @@ test.describe("compacting old tool results inside one answer", () => {
         { type: "text" as const, content: reply, chunkSize: 16 },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Read all six of my notes.");
+      await sendMessage(composer, "Read all six of my notes.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 40000 });
 
       // One quiet line under the answer, in the standard view.
@@ -152,7 +152,7 @@ test.describe("compacting old tool results inside one answer", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "What skills do I have?");
+      await sendMessage(composer, "What skills do I have?");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 30000 });
       await expect(page.getByTestId("tool-results-compacted-note")).toHaveCount(0);
     } finally {

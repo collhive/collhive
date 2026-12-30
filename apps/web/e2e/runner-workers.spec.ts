@@ -70,7 +70,7 @@ test.describe("runner workers", () => {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: first, chunkSize: 8, chunkDelayMs: 60 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Answer on the worker.");
+      await sendMessage(composer, "Answer on the worker.");
       await expect(page.getByText(first)).toBeVisible({ timeout: 30000 });
       await expect(page.getByTestId("waiting-to-start")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
@@ -79,7 +79,7 @@ test.describe("runner workers", () => {
       await worker.stop();
       await expect.poll(aliveRunners, { timeout: 30000 }).toBe(0);
       mockLlm.script([{ type: "text", content: second, chunkSize: 8, chunkDelayMs: 60 }]);
-      await sendMessage(page, composer, "Answer once a runner is back.");
+      await sendMessage(composer, "Answer once a runner is back.");
       const waiting = page.getByTestId("waiting-to-start");
       await expect(waiting).toHaveText(WAITING_TEXT, { timeout: 20000 });
       // Not refused (no error), still Stop (it leaves the queue), and nothing ran it.

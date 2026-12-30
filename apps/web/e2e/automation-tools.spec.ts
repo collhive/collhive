@@ -82,7 +82,7 @@ test.describe("the model sets up and removes an automation", () => {
         { type: "text", content: createdReply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Set up a Monday 9am digest automation.");
+      await sendMessage(textarea, "Set up a Monday 9am digest automation.");
       await expect(page.getByText(createdReply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered exactly the two attached tools.
@@ -125,8 +125,7 @@ test.describe("the model sets up and removes an automation", () => {
       await page.goto("/");
       await waitForChatReady(page);
       const box = page.getByPlaceholder("Message…");
-      await box.fill("Delete that automation.");
-      await box.press("Enter");
+      await sendMessage(box, "Delete that automation.");
       await expect(page.getByText(deletedReply)).toBeVisible({ timeout: 20000 });
       expect((await client.listAutomations()).some((a) => a.id === createdId)).toBe(false);
       createdId = undefined;

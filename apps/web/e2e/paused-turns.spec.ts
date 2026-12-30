@@ -57,7 +57,7 @@ test.describe("paused chat turns", () => {
         { type: "tool_calls", calls: [{ name: "list_my_skills", arguments: { again: true } }] },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "List my skills twice.");
+      await sendMessage(composer, "List my skills twice.");
       await expect(page.getByTestId("tool-limit-prompt")).toBeVisible({ timeout: 30000 });
       await expect(page.getByText(question)).toBeVisible();
       await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible();

@@ -56,7 +56,7 @@ test.describe("the model suggests the employee's next message", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Plan my week.");
+      await sendMessage(composer, "Plan my week.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered the tool.
@@ -117,6 +117,7 @@ test.describe("the model suggests the employee's next message", () => {
       await afterReload.press("ArrowRight");
       await expect(afterReload).toHaveValue(suggestion);
       mockLlm.script([{ type: "text", content: second }]);
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
       await afterReload.press("Enter");
       await expect(page.getByText(second)).toBeVisible({ timeout: 20000 });
       await expect(page.locator("textarea.chat-input")).toHaveAttribute("placeholder", "Message…");
@@ -163,7 +164,7 @@ test.describe("the model suggests the employee's next message", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Review the plan.");
+      await sendMessage(composer, "Review the plan.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       const field = page.locator("textarea.chat-input");

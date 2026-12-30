@@ -37,7 +37,7 @@ test.describe("reload during a running turn", () => {
       // ~20 s of streaming (10 characters every 150 ms): time to reload in the middle.
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 150 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Write the long answer.");
+      await sendMessage(composer, "Write the long answer.");
       await expect(page.getByText(head)).toBeVisible({ timeout: 20000 });
       // Some of the answer is on screen - a few seconds in, not at its end.
       await page.waitForTimeout(1500);

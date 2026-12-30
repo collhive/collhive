@@ -30,7 +30,7 @@ test("check an answer: the button, the verdict, the issues and the reload", asyn
     await waitForChatReady(page);
     mockLlm.script([{ type: "text", content: answer }]);
     const composer = page.getByPlaceholder("Message…");
-    await sendMessage(page, composer, "What is the capital of Australia?");
+    await sendMessage(composer, "What is the capital of Australia?");
     const bubble = page.getByTestId("assistant-bubble");
     await expect(bubble.getByText(answer)).toBeVisible({ timeout: 20000 });
 

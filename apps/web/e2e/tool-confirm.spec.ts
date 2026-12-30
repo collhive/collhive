@@ -66,7 +66,7 @@ test.describe("the assistant asks before it runs a write tool", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Teach yourself a weekly digest skill.");
+      await sendMessage(composer, "Teach yourself a weekly digest skill.");
 
       // The turn pauses on the card; nothing has run and nothing is answered yet.
       const card = page.getByRole("group", { name: "Approve this action?" });
@@ -137,7 +137,7 @@ test.describe("the assistant asks before it runs a write tool", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Teach yourself a weekly digest skill.");
+      await sendMessage(composer, "Teach yourself a weekly digest skill.");
 
       const card = page.getByRole("group", { name: "Approve this action?" });
       await expect(card).toBeVisible({ timeout: 20000 });

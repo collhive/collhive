@@ -76,7 +76,7 @@ test.describe("the model asks the employee to choose", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Update the contract.");
+      await sendMessage(composer, "Update the contract.");
 
       // The turn pauses on the card; nothing is answered yet.
       const card = page.getByRole("group", { name: question });
@@ -159,7 +159,7 @@ test.describe("the model asks the employee to choose", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Should I proceed?");
+      await sendMessage(composer, "Should I proceed?");
 
       const card = page.getByRole("group", { name: question });
       await expect(card).toBeVisible({ timeout: 20000 });

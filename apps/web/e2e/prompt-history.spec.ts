@@ -38,7 +38,7 @@ test.describe("prompt history in the composer", () => {
         [second, `E2E Chat history reply two ${suffix}`],
       ]) {
         mockLlm.script([{ type: "text", content: reply }]);
-        await sendMessage(page, field, prompt);
+        await sendMessage(field, prompt);
         await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
       }
 

@@ -36,13 +36,13 @@ test.describe("an unreadable stored message does not stop the conversation", () 
       const composer = page.getByPlaceholder("Message…");
       await selectPersona(page, seeded.personaName);
       mockLlm.script([{ type: "text", content: firstReply }]);
-      await sendMessage(page, composer, "First readable question");
+      await sendMessage(composer, "First readable question");
       await expect(page.getByText(firstReply)).toBeVisible({ timeout: 20000 });
 
       mockLlm.script([
         { type: "error", status: 400, message: "mock provider refused the request" },
       ]);
-      await sendMessage(page, composer, "Second question");
+      await sendMessage(composer, "Second question");
       await expect(page.getByRole("button", { name: "Retry" })).toBeVisible({ timeout: 30000 });
 
       // Damage the first answer (sequence 2) and the second prompt (sequence 3):

@@ -80,7 +80,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
       // instead of failing it: "Needs your desktop", with Stop.
       mockLlm.script([{ type: "tool_calls", calls: [{ name: "lookup_account", arguments: {} }] }]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Look up the Meridian account.");
+      await sendMessage(textarea, "Look up the Meridian account.");
       await expect(page.getByText(/Needs your desktop/)).toBeVisible({ timeout: 20000 });
 
       // No routing call: the persona's own run made the one request, and it
@@ -139,7 +139,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
 
       mockLlm.script([{ type: "text", content: replyText, chunkSize: 12, chunkDelayMs: 120 }]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Tell me about the Meridian account.");
+      await sendMessage(textarea, "Tell me about the Meridian account.");
 
       // Progressive rendering: while no `response` frame has arrived, the page
       // already shows the answer's first part (the backend holds back its first
@@ -223,7 +223,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
       await expect(chip).toContainText(personaB.personaName);
 
       mockLlm.script([{ type: "text", content: skillReply }]);
-      await sendMessage(page, textarea, "Summarise the renewal.");
+      await sendMessage(textarea, "Summarise the renewal.");
       await expect(page.getByText(skillReply)).toBeVisible({ timeout: 15000 });
       await expect(chip).toHaveCount(0);
 
@@ -246,7 +246,7 @@ test.describe("a persona runs with its attached tools; skills are invoked", () =
         },
         { type: "text", content: routedReply },
       ]);
-      await sendMessage(page, textarea, "And who owns it?");
+      await sendMessage(textarea, "And who owns it?");
       await expect(page.getByText(routedReply)).toBeVisible({ timeout: 15000 });
       const turn2 = ([...mockLlm.requests()] as CapturedRequest[]).slice(turn1.length);
       expect(turn2).toHaveLength(2);

@@ -59,7 +59,7 @@ test("two personas answer one message in turn, one bubble each", async ({ page }
     await selectPersona(page, personaB.personaName);
 
     const textarea = page.getByPlaceholder("Message…");
-    await sendMessage(page, textarea, "Plan the launch and cost it.");
+    await sendMessage(textarea, "Plan the launch and cost it.");
 
     await expect(page.getByText(alphaAnswer)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(betaAnswer)).toBeVisible({ timeout: 15000 });

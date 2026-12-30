@@ -78,7 +78,7 @@ test.describe("consult_persona handoff renders in the chat UI", () => {
       await selectPersona(page, personaB.personaName);
 
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Where do we stand on the Meridian renewal?");
+      await sendMessage(textarea, "Where do we stand on the Meridian renewal?");
 
       await expect(page.getByText(finalAnswer)).toBeVisible({ timeout: 15000 });
 
@@ -167,7 +167,7 @@ test.describe("consult_persona handoff renders in the chat UI", () => {
       await selectPersona(page, personaC.personaName);
 
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Just a simple question.");
+      await sendMessage(textarea, "Just a simple question.");
 
       await expect(page.getByText("No consult needed for this one.")).toBeVisible({
         timeout: 15000,

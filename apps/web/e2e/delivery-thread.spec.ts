@@ -123,7 +123,7 @@ test.describe("delivery thread", () => {
         { type: "text", content: replyText },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Which of these has an open support ticket?");
+      await sendMessage(textarea, "Which of these has an open support ticket?");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
       expect(mockLlm.requests().length).toBe(2);

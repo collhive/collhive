@@ -36,7 +36,7 @@ for (const theme of ["light", "dark"] as const) {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: answer, chunkSize: 24 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, question);
+      await sendMessage(composer, question);
 
       const bubble = page.getByTestId("assistant-bubble");
       await expect(bubble.getByRole("heading", { name: `Plan ${suffix}` })).toBeVisible({

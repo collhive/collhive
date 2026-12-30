@@ -98,7 +98,7 @@ test.describe("route by persona", () => {
       mockLlm.script([{ type: "text", content: replyText }]);
 
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Can you look into this for me?");
+      await sendMessage(textarea, "Can you look into this for me?");
 
       // A real reply renders.
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });

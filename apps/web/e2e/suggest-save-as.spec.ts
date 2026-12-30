@@ -71,7 +71,7 @@ test.describe("the model offers to save what just happened", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Build me the weekly report.");
+      await sendMessage(composer, "Build me the weekly report.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 
       // The model was offered both attached tools.
@@ -161,7 +161,7 @@ test.describe("the model offers to save what just happened", () => {
         { type: "text", content: reply },
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Prepare the Monday digest.");
+      await sendMessage(composer, "Prepare the Monday digest.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
       await expect(page.getByTestId("save-as-chip-use")).toHaveText("Automate this");
 

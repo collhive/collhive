@@ -57,7 +57,7 @@ test.describe("formatted answers", () => {
 
       mockLlm.script([{ type: "text", content: answer, chunkSize: 24 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Give me a **report**.");
+      await sendMessage(composer, "Give me a **report**.");
 
       const bubble = page.getByTestId("assistant-bubble");
       await expect(bubble.getByRole("heading", { name: `Q3 summary ${suffix}` })).toBeVisible({

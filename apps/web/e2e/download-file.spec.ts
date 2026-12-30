@@ -68,7 +68,7 @@ test.describe("download_file hands the user a file card", () => {
         { type: "text", content: reply },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await sendMessage(page, textarea, "Give me the totals as a file.");
+      await sendMessage(textarea, "Give me the totals as a file.");
 
       await expect(page.getByText(reply)).toBeVisible({ timeout: 20000 });
 

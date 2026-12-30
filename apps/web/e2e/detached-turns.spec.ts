@@ -47,7 +47,7 @@ test.describe("detached chat turns", () => {
 
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 150 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Write the long answer.");
+      await sendMessage(composer, "Write the long answer.");
       // The answer has started to arrive, and Stop is offered in Send's place.
       await expect(page.getByText(/E2E Chat detached/)).toBeVisible({ timeout: 20000 });
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
@@ -107,7 +107,7 @@ test.describe("detached chat turns", () => {
       // --- 1. Stop while the answer is being written -----------------------------------
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 200 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Write the long answer.");
+      await sendMessage(composer, "Write the long answer.");
       await expect(page.getByText(lead, { exact: false })).toBeVisible({ timeout: 20000 });
       await page.getByRole("button", { name: "Stop", exact: true }).click();
 

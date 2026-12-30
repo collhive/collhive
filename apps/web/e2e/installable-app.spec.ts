@@ -102,7 +102,7 @@ test.describe("the service worker keeps no user data", () => {
       await selectPersona(page, seeded.personaName);
       const composer = page.getByPlaceholder("Message…");
       await composer.waitFor();
-      await sendMessage(page, composer, "Hello from the installed app.");
+      await sendMessage(composer, "Hello from the installed app.");
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 
       // Only hashed static assets and the offline page are on the device.

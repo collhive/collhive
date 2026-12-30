@@ -66,7 +66,7 @@ test.describe("the bus across two backends", () => {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 200 }]);
       const composer = page.getByPlaceholder("Message…");
-      await sendMessage(page, composer, "Write the long answer.");
+      await sendMessage(composer, "Write the long answer.");
       await expect(page.getByText(lead, { exact: false })).toBeVisible({ timeout: 20000 });
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 
