@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# scripts/test-collhive-sh.sh — exercises collhive.sh (`update`, and `install`) and the
-# update.sh stand-in end to end with --dry-run and --assets-dir, against fake deployment
+# scripts/test-collhive-sh.sh — exercises collhive.sh (`update`, and `install`) end to end with --dry-run and --assets-dir, against fake deployment
 # directories and a stub docker/curl on PATH (a shell function recording every call). No
 # bats dependency, plain bash -- each test is a function; a PASS/FAIL tally prints at the
 # end and the script exits 1 if anything failed.
@@ -18,10 +17,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 COLLHIVE_SH="$REPO_ROOT/collhive.sh"
-STANDIN_SH="$REPO_ROOT/update.sh"
 
 [[ -f "$COLLHIVE_SH" ]] || { echo "FATAL: $COLLHIVE_SH not found" >&2; exit 1; }
-[[ -f "$STANDIN_SH" ]] || { echo "FATAL: $STANDIN_SH not found" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -85,6 +82,11 @@ assert_no_glob_match() {
   local pattern="$1" what="$2"
   compgen -G "$pattern" > /dev/null && fail "$what: expected no file matching $pattern"
   return 0
+}
+
+# The one header line: "CollHive update: <running> -> <target>" (an arrow or "->" by locale).
+assert_header() {  # $1 = output, $2 = running version, $3 = target version, $4 = what
+  grep -Eq "^CollHive update: ${2//./\\.} (→|->) ${3//./\\.}( \(QA\))?\$" <<<"$1" || fail "$4: expected the header 'CollHive update: $2 -> $3' in the output"
 }
 
 # --- fake command bins -----------------------------------------------------------------------
@@ -151,6 +153,7 @@ set -euo pipefail
 dir="${DOCKER_STUB_DIR:?DOCKER_STUB_DIR not set}"
 mkdir -p "$dir"
 printf '%s\n' "$*" >> "$dir/calls.log"
+[[ -z "${ORDER_LOG:-}" ]] || printf 'docker %s\n' "$*" >> "$ORDER_LOG"
 
 # `docker info` (the install preflight): fails when $dir/info-fail exists, printing that
 # file's text on stderr, like the real client's "permission denied ..." / "Cannot connect".
@@ -282,6 +285,11 @@ if [[ "${1:-}" == "compose" ]]; then
         printf '%s\n' "$status"
         exit 0
       fi
+      # `ps --format '{{.Service}}|{{.State}}|{{.Health}}'`: the lines of $dir/services-status.
+      if [[ "$ps_format" == '{{.Service}}|{{.State}}|{{.Health}}' ]]; then
+        [[ -f "$dir/services-status" ]] && cat "$dir/services-status"
+        exit 0
+      fi
       printf 'NAME  IMAGE  STATUS\n'
       exit 0
       ;;
@@ -319,11 +327,14 @@ if [[ "${1:-}" == "compose" ]]; then
       exit 0
       ;;
     pull)
+      [[ -f "$dir/pull-sleep" ]] && sleep "$(cat "$dir/pull-sleep")"
       [[ -f "$dir/pull-fail" ]] && exit 1
+      printf '[+] Pulling 3/3\n ✔ backend Pulled\n'
       exit 0
       ;;
     up)
       [[ -f "$dir/up-fail" ]] && exit 1
+      printf '[+] Running 4/4\n ✔ Container collhive-backend-1  Started\n'
       exit 0
       ;;
     logs)
@@ -411,6 +422,7 @@ dir="${CURL_STUB_DIR:?CURL_STUB_DIR not set}"
 rel="${RELEASE_STUB_DIR:?RELEASE_STUB_DIR not set}"
 mkdir -p "$dir"
 printf '%s\n' "$*" >> "$dir/calls.log"
+[[ -z "${ORDER_LOG:-}" ]] || printf 'curl %s\n' "$*" >> "$ORDER_LOG"
 args=("$@")
 out="" want_code=false hdr=""
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -460,7 +472,7 @@ case "$url" in
     api_reply 200 "{\"assets\": [${assets%,}], \"body\": $body}"
     ;;
   https://github.com/collhive/collhive/releases/download/*)
-    # The update.sh stand-in's own download of collhive.sh / SHA256SUMS: .../download/<tag>/<name>
+    # A direct download of collhive.sh / SHA256SUMS: .../download/<tag>/<name>
     path="${url#https://github.com/collhive/collhive/releases/download/}"
     [[ -f "$rel/releases/$path" ]] || exit 22
     cp "$rel/releases/$path" "$out"
@@ -500,6 +512,7 @@ dir="${CHOWN_STUB_DIR:?CHOWN_STUB_DIR not set}"
 mkdir -p "$dir"
 printf 'chown %s
 ' "$*" >> "$dir/calls.log"
+[[ -z "${ORDER_LOG:-}" ]] || printf 'chown %s\n' "$*" >> "$ORDER_LOG"
 [[ -f "$dir/chown-fail" ]] && exit 1
 exit 0
 STUB
@@ -514,7 +527,10 @@ dir="${CHOWN_STUB_DIR:?CHOWN_STUB_DIR not set}"
 mkdir -p "$dir"
 printf 'sudo %s
 ' "$*" >> "$dir/calls.log"
+[[ -z "${ORDER_LOG:-}" ]] || printf 'sudo %s\n' "$*" >> "$ORDER_LOG"
 [[ -f "$dir/sudo-fail" ]] && exit 1
+# `sudo-n-fail`: only the non-interactive form (-n) fails, as with a password-protected sudo.
+[[ -f "$dir/sudo-n-fail" && "${1:-}" == -n ]] && exit 1
 # `sudo [-n] mkdir -p DIR` really makes DIR (a harness case's stand-in for a root-made folder).
 args=("$@"); [[ "${args[0]:-}" == -n ]] && args=("${args[@]:1}")
 if [[ "${args[0]:-}" == mkdir && -f "$dir/sudo-makes-dirs" ]]; then
@@ -647,10 +663,6 @@ DOMAIN=chat.example.com
 ADMIN_DOMAIN=admin.example.com
 PGCRYPTO_KEY=
 EOF
-cat > "$FIXTURES/assets-v1/update.sh" <<'EOF'
-#!/usr/bin/env bash
-echo "FIXTURE-UPDATE-SH-v1"
-EOF
 cat > "$FIXTURES/assets-v1/collhive.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "FIXTURE-COLLHIVE-SH-v1"
@@ -676,10 +688,6 @@ admin.example.com {
 }
 # V2: reverse_proxy admin:3000 -> adminportal:3000 (simulated rename)
 EOF
-cat > "$FIXTURES/assets-v2/update.sh" <<'EOF'
-#!/usr/bin/env bash
-echo "FIXTURE-UPDATE-SH-v2"
-EOF
 cat > "$FIXTURES/assets-v2/collhive.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "FIXTURE-COLLHIVE-SH-v2"
@@ -694,11 +702,9 @@ EOF
 mkdir -p "$FIXTURES/rp-v1" "$FIXTURES/rp-v2"
 cp "$FIXTURES/assets-v1/docker-compose.yml" "$FIXTURES/rp-v1/docker-compose.yml"
 cp "$FIXTURES/assets-v1/env.example" "$FIXTURES/rp-v1/env.example"
-cp "$FIXTURES/assets-v1/update.sh" "$FIXTURES/rp-v1/update.sh"
 cp "$FIXTURES/assets-v1/collhive.sh" "$FIXTURES/rp-v1/collhive.sh"
 cp "$FIXTURES/assets-v2/docker-compose.yml" "$FIXTURES/rp-v2/docker-compose.yml"
 cp "$FIXTURES/assets-v2/env.example" "$FIXTURES/rp-v2/env.example"
-cp "$FIXTURES/assets-v2/update.sh" "$FIXTURES/rp-v2/update.sh"
 cp "$FIXTURES/assets-v2/collhive.sh" "$FIXTURES/rp-v2/collhive.sh"
 cat > "$FIXTURES/rp-v1/Caddyfile" <<'EOF'
 chat.example.com {
@@ -724,8 +730,14 @@ EOF
 # Every fixture release carries a SHA256SUMS over its assets, like a real release, so the
 # checksum step runs (and passes) in every case; a test that wants a release without one, or
 # with a wrong one, rewrites it itself.
-write_sums() {  # $1 = a directory holding the five assets
-  (cd "$1" && sha256sum docker-compose.yml Caddyfile env.example update.sh collhive.sh > SHA256SUMS)
+# Like a real release, it also carries the retired update.sh shim that older collhive.sh versions
+# still require; the current one neither downloads nor lists it.
+write_sums() {  # $1 = a directory holding the assets
+  # shellcheck disable=SC2016  # the shim's own text, quoted on purpose
+  printf '%s\n' '#!/usr/bin/env bash' \
+    '# Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.' \
+    'exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"' > "$1/update.sh"
+  (cd "$1" && sha256sum docker-compose.yml Caddyfile env.example collhive.sh update.sh > SHA256SUMS)
 }
 for fixture in assets-v1 assets-v2 rp-v1 rp-v2; do write_sums "$FIXTURES/$fixture"; done
 
@@ -745,6 +757,7 @@ new_case() {
   export CURL_STUB_DIR="$case_dir/curl-stub"
   export CHOWN_STUB_DIR="$case_dir/chown-stub"
   export MISC_STUB_DIR="$case_dir/misc-stub"
+  export ORDER_LOG="$case_dir/order.log"
   # The memory `install` reads (default 16 GB), and the terminal it would ask on (none: the
   # cases that need one say so; --non-interactive must never open it).
   export PROC_MEMINFO="$case_dir/meminfo"
@@ -762,13 +775,13 @@ seed_release() {
   local tag="$1" fixture_dir="$2"
   mkdir -p "$RELEASE_STUB_DIR/releases/$tag"
   local name
-  for name in docker-compose.yml Caddyfile env.example update.sh collhive.sh SHA256SUMS; do
+  for name in docker-compose.yml Caddyfile env.example collhive.sh update.sh SHA256SUMS; do
     [[ -f "$fixture_dir/$name" ]] && cp "$fixture_dir/$name" "$RELEASE_STUB_DIR/releases/$tag/$name"
   done
 }
 
 # Populates a deploy dir with .env / docker-compose.yml (backend image tag $2) / Caddyfile
-# ($3, default a stock one) / copies of the REAL collhive.sh and the update.sh stand-in
+# ($3, default a stock one) / copies of the REAL collhive.sh
 # (never the repo originals -- a successful non-dry-run self-update must never be able to
 # touch a committed file). Also
 # seeds a matching RELEASE_STUB_DIR "previous release" fixture for v$2 (no-sidecar path
@@ -803,16 +816,14 @@ EOF
     cp "$FIXTURES/assets-v1/Caddyfile" "$dir/Caddyfile"
   fi
   cp "$COLLHIVE_SH" "$dir/collhive.sh"
-  cp "$STANDIN_SH" "$dir/update.sh"
-  chmod +x "$dir/collhive.sh" "$dir/update.sh"
+  chmod +x "$dir/collhive.sh"
 
   mkdir -p "$RELEASE_STUB_DIR/releases/v$backend_tag"
   cp "$dir/Caddyfile" "$RELEASE_STUB_DIR/releases/v$backend_tag/Caddyfile"
 }
 
 # Runs the deploy dir's OWN copy (never the repo original) with the given args -- through
-# `./collhive.sh update` when ENTRY_MODE=collhive, through the `./update.sh` stand-in when
-# ENTRY_MODE=standin (the whole update suite runs once in each mode) --
+# `./collhive.sh update` --
 # capturing combined stdout+stderr into $OUT and the exit code into $CODE.
 # Leading KEY=VALUE arguments (before the first real update.sh arg) are exported ONLY for
 # this one invocation's subshell -- never mutating this harness's own environment -- so a
@@ -836,13 +847,15 @@ run_update() {
   CODE=$?
 }
 
-# ENTRY_MODE / ENTRY_CMD: how run_update starts the script under test (set by the loop at
+# ENTRY_CMD: how run_update starts the script under test (set by the loop at
 # the bottom). ENTRY_LABEL prefixes each case's name in the output.
-ENTRY_MODE="collhive"
-ENTRY_CMD=(./collhive.sh update)
+
+ENTRY_CMD=(./collhive.sh update --verbose)
 ENTRY_LABEL=""
 
 run_test() {
+  # TEST_ONLY="name another_name": run just those cases (a shortcut while working on them).
+  if [[ -n "${TEST_ONLY:-}" && " $TEST_ONLY " != *" $1 "* ]]; then return 0; fi
   CURRENT_TEST="${ENTRY_LABEL}$1"
   local before_fail=$FAIL_COUNT
   "$1"
@@ -867,8 +880,6 @@ test_resolve_prod_version() {
   run_update "$dir"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Current: 0.4.0" "current version line"
-  assert_contains "$OUT" "Target:  0.4.0" "target version line"
   assert_contains "$OUT" "Already on 0.4.0" "short-circuit message"
   assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/latest" "prod resolves through releases/latest"
   assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log")" "per_page" "prod resolution must not list releases"
@@ -894,7 +905,7 @@ test_resolve_explicit_version_no_release_lookup() {
   run_update "$dir" v0.6.0   # leading "v" must be stripped
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Target:  0.6.0" "explicit version used verbatim (v-stripped)"
+  assert_not_contains "$OUT" "CollHive update:" "an up-to-date deployment prints no header"
   assert_contains "$OUT" "Already on 0.6.0" "short-circuit message"
   assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "releases/latest" "explicit version must not look up the latest release"
   assert_not_contains "$(cat "$CURL_STUB_DIR/calls.log" 2>/dev/null || true)" "per_page" "explicit version must not list releases"
@@ -984,7 +995,7 @@ test_already_current_but_crash_looping_does_not_short_circuit() {
   run_update "$dir" 1.0.0
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "WARNING: the backend container's state is 'restarting'" "should name the crash-looping state"
+  assert_contains "$(with_log "$dir")" "WARNING: the backend container's state is 'restarting'" "should name the crash-looping state"
   assert_not_contains "$OUT" "Already on 1.0.0 -- nothing to do" "a crash-looping backend must never be reported as already current"
   assert_file_contains "$DOCKER_STUB_DIR/calls.log" "up -d --remove-orphans" "should proceed to actually bring the stack up"
 }
@@ -1018,7 +1029,7 @@ test_backup_taken_by_default() {
   dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
   [[ -n "$dump" ]] || { fail "backup dump file not found under $dir/backups"; return; }
   assert_file_contains "$dump" "CUSTOM DUMP CONTENT" "dump file should hold pg_dump's stdout"
-  assert_contains "$OUT" "REMINDER" "backup step should print the key-custody reminder"
+  assert_contains "$(with_log "$dir")" "REMINDER" "backup step should print the key-custody reminder"
   find "$dir/backups" -name '*.tmp' | while read -r f; do fail "leftover .tmp dump file: $f"; done
 }
 
@@ -1058,13 +1069,13 @@ test_stopped_stack_starts_postgres_for_backup() {
   run_update "$dir"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "postgres is not running; starting it for the backup." "should name the real cause, not blame pg_dump"
-  assert_contains "$OUT" "postgres is now running and healthy" "should confirm it came up"
+  assert_contains "$(with_log "$dir")" "postgres is not running; starting it for the backup." "should name the real cause, not blame pg_dump"
+  assert_contains "$(with_log "$dir")" "postgres is now running and healthy" "should confirm it came up"
   local dump
   dump=$(find "$dir/backups" -name collhive.dump 2>/dev/null | head -n1)
   [[ -n "$dump" ]] || { fail "backup dump file not found under $dir/backups"; return; }
   assert_file_contains "$dump" "CUSTOM DUMP CONTENT" "the dump should still have been taken, after postgres came up"
-  assert_contains "$OUT" "Now running 2.0.0" "the update itself should still succeed"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update itself should still succeed"
 
   # Order of calls: state check -> start -> health poll -> the dump's own exec -> pull -> the
   # final "up -d --remove-orphans" that brings the rest of the stack up.
@@ -1120,7 +1131,7 @@ test_no_backup_flag_with_stopped_stack_proceeds_without_starting_postgres() {
   assert_eq "$CODE" "0" "exit code -- --no-backup must proceed even with postgres stopped"
   assert_file_absent "$dir/backups" "--no-backup must not create a backups dir"
   assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d postgres" "--no-backup must not start postgres even when it's stopped"
-  assert_contains "$OUT" "Now running 2.0.0" "the update should still proceed to bring the (whole) stack up"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update should still proceed to bring the (whole) stack up"
 }
 
 test_running_stack_backup_does_not_start_postgres_regression() {
@@ -1196,8 +1207,7 @@ postgres
   assert_contains "$OUT" "ambiguous site definition: chat.example.com" "should surface caddy's OWN log excerpt, not just the backend's"
   assert_contains "$OUT" "UPDATE FAILED. To roll back:" "must count as a health failure -- same rollback block as any other"
   local content
-  content=$(cat "$dir/update.sh" "$dir/collhive.sh")
-  assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+  content=$(cat "$dir/collhive.sh")
   assert_not_contains "$content" "FIXTURE-COLLHIVE-SH" "collhive.sh must NOT self-update on failure"
 }
 
@@ -1216,7 +1226,7 @@ postgres
   run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Now running 2.0.0" "should succeed all the way through with caddy running"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "should succeed all the way through with caddy running"
   assert_not_contains "$OUT" "Caddy is not running" "must not claim a failure when caddy IS running"
 }
 
@@ -1373,10 +1383,10 @@ test_caddy_deliberately_stopped_before_update_skips_gate() {
   run_update "$dir"
 
   assert_eq "$CODE" "0" "exit code -- a caddy the operator had already stopped on purpose must not fail the WHOLE update just because it's still down"
-  assert_contains "$OUT" "caddy was not running before this update started" "should log why it's skipping"
-  assert_contains "$OUT" "treating that as deliberate" "should name the reasoning"
+  assert_contains "$(with_log "$dir")" "caddy was not running before this update started" "should log why it's skipping"
+  assert_contains "$(with_log "$dir")" "treating that as deliberate" "should name the reasoning"
   assert_not_contains "$OUT" "Caddy is not running" "must never reach the failure branch at all"
-  assert_contains "$OUT" "Now running 2.0.0" "the update itself should still succeed"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update itself should still succeed"
 }
 
 test_caddy_new_service_never_starting_still_fails() {
@@ -1481,7 +1491,7 @@ test_env_key_warning() {
   run_update "$dir"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "should warn about the new env.example key"
+  assert_contains "$(with_log "$dir")" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "should warn about the new env.example key"
   assert_not_contains "$OUT" "New variable in this release's env.example, not present in .env: PGCRYPTO_KEY" "must not warn about a key already present in .env"
 }
 
@@ -1627,11 +1637,11 @@ EOF
   run_update "$dir"
 
   assert_eq "$CODE" "0" "a probe failure must NOT fail the update by default"
-  assert_contains "$OUT" "WARNING: could not reach https://chat.example.com/ through Caddy" "should name the unreachable hostname"
-  assert_contains "$OUT" "likely causes" "should explain the likely (often benign) causes"
-  assert_contains "$OUT" "Now running 2.0.0" "the upgrade itself should still be reported as successful"
+  assert_contains "$(with_log "$dir")" "WARNING: could not reach https://chat.example.com/ through Caddy" "should name the unreachable hostname"
+  assert_contains "$(with_log "$dir")" "likely causes" "should explain the likely (often benign) causes"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the upgrade itself should still be reported as successful"
   assert_not_contains "$OUT" "UPDATE FAILED" "must not print the rollback block for an advisory-only probe failure"
-  assert_file_contains "$dir/update.sh" "FIXTURE-UPDATE-SH-v2" "self-update should still happen -- the probe failing must not block it"
+  assert_file_contains "$dir/collhive.sh" "FIXTURE-COLLHIVE-SH-v2" "self-update should still happen -- the probe failing must not block it"
 }
 
 test_strict_probe_makes_probe_failure_fatal() {
@@ -1868,10 +1878,10 @@ test_health_degraded_then_ok() {
   # a real second by the time this line is logged, making it "[1s/...]" instead of
   # "[0s/...]" -- correctness here is "a degraded poll was logged, then ok", never the
   # exact wall-clock figure attached to it.
-  assert_contains "$OUT" "backend health: degraded" "should log the first degraded poll"
-  assert_contains "$OUT" "backend health: ok" "should eventually see ok"
-  assert_contains "$OUT" "backend is healthy" "should report healthy"
-  assert_contains "$OUT" "Now running 2.0.0" "should report the version now running"
+  assert_contains "$(with_log "$dir")" "backend health: degraded" "should log the first degraded poll"
+  assert_contains "$(with_log "$dir")" "backend health: ok" "should eventually see ok"
+  assert_contains "$(with_log "$dir")" "backend is healthy" "should report healthy"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "should report the version now running"
 }
 
 test_health_extends_on_migration_in_progress() {
@@ -1898,8 +1908,8 @@ test_health_extends_on_migration_in_progress() {
   run_update "$dir" HEALTH_MAX_SECONDS=1 2.0.0 --assets-dir "$FIXTURES/assets-v2"
 
   assert_eq "$CODE" "0" "exit code -- should have extended the window instead of giving up"
-  assert_contains "$OUT" "extending the health window" "should log that it extended the deadline"
-  assert_contains "$OUT" "backend is healthy" "should eventually succeed"
+  assert_contains "$(with_log "$dir")" "extending the health window" "should log that it extended the deadline"
+  assert_contains "$(with_log "$dir")" "backend is healthy" "should eventually succeed"
 }
 
 test_health_failure_prints_logs_and_rollback() {
@@ -1920,8 +1930,7 @@ test_health_failure_prints_logs_and_rollback() {
   assert_contains "$OUT" "RuntimeError: Cannot add the personas.name uniqueness index" "should surface the backend's own log tail (migration refusal)"
   assert_contains "$OUT" "UPDATE FAILED. To roll back:" "should print the rollback block"
   local content
-  content=$(cat "$dir/update.sh" "$dir/collhive.sh")
-  assert_not_contains "$content" "FIXTURE-UPDATE-SH" "update.sh must NOT self-update on failure"
+  content=$(cat "$dir/collhive.sh")
   assert_not_contains "$content" "FIXTURE-COLLHIVE-SH" "collhive.sh must NOT self-update on failure"
 }
 
@@ -1946,8 +1955,8 @@ test_downgrade_allowed_with_flag() {
   run_update "$dir" 1.0.0 --allow-downgrade
 
   assert_eq "$CODE" "0" "exit code -- --allow-downgrade should let it proceed"
-  assert_contains "$OUT" "--allow-downgrade: installing 1.0.0 over the newer 2.0.0 anyway" "should log that it's overriding the guard"
-  assert_contains "$OUT" "Now running 1.0.0" "should have actually installed the older version"
+  assert_contains "$(with_log "$dir")" "--allow-downgrade: installing 1.0.0 over the newer 2.0.0 anyway" "should log that it's overriding the guard"
+  assert_contains "$OUT" "CollHive 1.0.0 is running." "should have actually installed the older version"
 }
 
 test_self_update_only_on_success() {
@@ -1959,7 +1968,6 @@ test_self_update_only_on_success() {
   run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_file_contains "$dir/update.sh" "FIXTURE-UPDATE-SH-v2" "update.sh should have been replaced with the fetched copy on success"
   assert_file_contains "$dir/collhive.sh" "FIXTURE-COLLHIVE-SH-v2" "collhive.sh should have been replaced with the fetched copy on success"
 }
 
@@ -1972,7 +1980,7 @@ test_dry_run_touches_nothing() {
   local before_compose before_caddy before_update_sh
   before_compose=$(cksum < "$dir/docker-compose.yml")
   before_caddy=$(cksum < "$dir/Caddyfile")
-  before_update_sh=$(cat "$dir/update.sh" "$dir/collhive.sh" | cksum)
+  before_update_sh=$(cksum < "$dir/collhive.sh")
 
   run_update "$dir" --dry-run
 
@@ -1980,7 +1988,7 @@ test_dry_run_touches_nothing() {
   assert_contains "$OUT" "[dry-run]" "should print dry-run notes"
   assert_eq "$(cksum < "$dir/docker-compose.yml")" "$before_compose" "dry-run must not touch the compose file"
   assert_eq "$(cksum < "$dir/Caddyfile")" "$before_caddy" "dry-run must not touch the Caddyfile"
-  assert_eq "$(cat "$dir/update.sh" "$dir/collhive.sh" | cksum)" "$before_update_sh" "dry-run must not self-update"
+  assert_eq "$(cksum < "$dir/collhive.sh")" "$before_update_sh" "dry-run must not self-update"
   assert_no_glob_match "$dir/docker-compose.yml.bak.*" "dry-run must not create any .bak file"
   assert_file_absent "$dir/backups" "dry-run must not create a backups dir"
   assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log" 2>/dev/null || true)" "up -d" "dry-run must never actually run docker compose up"
@@ -1997,8 +2005,7 @@ test_dry_run_with_assets_dir_previews_real_diff() {
   run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2" --dry-run
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Current: 1.0.0" "current version should still be reported"
-  assert_contains "$OUT" "Target:  2.0.0" "target version is known immediately (explicit, no network)"
+  assert_header "$OUT" 1.0.0 2.0.0 "both versions are known immediately (explicit, no network)"
   assert_no_glob_match "$dir/docker-compose.yml.bak.*" "dry-run + assets-dir must still not mutate anything"
 }
 
@@ -2006,8 +2013,7 @@ test_missing_required_files_preflight() {
   new_case; local dir="$CASE_DEPLOY_DIR"
   mkdir -p "$dir"
   cp "$COLLHIVE_SH" "$dir/collhive.sh"
-  cp "$STANDIN_SH" "$dir/update.sh"
-  chmod +x "$dir/collhive.sh" "$dir/update.sh"
+  chmod +x "$dir/collhive.sh"
   # No docker-compose.yml, no .env, no Caddyfile.
 
   run_update "$dir"
@@ -2027,7 +2033,6 @@ test_env_example_asset_renamed_by_github_is_found() {
   mkdir -p "$RELEASE_STUB_DIR/releases/v2.0.0"
   cp "$FIXTURES/assets-v2/docker-compose.yml" "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
   cp "$FIXTURES/assets-v2/Caddyfile" "$RELEASE_STUB_DIR/releases/v2.0.0/Caddyfile"
-  cp "$FIXTURES/assets-v2/update.sh" "$RELEASE_STUB_DIR/releases/v2.0.0/update.sh"
   cp "$FIXTURES/assets-v2/env.example" "$RELEASE_STUB_DIR/releases/v2.0.0/default.env.example"
   printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
   echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
@@ -2035,7 +2040,7 @@ test_env_example_asset_renamed_by_github_is_found() {
   run_update "$dir"
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "warn_new_env_keys must still fire even though the real asset was named default.env.example"
+  assert_contains "$(with_log "$dir")" "New variable in this release's env.example, not present in .env: NEWLY_ADDED_KEY" "warn_new_env_keys must still fire even though the real asset was named default.env.example"
 }
 
 test_missing_required_asset_dies_loudly() {
@@ -2045,7 +2050,6 @@ test_missing_required_asset_dies_loudly() {
   # missing a REQUIRED asset (Caddyfile). Must not silently proceed.
   mkdir -p "$RELEASE_STUB_DIR/releases/v2.0.0"
   cp "$FIXTURES/assets-v2/docker-compose.yml" "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
-  cp "$FIXTURES/assets-v2/update.sh" "$RELEASE_STUB_DIR/releases/v2.0.0/update.sh"
   cp "$FIXTURES/assets-v2/env.example" "$RELEASE_STUB_DIR/releases/v2.0.0/env.example"
   # Caddyfile deliberately omitted.
   printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
@@ -2070,7 +2074,7 @@ test_accept_caddyfile_installs_when_unresolvable() {
   run_update "$dir" --accept-caddyfile
 
   assert_eq "$CODE" "0" "--accept-caddyfile should let an otherwise-unresolvable first run proceed"
-  assert_contains "$OUT" "--accept-caddyfile: installing the release's Caddyfile" "should log that the flag overrode the guard"
+  assert_contains "$(with_log "$dir")" "--accept-caddyfile: installing the release's Caddyfile" "should log that the flag overrode the guard"
   assert_file_eq "$dir/Caddyfile" "$FIXTURES/assets-v2/Caddyfile" "the release's Caddyfile should actually be installed"
   assert_file_eq "$dir/.caddyfile-installed-by-update.sh" "$FIXTURES/assets-v2/Caddyfile" "the sidecar should be recorded, unblocking future runs"
 }
@@ -2132,7 +2136,7 @@ test_downgrade_guard_skip_is_logged_for_non_semver() {
   run_update "$dir" 2.0.0-rc1
 
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Skipping the downgrade guard" "a non-X.Y.Z target should be called out, not silently ignored"
+  assert_contains "$(with_log "$dir")" "Skipping the downgrade guard" "a non-X.Y.Z target should be called out, not silently ignored"
 }
 
 # =============================================================================================
@@ -2198,8 +2202,7 @@ _missing_services_case() {  # $1 = services (space separated); rest = update.sh 
   [[ " $svcs " == *" caddy "* ]] || printf 'caddy\n' >> "$DOCKER_STUB_DIR/compose-services"
   run_update "$dir" 2.0.0 --assets-dir "$FIXTURES/assets-v2" "$@"
   assert_eq "$CODE" "0" "exit code -- a service missing from the compose file must not abort the script"
-  assert_contains "$OUT" "Current:" "should get past the preflight state reads"
-  assert_contains "$OUT" "Target:" "should get past the preflight state reads"
+  assert_contains "$OUT" "CollHive update:" "should get past the preflight state reads"
 }
 
 test_missing_backend_service_does_not_abort_or_short_circuit() {
@@ -2212,19 +2215,19 @@ test_missing_caddy_service_dry_run() { _missing_services_case caddy --dry-run --
 test_missing_postgres_and_caddy_services_dry_run() { _missing_services_case "postgres caddy" --dry-run --no-backup; }
 test_missing_postgres_service_real_run() {
   _missing_services_case postgres --no-backup
-  assert_contains "$OUT" "Now running 2.0.0" "the update should complete"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update should complete"
 }
 test_missing_caddy_service_real_run() {
   _missing_services_case caddy --no-backup
-  assert_contains "$OUT" "Now running 2.0.0" "the update should complete"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update should complete"
 }
 test_missing_postgres_and_caddy_services_real_run() {
   _missing_services_case "postgres caddy" --no-backup
-  assert_contains "$OUT" "Now running 2.0.0" "the update should complete"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update should complete"
 }
 
 # =============================================================================================
-# collhive.sh install, the checksum and interactive-update cases, the stand-in's own cases
+# collhive.sh install, the checksum and interactive-update cases
 # (each runs once, not once per entry mode)
 # =============================================================================================
 
@@ -2236,7 +2239,6 @@ mkdir -p "$INSTALL_ASSETS"
 cp "$FIXTURES/assets-v2/docker-compose.yml" "$FIXTURES/assets-v2/Caddyfile" "$INSTALL_ASSETS/"
 cp "$REPO_ROOT/.env.example" "$INSTALL_ASSETS/env.example"
 cp "$COLLHIVE_SH" "$INSTALL_ASSETS/collhive.sh"
-cp "$STANDIN_SH" "$INSTALL_ASSETS/update.sh"
 write_sums "$INSTALL_ASSETS"
 
 # A release that adds three settings to env.example: one with a default, one unset, one secret.
@@ -2299,7 +2301,7 @@ std_args() {
 run_install() {
   local -a envs=()
   while [[ $# -gt 0 && "$1" == *=* ]]; do envs+=("$1"); shift; done
-  OUT="$(cd "$WORK" && env "${envs[@]}" bash "$COLLHIVE_SH" install "$@" 2>&1 </dev/null)"
+  OUT="$(cd "$WORK" && env "${envs[@]}" bash "$COLLHIVE_SH" install --verbose "$@" 2>&1 </dev/null)"
   CODE=$?
 }
 
@@ -2670,10 +2672,11 @@ test_install_writes_env_and_leaves_the_rest_alone() {
   grep -q '^COMPOSE_PROFILES=' "$dir/.env" && fail "no sandbox: COMPOSE_PROFILES must stay commented"
   # The files, the folder and the next steps.
   local f
-  for f in docker-compose.yml Caddyfile env.example collhive.sh update.sh .caddyfile-installed-by-update.sh; do
+  for f in docker-compose.yml Caddyfile env.example collhive.sh .caddyfile-installed-by-update.sh; do
     assert_file_exists "$dir/$f" "$f installed"
   done
-  [[ -x "$dir/collhive.sh" && -x "$dir/update.sh" ]] || fail "collhive.sh and update.sh must be executable"
+  [[ -x "$dir/collhive.sh" ]] || fail "collhive.sh must be executable"
+  assert_file_absent "$dir/update.sh" "install never writes the retired update.sh"
   assert_contains "$OUT" "$SETUP_LINK_URL" "the setup link is printed"
   assert_contains "$OUT" "https://chat.acme.test" "the chat URL"
   assert_contains "$OUT" "https://admin.acme.test" "the Studio URL"
@@ -2828,7 +2831,7 @@ test_install_through_github_release() {
   printf 'v9.9.9\n' > "$RELEASE_STUB_DIR/prod-tag"
   run_install --non-interactive --yes --dir "$dir" --domain chat.acme.test --admin-domain admin.acme.test --acme-email ops@example.com --admin-email boss@example.com
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Verified 5 files against SHA256SUMS" "the downloads were checked"
+  assert_contains "$OUT" "Verified 4 files against SHA256SUMS" "the downloads were checked"
   assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/latest" "the latest production release was resolved"
   assert_file_contains "$DOCKER_STUB_DIR/calls.log" " pull" "images are pulled"
   assert_file_exists "$dir/collhive.sh" "collhive.sh copied into the folder"
@@ -2892,7 +2895,7 @@ test_help_and_version() {
 # --- update: checksums -------------------------------------------------------------------
 
 test_update_checksum_mismatch_stops() {
-  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  ENTRY_CMD=(./collhive.sh update --verbose)
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   local bad="$WORK/case-$CASE_N/bad"; cp -r "$FIXTURES/assets-v2" "$bad"
@@ -2907,7 +2910,7 @@ test_update_checksum_mismatch_stops() {
 test_update_release_without_sha256sums_warns_and_goes_on() {
   # Only a release that predates collhive.sh (so it cannot have a checksum list either) may
   # be used unverified, and only by an update, with a warning.
-  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  ENTRY_CMD=(./collhive.sh update --verbose)
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   echo ok > "$DOCKER_STUB_DIR/health-sequence"
@@ -2915,7 +2918,7 @@ test_update_release_without_sha256sums_warns_and_goes_on() {
   run_update "$dir" 2.0.0 --assets-dir "$old" --no-backup
   assert_eq "$CODE" "0" "exit code"
   assert_contains "$OUT" "WARNING: this release publishes no SHA256SUMS" "warns"
-  assert_contains "$OUT" "Now running 2.0.0" "and goes on"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "and goes on"
   # The same through the GitHub path.
   new_case; dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
@@ -2928,7 +2931,7 @@ test_update_release_without_sha256sums_warns_and_goes_on() {
 }
 
 test_update_release_with_collhive_sh_but_no_sha256sums_stops() {
-  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  ENTRY_CMD=(./collhive.sh update --verbose)
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   local bad="$WORK/case-$CASE_N/bad"; cp -r "$FIXTURES/assets-v2" "$bad"; rm "$bad/SHA256SUMS"
@@ -2963,7 +2966,7 @@ test_install_requires_sha256sums() {
 }
 
 test_update_checksum_mismatch_stops_on_the_github_path() {
-  ENTRY_MODE=collhive; ENTRY_CMD=(./collhive.sh update)
+  ENTRY_CMD=(./collhive.sh update --verbose)
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_deploy_dir "$dir" "1.0.0"; cp "$dir/Caddyfile" "$dir/.caddyfile-installed-by-update.sh"
   seed_release v2.0.0 "$FIXTURES/assets-v2"
@@ -2998,10 +3001,11 @@ test_update_interactive_offers_each_new_setting() {
   TTY_LATE_AFTER="NEW_SERVICE_TOKEN [Enter keeps the default]:" TTY_LATE="s3cr3t-value-123\n" \
     run_tty "y\n\nWidget Board\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup"
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "Running:  1.0.0" "shows the running version"
-  assert_contains "$OUT" "Target:   3.0.0" "shows the target"
-  assert_contains "$OUT" "note line 38" "shows the notes"
-  assert_not_contains "$OUT" "note line 41" "but only the first 40 lines"
+  assert_header "$OUT" 1.0.0 3.0.0 "shows the running and the target version once"
+  assert_eq "$(grep -c 'CollHive update:' <<<"$OUT")" "1" "the versions are shown once"
+  assert_contains "$OUT" "note line 1" "shows the notes' one-line summary"
+  assert_not_contains "$OUT" "note line 2" "but not the notes"
+  assert_contains "$OUT" "Release notes: https://github.com/collhive/collhive/releases/tag/v3.0.0" "and a link to them"
   assert_contains "$OUT" "Update to 3.0.0?" "asks to confirm"
   assert_contains "$OUT" "How many widgets one user may keep." "shows the comment block"
   assert_contains "$OUT" "Counted per workspace." "all of it"
@@ -3012,7 +3016,7 @@ test_update_interactive_offers_each_new_setting() {
   assert_not_contains "$OUT" "s3cr3t-value-123" "but never shown back"
   assert_eq "$(stat -c %a "$IDIR/.env")" "600" ".env keeps mode 0600"
   assert_eq "$(env_value "$IDIR/.env" PGCRYPTO_KEY)" "already-set-in-env" "existing lines are untouched"
-  assert_contains "$OUT" "Now running 3.0.0" "then the normal update runs"
+  assert_contains "$OUT" "CollHive 3.0.0 is running." "then the normal update runs"
   assert_not_contains "$OUT" "New variable in this release's env.example" "no second warning for keys just offered"
 }
 
@@ -3071,27 +3075,27 @@ test_update_interactive_for_qa_and_a_version() {
   assert_contains "$OUT" "Update to 3.0.0?" "a version is interactive"
   run_tty "n\n" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup --force"
   assert_contains "$OUT" "Update to 3.0.0?" "other flags do not change whether it asks"
-  run_tty "n\n" bash -c "cd '$IDIR' && ./update.sh --qa"
-  assert_contains "$OUT" "Update to 3.0.0?" "the update.sh stand-in is interactive too"
 }
 
 test_update_not_interactive_with_yes_dry_run_or_no_terminal() {
   seed_interactive_update
-  local norm='s/\[[0-9]+s\/[0-9]+s\]/[Ns\/Ms]/g;s#/tmp/tmp\.[A-Za-z0-9]+#<tmp>#g'
+  # What a terminal adds to the same run: the in-place "..." line of each step, and its clear-line escape.
+  local norm='s/\x1b\[K  (…|\.\.\.) [^\x1b]*\([0-9]+ s\)//g; s/\x1b\[K//g; s/update-[0-9]{8}-[0-9]{6}(-[0-9]+)?\.log/update-<stamp>.log/'
   # The baseline: no terminal at all.
   OUT="$(cd "$IDIR" && ./collhive.sh update --no-backup 2>&1 </dev/null)"; CODE=$?
   assert_eq "$CODE" "0" "no terminal: exit code"
   assert_not_contains "$OUT" "Update to" "no terminal: no question"
-  assert_contains "$OUT" "New variable in this release's env.example, not present in .env: NEW_FEATURE_LIMIT" "no terminal: the old warning"
+  assert_contains "$OUT" "New settings in this release that .env does not have (their defaults apply): NEW_FEATURE_LIMIT, NEW_FEATURE_NAME, NEW_SERVICE_TOKEN" "no terminal: the warning, on one line"
+  assert_file_contains "$(latest_log "$IDIR")" "New variable in this release's env.example, not present in .env: NEW_FEATURE_LIMIT" "no terminal: each key is in the log"
   assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_LIMIT" "no terminal: .env untouched"
-  local baseline; baseline="$(printf '%s' "$OUT" | sed -E "$norm" | grep -v "^\[collhive\] \(Verified\|collhive.sh\|update.sh\)")"
-  # --yes on a real terminal: today's output, nothing asked.
+  local baseline; baseline="$(printf '%s' "$OUT" | sed -E "$norm")"
+  # --yes on a real terminal: nothing asked.
   seed_interactive_update
   run_tty "" bash -c "cd '$IDIR' && ./collhive.sh update --no-backup --yes"
   assert_eq "$CODE" "0" "--yes: exit code"
   assert_not_contains "$OUT" "Update to" "--yes: no question"
   assert_not_contains "$(cat "$IDIR/.env")" "NEW_FEATURE_LIMIT" "--yes: adds no new settings"
-  local yes_out; yes_out="$(printf '%s' "$OUT" | sed -E "$norm" | grep -v "^\[collhive\] \(Verified\|collhive.sh\|update.sh\)")"
+  local yes_out; yes_out="$(printf '%s' "$OUT" | sed -E "$norm")"
   assert_eq "$yes_out" "$baseline" "--yes: the same output as a run without a terminal"
   # --dry-run on a real terminal.
   seed_interactive_update
@@ -3108,46 +3112,556 @@ test_update_not_interactive_with_yes_dry_run_or_no_terminal() {
   assert_not_contains "$OUT" "Update to" "stdout not a terminal: no question"
 }
 
-# --- the update.sh stand-in --------------------------------------------------------------
+# =============================================================================================
+# The quiet, step-by-step output: what the terminal shows by default, --verbose, the log file,
+# and how a failure before and after the stack changed reads. Every case here runs without
+# --verbose (the cases above pass it, to read the details), once, through ./collhive.sh.
+# =============================================================================================
 
-test_standin_fetches_collhive_sh_when_missing() {
-  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
-  sed 's/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION="9.9.9"/' "$STANDIN_SH" > "$dir/update.sh"; chmod +x "$dir/update.sh"
-  mkdir -p "$RELEASE_STUB_DIR/releases/v9.9.9"
-  printf '#!/usr/bin/env bash\necho "FETCHED-COLLHIVE-SH args: $*"\n' > "$RELEASE_STUB_DIR/releases/v9.9.9/collhive.sh"
-  (cd "$RELEASE_STUB_DIR/releases/v9.9.9" && sha256sum collhive.sh > SHA256SUMS)
-  OUT="$(cd "$dir" && ./update.sh --qa --no-backup 2>&1 </dev/null)"; CODE=$?
+# run_update without --verbose.
+run_plain() {
+  local save=("${ENTRY_CMD[@]}")
+  ENTRY_CMD=(./collhive.sh update)
+  run_update "$@"
+  ENTRY_CMD=("${save[@]}")
+}
+
+# The newest log file of a deployment folder.
+latest_log() {  # $1 = the folder; the names carry a timestamp, so the last one is the newest
+  local f last=""
+  for f in "$1"/logs/*.log; do
+    if [[ -e "$f" ]]; then last="$f"; fi
+  done
+  printf '%s' "$last"
+}
+
+# What a run printed, plus -- in the quiet pass, where the default mode keeps that detail in the
+# log file and not on the terminal -- the log file. For assertions on detail, not on the steps.
+with_log() {  # $1 = the folder
+  printf '%s\n' "$OUT"
+  if [[ -n "${QUIET_PASS:-}" ]]; then
+    local log; log="$(latest_log "$1")"
+    if [[ -n "$log" ]]; then cat "$log"; fi
+  fi
+}
+
+# A 1.0.0 deployment with a 2.0.0 release to update to, healthy once started.
+seed_plain_update() {  # $1 = the folder
+  seed_deploy_dir "$1" "1.0.0"
+  seed_release "v2.0.0" "$FIXTURES/assets-v2"
+  printf 'v2.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  echo "ok" > "$DOCKER_STUB_DIR/health-sequence"
+}
+
+# The line number of the first line of $1 containing $2 (empty when none).
+line_of() {
+  grep -nF -- "$2" <<<"$1" | head -n1 | cut -d: -f1
+}
+
+test_default_output_of_a_successful_update_is_short() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  run_plain "$dir"
   assert_eq "$CODE" "0" "exit code"
-  assert_contains "$OUT" "FETCHED-COLLHIVE-SH args: update --qa --no-backup" "runs the fetched script with update and every flag"
-  assert_file_exists "$dir/collhive.sh" "kept next to update.sh"
-  [[ -x "$dir/collhive.sh" ]] || fail "the fetched collhive.sh must be executable"
-  assert_file_contains "$CURL_STUB_DIR/calls.log" "releases/download/v9.9.9/collhive.sh" "fetched from its own release"
+  assert_header "$OUT" 1.0.0 2.0.0 "the versions, once"
+  assert_contains "$OUT" "Release notes: https://github.com/collhive/collhive/releases/tag/v2.0.0" "a link to the notes"
+  assert_contains "$OUT" "Downloaded and verified the release files" "the download step"
+  assert_contains "$OUT" "Backed up the database (backups/pre-update-" "the backup step"
+  assert_contains "$OUT" "collhive.dump)" "names the dump"
+  assert_contains "$OUT" "Pulled the new images" "the pull step"
+  assert_contains "$OUT" "Started the new version" "the start step"
+  assert_contains "$OUT" "Backend healthy" "the health step"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the final line"
+  # What the old output printed and this one hides.
+  local hidden
+  for hidden in "Current:" "Target:" "[collhive]" "backend health:" "caddy state:" "NAME  IMAGE" "[+] Pulling" "[+] Running" "Container collhive-backend-1" "Verified 4 files" "REMINDER" "NOTE: BLOB_DATA_PATH" "replaced with" "Caddy reloaded" "docker compose" "fake backend log line"; do
+    assert_not_contains "$OUT" "$hidden" "the default output hides [$hidden]"
+  done
+  [[ "$(wc -l <<<"$OUT")" -le 16 ]] || fail "the default output should be about a dozen lines, got $(wc -l <<<"$OUT"): $OUT"
+  # The last line names the log, which holds the detail.
+  local log; log="$(latest_log "$dir")"
+  assert_eq "$(tail -n1 <<<"$OUT")" "Log: ./logs/$(basename "$log")" "the last line names the log file"
+  assert_file_exists "$log" "the log file"
+  assert_eq "$(stat -c %a "$log")" "600" "the log file is private"
+  assert_file_contains "$log" "backend health: ok" "the log has the health polls"
+  assert_file_contains "$log" "Verified 4 files against SHA256SUMS" "the log has the checksum line"
+  assert_file_contains "$log" "\$ docker compose -f docker-compose.yml pull" "the log has the commands run"
+  assert_file_contains "$log" "[+] Pulling 3/3" "the log has Compose's own output"
+  assert_file_contains "$log" "REMINDER: this dump is only restorable" "the log has the backup reminder"
+  assert_file_contains "$log" "CollHive 2.0.0 is running." "the log has what the terminal showed"
+  # No in-place updating without a terminal.
+  [[ "$OUT" != *$'\r'* && "$OUT" != *$'\033'* ]] || fail "output without a terminal must not hold carriage returns or escape codes"
 }
 
-test_standin_refuses_a_collhive_sh_that_fails_the_checksum() {
-  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
-  sed 's/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION="9.9.9"/' "$STANDIN_SH" > "$dir/update.sh"; chmod +x "$dir/update.sh"
-  mkdir -p "$RELEASE_STUB_DIR/releases/v9.9.9"
-  printf '#!/usr/bin/env bash\necho EVIL\n' > "$RELEASE_STUB_DIR/releases/v9.9.9/collhive.sh"
-  printf '%064d  collhive.sh\n' 0 > "$RELEASE_STUB_DIR/releases/v9.9.9/SHA256SUMS"
-  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
-  [[ "$CODE" -ne 0 ]] || fail "expected a refusal"
-  assert_contains "$OUT" "does not match SHA256SUMS" "says why"
-  assert_not_contains "$OUT" "EVIL" "never ran it"
-  assert_file_absent "$dir/collhive.sh" "and did not keep it"
-  # A release with no entry for it.
-  : > "$RELEASE_STUB_DIR/releases/v9.9.9/SHA256SUMS"
-  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
-  [[ "$CODE" -ne 0 ]] || fail "expected a refusal without an entry"
-  assert_contains "$OUT" "has no entry for collhive.sh" "says why"
+test_backup_reminders_are_shown_once() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  run_plain "$dir"
+  assert_contains "$OUT" "same PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY" "the first update shows the reminder"
+  assert_contains "$OUT" "attachments folder (data/blobs) is not in it" "and the attachments one"
+  cp "$COLLHIVE_SH" "$dir/collhive.sh"   # the first update replaced it with the release's (fixture) copy
+  seed_release "v3.0.0" "$FIXTURES/assets-v3"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "the second update"
+  assert_contains "$OUT" "CollHive 3.0.0 is running." "it ran"
+  assert_not_contains "$OUT" "PGCRYPTO_KEY" "the reminder is not repeated"
 }
 
-test_standin_unstamped_without_collhive_sh_says_how_to_get_it() {
-  new_case; local dir="$WORK/case-$CASE_N/dep"; mkdir -p "$dir"
-  cp "$STANDIN_SH" "$dir/update.sh"
-  OUT="$(cd "$dir" && ./update.sh 2>&1 </dev/null)"; CODE=$?
-  [[ "$CODE" -ne 0 ]] || fail "expected a failure"
-  assert_contains "$OUT" "releases/latest/download/collhive.sh" "points at the download"
+test_verbose_prints_everything_and_the_log_matches() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  ENTRY_CMD=(./collhive.sh update --verbose); run_update "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "backend health: ok" "--verbose shows the health polls"
+  assert_contains "$OUT" "Verified 4 files against SHA256SUMS" "and the checksum line"
+  assert_contains "$OUT" "[+] Pulling 3/3" "and Compose's output"
+  assert_contains "$OUT" "REMINDER: this dump" "and the reminders"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "and the steps"
+  local log; log="$(latest_log "$dir")"
+  assert_eq "$(tail -n1 <<<"$OUT")" "Log: ./logs/$(basename "$log")" "the last line still names the log"
+  assert_file_contains "$log" "[+] Pulling 3/3" "the log holds the same detail"
+  assert_file_contains "$log" "CollHive 2.0.0 is running." "and the steps"
+  assert_eq "$(stat -c %a "$log")" "600" "private"
+}
+
+test_dry_run_shows_the_commands_and_writes_no_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  ENTRY_CMD=(./collhive.sh update); run_update "$dir" --dry-run
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "[dry-run] docker compose -f docker-compose.yml pull" "the commands are shown"
+  assert_contains "$OUT" "[dry-run] docker compose -f docker-compose.yml up -d --remove-orphans" "all of them"
+  assert_contains "$OUT" "chown 10001:10001" "the attachments folder step too"
+  assert_not_contains "$OUT" "Log:" "no log file is named"
+  assert_file_absent "$dir/logs" "no log folder is made"
+}
+
+test_nothing_to_do_and_declined_leave_no_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "1.0.0"
+  run_plain "$dir" 1.0.0
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Already on 1.0.0 -- nothing to do" "says so"
+  assert_not_contains "$OUT" "Log:" "no log is named"
+  assert_eq "$(find "$dir/logs" -type f 2>/dev/null | wc -l | tr -d ' ')" "0" "no log is kept"
+}
+
+test_ascii_terminals_get_ascii_marks() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  run_plain "$dir" LC_ALL=C
+  assert_contains "$OUT" "CollHive update: 1.0.0 -> 2.0.0" "an ASCII arrow"
+  assert_contains "$OUT" "  [ok] Pulled the new images" "an ASCII mark"
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  run_plain "$dir" LC_ALL=en_US.UTF-8
+  assert_contains "$OUT" "CollHive update: 1.0.0 → 2.0.0" "a Unicode arrow"
+  assert_contains "$OUT" "  ✓ Pulled the new images" "a Unicode mark"
+}
+
+test_a_slow_step_prints_plain_progress_lines_without_a_terminal() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf '3\n' > "$DOCKER_STUB_DIR/pull-sleep"
+  run_plain "$dir" PROGRESS_INTERVAL_SECONDS=1 LC_ALL=C
+  assert_eq "$CODE" "0" "exit code"
+  local n; n="$(grep -c '^  \.\.\. Pulling the new images ([0-9]* s)$' <<<"$OUT")"
+  [[ "$n" -ge 1 && "$n" -le 3 ]] || fail "expected one to three plain progress lines for the pull, got $n"
+  assert_contains "$OUT" "  [ok] Pulled the new images (3 s)" "the finished line has the time"
+  [[ "$OUT" != *$'\r'* && "$OUT" != *$'\033'* ]] || fail "no in-place updates without a terminal"
+}
+
+test_a_terminal_updates_one_line_in_place() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf '2\n' > "$DOCKER_STUB_DIR/pull-sleep"
+  # TERM is set here: the pty tool (script) sets TERM=dumb when it is unset, as on a CI runner.
+  run_tty "y\n\n" bash -c "cd '$dir' && TERM=xterm LC_ALL=C ./collhive.sh update"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" $'\033[K  ... Pulling the new images (0 s)' "the line is painted in place"
+  assert_contains "$OUT" $'\033[K  ... Pulling the new images (' "and repainted as it counts"
+  assert_contains "$OUT" $'\033[K  [ok] Pulled the new images (' "then replaced by the finished line"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "it finished"
+  assert_contains "$OUT" "Log: ./logs/update-" "and names the log"
+}
+
+test_a_dumb_or_unknown_terminal_gets_plain_lines() {
+  local t
+  for t in "TERM=dumb" "unset TERM;"; do
+    new_case; local dir="$CASE_DEPLOY_DIR"
+    seed_plain_update "$dir"
+    printf '2\n' > "$DOCKER_STUB_DIR/pull-sleep"
+    run_tty "y\n\n" bash -c "cd '$dir' && $t LC_ALL=C ./collhive.sh update"
+    assert_eq "$CODE" "0" "exit code ($t)"
+    assert_not_contains "$OUT" $'\033[K' "no in-place painting ($t)"
+    assert_contains "$OUT" "  [ok] Pulled the new images (" "the finished line is plain ($t)"
+  done
+}
+
+test_unhealthy_service_is_named_and_healthy_ones_are_not() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'postgres|running|healthy\nbackend|running|healthy\nweb|restarting|\n' > "$DOCKER_STUB_DIR/services-status"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "! Service web is restarting." "the one that is not running is named"
+  assert_not_contains "$OUT" "Service backend" "a healthy one is not"
+  assert_not_contains "$OUT" "Service postgres" "nor this one"
+}
+
+# --- the ownership of the attachments folder, before anything changes ---------------------------
+
+test_ownership_is_fixed_before_the_release_is_downloaded_and_the_images_pulled() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  local order chown_line download_line pull_line up_line
+  order="$(cat "$ORDER_LOG")"
+  chown_line="$(line_of "$order" "chown 10001:10001")"
+  download_line="$(line_of "$order" "github.com/download/")"
+  pull_line="$(line_of "$order" "pull")"
+  up_line="$(line_of "$order" "up -d --remove-orphans")"
+  [[ -n "$chown_line" && -n "$download_line" && -n "$pull_line" && -n "$up_line" ]] || { fail "missing a step in: $order"; return; }
+  [[ "$chown_line" -lt "$download_line" ]] || fail "the owner must be set before the files are downloaded"
+  [[ "$chown_line" -lt "$pull_line" ]] || fail "the owner must be set before the images are pulled"
+  assert_contains "$OUT" "Set the owner of the attachments folder (./data/blobs) to 10001:10001" "says so"
+}
+
+test_ownership_failure_without_a_terminal_prints_only_the_command() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-fail"
+  local compose_before; compose_before="$(cat "$dir/docker-compose.yml")"
+  run_plain "$dir"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "sudo chown -R 10001:10001 $dir/data/blobs" "the exact command"
+  assert_not_contains "$OUT" "UPDATE FAILED" "no rollback block"
+  assert_not_contains "$OUT" "To roll back" "no rollback block"
+  assert_not_contains "$OUT" "fake backend log line" "no container log"
+  assert_not_contains "$OUT" "Log:" "no log file is named"
+  assert_not_contains "$OUT" "chmod 1777" "never a world-writable fallback"
+  assert_eq "$(find "$dir/logs" -type f 2>/dev/null | wc -l | tr -d ' ')" "0" "no log is kept"
+  # Nothing changed: no download, no backup, no pull, no up, no swapped files.
+  assert_not_contains "$(cat "$ORDER_LOG")" "github.com/download/" "nothing was downloaded"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "nothing was pulled"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" "up -d" "nothing was started"
+  assert_eq "$(cat "$dir/docker-compose.yml")" "$compose_before" "the compose file is untouched"
+  assert_no_glob_match "$dir/docker-compose.yml.bak.*" "no backup copy was made"
+  assert_file_absent "$dir/backups" "no database backup was taken"
+}
+
+test_ownership_asks_before_an_interactive_sudo_and_runs_it_on_yes() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-n-fail"
+  # Confirm the update, say yes to sudo, then Enter for the one new setting.
+  run_tty "y\ny\n\n" bash -c "cd '$dir' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "The attachments folder must be owned by the backend's user (10001:10001). Run \`sudo chown -R 10001:10001 $dir/data/blobs\` now? [y/N]" "the question names the command"
+  assert_contains "$(cat "$CHOWN_STUB_DIR/calls.log")" "sudo chown -R 10001:10001" "an interactive sudo ran"
+  assert_contains "$OUT" "using sudo (you approved it)" "and the line says what happened"
+  assert_not_contains "$OUT" "passwordless" "it was not passwordless"
+  assert_contains "$OUT" "CollHive 2.0.0 is running." "the update went on"
+}
+
+test_a_checksum_failure_after_an_interactive_sudo_chown_keeps_the_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-n-fail"
+  echo "# tampered" >> "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
+  # Confirm the update, say yes to sudo; the release then fails its checksum.
+  run_tty "y\ny\n" bash -c "cd '$dir' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$(cat "$CHOWN_STUB_DIR/calls.log")" "sudo chown -R 10001:10001" "the interactive sudo ran"
+  assert_contains "$OUT" "Checksum mismatch" "the reason"
+  assert_contains "$OUT" "Log: ./logs/" "the log is named: the owner was changed"
+  assert_file_exists "$(latest_log "$dir")" "and kept"
+}
+
+test_ownership_no_to_sudo_prints_the_command_and_stops() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-n-fail"
+  run_tty "y\nn\n" bash -c "cd '$dir' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "  sudo chown -R 10001:10001 $dir/data/blobs" "the command, to run by hand"
+  assert_not_contains "$(cat "$CHOWN_STUB_DIR/calls.log")" "sudo chown -R" "sudo was not run"
+  assert_not_contains "$OUT" "UPDATE FAILED" "no rollback block"
+  assert_not_contains "$OUT" "Log:" "no log"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "nothing was pulled"
+}
+
+test_ownership_with_yes_never_asks() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-n-fail"
+  run_tty "" bash -c "cd '$dir' && ./collhive.sh update --yes --no-backup"
+  assert_eq "$CODE" "1" "exit code"
+  assert_not_contains "$OUT" "now? [y/N]" "--yes asks nothing"
+  assert_contains "$OUT" "sudo chown -R 10001:10001" "it prints the command"
+}
+
+test_cached_or_passwordless_sudo_is_not_called_passwordless() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "to 10001:10001, using sudo (it needed no password)" "says what happened"
+  assert_not_contains "$OUT" "passwordless" "a cached sudo login is not claimed to be passwordless sudo"
+}
+
+# --- a failure after the stack changed -----------------------------------------------------------
+
+# A backend log of $1 INFO access lines and $2 numbered warnings and errors, as `docker compose logs` shows it.
+seed_backend_log() {
+  local access="$1" problems="$2" i
+  : > "$DOCKER_STUB_DIR/logs-content"
+  for ((i = 1; i <= access; i++)); do
+    printf 'backend-1  | {"ts":"2026-12-30T10:00:%02d","level":"INFO","logger":"uvicorn.access","msg":"GET /api/tenant/config 200"}\n' "$((i % 60))" >> "$DOCKER_STUB_DIR/logs-content"
+  done
+  for ((i = 1; i <= problems; i++)); do
+    if ((i % 2)); then lvl=WARNING; else lvl=ERROR; fi
+    printf 'backend-1  | {"ts":"2026-12-30T11:00:%02d","level":"%s","logger":"backend.app","msg":"problem number %d"}\n' "$((i % 60))" "$lvl" "$i" >> "$DOCKER_STUB_DIR/logs-content"
+    printf 'backend-1  | {"ts":"2026-12-30T11:00:%02d","level":"INFO","logger":"uvicorn.access","msg":"GET /api/tenant/config 200"}\n' "$((i % 60))" >> "$DOCKER_STUB_DIR/logs-content"
+  done
+}
+
+test_failure_after_the_change_shows_the_reason_warnings_rollback_and_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'unreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+  seed_backend_log 300 25
+  run_plain "$dir" HEALTH_MAX_SECONDS=1
+  assert_eq "$CODE" "1" "exit code"
+  local reason_line problem_line rollback_line log_line
+  reason_line="$(line_of "$OUT" "ERROR: The backend did not become healthy after the update.")"
+  problem_line="$(line_of "$OUT" "problem number 25")"
+  rollback_line="$(line_of "$OUT" "UPDATE FAILED. To roll back:")"
+  log_line="$(line_of "$OUT" "Log: ./logs/update-")"
+  [[ -n "$reason_line" && -n "$problem_line" && -n "$rollback_line" && -n "$log_line" ]] || { fail "missing a part of the failure report: $OUT"; return; }
+  [[ "$reason_line" -lt "$problem_line" && "$problem_line" -lt "$rollback_line" && "$rollback_line" -lt "$log_line" ]] \
+    || fail "the order must be the reason, the log lines, the rollback block, the log file (got $reason_line $problem_line $rollback_line $log_line)"
+  assert_eq "$(tail -n1 <<<"$OUT")" "$(sed -n "${log_line}p" <<<"$OUT")" "the log file is the last line"
+  assert_eq "$(grep -c 'problem number' <<<"$OUT")" "20" "at most 20 log lines, the warnings and errors"
+  grep -q 'problem number 6$' <<<"$OUT" || fail "the 20th from the end is the oldest shown"
+  ! grep -q 'problem number 5$' <<<"$OUT" || fail "older ones are left out"
+  assert_not_contains "$OUT" "GET /api/tenant/config" "no access lines"
+  assert_contains "$OUT" "WARNING backend.app: problem number 25" "level and logger are shown"
+  assert_contains "$OUT" "ERROR backend.app: problem number 24" "errors too"
+  assert_file_contains "$(latest_log "$dir")" "GET /api/tenant/config" "the log file keeps the raw tail"
+  assert_contains "$(cat "$(latest_log "$dir")")" "UPDATE FAILED. To roll back:" "and the rollback block"
+}
+
+test_failure_with_a_log_that_is_not_json_shows_its_error_lines() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'unreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+  printf 'INFO:     172.18.0.4:51234 - "GET /api/tenant/config HTTP/1.1" 200 OK\nRuntimeError: Cannot add the personas.name uniqueness index (migration 0099)\n' > "$DOCKER_STUB_DIR/logs-content"
+  run_plain "$dir" HEALTH_MAX_SECONDS=1
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "RuntimeError: Cannot add the personas.name uniqueness index" "a plain error line is kept"
+  assert_not_contains "$OUT" "GET /api/tenant/config" "an access line is not"
+}
+
+test_failure_without_jq_falls_back_to_the_last_lines() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'unreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+  seed_backend_log 30 2
+  local nojq; nojq="$(path_without jq)"
+  run_plain "$dir" "PATH=$nojq" HEALTH_MAX_SECONDS=1 2.0.0 --assets-dir "$FIXTURES/assets-v2" --accept-caddyfile
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "The last 20 lines of the backend log:" "says what it shows"
+  assert_contains "$OUT" "problem number 2" "the last lines"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "the rollback block"
+}
+
+test_pull_failure_reads_like_the_other_post_change_failures() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$DOCKER_STUB_DIR/pull-fail"
+  run_plain "$dir"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "ERROR: docker compose pull/up failed" "the reason"
+  assert_contains "$OUT" "UPDATE FAILED. To roll back:" "the rollback block"
+  assert_eq "$(tail -n1 <<<"$OUT" | cut -c1-12)" "Log: ./logs/" "the log file last"
+  assert_not_contains "$OUT" "[+] Pulling" "Compose's own output stays in the log"
+}
+
+test_no_secret_reaches_the_log_or_the_terminal() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'MESSAGE_ENCRYPTION_KEY=mek-0123456789abcdef0123456789abcdef\nWEB_SESSION_SIGNING_KEY=wss-0123456789abcdef0123456789abcdef\nPOSTGRES_PASSWORD=pgpass-0123456789abcdef01234567\nSANDBOX_RUNNER_TOKEN=srt-0123456789abcdef0123456789abcdef\n' >> "$dir/.env"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  local secret
+  for secret in already-set-in-env mek-0123456789abcdef0123456789abcdef wss-0123456789abcdef0123456789abcdef pgpass-0123456789abcdef01234567 srt-0123456789abcdef0123456789abcdef; do
+    assert_not_contains "$OUT" "$secret" "the terminal never shows a .env secret"
+    assert_not_contains "$(cat "$(latest_log "$dir")")" "$secret" "nor does the log file"
+  done
+  # Even on a failure, which prints the most.
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'MESSAGE_ENCRYPTION_KEY=mek-0123456789abcdef0123456789abcdef\n' >> "$dir/.env"
+  printf 'unreachable\n' > "$DOCKER_STUB_DIR/health-sequence"
+  run_plain "$dir" HEALTH_MAX_SECONDS=1
+  assert_not_contains "$OUT" "mek-0123456789abcdef" "a failure's report shows no secret"
+  assert_not_contains "$(cat "$(latest_log "$dir")")" "mek-0123456789abcdef" "nor its log"
+}
+
+# --- install -------------------------------------------------------------------------------------
+
+# run_install without --verbose.
+run_install_plain() {
+  local -a envs=()
+  while [[ $# -gt 0 && "$1" == *=* ]]; do envs+=("$1"); shift; done
+  OUT="$(cd "$WORK" && env "${envs[@]}" bash "$COLLHIVE_SH" install "$@" 2>&1 </dev/null)"
+  CODE=$?
+}
+
+test_install_default_output_is_short_and_the_log_holds_no_secret() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"; seed_install_logs
+  run_install_plain "${STD_ARGS[@]}"
+  assert_eq "$CODE" "0" "exit code"
+  assert_contains "$OUT" "Machine checks passed" "the machine check"
+  assert_contains "$OUT" "Took the release files from $INSTALL_ASSETS and verified them" "the release files"
+  assert_contains "$OUT" "Did not pull images (--assets-dir" "the pull is skipped for an assets folder"
+  assert_contains "$OUT" "Started CollHive" "a step"
+  assert_contains "$OUT" "Backend healthy" "a step"
+  assert_contains "$OUT" "$SETUP_LINK_URL" "the setup link is on the terminal"
+  assert_not_contains "$OUT" "[collhive]" "no detail lines"
+  assert_not_contains "$OUT" "backend health:" "no polls"
+  assert_not_contains "$OUT" "[+] Running" "no Compose output"
+  local log; log="$(latest_log "$dir")"
+  assert_file_exists "$log" "the install log is in the install folder"
+  assert_eq "$(stat -c %a "$log")" "600" "private"
+  assert_eq "$(tail -n1 <<<"$OUT")" "Log: $dir/logs/$(basename "$log")" "the last line names it"
+  assert_file_contains "$log" "backend health: ok" "the log has the polls"
+  assert_file_contains "$log" "[+] Running 4/4" "and Compose's output"
+  assert_not_contains "$(cat "$log")" "Zk3-_abcDEF0123456789xyz" "the setup link is not in the log"
+  assert_no_secret_leaks "$dir"
+  local key
+  for key in MESSAGE_ENCRYPTION_KEY PGCRYPTO_KEY WEB_SESSION_SIGNING_KEY POSTGRES_PASSWORD; do
+    assert_not_contains "$(cat "$log")" "$(env_value "$dir/.env" "$key")" "the log never holds $key"
+  done
+  assert_file_exists "$dir/.backup-reminders-shown" "install covers the backup reminders"
+}
+
+test_install_failure_names_the_log_last() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  echo degraded > "$DOCKER_STUB_DIR/health-sequence"
+  seed_backend_log 20 3
+  run_install_plain HEALTH_MAX_SECONDS=1 "${STD_ARGS[@]}"
+  [[ "$CODE" -ne 0 ]] || fail "expected a failure when the backend never gets healthy"
+  assert_contains "$OUT" "ERROR: The backend did not become healthy" "the reason"
+  assert_contains "$OUT" "problem number 3" "the backend's warnings"
+  assert_contains "$OUT" "The install did not finish. Nothing was deleted" "and what was left"
+  assert_eq "$(tail -n1 <<<"$OUT" | cut -c1-6)" "Log: /" "the log file is the last line"
+  assert_file_exists "$(latest_log "$dir")" "the log exists"
+}
+
+test_install_ownership_failure_stops_before_the_pull() {
+  new_case; local dir="$WORK/case-$CASE_N/inst"; std_args "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-fail"
+  run_install_plain "${STD_ARGS[@]}"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "sudo chown -R 10001:10001 $dir/data/blobs" "the command"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "no image was pulled"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" "up -d" "nothing was started"
+}
+
+test_update_removes_the_retired_update_sh() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf '#!/usr/bin/env bash\nexec ./collhive.sh update "$@"\n' > "$dir/update.sh"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "exit code"
+  assert_file_absent "$dir/update.sh" "the retired update.sh is deleted"
+  assert_contains "$OUT" "Removed update.sh: it is retired; use ./collhive.sh update" "and the one line says so"
+  assert_file_contains "$dir/collhive.sh" "FIXTURE-COLLHIVE-SH-v2" "collhive.sh was replaced as before"
+  # Nothing to remove: no line.
+  seed_release "v3.0.0" "$FIXTURES/assets-v3"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  cp "$COLLHIVE_SH" "$dir/collhive.sh"
+  run_plain "$dir"
+  assert_not_contains "$OUT" "Removed update.sh" "no line when there is none"
+  # Also in verbose mode, and a dry run leaves it alone.
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$dir/update.sh"
+  ENTRY_CMD=(./collhive.sh update); run_update "$dir" --dry-run
+  assert_file_exists "$dir/update.sh" "a dry run deletes nothing"
+  ENTRY_CMD=(./collhive.sh update --verbose); run_update "$dir"
+  assert_file_absent "$dir/update.sh" "verbose deletes it too"
+  assert_contains "$OUT" "Removed update.sh: it is retired; use ./collhive.sh update" "and says so"
+}
+
+# A 0.1.3 install requires an update.sh asset (and its line in SHA256SUMS) in every release it
+# updates to, so each release still carries the retired shim. The old script installs the shim;
+# the first run of the current one deletes it.
+test_an_old_collhive_sh_still_updates_to_a_release_and_the_next_run_removes_update_sh() {
+  local old_sh="$SCRIPT_DIR/fixtures/collhive-0.1.3.sh"
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  cp "$old_sh" "$dir/collhive.sh"; chmod +x "$dir/collhive.sh"
+  ENTRY_CMD=(./collhive.sh update); run_update "$dir"
+  assert_eq "$CODE" "0" "the old script finishes the update (output: $OUT)"
+  assert_file_contains "$dir/update.sh" "Retired: kept as a release asset" "it installed the shim"
+  assert_file_contains "$dir/collhive.sh" "FIXTURE-COLLHIVE-SH-v2" "and replaced itself"
+  # The next run is the current script.
+  cp "$COLLHIVE_SH" "$dir/collhive.sh"
+  seed_release "v3.0.0" "$FIXTURES/assets-v3"
+  printf 'v3.0.0\n' > "$RELEASE_STUB_DIR/prod-tag"
+  run_plain "$dir"
+  assert_eq "$CODE" "0" "the current script updates"
+  assert_file_absent "$dir/update.sh" "and deletes the shim"
+  assert_contains "$OUT" "Removed update.sh: it is retired; use ./collhive.sh update" "and says so"
+}
+
+test_a_refusal_before_anything_changed_keeps_no_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_deploy_dir "$dir" "2.0.0"
+  run_plain "$dir" 1.0.0
+  assert_eq "$CODE" "1" "a downgrade is refused"
+  assert_contains "$OUT" "refusing a downgrade" "with the reason"
+  assert_not_contains "$OUT" "Log:" "and names no log"
+  assert_no_glob_match "$dir/logs/*" "none was kept"
+  # A preflight failure before the backup: the same.
+  new_case; dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  printf 'DOMAIN=same.example.com\nADMIN_DOMAIN=same.example.com\n' >> "$dir/.env"
+  run_plain "$dir"
+  assert_eq "$CODE" "1" "equal domains are refused"
+  assert_not_contains "$OUT" "Log:" "no log named"
+  assert_no_glob_match "$dir/logs/*" "no log kept"
+}
+
+test_a_failed_backup_keeps_the_log_and_changes_nothing_else() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$DOCKER_STUB_DIR/pg-dump-fail"
+  local compose_before; compose_before="$(cat "$dir/docker-compose.yml")"
+  run_plain "$dir"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$OUT" "pg_dump failed" "the reason"
+  assert_eq "$(cat "$dir/docker-compose.yml")" "$compose_before" "the compose file is untouched"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" " pull" "nothing was pulled"
+  assert_not_contains "$(cat "$DOCKER_STUB_DIR/calls.log")" "up -d" "nothing was started"
+  assert_eq "$(tail -n1 <<<"$OUT" | cut -c1-12)" "Log: ./logs/" "the log file is named last"
+  assert_file_exists "$(latest_log "$dir")" "and kept"
+}
+
+test_progress_interval_must_be_a_positive_integer() {
+  new_case; local dir="$CASE_DEPLOY_DIR" v
+  seed_plain_update "$dir"
+  for v in 0 -3 abc 1.5; do
+    ENTRY_CMD=(./collhive.sh update); run_update "$dir" "PROGRESS_INTERVAL_SECONDS=$v"
+    assert_eq "$CODE" "1" "PROGRESS_INTERVAL_SECONDS=$v is refused"
+    assert_contains "$OUT" "PROGRESS_INTERVAL_SECONDS must be a positive integer" "naming the variable"
+  done
 }
 
 run_extra_tests() {
@@ -3182,8 +3696,27 @@ run_extra_tests() {
     test_update_interactive_offers_each_new_setting test_update_interactive_unset_default_adds_nothing \
     test_update_interactive_declined_changes_nothing test_update_interactive_for_qa_and_a_version \
     test_update_not_interactive_with_yes_dry_run_or_no_terminal \
-    test_standin_fetches_collhive_sh_when_missing test_standin_refuses_a_collhive_sh_that_fails_the_checksum \
-    test_standin_unstamped_without_collhive_sh_says_how_to_get_it; do
+    test_default_output_of_a_successful_update_is_short test_backup_reminders_are_shown_once \
+    test_verbose_prints_everything_and_the_log_matches test_dry_run_shows_the_commands_and_writes_no_log \
+    test_nothing_to_do_and_declined_leave_no_log test_ascii_terminals_get_ascii_marks \
+    test_a_slow_step_prints_plain_progress_lines_without_a_terminal test_a_terminal_updates_one_line_in_place \
+    test_a_dumb_or_unknown_terminal_gets_plain_lines \
+    test_unhealthy_service_is_named_and_healthy_ones_are_not \
+    test_ownership_is_fixed_before_the_release_is_downloaded_and_the_images_pulled \
+    test_ownership_failure_without_a_terminal_prints_only_the_command \
+    test_ownership_asks_before_an_interactive_sudo_and_runs_it_on_yes \
+    test_ownership_no_to_sudo_prints_the_command_and_stops test_ownership_with_yes_never_asks \
+    test_a_checksum_failure_after_an_interactive_sudo_chown_keeps_the_log \
+    test_cached_or_passwordless_sudo_is_not_called_passwordless \
+    test_failure_after_the_change_shows_the_reason_warnings_rollback_and_log \
+    test_failure_with_a_log_that_is_not_json_shows_its_error_lines test_failure_without_jq_falls_back_to_the_last_lines \
+    test_pull_failure_reads_like_the_other_post_change_failures test_no_secret_reaches_the_log_or_the_terminal \
+    test_install_default_output_is_short_and_the_log_holds_no_secret test_install_failure_names_the_log_last \
+    test_install_ownership_failure_stops_before_the_pull \
+    test_update_removes_the_retired_update_sh \
+    test_an_old_collhive_sh_still_updates_to_a_release_and_the_next_run_removes_update_sh \
+    test_a_refusal_before_anything_changed_keeps_no_log test_a_failed_backup_keeps_the_log_and_changes_nothing_else \
+    test_progress_interval_must_be_a_positive_integer; do
     run_test "$t"
   done
 }
@@ -3268,17 +3801,19 @@ run_update_tests() {
   run_test test_missing_postgres_and_caddy_services_real_run
 }
 
-# TEST_ONLY_EXTRA=1 skips the update suite (both entry modes) and runs only the install,
-# checksum, interactive and stand-in cases -- a shortcut while working on those.
-for ENTRY_MODE in collhive standin; do
-  [[ -z "${TEST_ONLY_EXTRA:-}" ]] || break
-  if [[ "$ENTRY_MODE" == collhive ]]; then
-    ENTRY_CMD=(./collhive.sh update); ENTRY_LABEL="[collhive update] "
-  else
-    ENTRY_CMD=(./update.sh); ENTRY_LABEL="[update.sh stand-in] "
-  fi
+# TEST_ONLY_EXTRA=1 skips the update suite and runs only the install,
+# checksum and interactive cases -- a shortcut while working on those.
+
+if [[ -z "${TEST_ONLY_EXTRA:-}" ]]; then
+  ENTRY_CMD=(./collhive.sh update --verbose); ENTRY_LABEL=""
   run_update_tests
-done
+  # The same cases again in the default (quiet) mode, which moves the detail to the log file:
+  # the assertions on that detail are skipped (see with_log), everything else -- exit codes,
+  # refusals, rollback blocks, file states -- still applies.
+  ENTRY_CMD=(./collhive.sh update); ENTRY_LABEL="quiet: "; QUIET_PASS=1
+  run_update_tests
+  QUIET_PASS=""
+fi
 
 run_extra_tests
 
