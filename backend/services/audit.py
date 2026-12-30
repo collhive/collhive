@@ -109,6 +109,7 @@ from backend.constants import (
     AUDIT_SEARCH_MAX_RANGE_DAYS,
     AUDIT_SEARCH_MIN_Q_LENGTH,
     AUDIT_SEARCH_TIMEOUT_MS,
+    PROMPT_IMPROVEMENT_AUDIT_LABEL,
     STATS_MAX_ROWS,
     STATS_MAX_TIME_RANGE_DAYS,
 )
@@ -525,7 +526,8 @@ def _token_int(field: str) -> Any:
     return cast(AuditEvent.token_usage[field].astext, Integer)
 
 
-# The metrics that add up what was spent: an Answer check's row counts in them.
+# The metrics that add up what was spent: an Answer check's and a prompt improvement's row
+# count in them.
 _SPEND_METRICS = frozenset(
     {
         StatMetric.SUM_INPUT_TOKENS,
@@ -674,6 +676,16 @@ def _build_metric_expr(metric: StatMetric) -> Any:
 _StatsServer = aliased(McpServer, flat=True)
 
 
+def _persona_label() -> Any:
+    """The persona a statistics row belongs to (``skill_group``). A prompt improvement's row
+    names no persona (it holds nothing of the draft), so it gets one named bucket instead of an
+    empty one."""
+    return case(
+        (AuditEvent.prompt_improvement.is_(True), PROMPT_IMPROVEMENT_AUDIT_LABEL),
+        else_=AuditEvent.skill_group,
+    )
+
+
 def _mcp_server_label() -> Any:
     """The ``mcp_server`` dimension/filter expression (decision
     2026-10-20): the server's CURRENT display name, joined by
@@ -701,7 +713,7 @@ def _build_filter_clause(f: StatsFilter) -> Any:
     column_map: dict[StatDimension, Any] = {
         StatDimension.USER: AuditEvent.user_id,
         StatDimension.USER_ROLE: AuditEvent.user_role,
-        StatDimension.SKILL_GROUP: AuditEvent.skill_group,
+        StatDimension.SKILL_GROUP: _persona_label(),
         StatDimension.SKILL_NAME: AuditEvent.skill_name,
         StatDimension.MCP_SERVER: _mcp_server_label(),
         StatDimension.MCP_TOOL: AuditEvent.mcp_tool,
@@ -853,7 +865,7 @@ async def query_audit_stats(query: StatsQuery) -> StatsResult:
             # Direct column dimensions — look up from a fixed map.
             _direct_col_map: dict[StatDimension, Any] = {
                 StatDimension.USER_ROLE: AuditEvent.user_role,
-                StatDimension.SKILL_GROUP: AuditEvent.skill_group,
+                StatDimension.SKILL_GROUP: _persona_label(),
                 StatDimension.SKILL_NAME: AuditEvent.skill_name,
                 StatDimension.MCP_SERVER: _mcp_server_label(),
                 StatDimension.MCP_TOOL: AuditEvent.mcp_tool,
@@ -896,10 +908,13 @@ async def query_audit_stats(query: StatsQuery) -> StatsResult:
     )
     # With the model dimension a count is a count of model calls, which a check makes too.
     if query.metric not in _SPEND_METRICS and not group_by_model:
-        # An Answer check's row is not a turn: every turn-shaped metric leaves it out. Its
-        # tokens and cost are spend like any other, so the spend metrics keep it (under the
-        # persona whose answer it reviewed, which its row names).
-        q = q.where(AuditEvent.answer_check_message_id.is_(None))
+        # An Answer check's or a prompt improvement's row is not a turn: every turn-shaped
+        # metric leaves it out. Its tokens and cost are spend like any other, so the spend
+        # metrics keep it (an Answer check's under the persona whose answer it reviewed, which
+        # its row names).
+        q = q.where(
+            AuditEvent.answer_check_message_id.is_(None), AuditEvent.prompt_improvement.is_(False)
+        )
 
     # --- 7. Add joins (only when needed) ---
     if any(d == StatDimension.MCP_SERVER for d in query.dimensions) or any(

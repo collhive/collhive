@@ -57,7 +57,8 @@ def route_for(fields: set[str]) -> str:
     on_success_ui=UiEffect(navigate=Ref("result.route")),
     description=(
         "Update the platform's system configuration: model settings "
-        "(supervisor/admin_agent/title_generator/guard/summary: each ONE ordered "
+        "(supervisor/admin_agent/title_generator/guard/summary/prompt_improvement: each "
+        "ONE ordered "
         "<name>_models list, entry 1 the first choice, whose entries are "
         '{"model_id": <id>} or {"chain_id": <model chain id>} — a chain '
         "expands to its models in order; a list sent "

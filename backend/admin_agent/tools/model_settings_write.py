@@ -64,6 +64,7 @@ ModelSettingName = Literal[
     "title_generator",
     "guard",
     "summary",
+    "prompt_improvement",
     "persona",
     "persona_check",
     "skill",
@@ -98,8 +99,10 @@ def _result(args: SetModelSettingInput, models: list[ModelListEntry], route: str
     on_success_ui=UiEffect(navigate=Ref("result.route")),
     description=(
         "Set one model setting's ordered model list. "
-        "setting: supervisor, admin_agent, title_generator, guard or summary (the "
-        "system settings), persona, persona_check (a persona's Answer check "
+        "setting: supervisor, admin_agent, title_generator, guard, summary or "
+        "prompt_improvement (the system settings; an empty prompt_improvement list "
+        "switches Improve my prompt off for everyone), persona, persona_check (a "
+        "persona's Answer check "
         "list: the models that review an answer the persona wrote) or skill "
         "(a skill's model override) — "
         "for persona, persona_check and skill also pass owner_id (the "

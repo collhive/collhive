@@ -47,6 +47,9 @@ export { default as ConversationsSidebar } from "./components/ConversationsSideb
 export { default as CredentialForm } from "./components/CredentialForm";
 export { default as DeleteGroupConfirmModal } from "./components/DeleteGroupConfirmModal";
 export { eyeGlyph } from "./components/eyeGlyph";
+export { default as ImprovePromptButton } from "./components/ImprovePromptButton";
+export { default as ImprovePromptPanel } from "./components/ImprovePromptPanel";
+export { default as ImprovePromptUndo } from "./components/ImprovePromptUndo";
 export { default as InlineConsentMessage } from "./components/InlineConsentMessage";
 export { default as LocalToolsTab } from "./components/LocalToolsTab";
 export { default as LoginScreen } from "./components/LoginScreen";
@@ -69,6 +72,7 @@ export { defaultMarkdownParser, setMarkdownWorkerFactory } from "./defaultMarkdo
 export { useChatSession } from "./hooks/useChatSession";
 export { useConversation } from "./hooks/useConversation";
 export { useConversations } from "./hooks/useConversations";
+export { useImprovePrompt } from "./hooks/useImprovePrompt";
 export { useMyTokens } from "./hooks/useMyTokens";
 export { usePersonas } from "./hooks/usePersonas";
 export type { EmployeeSkill } from "./hooks/useSkills";

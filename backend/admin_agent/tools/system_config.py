@@ -30,7 +30,8 @@ class GetSystemConfigInput(BaseModel):
     input_model=GetSystemConfigInput,
     description=(
         "Get the platform's system configuration: model settings "
-        "(supervisor/admin_agent/title_generator/guard/summary: each ONE ordered "
+        "(supervisor/admin_agent/title_generator/guard/summary/prompt_improvement: each "
+        "ONE ordered "
         "<name>_models list of models and model chains, entry 1 the first "
         "choice; empty = not set), "
         "chat-policy fields, tool_error_policy, ask_before_tool, "

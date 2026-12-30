@@ -32,6 +32,8 @@ class AuditEventResponse(BaseModel):
     user_role: str
     # Set on an Answer check's own row: the message whose answer it reviewed.
     answer_check_message_id: UUID | None = None
+    # Migration 0222: true on the row an "Improve my prompt" call wrote.
+    prompt_improvement: bool = False
     skill_group: str | None
     skill_name: str | None
     supervisor_model_id: UUID | None

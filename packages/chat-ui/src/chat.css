@@ -146,3 +146,18 @@ textarea.chat-field {
     animation: none;
   }
 }
+
+/* "Improve my prompt"'s spinner while its call runs. */
+.chat-improve-prompt-spin {
+  animation: chat-improve-prompt-spin 0.9s linear infinite;
+}
+@keyframes chat-improve-prompt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-improve-prompt-spin {
+    animation: none;
+  }
+}

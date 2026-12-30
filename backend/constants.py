@@ -1898,6 +1898,11 @@ FINAL_ANSWER_AGENT_PURPOSES = frozenset({TOOL_LOOP_AGENT_PURPOSE, "synthesise", 
 CONSULT_STEP_PURPOSE = "consult"
 # The Answer check's one model call (``backend/services/answer_checks.py``).
 ANSWER_CHECK_AGENT_PURPOSE = "answer_check"
+# The "Improve my prompt" model call (``backend/services/prompt_improvement.py``).
+PROMPT_IMPROVEMENT_AGENT_PURPOSE = "prompt_improvement"
+# The name statistics (spend by persona) and the audit log give the rows of these calls, which
+# name no persona.
+PROMPT_IMPROVEMENT_AUDIT_LABEL = "Prompt improvement"
 MODEL_STEP_PURPOSES = frozenset(
     {
         "route",
@@ -1912,6 +1917,7 @@ MODEL_STEP_PURPOSES = frozenset(
         "wrapper_discovery",
         "operation_autofill",
         ANSWER_CHECK_AGENT_PURPOSE,
+        PROMPT_IMPROVEMENT_AGENT_PURPOSE,
     }
 )
 
@@ -1930,6 +1936,30 @@ ANSWER_CHECK_MAX_PROBLEM_CHARS = 500
 # All tool results together, in characters; past it a note says results were left out.
 ANSWER_CHECK_MAX_EVIDENCE_CHARS = 60000
 ANSWER_CHECK_TEMPERATURE = 0.0
+
+# --- Improve my prompt (backend/services/prompt_improvement.py) ---------------------
+# The changes list: at most this many lines, each cut to this many characters.
+PROMPT_IMPROVEMENT_MAX_CHANGES = 8
+PROMPT_IMPROVEMENT_MAX_CHANGE_CHARS = 160
+# The longest draft taken, in characters (the composer itself has no limit); a draft the
+# model's window cannot carry is refused too (``prompt_too_long``).
+PROMPT_IMPROVEMENT_MAX_DRAFT_CHARS = 20000
+# The recent conversation shown to the model: the last messages, each cut, within a total.
+PROMPT_IMPROVEMENT_HISTORY_MESSAGES = 8
+PROMPT_IMPROVEMENT_HISTORY_MESSAGE_CHARS = 1500
+PROMPT_IMPROVEMENT_HISTORY_TOTAL_CHARS = 8000
+# The summary of older messages, cut to this many characters.
+PROMPT_IMPROVEMENT_SUMMARY_CHARS = 4000
+# The attached files named to the model, and the longest name.
+PROMPT_IMPROVEMENT_MAX_FILES = 20
+PROMPT_IMPROVEMENT_FILE_NAME_CHARS = 120
+# The personas' descriptions, each cut; at most this many personas named.
+PROMPT_IMPROVEMENT_PERSONA_DESCRIPTION_CHARS = 500
+# A model whose window is known is given at most this share of it, in characters.
+PROMPT_IMPROVEMENT_WINDOW_SHARE = 0.5
+PROMPT_IMPROVEMENT_TEMPERATURE = 0.3
+# The open Studio page named to the Assistant's call (a path), cut to this many characters.
+PROMPT_IMPROVEMENT_PAGE_CHARS = 200
 # The cost columns of ``audit_tool_calls`` are NUMERIC(18, 8); a
 # call's cost is rounded to this many decimals before it is summed, so the
 # total always equals the sum of the per-call costs shown in the breakdown.

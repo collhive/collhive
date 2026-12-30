@@ -315,3 +315,65 @@ async def test_an_answer_checks_spend_counts_but_it_is_not_a_turn(db):
     month = (await month_usage_for_users(db, [user.id]))[user.id]
     assert month.cost_usd == Decimal(cost["rows"][0][0])
     assert month.tokens == int(tokens["rows"][0][0])
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_improvements_spend_counts_but_it_is_not_a_turn(db):
+    """One turn plus one Improve my prompt row, both priced: the turn-shaped metrics see one
+    turn, the spend metrics (overall, by model) see both, and the Users page's month agrees
+    with the analytics for that user."""
+    from backend.services.usage_totals import month_usage_for_users
+
+    admin = await _make_admin_user(db)
+    user = await _make_regular_user(db)
+    turn_model = await _make_llm_model(db, display_name="Turn Model")
+    improve_model = await _make_llm_model(db, display_name="Improve Model")
+    await _row(
+        db, user, persona="Sales", details=[_call(turn_model, "tool_loop", 1000, 100, "0.01000000")]
+    )
+    await _row(
+        db, user, persona=None, prompt_improvement=True,
+        details=[_call(improve_model, "prompt_improvement", 300, 30, "0.00300000")],
+    )  # fmt: skip
+
+    _, count = await _query(db, admin, {"metric": "count"})
+    assert count["rows"] == [[1]]
+    _, users = await _query(db, admin, {"metric": "distinct_users"})
+    assert users["rows"] == [[1]]
+    _, success = await _query(db, admin, {"metric": "success_rate"})
+    assert float(success["rows"][0][0]) == 1.0
+    _, by_model_count = await _query(db, admin, {"metric": "count", "dimensions": ["model"]})
+    assert {r[0]: r[1] for r in by_model_count["rows"]} == {"Turn Model": 1, "Improve Model": 1}
+
+    _, cost = await _query(db, admin, {"metric": "sum_cost_usd"})
+    assert Decimal(cost["rows"][0][0]) == Decimal("0.013")
+    _, tokens = await _query(db, admin, {"metric": "sum_total_tokens"})
+    assert int(tokens["rows"][0][0]) == 1430
+    _, by_model = await _query(db, admin, {"metric": "sum_cost_usd", "dimensions": ["model"]})
+    assert {r[0]: Decimal(r[1]) for r in by_model["rows"]} == {
+        turn_model.display_name: Decimal("0.01"),
+        improve_model.display_name: Decimal("0.003"),
+    }
+
+    month = (await month_usage_for_users(db, [user.id]))[user.id]
+    assert month.cost_usd == Decimal(cost["rows"][0][0])
+    assert month.tokens == int(tokens["rows"][0][0])
+
+    # Spend by persona names the improvement's bucket; no row is left in an empty one. A filter
+    # on that name finds the same rows.
+    _, by_persona = await _query(
+        db, admin, {"metric": "sum_cost_usd", "dimensions": ["skill_group"]}
+    )
+    assert {r[0]: Decimal(r[1]) for r in by_persona["rows"]} == {
+        "Sales": Decimal("0.01"),
+        "Prompt improvement": Decimal("0.003"),
+    }
+    _, filtered = await _query(
+        db,
+        admin,
+        {
+            "metric": "sum_cost_usd",
+            "filters": [{"field": "skill_group", "op": "eq", "value": "Prompt improvement"}],
+        },
+    )
+    assert Decimal(filtered["rows"][0][0]) == Decimal("0.003")

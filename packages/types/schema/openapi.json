@@ -3512,6 +3512,53 @@
         }
       }
     },
+    "/api/prompt-improvement": {
+      "post": {
+        "tags": [
+          "prompt-improvement"
+        ],
+        "summary": "Improve Prompt",
+        "description": "Improve the caller's draft: `{changes, rewrite}`, or `{blocked, message}` when the chat\npolicy refuses the draft (200, no improvement call made).\n\n404 for a conversation that is not the caller's or a persona they do not reach. 409 with\n`detail.code` `prompt_improvement_off` (no model list set), `improvement_running` (one at a\ntime per user), `prompt_too_long` or `skill_not_invocable`. 502 when the model gave nothing\nusable.",
+        "operationId": "improve_prompt_api_prompt_improvement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptImprovementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptImprovementOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/dashboard": {
       "get": {
         "tags": [
@@ -14059,6 +14106,53 @@
         ]
       }
     },
+    "/api/admin/agent/prompt-improvement": {
+      "post": {
+        "tags": [
+          "admin-agent"
+        ],
+        "summary": "Improve Admin Prompt",
+        "description": "Improve the draft in the Studio Assistant's prompt box (admins only). Same result and\nrefusals as ``POST /api/prompt-improvement``, without the chat policy and the personas.",
+        "operationId": "improve_admin_prompt_api_admin_agent_prompt_improvement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminPromptImprovementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptImprovementOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/admin/agent/conversation": {
       "get": {
         "tags": [
@@ -18895,6 +18989,42 @@
         "title": "AdminGroupUsageVisibilityRequest",
         "description": "The three Show-usage boxes members are shown."
       },
+      "AdminPromptImprovementRequest": {
+        "properties": {
+          "draft": {
+            "type": "string",
+            "title": "Draft",
+            "description": "The prompt being written. Not stored. Up to the service's limit, else 409 `prompt_too_long`."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PromptFileIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Files"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "The path of the Studio page the admin has open, e.g. `/admin/models`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "title": "AdminPromptImprovementRequest",
+        "description": "``POST /api/admin/agent/prompt-improvement`` (the Studio Assistant's prompt box)."
+      },
       "AdminUserConversationsSummary": {
         "properties": {
           "total_conversations": {
@@ -19198,6 +19328,11 @@
               }
             ],
             "title": "Answer Check Message Id"
+          },
+          "prompt_improvement": {
+            "type": "boolean",
+            "title": "Prompt Improvement",
+            "default": false
           },
           "skill_group": {
             "anyOf": [
@@ -30988,6 +31123,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "can_improve_prompt": {
+            "type": "boolean",
+            "title": "Can Improve Prompt",
+            "default": false
           }
         },
         "type": "object",
@@ -34516,6 +34656,58 @@
         ],
         "title": "ProcessOut"
       },
+      "PromptChangeOut": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "PromptChangeOut"
+      },
+      "PromptFileIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Name"
+          },
+          "media_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Media Type"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PromptFileIn",
+        "description": "One attached file, as the composer shows it: only its name, type and size are used;\nthe model never sees a file's content."
+      },
       "PromptHistoryItem": {
         "properties": {
           "message_id": {
@@ -34587,6 +34779,106 @@
         ],
         "title": "PromptHistoryOut",
         "description": "``GET /api/conversations/prompt-history``: newest first, identical texts\ncollapsed to the newest. ``truncated`` is true when the scan cap was reached,\nso older prompts were not looked at."
+      },
+      "PromptImprovementOut": {
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked",
+            "default": false
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PromptChangeOut"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "rewrite": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rewrite"
+          }
+        },
+        "type": "object",
+        "title": "PromptImprovementOut",
+        "description": "The result. Exactly one of three shapes: a block (`blocked`, `message` is the chat\npolicy's refusal, no rewrite), an unchanged draft (`changes` empty, `rewrite` is the draft:\n\"already clear\") or a rewrite with the reasons."
+      },
+      "PromptImprovementRequest": {
+        "properties": {
+          "draft": {
+            "type": "string",
+            "title": "Draft",
+            "description": "The prompt being written. Not stored. Up to the service's limit, else 409 `prompt_too_long`."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PromptFileIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Files"
+          },
+          "persona_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Persona Ids",
+            "description": "The personas selected for the turn. Empty with a `conversation_id`: the conversation's own selection."
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "The open conversation, absent for a new chat."
+          },
+          "skill_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Id",
+            "description": "The `/` skill invoked for the turn."
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft"
+        ],
+        "title": "PromptImprovementRequest",
+        "description": "``POST /api/prompt-improvement`` (the employee chat)."
       },
       "ProviderCreate": {
         "properties": {
@@ -42177,6 +42469,27 @@
             ],
             "title": "Summary Models"
           },
+          "prompt_improvement_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ModelListModelEntry"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelListChainEntry"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Improvement Models"
+          },
           "update_channel": {
             "anyOf": [
               {
@@ -42462,6 +42775,20 @@
             "type": "array",
             "title": "Summary Models"
           },
+          "prompt_improvement_models": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ModelListModelEntry"
+                },
+                {
+                  "$ref": "#/components/schemas/ModelListChainEntry"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Prompt Improvement Models"
+          },
           "last_migration": {
             "anyOf": [
               {
@@ -42576,6 +42903,7 @@
           "title_generator_models",
           "guard_models",
           "summary_models",
+          "prompt_improvement_models",
           "last_migration",
           "maintenance_mode",
           "maintenance_message",

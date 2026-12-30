@@ -2,6 +2,8 @@
 
 GET  /api/admin/agent/conversation     — returns persisted conversation with decrypted messages.
 POST /api/admin/agent/reset            — wipes conversation and starts a new one.
+POST /api/admin/agent/prompt-improvement — improves the draft in the prompt box (one model
+                                         call, nothing stored; the chat policy does not apply).
 POST /api/admin/agent/files            — attach a file (multipart ``file``) to the next prompt
                                          the prompt frame then names it in
                                           ``file_ids``. The caller's own conversation only.
@@ -24,17 +26,22 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from backend.api.admin.deps import AdminUser
 from backend.api.admin.uploads import read_upload, refused_upload
+from backend.api.prompt_improvement import raise_for as _raise_for_improvement
 from backend.constants import ADMIN_CHAT_FILE_MAX_BYTES
 from backend.environments.files import human_size
 from backend.schemas.admin_chat import AdminChatConversationOut, AdminChatFileOut
-from backend.services import admin_chat_files
+from backend.schemas.prompt_improvement import (
+    AdminPromptImprovementRequest,
+    PromptImprovementOut,
+)
+from backend.services import admin_chat_files, prompt_improvement
 from backend.services.admin_chat import (
     get_conversation_with_messages as _get_conversation_service,
 )
 from backend.services.admin_chat import (
     reset_conversation as _reset_conversation_service,
 )
-from backend.services.errors import NotFoundError, ValidationError
+from backend.services.errors import ConflictError, NotFoundError, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +51,23 @@ router = APIRouter(prefix="/api/admin/agent", tags=["admin-agent"])
 # ---------------------------------------------------------------------------
 # Conversation read / reset
 # ---------------------------------------------------------------------------
+
+
+@router.post("/prompt-improvement", response_model=PromptImprovementOut)
+async def improve_admin_prompt(
+    body: AdminPromptImprovementRequest, admin: AdminUser
+) -> PromptImprovementOut:
+    """Improve the draft in the Studio Assistant's prompt box (admins only). Same result and
+    refusals as ``POST /api/prompt-improvement``, without the chat policy and the personas."""
+    try:
+        return await prompt_improvement.improve_for_admin(admin, body)
+    except (
+        NotFoundError,
+        ConflictError,
+        prompt_improvement.PromptImprovementFailedError,
+    ) as exc:
+        _raise_for_improvement(exc)
+        raise  # pragma: no cover - raise_for always raises
 
 
 @router.get("/conversation", response_model=AdminChatConversationOut)

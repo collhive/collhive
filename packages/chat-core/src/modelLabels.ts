@@ -53,6 +53,7 @@ export const STEP_PURPOSE_LABELS: Record<string, PurposeLabel> = {
   wrapper_discovery: { done: "Operations discovered by", failed: "Discovery failed on" },
   operation_autofill: { done: "Operation drafted by", failed: "Operation draft failed on" },
   answer_check: { done: "Answer checked by", failed: "Answer check failed on" },
+  prompt_improvement: { done: "Prompt improved by", failed: "Prompt improvement failed on" },
 };
 
 const FALLBACK_PURPOSE: PurposeLabel = { done: "Model:", failed: "Failed on" };

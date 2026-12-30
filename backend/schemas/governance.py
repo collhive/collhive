@@ -44,6 +44,8 @@ class AuditEvent(BaseModel):
     continues_audit_event_id: UUID | None = None
     # Migration 0221: set on an Answer check's own row (the message it reviewed).
     answer_check_message_id: UUID | None = None
+    # Migration 0222: true on the row an "Improve my prompt" call wrote.
+    prompt_improvement: bool = False
     # Migration 0199: how a failed turn failed; see the ORM columns' comment.
     error_code: str | None = None
     error_phase: str | None = None

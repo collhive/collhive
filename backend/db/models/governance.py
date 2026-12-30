@@ -82,6 +82,14 @@ class AuditEvent(Base):
     # reader that walks a conversation's audit rows as attempts, and the audit statistics,
     # leave it out (``answer_check_message_id IS NULL``). No FK: this table is append-only.
     answer_check_message_id = sa.Column(UUID(as_uuid=True), nullable=True)
+    # Migration 0223: true, in the same INSERT, on the row an "Improve my prompt" call writes
+    # (and the guard call made for it). Like the Answer check's row it is nobody's turn or
+    # attempt: the attempt readers and the turn-shaped statistics leave it out
+    # (``prompt_improvement`` is false), the spend statistics keep it. The draft is stored
+    # nowhere, so there is nothing to point at: a flag, not an id.
+    prompt_improvement = sa.Column(
+        sa.Boolean, nullable=False, server_default=sa.text("false"), default=False
+    )
     # The display name at call time; ``mcp_server_id`` is the identity the
     # stats group by (migration 0142) — NULL for a deleted server,
     # a consulted persona's row, or an old row whose text matched nothing.

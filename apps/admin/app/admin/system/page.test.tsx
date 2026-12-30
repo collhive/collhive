@@ -52,6 +52,7 @@ function makeSystemConfig(overrides: Partial<SystemConfigResponse> = {}): System
     title_generator_models: [],
     guard_models: [],
     summary_models: [],
+    prompt_improvement_models: [],
     last_migration: null,
     maintenance_mode: false,
     maintenance_message: null,

@@ -9,6 +9,7 @@ import type {
   AdminGroupPersonasResult,
   AdminGroupResponse,
   AdminGroupUsageVisibilityRequest,
+  AdminPromptImprovementRequest,
   AdminUserConversationsSummary,
   AnswerCheckOut,
   AuditEventPage,
@@ -139,6 +140,8 @@ import type {
   PersonaSkillSummary,
   PlatformActivity,
   PromptHistoryOut,
+  PromptImprovementOut,
+  PromptImprovementRequest,
   ProviderAssignment,
   ProviderCreate,
   ProviderDeleteBlockers,
@@ -566,6 +569,14 @@ export function createClient(config: ClientConfig) {
     // review the model could not give is a 502 (`check_failed`) and stores nothing.
     checkAnswer: (conversationId: string, messageId: string): Promise<AnswerCheckOut> =>
       http("POST", `/api/conversations/${conversationId}/messages/${messageId}/answer-check`),
+
+    // Improve my prompt: one model call that rewrites the draft in the composer, with the reasons.
+    // Nothing is stored. 200 with `blocked` when the chat policy refuses the draft; a refusal is a
+    // 409 whose `detail.code` is `prompt_improvement_off`, `improvement_running`,
+    // `prompt_too_long` or `skill_not_invocable`; a model that gave nothing usable is a 502
+    // (`prompt_improvement_failed`).
+    improvePrompt: (body: PromptImprovementRequest): Promise<PromptImprovementOut> =>
+      http("POST", "/api/prompt-improvement", { body }),
 
     // One answer's Answer check state (null when it offers none).
     readAnswerCheck: (conversationId: string, messageId: string): Promise<AnswerCheckOut | null> =>
@@ -1637,6 +1648,11 @@ export function createClient(config: ClientConfig) {
 
       // The running build, admin only.
       getCollHiveVersion: (): Promise<VersionInfo> => http("GET", "/api/admin/system/version"),
+
+      // Improve my prompt in the Studio Assistant's prompt box (same result and refusals as the
+      // employee call; no chat policy).
+      improveAdminPrompt: (body: AdminPromptImprovementRequest): Promise<PromptImprovementOut> =>
+        http("POST", "/api/admin/agent/prompt-improvement", { body }),
 
       // Which optional parts this build offers (a parked feature is false).
       getAdminFeatures: (): Promise<AdminFeatures> => http("GET", "/api/admin/system/features"),

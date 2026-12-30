@@ -44,6 +44,8 @@ class MeProfile:
     usage: UsageBoxes
     last_seen_at: datetime | None
     created_at: datetime
+    # Whether the Prompt improvement model list is set (the composer's Improve my prompt button).
+    prompt_improvement: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,12 @@ class OauthTokenInfo:
     valid: bool
     is_static_credential: bool
     credential_scheme: str | None
+
+
+async def _prompt_improvement_enabled(db) -> bool:
+    from backend.services import prompt_improvement
+
+    return await prompt_improvement.is_enabled(db)
 
 
 async def touch_last_seen_and_get_profile(user_id: UUID) -> MeProfile:
@@ -100,6 +108,7 @@ async def touch_last_seen_and_get_profile(user_id: UUID) -> MeProfile:
             usage=flags.usage,
             last_seen_at=user.last_seen_at,
             created_at=user.created_at,
+            prompt_improvement=await _prompt_improvement_enabled(db),
         )
 
 
