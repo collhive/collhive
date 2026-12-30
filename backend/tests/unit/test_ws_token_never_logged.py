@@ -9,6 +9,7 @@ prove the lines were written at all, so the test cannot pass by logging nothing.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import socket
@@ -67,7 +68,7 @@ def _free_port() -> int:
 
 
 class _Server:
-    def __init__(self) -> None:
+    def __init__(self, *, log_config: dict | None = None, log_level: str = "info") -> None:
         app = FastAPI()
         app.add_middleware(AccessLogMiddleware)
         app.include_router(agent_ws.router)
@@ -78,14 +79,15 @@ class _Server:
 
         self.port = _free_port()
         # log_config=None: uvicorn leaves logging alone, so its records propagate to the root
-        # logger where caplog sees them (its default config would give them private handlers).
+        # logger where caplog sees them. Its default config gives them private handlers instead
+        # (what production runs); that case is read from the captured streams.
         self.server = uvicorn.Server(
             uvicorn.Config(
                 app,
                 host="127.0.0.1",
                 port=self.port,
-                log_config=None,
-                log_level="info",
+                log_config=log_config,
+                log_level=log_level,
                 lifespan="off",
             )
         )
@@ -121,25 +123,40 @@ def _every_text(caplog) -> list[str]:
     return out
 
 
-def _drive(caplog, *, install: bool) -> None:
+def _drive(
+    caplog, *, install: bool, log_config: dict | None = None, log_level: str = "info", wait=None
+) -> None:
+    """One query-form socket, one first-frame socket and one HTTP GET, all carrying TOKEN."""
     if install:
         install_token_redaction()
     caplog.set_level(logging.DEBUG)
     refused = AsyncMock(side_effect=ValueError("no"))  # the access line is written either way
-    with patch.object(agent_ws, "authenticate_admin_ws", refused), _Server() as srv:
+    with (
+        patch.object(agent_ws, "authenticate_admin_ws", refused),
+        _Server(log_config=log_config, log_level=log_level) as srv,
+    ):
         with connect(f"ws://127.0.0.1:{srv.port}/ws/admin/agent?token={TOKEN}") as ws:
             with pytest.raises(ConnectionClosed):  # closed 4001 by the server
+                ws.recv(timeout=5)
+        with connect(f"ws://127.0.0.1:{srv.port}/ws/admin/agent") as ws:
+            ws.send(json.dumps({"type": "auth", "token": TOKEN}))
+            with pytest.raises(ConnectionClosed):
                 ws.recv(timeout=5)
 
         httpx.get(f"http://127.0.0.1:{srv.port}/ping?token={TOKEN}&x=1", timeout=5)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
+            if wait is not None and wait():
+                break
             msgs = [r.getMessage() for r in caplog.records]
-            if any("WebSocket /ws/admin/agent" in m for m in msgs) and any(
-                "GET /ping" in m for m in msgs
+            if (
+                wait is None
+                and any("WebSocket /ws/admin/agent" in m for m in msgs)
+                and any("GET /ping" in m for m in msgs)
             ):
                 break
             time.sleep(0.05)
+        time.sleep(0.3)  # the server's trailing lines
 
 
 def test_a_query_token_reaches_no_log_record_on_any_logger(caplog):
@@ -150,7 +167,9 @@ def test_a_query_token_reaches_no_log_record_on_any_logger(caplog):
     http_lines = [m for m in messages if "GET /ping" in m]
     assert ws_lines, f"uvicorn wrote no WebSocket access line: {messages}"
     assert http_lines, f"uvicorn wrote no HTTP access line: {messages}"
-    assert all("token=[redacted]" in m for m in ws_lines + [m for m in http_lines if "token" in m])
+    with_token = [m for m in ws_lines + http_lines if "token" in m]
+    assert len(with_token) == 2, "the query-form socket and the GET both carried a token"
+    assert all("token=[redacted]" in m for m in with_token)
     assert any("&x=1" in m for m in http_lines), "other query parameters must survive"
 
     secret_parts = [TOKEN, TOKEN.split(".")[0], TOKEN.split(".")[1]]
@@ -174,6 +193,11 @@ def test_without_the_filter_the_same_connection_does_log_the_token(caplog):
         ("/x?mytoken=abc", "/x?mytoken=abc"),
         ("token=abc in prose", "token=abc in prose"),
         ("/x?token=[redacted]", "/x?token=[redacted]"),
+        (
+            '< TEXT \'{"type": "auth", "token": "abc.def"}\' [66 bytes]',
+            '< TEXT \'{"type": "auth", "token": "[redacted]"}\' [66 bytes]',
+        ),
+        ('{"token":"abc","x":"token"}', '{"token":"[redacted]","x":"token"}'),
     ],
 )
 def test_redact_token_query(text, expected):
@@ -229,3 +253,78 @@ def test_every_logging_setup_installs_the_redaction():
 
     assert "install_token_redaction(" in inspect.getsource(main._setup_file_logging)
     assert "install_token_redaction(" in inspect.getsource(configure_process_logging)
+
+
+def test_the_auth_frame_is_not_logged_at_debug_level(caplog):
+    """`--log-level debug` makes websockets log every frame it receives, the auth frame included."""
+    _drive(caplog, install=True, log_level="debug")
+    frame_lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("uvicorn") and "TEXT" in r.getMessage()
+    ]
+    assert any('"type": "auth"' in m or '"type":"auth"' in m for m in frame_lines), (
+        f"no debug frame line was written, so this test proves nothing: {frame_lines}"
+    )
+    assert any("[redacted]" in m for m in frame_lines)
+    for text in _every_text(caplog):
+        assert TOKEN not in text, f"token leaked into a log record: {text!r}"
+
+
+def test_the_debug_frame_line_does_leak_without_the_filter(caplog):
+    _drive(caplog, install=False, log_level="debug")
+    assert any(TOKEN in text for text in _every_text(caplog))
+
+
+@pytest.fixture
+def _uvicorn_logging_restored():
+    """uvicorn's default log config rewires its own three loggers; put them back after."""
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = {
+        n: (list(lg.handlers), lg.propagate, lg.level, lg.disabled)
+        for n in names
+        for lg in [logging.getLogger(n)]
+    }
+    yield
+    for n, (handlers, propagate, level, disabled) in saved.items():
+        lg = logging.getLogger(n)
+        lg.handlers[:] = handlers
+        lg.propagate, lg.disabled = propagate, disabled
+        lg.setLevel(level)
+
+
+@pytest.mark.parametrize("install", [True, False])
+def test_with_uvicorns_default_log_config_the_streams_carry_no_token(
+    capfd, _uvicorn_logging_restored, install
+):
+    """What production runs: uvicorn's own handlers write the access line to stdout and stderr,
+    the filter having been installed when the app loaded. Without it the same run leaks."""
+    import uvicorn.config
+
+    def _seen() -> str:
+        out, err = capfd.readouterr()
+        _seen.text += out + err
+        return _seen.text
+
+    _seen.text = ""
+
+    class _Caplog:  # _drive only needs `.records` and `.set_level`
+        records: list = []
+
+        def set_level(self, *_a) -> None:
+            return None
+
+    _drive(
+        _Caplog(),
+        install=install,
+        log_config=uvicorn.config.LOGGING_CONFIG,
+        log_level="debug",
+        wait=lambda: "GET /ping" in _seen() and "WebSocket /ws/admin/agent" in _seen(),
+    )
+    text = _seen()
+    assert "WebSocket /ws/admin/agent" in text and "GET /ping" in text, text
+    if install:
+        assert TOKEN not in text
+        assert "token=[redacted]" in text
+    else:
+        assert TOKEN in text

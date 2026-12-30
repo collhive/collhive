@@ -24,11 +24,9 @@ class FakeWebSocket {
     FakeWebSocket.lastInstance = this;
   }
   send(data: string) {
-    {
-      const frame = JSON.parse(data);
-      // The bearer token's first frame is the transport's, not a chat frame.
-      if (frame.type !== "auth") this.sentFrames.push(frame);
-    }
+    const frame = JSON.parse(data);
+    // The bearer token's first frame is the transport's, not a chat frame.
+    if (frame.type !== "auth") this.sentFrames.push(frame);
   }
   close() {}
   triggerOpen() {

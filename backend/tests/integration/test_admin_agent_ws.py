@@ -28,6 +28,7 @@ Cases:
 
 import asyncio
 import contextlib
+import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -147,6 +148,10 @@ class FakeWebSocket:
 
     async def accept(self) -> None:
         pass
+
+    async def receive(self) -> dict:
+        """The raw ASGI message ``read_auth_frame`` reads (a text frame, here the queued JSON)."""
+        return {"type": "websocket.receive", "text": json.dumps(await self.receive_json())}
 
     async def receive_json(self) -> dict:
         if self._frames:

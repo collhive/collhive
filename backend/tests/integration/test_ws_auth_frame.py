@@ -10,6 +10,7 @@ always has. The web app's cookie + ``?csrf=`` form needs no frame and waits for 
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -52,6 +53,10 @@ class QueueSocket:
 
     async def send_json(self, data: dict) -> None:
         self.sent.append(data)
+
+    async def receive(self) -> dict:
+        """The raw ASGI message ``read_auth_frame`` reads (a text frame, here the queued JSON)."""
+        return {"type": "websocket.receive", "text": json.dumps(await self.receive_json())}
 
     async def receive_json(self) -> dict:
         frame = await self.inbox.get()

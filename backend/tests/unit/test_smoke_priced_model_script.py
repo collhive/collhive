@@ -36,34 +36,6 @@ def _load_script_module():
 _mod = _load_script_module()
 
 
-class TestRedactWsUri:
-    """`_redact_ws_uri` — the chat WebSocket URI carries the live bearer token
-    verbatim in its `token=` query value."""
-
-    def test_token_is_removed_from_output(self):
-        uri = f"ws://localhost:8000/ws/chat?token={_SECRET_TOKEN}"
-        redacted = _mod._redact_ws_uri(uri)
-
-        assert _SECRET_TOKEN not in redacted
-        assert "<redacted>" in redacted
-        # The rest of the URI (host, path) is still useful to see.
-        assert "ws://localhost:8000/ws/chat" in redacted
-
-    def test_token_not_at_end_of_query_string_still_redacted(self):
-        uri = f"ws://localhost:8000/ws/chat?foo=bar&token={_SECRET_TOKEN}&debug=true"
-        redacted = _mod._redact_ws_uri(uri)
-
-        assert _SECRET_TOKEN not in redacted
-        assert "<redacted>" in redacted
-        # Neighbouring, non-secret query params survive untouched.
-        assert "foo=bar" in redacted
-        assert "debug=true" in redacted
-
-    def test_no_token_param_is_a_no_op(self):
-        uri = "ws://localhost:8000/ws/chat"
-        assert _mod._redact_ws_uri(uri) == uri
-
-
 class TestSafeDbUrl:
     """`_safe_db_url` — `--database-url` is documented as carrying a password
     (`postgresql://user:pass@host/dbname`)."""

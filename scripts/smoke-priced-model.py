@@ -32,8 +32,8 @@ WHAT IT DOES
 SECRETS IN OUTPUT: this script's whole output is a
 PASS/FAIL report meant to be pasted into an issue/PR/chat when it fails —
 exactly the place a live credential must never end up. Every print/log of
-the WebSocket URI redacts the ``token=`` query value
-(``_redact_ws_uri``), every print/log of the DB URL shows only
+the WebSocket URI carries no token (it is sent in the socket's first
+frame), every print/log of the DB URL shows only
 scheme/host/port/dbname, never user or password (``_safe_db_url``), and
 every exception message that might echo either secret verbatim (e.g. a
 connection-error message that happens to include the request URI) is
@@ -87,7 +87,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import sys
 import time
 import uuid
@@ -105,25 +104,12 @@ DEFAULT_DB_POLL_INTERVAL_SECONDS = 1.0
 # package and can be copied/run standalone against a remote deployment.
 DEV_AUTH_TOKEN_DEFAULT = "dev"
 
-_TOKEN_QUERY_RE = re.compile(r"([?&]token=)[^&]*")
-
 
 def _http_to_ws(url: str) -> str:
     """Convert an http(s):// backend URL to its ws(s):// equivalent."""
     parts = urlsplit(url)
     scheme = "wss" if parts.scheme == "https" else "ws"
     return urlunsplit((scheme, parts.netloc, parts.path, parts.query, parts.fragment))
-
-
-def _redact_ws_uri(uri: str) -> str:
-    """Return `uri` with its `token=...` query value replaced by `<redacted>`.
-
-    The chat WebSocket URI carries the live bearer token verbatim in its
-    query string (``/ws/chat?token=<token>``) — every print/log of the
-    connection URI must go through this instead of the raw string
-    (security hygiene).
-    """
-    return _TOKEN_QUERY_RE.sub(r"\1<redacted>", uri)
 
 
 def _safe_db_url(url: str) -> str:
@@ -157,7 +143,7 @@ def _scrub(text: str, *secrets: str) -> str:
     surface in a stack trace / exception repr raised by a library this
     script doesn't control (e.g. a connection error that happens to echo
     the request URI or DSN back verbatim), not just in the lines this
-    script writes on purpose — `_redact_ws_uri`/`_safe_db_url` alone don't
+    script writes on purpose — `_safe_db_url` alone don't
     cover that case.
     """
     for secret in secrets:
@@ -212,10 +198,12 @@ async def _run_turn(backend_url: str, token: str, message: str, timeout: float) 
     import websockets
 
     ws_base = _http_to_ws(backend_url)
-    uri = f"{ws_base}/ws/chat?token={token}"
-    print(f"Connecting to {_redact_ws_uri(uri)} ...")
+    uri = f"{ws_base}/ws/chat"
+    print(f"Connecting to {uri} ...")
 
     async with websockets.connect(uri, open_timeout=timeout) as ws:
+        # The token goes in the first frame, never in the URL (a URL is logged).
+        await ws.send(json.dumps({"type": "auth", "token": token}))
         await ws.send(json.dumps({"message": message, "detailed_view": False}))
         print(f"Sent turn: {message!r}")
 
