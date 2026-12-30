@@ -35,7 +35,8 @@ const T = {
 } as const;
 
 export function AgentPanel({ className }: { className?: string }) {
-  const { turns, isStreaming, send, reset, respondConfirm, downloadFile } = useAdminAgent();
+  const { turns, isStreaming, ready, connection, send, reset, respondConfirm, downloadFile } =
+    useAdminAgent();
   const attachments = useAdminAgentFiles();
   // The Debug toggle follows the caller's per-user grant
   // (`/api/me`'s `can_debug`), the same flag the server gates the payloads on.
@@ -54,10 +55,20 @@ export function AgentPanel({ className }: { className?: string }) {
 
   function handleSend() {
     const text = input.trim();
-    if (!text || isStreaming || attachments.busy) return;
-    const files = attachments.take();
-    send(text, { detailed, debug: canDebug && debug, ...(files.length > 0 ? { files } : {}) });
-    setInput("");
+    // Not ready (socket closed or history still loading): keep what was typed
+    // and send nothing; Send is disabled and the text goes with a later press.
+    if (!text || !ready || isStreaming || attachments.busy) return;
+    // The files leave the composer only once the prompt was accepted.
+    const files = attachments.peek();
+    const sent = send(text, {
+      detailed,
+      debug: canDebug && debug,
+      ...(files.length > 0 ? { files } : {}),
+    });
+    if (sent) {
+      attachments.take();
+      setInput("");
+    }
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -108,7 +119,7 @@ export function AgentPanel({ className }: { className?: string }) {
         <button
           type="button"
           onClick={handleReset}
-          disabled={resetting || isStreaming}
+          disabled={resetting || isStreaming || !ready}
           className="rounded-none px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider transition-colors disabled:opacity-40"
           style={{ border: `1px solid ${T.borderDark}`, color: T.textMuted }}
         >
@@ -156,6 +167,11 @@ export function AgentPanel({ className }: { className?: string }) {
             ))}
           </ul>
         )}
+        {connection === "lost" && (
+          <p className="mb-2 text-xs" role="alert" style={{ color: "var(--color-error)" }}>
+            Not connected. Reload the page.
+          </p>
+        )}
         {downloadError && (
           <p className="mb-2 text-xs" role="alert" style={{ color: "var(--color-error)" }}>
             {downloadError}
@@ -188,13 +204,14 @@ export function AgentPanel({ className }: { className?: string }) {
             onKeyDown={handleKeyDown}
             placeholder="Ask the assistant…"
             disabled={isStreaming}
+            data-ready={ready ? "true" : "false"}
             className="flex-1 resize-none bg-transparent text-sm outline-none disabled:opacity-50"
             style={{ color: T.textPrimary }}
           />
           <button
             type="button"
             onClick={handleSend}
-            disabled={!input.trim() || isStreaming || attachments.busy}
+            disabled={!input.trim() || !ready || isStreaming || attachments.busy}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-none transition-opacity disabled:opacity-40"
             style={{ background: T.gold }}
             aria-label="Send"

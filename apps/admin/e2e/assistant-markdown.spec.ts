@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
+import { askAssistant } from "./fixtures/assistant";
 import { loginAsDevAdmin } from "./fixtures/login";
 import { pointAdminAgentModelAtMockLlm } from "./fixtures/mockLlm";
 
@@ -17,12 +18,6 @@ function longAnswer(): string {
   return `## Long report\n\n| name | state |\n|---|---|\n${rows}\n\nSee [the docs](https://example.com/docs).`;
 }
 
-async function ask(page: import("@playwright/test").Page, text: string) {
-  const textarea = page.getByPlaceholder("Ask the assistant…");
-  await textarea.fill(text);
-  await textarea.press("Enter");
-}
-
 test.describe("the Admin Assistant answers in Markdown", () => {
   test("a heading and a table render as elements, with no raw pipes", async ({ page }) => {
     const client = adminApiClient();
@@ -31,7 +26,7 @@ test.describe("the Admin Assistant answers in Markdown", () => {
       await client.admin.resetAdminConversation();
       mockLlm.script([{ type: "text", content: SHORT }]);
       await loginAsDevAdmin(page);
-      await ask(page, "Report on the blocks.");
+      await askAssistant(page, "Report on the blocks.");
 
       const bubble = page.getByTestId("assistant-bubble").last();
       await expect(bubble.locator("table")).toBeVisible({ timeout: 15000 });
@@ -75,7 +70,7 @@ test.describe("the Admin Assistant answers in Markdown", () => {
       });
       mockLlm.script([{ type: "text", content: answer }]);
       await loginAsDevAdmin(page);
-      await ask(page, "Give me the long report.");
+      await askAssistant(page, "Give me the long report.");
 
       const bubble = page.getByTestId("assistant-bubble").last();
       await expect(bubble.locator("table")).toBeVisible({ timeout: 20000 });

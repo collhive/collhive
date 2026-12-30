@@ -112,8 +112,15 @@ export function useAdminAgentFiles() {
     return ready;
   }, []);
 
+  /** The ready files, without emptying the composer (a send that may be declined). */
+  const peek = useCallback(
+    (): AdminFileChip[] => filesRef.current.flatMap((f) => (f.chip ? [f.chip] : [])),
+    []
+  );
+
   return {
     files,
+    peek,
     notice,
     add,
     remove,
