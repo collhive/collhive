@@ -1,4 +1,8 @@
 import type { AutomationDeliveryOut, EmployeePersona } from "@collhive/types";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { getDeliveryStripCollapsed, setDeliveryStripCollapsed } from "../localUserSettings";
+import { isNarrowWindow } from "../narrowWindow";
 import {
   formatRunDateTime,
   formatStatusLabel,
@@ -38,9 +42,102 @@ interface Props {
   onOpenAutomation: () => void;
 }
 
+/**
+ * Collapsed or not: the viewer's stored choice (one for every automation chat on
+ * this device), else the window width — collapsed on a phone, followed live until
+ * a choice is made. Starts expanded and reads storage and width in an effect, so
+ * the first client render matches the server's HTML.
+ */
+function useStripCollapsed(): [boolean, () => void] {
+  const [choice, setChoice] = useState<boolean | undefined>(undefined);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    setChoice(getDeliveryStripCollapsed());
+    const update = () => setNarrow(isNarrowWindow());
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  const collapsed = choice ?? narrow;
+  const toggle = () => {
+    setDeliveryStripCollapsed(!collapsed);
+    setChoice(!collapsed);
+  };
+  return [collapsed, toggle];
+}
+
 export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomation }: Props) {
+  const [collapsed, toggle] = useStripCollapsed();
   const tokenLabel = formatTokenUsage(delivery.token_usage);
   const statusLabel = formatStatusLabel(delivery.status);
+  const Chevron = collapsed ? ChevronDown : ChevronUp;
+  const toggleButton = (
+    <button
+      type="button"
+      data-testid="delivery-thread-strip-toggle"
+      onClick={toggle}
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? "Expand run details" : "Collapse run details"}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        flexShrink: 0,
+        color: "var(--color-text-secondary)",
+        background: "none",
+        border: "none",
+        cursor: "pointer",
+        padding: 2,
+      }}
+    >
+      <Chevron size={14} aria-hidden="true" />
+    </button>
+  );
+  if (collapsed) {
+    return (
+      <div
+        data-testid="delivery-thread-strip"
+        data-collapsed="true"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "4px 24px",
+          borderBottom: "1px solid var(--color-border-dark)",
+          flexShrink: 0,
+        }}
+      >
+        {persona && <PersonaAvatar name={persona.name} iconUrl={persona.icon_url} size={18} />}
+        <span
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            fontSize: 11,
+            color: "var(--color-text-secondary)",
+            fontFamily: "var(--font-mono)",
+            letterSpacing: "0.04em",
+          }}
+        >
+          {delivery.display_name}
+        </span>
+        <span
+          role="img"
+          aria-label={`Status: ${statusLabel}`}
+          title={statusLabel}
+          style={{
+            width: 8,
+            height: 8,
+            flexShrink: 0,
+            borderRadius: "50%",
+            background: runStatusColorToken(delivery.status),
+          }}
+        />
+        {toggleButton}
+      </div>
+    );
+  }
   return (
     <div
       data-testid="delivery-thread-strip"
@@ -112,6 +209,7 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
       >
         view automation ›
       </button>
+      {toggleButton}
     </div>
   );
 }

@@ -112,6 +112,38 @@ test.describe("delivery thread", () => {
       // genuinely decryptable assistant message).
       await expect(page.getByText(/E2E seeded delivery message/)).toBeVisible();
 
+      // Desktop width, no choice yet: the strip starts expanded.
+      await expect(page.getByTestId("delivery-thread-strip-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+
+      // Phone width, no choice yet: it starts collapsed to one line (name + status dot),
+      // expanding it survives a reload, and a stored choice wins back at desktop width.
+      await page.setViewportSize({ width: 390, height: 844 });
+      const toggle = page.getByTestId("delivery-thread-strip-toggle");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(strip).toContainText(seededDelivery.displayName);
+      await expect(strip).not.toContainText("delivery thread");
+      await expect(strip.getByRole("img", { name: "Status: ok" })).toBeVisible();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(strip).toContainText("delivery thread");
+      await page.reload();
+      await waitForChatReady(page);
+      await expect(page.getByTestId("delivery-thread-strip-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(page.getByTestId("delivery-thread-strip")).toContainText("delivery thread");
+      await page.evaluate(() => {
+        const key = "collhive.user-settings";
+        const cur = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+        delete cur.deliveryStripCollapsed;
+        window.localStorage.setItem(key, JSON.stringify(cur));
+      });
+      await page.setViewportSize({ width: 1280, height: 720 });
+
       // Conversational follow-up: routing always runs, over
       // the thread's pinned persona's skills — so the routing call (to the
       // seeded persona's own skill), then the persona subagent's reply.

@@ -3,6 +3,11 @@ const STORAGE_KEY = "collhive.user-settings";
 export type LocalUserSettings = {
   detailedView?: boolean;
   sidebarCollapsed?: boolean;
+  /**
+   * The delivery-thread strip's collapse, one choice for every automation chat on
+   * this device. Absent = no choice yet (the strip follows the window width).
+   */
+  deliveryStripCollapsed?: boolean;
   debugView?: boolean;
   /** Workforce persona cards whose Tools list the viewer expanded, by persona id. */
   expandedPersonaTools?: Record<string, boolean>;
@@ -59,6 +64,17 @@ export function setPersonaCardSection(
   if (Object.keys(mine).length === 0) delete all[personaId];
   else all[personaId] = mine;
   write({ ...read(), personaCardSections: Object.keys(all).length === 0 ? undefined : all });
+}
+
+/** Whether the viewer collapsed the delivery-thread strip; undefined when they have not chosen. */
+export function getDeliveryStripCollapsed(): boolean | undefined {
+  const v = read().deliveryStripCollapsed;
+  return typeof v === "boolean" ? v : undefined;
+}
+
+/** Remember the viewer's choice for the delivery-thread strip, for every automation chat here. */
+export function setDeliveryStripCollapsed(collapsed: boolean): void {
+  write({ ...read(), deliveryStripCollapsed: collapsed });
 }
 
 /** The `composerText` key for New chat (no conversation yet). */
