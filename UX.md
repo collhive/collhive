@@ -1102,7 +1102,8 @@ rules):
 `position: relative`, which makes it the containing block for any absolutely positioned descendant (e.g. a `sr-only` live
 region), so none can extend the document. The
 sidebar nav and each page's content panel scroll internally. On the unguarded `/admin/login` and `/admin/setup`
-routes, the main column itself scrolls, so their card stays reachable on a short viewport. `/auth/callback` has no frame and
+routes, the main column itself scrolls, so their card stays reachable on a short viewport.
+Those two routes show **only the sign-in card** on the app background, like the employee chat's login page: no sidebar, no top bar and no Studio Assistant (its panel is not mounted, so it opens no `/ws/admin/agent` socket), and `main` has no right margin. The chrome is left out of the tree rather than hidden, with `children` kept in the same `<main>` and position, so signing in brings it back with no reload and no remount of the page. `/auth/callback` has no frame and
 scrolls normally.
 
 Group headings (`WORKFORCE`/`ACCESS`/`INTELLIGENCE`/`GOVERNANCE`/`SETTINGS`
