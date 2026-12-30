@@ -13,6 +13,7 @@ import {
   type SeededPersona,
   seedPersonaForDevAdmin,
 } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The thread opens at its end in the first painted frame (no frame of
@@ -188,8 +189,7 @@ test.describe("the chat thread's scroll", () => {
       // ---- send and stream; scroll up while the answer is being written ----
       mockLlm.script([{ type: "text", content: answer, chunkSize: 10, chunkDelayMs: 150 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Write the long answer.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Write the long answer.");
       await expect(page.getByText(lead, { exact: false })).toBeVisible({ timeout: 20000 });
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 

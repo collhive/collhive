@@ -8,6 +8,7 @@ import {
 import { loginAsDevAdmin } from "./fixtures/login";
 import { selectPersona } from "./fixtures/personaPicker";
 import { seedChatSkillForDevAdmin } from "./fixtures/seedChatSkill";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The chat as an installable app, in the production build `make e2e` runs: the manifest and
@@ -101,8 +102,7 @@ test.describe("the service worker keeps no user data", () => {
       await selectPersona(page, seeded.personaName);
       const composer = page.getByPlaceholder("Message…");
       await composer.waitFor();
-      await composer.fill("Hello from the installed app.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Hello from the installed app.");
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
 
       // Only hashed static assets and the offline page are on the device.

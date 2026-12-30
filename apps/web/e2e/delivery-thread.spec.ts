@@ -12,6 +12,7 @@ import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { expandWorkforcePersona } from "./fixtures/personaPicker";
 import { seedDeliveryForDevAdmin } from "./fixtures/seedDelivery";
 import { seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The delivery-thread chat UI end to end:
@@ -122,8 +123,7 @@ test.describe("delivery thread", () => {
         { type: "text", content: replyText },
       ]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Which of these has an open support ticket?");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Which of these has an open support ticket?");
 
       await expect(page.getByText(replyText)).toBeVisible({ timeout: 15000 });
       expect(mockLlm.requests().length).toBe(2);

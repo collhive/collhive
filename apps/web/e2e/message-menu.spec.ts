@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * The ⋯ menu under each message, end to end in the employee web app on the shared
@@ -35,8 +36,7 @@ for (const theme of ["light", "dark"] as const) {
       await waitForChatReady(page);
       mockLlm.script([{ type: "text", content: answer, chunkSize: 24 }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill(question);
-      await composer.press("Enter");
+      await sendMessage(composer, question);
 
       const bubble = page.getByTestId("assistant-bubble");
       await expect(bubble.getByRole("heading", { name: `Plan ${suffix}` })).toBeVisible({

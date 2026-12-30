@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import { setToolsDontAsk } from "./fixtures/toolAsk";
 
 /**
@@ -81,8 +82,7 @@ test.describe("Continue a failed turn from where it stopped", () => {
         failure,
       ]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Make me a weekly digest skill.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Make me a weekly digest skill.");
       const continueButton = page.getByRole("button", { name: "Continue", exact: true });
       await expect(continueButton).toBeVisible({ timeout: 30000 });
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
@@ -155,8 +155,7 @@ test.describe("Continue a failed turn from where it stopped", () => {
       // --- 5. a prompt that failed before any tool call offers Retry alone -------------
       mockLlm.script([failure]);
       const composer2 = page.getByPlaceholder("Message…");
-      await composer2.fill("Anything else?");
-      await composer2.press("Enter");
+      await sendMessage(composer2, "Anything else?");
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible({
         timeout: 30000,
       });

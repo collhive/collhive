@@ -4,6 +4,7 @@ import { pointModelAtMockLlm } from "../../admin/e2e/fixtures/mockLlm";
 import { loginAsDevAdmin, waitForChatReady } from "./fixtures/login";
 import { getMockModelId } from "./fixtures/mockModel";
 import { type SeededPersona, seedPersonaForDevAdmin } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 
 /**
  * An answer cut off by the model's output limit,
@@ -46,8 +47,7 @@ test.describe("an answer cut off by the model's output limit", () => {
       // --- 1. the cut-off answer: kept as written, with the note -------------------
       mockLlm.script([{ type: "text", content: partial, chunkSize: 12, finishReason: "length" }]);
       const composer = page.getByPlaceholder("Message…");
-      await composer.fill("Summarise the report.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Summarise the report.");
       await expect(page.getByText(partial)).toBeVisible({ timeout: 20000 });
       await expect(page.getByText(NOTE)).toBeVisible();
       const continueButton = page.getByRole("button", { name: "Continue" });
@@ -91,8 +91,7 @@ test.describe("an answer cut off by the model's output limit", () => {
       const second = `E2E Chat cut-off second ${suffix}: step one is to`;
       mockLlm.script([{ type: "text", content: second, finishReason: "length" }]);
       const composer2 = page.getByPlaceholder("Message…");
-      await composer2.fill("Plan the rollout.");
-      await composer2.press("Enter");
+      await sendMessage(composer2, "Plan the rollout.");
       await expect(page.getByText(second)).toBeVisible({ timeout: 20000 });
       await expect(page.getByText(NOTE)).toBeVisible();
       await page.reload();

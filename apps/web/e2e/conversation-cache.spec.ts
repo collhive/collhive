@@ -44,13 +44,12 @@ test.describe("a conversation opened before paints from the cache", () => {
       const composer = page.getByPlaceholder("Message…");
       await selectPersona(page, seeded.personaName);
       mockLlm.script([{ type: "text", content: replyA }]);
-      await composer.fill("Tell me about alpha.");
-      await composer.press("Enter");
+      await sendMessage(composer, "Tell me about alpha.");
       await expect(page.getByText(replyA)).toBeVisible({ timeout: 20000 });
       await page.getByRole("button", { name: "+ New", exact: true }).click();
       await selectPersona(page, seeded.personaName);
       mockLlm.script([{ type: "text", content: replyB }]);
-      await sendMessage(page, page.getByPlaceholder("Message…"), "Tell me about beta.");
+      await sendMessage(page.getByPlaceholder("Message…"), "Tell me about beta.");
       await expect(page.getByText(replyB)).toBeVisible({ timeout: 20000 });
 
       const rows = await client.listConversations({ limit: 50 });

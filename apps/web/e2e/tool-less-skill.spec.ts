@@ -9,6 +9,7 @@ import {
   type SeededPersona,
   seedPersonaForDevAdmin,
 } from "./fixtures/seedPersonas";
+import { sendMessage } from "./fixtures/sendMessage";
 import {
   getCapturedChatFrames,
   getCapturedTraceEvents,
@@ -103,8 +104,7 @@ test.describe("tool-less skills answer from their instructions", () => {
       await expect(page.getByTestId("skill-picker-row")).toHaveCount(1);
       await textarea.press("Enter");
       await expect(page.getByTestId("invoked-skill-chip")).toContainText(skillName);
-      await textarea.fill("hi.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "hi.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
 
       const requests = [...mockLlm.requests()] as CapturedRequest[];
@@ -160,10 +160,10 @@ test.describe("tool-less skills answer from their instructions", () => {
       mockLlm.script([{ type: "text", content: reply }]);
       const textarea = page.getByPlaceholder("Message…");
       await textarea.fill("/");
+      await expect(page.getByTestId("skill-picker-row").first()).toBeVisible();
       await textarea.press("Enter");
       await expect(page.getByTestId("invoked-skill-chip")).toContainText(seeded.skillDisplayName);
-      await textarea.fill("Use the skill, please.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Use the skill, please.");
       await expect(page.getByText(reply)).toBeVisible({ timeout: 15000 });
 
       const requests = [...mockLlm.requests()] as CapturedRequest[];

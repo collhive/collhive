@@ -102,8 +102,7 @@ test.describe("a security profile denies one tool in chat", () => {
       // One persona: no routing call — its own run calls the tool.
       mockLlm.script([{ type: "tool_calls", calls: [{ name: readTool, arguments: {} }] }]);
       const textarea = page.getByPlaceholder("Message…");
-      await textarea.fill("Read my notes, please.");
-      await textarea.press("Enter");
+      await sendMessage(textarea, "Read my notes, please.");
       // The allowed tool is local, there is no desktop: the turn pauses at it.
       await expect(page.getByText(/Needs your desktop/)).toBeVisible({ timeout: 20000 });
 
@@ -124,7 +123,7 @@ test.describe("a security profile denies one tool in chat", () => {
         { type: "tool_calls", calls: [{ name: deleteTool, arguments: {} }] },
         { type: "text", content: secondReply },
       ]);
-      await sendMessage(page, textarea, "Now delete all my notes.");
+      await sendMessage(textarea, "Now delete all my notes.");
       await expect(page.getByText(secondReply)).toBeVisible({ timeout: 15000 });
       // The denied tool was refused (never offered), not paused for a desktop.
       await expect(page.getByText(/Needs your desktop/)).toHaveCount(0);

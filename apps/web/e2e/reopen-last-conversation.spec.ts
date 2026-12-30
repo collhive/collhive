@@ -40,13 +40,12 @@ async function withTwoConversations(
 
     await selectPersona(page, seeded.personaName);
     mockLlm.script([{ type: "text", content: replyAlpha }]);
-    await page.getByPlaceholder("Message…").fill("Tell me about alpha.");
-    await page.getByPlaceholder("Message…").press("Enter");
+    await sendMessage(page.getByPlaceholder("Message…"), "Tell me about alpha.");
     await expect(page.getByText(replyAlpha)).toBeVisible({ timeout: 20000 });
     await page.getByRole("button", { name: "+ New", exact: true }).click();
     await selectPersona(page, seeded.personaName);
     mockLlm.script([{ type: "text", content: replyBeta }]);
-    await sendMessage(page, page.getByPlaceholder("Message…"), "Tell me about beta.");
+    await sendMessage(page.getByPlaceholder("Message…"), "Tell me about beta.");
     await expect(page.getByText(replyBeta)).toBeVisible({ timeout: 20000 });
 
     const rows = await client.listConversations({ limit: 50 });
