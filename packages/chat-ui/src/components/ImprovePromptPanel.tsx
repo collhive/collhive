@@ -4,8 +4,8 @@ import { type ImprovePhase, isUnchanged } from "../hooks/useImprovePrompt";
 /**
  * The suggestion above the composer: what changed and why (one line each), then the rewrite as
  * plain text, with Use and Keep mine. A blocked draft shows the chat policy's refusal instead;
- * a call that failed shows one sentence and Try again; a draft that needed nothing says so.
- * Esc and Keep mine close it. The draft is changed only by Use.
+ * a call that is running shows a spinner and Keep mine; a call that failed shows one sentence and Try again; a draft that needed nothing says so.
+ * Esc and Keep mine close it (also while the call runs: its late result is dropped). The draft is changed only by Use.
  */
 interface Props {
   phase: ImprovePhase;
@@ -36,7 +36,7 @@ const secondaryButton = {
 
 export default function ImprovePromptPanel({ phase, onUse, onKeep, onRetry }: Props) {
   const panelRef = useRef<HTMLElement>(null);
-  const open = phase.kind === "result" || phase.kind === "error";
+  const open = phase.kind !== "idle";
 
   // The panel takes focus when it opens, so Esc and the keyboard act on it.
   useEffect(() => {
@@ -57,9 +57,37 @@ export default function ImprovePromptPanel({ phase, onUse, onKeep, onRetry }: Pr
     return () => document.removeEventListener("keydown", onKey, true);
   }, [open, onKeep]);
 
-  if (phase.kind !== "result" && phase.kind !== "error") return null;
+  if (phase.kind === "idle") return null;
 
   const body = () => {
+    if (phase.kind === "running") {
+      return (
+        <>
+          <p
+            data-testid="improve-prompt-loading"
+            role="status"
+            style={{ margin: 0, fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}
+          >
+            <span className="chat-improve-prompt-spin" style={{ display: "inline-flex" }}>
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M8 2a6 6 0 1 0 6 6"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+            Improving your prompt…
+          </p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" onClick={onKeep} style={secondaryButton}>
+              Keep mine
+            </button>
+          </div>
+        </>
+      );
+    }
     if (phase.kind === "error") {
       return (
         <>

@@ -541,6 +541,61 @@ describe("ChatScreen — Improve my prompt", () => {
     await waitFor(() => expect(composer().value).toBe("newest sent prompt"));
   });
 
+  it("draws the panel at once, with a spinner, while the call runs", async () => {
+    server.answer = () => new Promise<Response>(() => {});
+    await boot();
+    await typeDraft();
+    await clickImprove();
+    const panel = await screen.findByTestId("improve-prompt-panel");
+    expect(panel).toHaveTextContent("Suggested prompt");
+    expect(screen.getByTestId("improve-prompt-loading")).toHaveTextContent(
+      "Improving your prompt…"
+    );
+    expect(screen.getByRole("button", { name: "Keep mine" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use" })).toBeNull();
+  });
+
+  it("Esc while loading closes the panel and drops the late result", async () => {
+    let release: (r: Response) => void = () => {};
+    server.answer = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    await boot();
+    await typeDraft();
+    await clickImprove();
+    await screen.findByTestId("improve-prompt-loading");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("improve-prompt-panel")).toBeNull());
+    await act(async () => {
+      release(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
+    expect(composer().value).toBe("Summarise the sales figures");
+    // The button is free again.
+    await waitFor(() => expect(improveButton().disabled).toBe(false));
+  });
+
+  it("Keep mine while loading closes the panel and drops the late result", async () => {
+    let release: (r: Response) => void = () => {};
+    server.answer = () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+    await boot();
+    await typeDraft();
+    await clickImprove();
+    await screen.findByTestId("improve-prompt-loading");
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
+    await act(async () => {
+      release(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    expect(screen.queryByTestId("improve-prompt-panel")).toBeNull();
+    expect(composer().value).toBe("Summarise the sales figures");
+    expect(document.activeElement).toBe(composer());
+  });
+
   it("Esc is the `/` picker's and the ghost suggestion's until the panel is drawn", async () => {
     await boot();
     await typeDraft("/");
