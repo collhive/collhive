@@ -10,6 +10,7 @@ import type {
   AdminGroupResponse,
   AdminGroupUsageVisibilityRequest,
   AdminUserConversationsSummary,
+  AnswerCheckOut,
   AuditEventPage,
   AuditEventResponse,
   AuthSourcesPatch,
@@ -555,6 +556,17 @@ export function createClient(config: ClientConfig) {
       http("POST", `/api/conversations/${conversationId}/branch`, {
         body: { message_id: messageId },
       }),
+
+    // The Answer check of one answer: a second model reviews it, which takes a while
+    // (the call returns the stored result). A refusal is a 409 whose `detail.code` is
+    // `check_not_available`, `check_already_done`, `check_running` or `check_no_model`; a
+    // review the model could not give is a 502 (`check_failed`) and stores nothing.
+    checkAnswer: (conversationId: string, messageId: string): Promise<AnswerCheckOut> =>
+      http("POST", `/api/conversations/${conversationId}/messages/${messageId}/answer-check`),
+
+    // One answer's Answer check state (null when it offers none).
+    readAnswerCheck: (conversationId: string, messageId: string): Promise<AnswerCheckOut | null> =>
+      http("GET", `/api/conversations/${conversationId}/messages/${messageId}/answer-check`),
 
     listSkills: (params?: { limit?: number }): Promise<BackendApiEmployeeSkillResponse[]> =>
       http("GET", "/api/skills", { query: params }),

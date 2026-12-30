@@ -530,3 +530,42 @@ class ConversationPersona(Base):
     # one persist call per conversation, ever).
     position = sa.Column(sa.SmallInteger, nullable=False)
     created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+
+class MessageAnswerCheck(Base):
+    """The Answer check of one assistant answer: a claim while a reviewing model runs,
+    then its verdict.
+
+    One row per message (``message_id`` is the key), so a second click cannot start a
+    second check. ``status`` ``running`` holds the claim (``claim_token`` says whose,
+    ``claimed_at`` when - a claim past ``ANSWER_CHECK_CLAIM_TIMEOUT_SECONDS`` is abandoned and
+    taken over); ``done`` holds ``result``, the verdict as JSON encrypted with the owner's
+    key like ``messages.content``. ``audit_event_id`` names the check's own audit row (no
+    foreign key: the audit tables are append-only); ``model`` is the name of the model that
+    wrote it. The row goes with its message (cascade: conversation or user delete).
+    """
+
+    __tablename__ = "message_answer_checks"
+    __table_args__ = (
+        sa.CheckConstraint("status IN ('running', 'done')", name="ck_message_answer_checks_status"),
+        sa.CheckConstraint(
+            "(status = 'done') = (result IS NOT NULL)", name="ck_message_answer_checks_result"
+        ),
+    )
+
+    message_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status = sa.Column(sa.Text, nullable=False)
+    claim_token = sa.Column(UUID(as_uuid=True), nullable=False)
+    claimed_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    result = sa.Column(sa.LargeBinary, nullable=True)
+    model = sa.Column(sa.Text, nullable=True)
+    audit_event_id = sa.Column(UUID(as_uuid=True), nullable=True)
+    created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)

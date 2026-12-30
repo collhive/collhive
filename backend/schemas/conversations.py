@@ -223,6 +223,33 @@ class MessagePersonaOut(BaseModel):
     icon_url: str | None = None
 
 
+class AnswerCheckIssueOut(BaseModel):
+    """One problem the Answer check found in an answer."""
+
+    severity: Literal["minor", "major", "critical"]
+    # The words of the answer the problem is about, as the reviewer quoted them.
+    quote: str
+    problem: str
+    # The quote was found in the answer's text (the client highlights it); an
+    # unmatched quote is still shown, never clickable.
+    quote_matched: bool = True
+
+
+class AnswerCheckOut(BaseModel):
+    """The state of an answer's Answer check, for the thread under the answer.
+
+    ``available``: the button is offered. ``running``: a check is in progress (the client
+    reads again until it changes). ``done``: ``verdict`` and ``issues`` are the stored
+    result and ``usage`` what the check used (by the viewer's Show-usage boxes).
+    Null on a message that offers no check.
+    """
+
+    state: Literal["available", "running", "done"]
+    verdict: Literal["holds_up", "doubts", "likely_wrong"] | None = None
+    issues: list[AnswerCheckIssueOut] = []
+    usage: UsageOut | None = None
+
+
 class MessageOut(BaseModel):
     # The stored message's id: a reloaded conversation
     # names its latest unanswered prompt in a chat frame's `retry_of`.
@@ -296,6 +323,8 @@ class MessageOut(BaseModel):
     # right after this message - the prompt of the turn that first summarised the
     # conversation. At most one message of a conversation carries it.
     summary_note: bool = False
+    # The one-click Answer check of this assistant answer (null when it offers none).
+    answer_check: AnswerCheckOut | None = None
 
 
 class ConversationSummaryTextOut(BaseModel):

@@ -1896,6 +1896,8 @@ FINAL_ANSWER_AGENT_PURPOSES = frozenset({TOOL_LOOP_AGENT_PURPOSE, "synthesise", 
 # whose purpose is not here, and the Detailed view labels (chat-core's
 # `modelLabels.ts`) name each one.
 CONSULT_STEP_PURPOSE = "consult"
+# The Answer check's one model call (``backend/services/answer_checks.py``).
+ANSWER_CHECK_AGENT_PURPOSE = "answer_check"
 MODEL_STEP_PURPOSES = frozenset(
     {
         "route",
@@ -1909,6 +1911,7 @@ MODEL_STEP_PURPOSES = frozenset(
         "skill_description_draft",
         "wrapper_discovery",
         "operation_autofill",
+        ANSWER_CHECK_AGENT_PURPOSE,
     }
 )
 
@@ -1916,6 +1919,17 @@ MODEL_STEP_PURPOSES = frozenset(
 # model call the turn made. The title is not part of the answer, so its calls
 # are left out of the per-call list and of every total (``usage_cost``).
 USAGE_EXCLUDED_AGENT_PURPOSES = frozenset({"title_generation"})
+
+# --- The Answer check (backend/services/answer_checks.py) ---------------------------
+# A claim older than this is abandoned (its worker died): the next click takes it over.
+ANSWER_CHECK_CLAIM_TIMEOUT_SECONDS = 600
+# What the reviewer may report, and how much of the evidence it is given.
+ANSWER_CHECK_MAX_ISSUES = 20
+ANSWER_CHECK_MAX_QUOTE_CHARS = 300
+ANSWER_CHECK_MAX_PROBLEM_CHARS = 500
+# All tool results together, in characters; past it a note says results were left out.
+ANSWER_CHECK_MAX_EVIDENCE_CHARS = 60000
+ANSWER_CHECK_TEMPERATURE = 0.0
 # The cost columns of ``audit_tool_calls`` are NUMERIC(18, 8); a
 # call's cost is rounded to this many decimals before it is summed, so the
 # total always equals the sum of the per-call costs shown in the breakdown.

@@ -49,6 +49,7 @@ describe("describeStepModels", () => {
     ["skill_description_draft", "Skill description by Claude Opus 4.7"],
     ["wrapper_discovery", "Operations discovered by Claude Opus 4.7"],
     ["operation_autofill", "Operation drafted by Claude Opus 4.7"],
+    ["answer_check", "Answer checked by Claude Opus 4.7"],
   ])("labels the %s purpose", (purpose, label) => {
     expect(describeStepModels(step(purpose))).toBe(label);
   });
@@ -57,6 +58,7 @@ describe("describeStepModels", () => {
     expect(Object.keys(STEP_PURPOSE_LABELS).sort()).toEqual(
       [
         "admin_assistant",
+        "answer_check",
         "consult",
         "conversation_summary",
         "operation_autofill",

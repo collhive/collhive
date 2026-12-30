@@ -1033,6 +1033,8 @@ async def latest_attempt_restarted_daemons(
             .where(
                 AuditEvent.conversation_id == conversation_id,
                 AuditEvent.timestamp >= message.created_at,
+                # An Answer check's row is nobody's attempt.
+                AuditEvent.answer_check_message_id.is_(None),
             )
             .order_by(AuditEvent.timestamp.desc())
             .limit(1)
@@ -1178,6 +1180,8 @@ async def retry_eligibility(
             .where(
                 AuditEvent.conversation_id == conversation_id,
                 AuditEvent.timestamp >= message.created_at,
+                # An Answer check's row is nobody's attempt.
+                AuditEvent.answer_check_message_id.is_(None),
             )
             .order_by(AuditEvent.timestamp)
         )
@@ -2089,6 +2093,10 @@ async def append_to_assistant_message(
     message.content = await encrypt_message_content(db, combined, user_id)
     message.cut_off = cut_off_reason is not None
     message.cut_off_reason = cut_off_reason
+    # A stored Answer check reviewed the shorter text: it goes (a new one may be run).
+    from backend.services.answer_checks import drop_for_message
+
+    await drop_for_message(db, message.id)
     message.suggested_prompt = None
     message.save_as_suggestion = None
     # The reply changed under the owner's eyes (or not) -
@@ -2168,6 +2176,8 @@ async def copy_messages_into(
                 kept_status[m.id] = CopiedAnswerStatus.ERROR.value
             elif status == AuditStatus.CLARIFICATION_REQUESTED:
                 kept_status[m.id] = CopiedAnswerStatus.CLARIFICATION.value
+            elif status in (AuditStatus.POLICY_BLOCKED, AuditStatus.SKILL_UNAVAILABLE):
+                kept_status[m.id] = CopiedAnswerStatus.NOT_CHECKABLE.value
             elif m.copied_answer_status is not None:
                 kept_status[m.id] = m.copied_answer_status
     # The persona that wrote each answer: the source's routed trace, else the
@@ -2276,6 +2286,10 @@ async def copy_messages_into(
                     created_at=att_base_time + timedelta(microseconds=att_position),
                 )
             )
+    if carry_answer_state:
+        from backend.services.answer_checks import copy_done
+
+        await copy_done(db, copies, user_id)
     return copies
 
 

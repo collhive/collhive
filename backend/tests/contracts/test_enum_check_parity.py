@@ -52,6 +52,7 @@ from backend.db.constants import (
     AdminChatFileDirection,
     AdminResolutionStatus,
     AiStepSource,
+    AnswerCheckStatus,
     AskBeforeTool,
     AttachmentOrigin,
     AuditErrorPhase,
@@ -182,6 +183,7 @@ def _live_check_values(db_engine, constraint_name: str) -> set[str]:
 # below): being untestable by the completeness sweep is not a reason to
 # leave it untested by the parity check itself.
 _ENUM_CHECK_MAP: dict[str, type] = {
+    "ck_message_answer_checks_status": AnswerCheckStatus,
     "ck_audit_admin_action_resolutions_resolution": AdminResolutionStatus,
     "ck_audit_admin_actions_status": AdminActionStatus,
     "ck_audit_admin_actions_action_type": AdminActionType,

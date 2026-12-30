@@ -521,7 +521,7 @@ async def test_an_unknown_chain_is_refused_as_text(db):
         ({"setting": "persona", "models": []}, "owner_id is required for a persona setting."),
         (
             {"setting": "guard", "owner_id": _ID, "models": []},
-            "owner_id is only for a persona or skill setting, not 'guard'.",
+            "owner_id is only for a persona, persona_check or skill setting, not 'guard'.",
         ),
     ],
 )
