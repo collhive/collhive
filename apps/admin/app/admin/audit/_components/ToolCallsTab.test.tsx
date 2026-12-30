@@ -652,4 +652,20 @@ describe("ToolCallsTab — a failed turn's row", () => {
     const row = screen.getByText("Research").closest("tr");
     expect(within(row as HTMLElement).getByText("Answer check")).toBeTruthy();
   });
+
+  it("marks a prompt improvement's row with its own pill", async () => {
+    setupFetch([
+      makeEvent({
+        id: "evt-improve",
+        skill_name: null,
+        skill_group: null,
+        prompt_improvement: true,
+      }),
+      makeEvent({ id: "evt-turn", skill_name: "plain-skill" }),
+    ]);
+    render(<ToolCallsTab />, { wrapper: Wrapper });
+    await screen.findByText("plain-skill");
+    expect(screen.getAllByText("Prompt improvement")).toHaveLength(1);
+    expect(screen.queryByText("Answer check")).toBeNull();
+  });
 });

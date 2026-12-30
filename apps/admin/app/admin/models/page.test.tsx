@@ -105,6 +105,7 @@ const SYSTEM_CONFIG: SystemConfigResponse = {
   title_generator_models: [{ model_id: "m2" }],
   guard_models: [],
   summary_models: [],
+  prompt_improvement_models: [],
   last_migration: null,
   maintenance_mode: false,
   maintenance_message: null,
@@ -196,6 +197,7 @@ const TABS = [
   "Conversation title",
   "Guard",
   "Conversation summary",
+  "Prompt improvement",
 ];
 const tab = (name: string) => screen.getByRole("tab", { name: new RegExp(`^${name}`) });
 const goTo = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
@@ -270,13 +272,13 @@ describe("Admin → Models — tabs, the selected one in the URL", () => {
     expect(tab("Studio Assistant")).toHaveAttribute("aria-selected", "true");
     expect(nav.replace).toHaveBeenLastCalledWith("/admin/models?tab=admin_agent");
     await user.keyboard("{End}");
-    expect(tab("Conversation summary")).toHaveFocus();
-    expect(tab("Conversation summary")).toHaveAttribute("aria-selected", "true");
+    expect(tab("Prompt improvement")).toHaveFocus();
+    expect(tab("Prompt improvement")).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{ArrowRight}");
     // Wraps around.
     expect(tab("Supervisor")).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
-    expect(tab("Conversation summary")).toHaveFocus();
+    expect(tab("Prompt improvement")).toHaveFocus();
     await user.keyboard("{Home}");
     expect(tab("Supervisor")).toHaveFocus();
     expect(tab("Supervisor")).toHaveAttribute("aria-selected", "true");
@@ -586,5 +588,32 @@ describe("Admin → Models — the Conversation summary tab", () => {
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(patchBody()).toEqual({ summary_models: [{ model_id: "m3" }] }));
+  });
+});
+
+describe("Admin → Models — the Prompt improvement tab", () => {
+  it("is its own tab, named in the URL, and says an empty list switches the button off", async () => {
+    const user = userEvent.setup();
+    await renderPage();
+    await goTo(user, "Prompt improvement");
+    expect(nav.replace).toHaveBeenLastCalledWith("/admin/models?tab=prompt_improvement");
+    expect(
+      screen.getByRole("group", { name: "Prompt Improvement Model setting" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("No model — Improve my prompt is off for everyone.")
+    ).toBeInTheDocument();
+  });
+
+  it("opens from ?tab=prompt_improvement and saves prompt_improvement_models alone", async () => {
+    const user = userEvent.setup();
+    await renderPage("tab=prompt_improvement");
+    expect(tab("Prompt improvement")).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("button", { name: "Add model or chain" }));
+    await user.selectOptions(screen.getByLabelText("Entry 1 model"), "m3");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(patchBody()).toEqual({ prompt_improvement_models: [{ model_id: "m3" }] })
+    );
   });
 });

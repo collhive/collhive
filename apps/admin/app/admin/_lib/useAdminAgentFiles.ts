@@ -15,6 +15,8 @@ export interface ComposerFile {
   key: string;
   name: string;
   size: number;
+  /** The browser's type for the file ("" when it has none). */
+  mediaType: string;
   status: "uploading" | "ready" | "error";
   error?: string;
   /** The stored file, once uploaded. */
@@ -59,6 +61,7 @@ export function useAdminAgentFiles() {
         key: crypto.randomUUID(),
         name: file.name,
         size: file.size,
+        mediaType: file.type,
         status: file.size > ADMIN_AGENT_FILE_MAX_BYTES ? "error" : "uploading",
         error: file.size > ADMIN_AGENT_FILE_MAX_BYTES ? fileTooLargeText(file.name) : undefined,
       }));

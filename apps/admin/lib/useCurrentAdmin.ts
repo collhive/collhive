@@ -30,9 +30,19 @@ export interface CurrentAdmin {
   /** `MeResponse.can_debug` — the caller's per-user debug grant, which the Admin Assistant's Debug toggle renders from. False
    * until /api/me resolves; the server enforces the same flag regardless. */
   canDebug: boolean;
+  /** `MeResponse.can_improve_prompt` — whether the Prompt improvement model list is set, which
+   * the Assistant's composer draws its Improve my prompt button from. False until /api/me
+   * resolves. */
+  canImprovePrompt: boolean;
 }
 
-const LOADING: CurrentAdmin = { label: "Signed in", role: "", initials: "··", canDebug: false };
+const LOADING: CurrentAdmin = {
+  label: "Signed in",
+  role: "",
+  initials: "··",
+  canDebug: false,
+  canImprovePrompt: false,
+};
 
 function initialsFor(label: string): string {
   const cleaned = label.trim();
@@ -68,6 +78,7 @@ export function useCurrentAdmin(): CurrentAdmin {
           role,
           initials: initialsFor(label),
           canDebug: profile.can_debug === true,
+          canImprovePrompt: profile.can_improve_prompt === true,
         });
       })
       .catch(() => {

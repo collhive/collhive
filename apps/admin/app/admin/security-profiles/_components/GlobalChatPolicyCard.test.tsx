@@ -42,6 +42,7 @@ function makeConfig(overrides: Partial<SystemConfigResponse> = {}): SystemConfig
     title_generator_models: [],
     guard_models: [],
     summary_models: [],
+    prompt_improvement_models: [],
     summarise_older_messages: true,
     automations_allow_writes: true,
     summary_max_tokens: 2000,

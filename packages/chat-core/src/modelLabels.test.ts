@@ -50,6 +50,7 @@ describe("describeStepModels", () => {
     ["wrapper_discovery", "Operations discovered by Claude Opus 4.7"],
     ["operation_autofill", "Operation drafted by Claude Opus 4.7"],
     ["answer_check", "Answer checked by Claude Opus 4.7"],
+    ["prompt_improvement", "Prompt improved by Claude Opus 4.7"],
   ])("labels the %s purpose", (purpose, label) => {
     expect(describeStepModels(step(purpose))).toBe(label);
   });
@@ -62,6 +63,7 @@ describe("describeStepModels", () => {
         "consult",
         "conversation_summary",
         "operation_autofill",
+        "prompt_improvement",
         "policy_guard",
         "route",
         "skill_description_draft",

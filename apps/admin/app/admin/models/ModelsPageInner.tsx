@@ -20,7 +20,13 @@ import {
   SETTING_RULE_TEXT,
 } from "@/lib/modelList";
 
-type SettingKey = "supervisor" | "admin_agent" | "title_generator" | "guard" | "summary";
+type SettingKey =
+  | "supervisor"
+  | "admin_agent"
+  | "title_generator"
+  | "guard"
+  | "summary"
+  | "prompt_improvement";
 type Draft = Record<SettingKey, ModelListEntry[]>;
 
 /** The URL query parameter holding the selected tab (`?tab=guard`) — the
@@ -28,7 +34,7 @@ type Draft = Record<SettingKey, ModelListEntry[]>;
  * `update_system_config` navigate with. */
 export const TAB_QUERY_PARAM = "tab";
 
-/** The five settings, one tab each, in page order — each one shared
+/** The six settings, one tab each, in page order — each one shared
  * `ModelSetting`. */
 const SETTINGS: readonly {
   key: SettingKey;
@@ -75,6 +81,14 @@ const SETTINGS: readonly {
     description:
       "Optional. Writes the rolling summary that stands in for older messages a model call cannot carry. Falls back to the answering persona's own models when unset. Pick a cheap model with a large context window.",
   },
+  {
+    key: "prompt_improvement",
+    tab: "Prompt improvement",
+    id: "form-prompt-improvement-model",
+    label: "Prompt Improvement Model",
+    description:
+      'Powers "Improve my prompt" in the employee chat and the Studio Assistant: it rewrites the prompt a person is writing and says why. Leave it empty to switch the button off for everyone. Pick a cheap, fast model.',
+  },
 ];
 
 const TAB_ID_PREFIX = "models";
@@ -92,6 +106,7 @@ function deriveDraft(c: SystemConfigResponse): Draft {
     title_generator: c.title_generator_models,
     guard: c.guard_models,
     summary: c.summary_models,
+    prompt_improvement: c.prompt_improvement_models,
   };
 }
 
@@ -113,7 +128,7 @@ function settingOfRefusal(field: string | null | undefined): SettingKey | null {
  * Models (migrated onto the shared primitives): which models handle each
  * role, saved through the shared `StickySaveBar`.
  *
- * Five tabs — Supervisor, Studio Assistant, Conversation title, Guard and Conversation summary — each one shared `ModelSetting`: ONE ordered list of models and
+ * Six tabs — Supervisor, Studio Assistant, Conversation title, Guard, Conversation summary and Prompt improvement — each one shared `ModelSetting`: ONE ordered list of models and
  * chains, the first entry the first choice. **The selected tab is in the URL**
  * (`?tab=guard`), so a reload, a link or the Admin Assistant's navigate lands
  * on it; a missing or unknown value is the first tab. The drafts live on
@@ -293,7 +308,9 @@ export function ModelsPageInner() {
                       ? "No guard model — the turn's persona model is used."
                       : current.key === "summary"
                         ? "No summary model — the answering persona's own models write it."
-                        : "No models — this role is not set."
+                        : current.key === "prompt_improvement"
+                          ? "No model — Improve my prompt is off for everyone."
+                          : "No models — this role is not set."
                   }
                   error={settingError?.key === current.key ? settingError.code : null}
                   disabled={saving}

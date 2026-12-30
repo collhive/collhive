@@ -58,6 +58,7 @@ import { useConversation } from "../hooks/useConversation";
 import { useConversations } from "../hooks/useConversations";
 import { useDeliveries } from "../hooks/useDeliveries";
 import { useFittedPlaceholder } from "../hooks/useFittedPlaceholder";
+import { useImprovePrompt } from "../hooks/useImprovePrompt";
 import { useMyTokens } from "../hooks/useMyTokens";
 import { usePersonas } from "../hooks/usePersonas";
 import { useSkills } from "../hooks/useSkills";
@@ -79,6 +80,9 @@ import DiscardChangesConfirm from "./DiscardChangesConfirm";
 import DraftDiscardedNotice from "./DraftDiscardedNotice";
 import DraftPill from "./DraftPill";
 import HeaderSwitch from "./HeaderSwitch";
+import ImprovePromptButton from "./ImprovePromptButton";
+import ImprovePromptPanel from "./ImprovePromptPanel";
+import ImprovePromptUndo from "./ImprovePromptUndo";
 import InvokedSkillChip from "./InvokedSkillChip";
 import LocalFileButton from "./LocalFileButton";
 import MessageBubble from "./MessageBubble";
@@ -1050,6 +1054,54 @@ export default function ChatScreen({
   useEffect(() => {
     endPromptWalk();
   }, [selectedId]);
+
+  // "Improve my prompt": offered only when an admin has set its model list, and only with text
+  // in the box. One call on the draft; the suggestion waits in a panel, and the draft changes
+  // only through Use (with Undo until the next send). A rewrite is no sent prompt: the ↑
+  // walk ends, and nothing is stored.
+  const canImprovePrompt =
+    session.me?.can_improve_prompt === true &&
+    readyClient !== null &&
+    inputEnabled &&
+    inputText.trim().length > 0;
+  const improve = useImprovePrompt((draft) => {
+    if (!readyClient) return Promise.reject(new Error("not ready"));
+    const skillId = session.invokedSkill?.id;
+    return readyClient.improvePrompt({
+      draft,
+      // An open conversation brings its own selection; only a new chat sends the one chosen.
+      persona_ids: selectedId === null ? selectedPersonaIds : [],
+      ...(selectedId !== null ? { conversation_id: selectedId } : {}),
+      ...(skillId ? { skill_id: skillId } : {}),
+      files: attachments.map((a) => ({ name: a.name, media_type: a.media_type, size: a.size })),
+    });
+  });
+  const closeImprove = improve.close;
+  const clearImproveUndo = improve.clearUndo;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a switch of conversation or a send ends the panel and its Undo
+  useEffect(() => {
+    closeImprove();
+    clearImproveUndo();
+  }, [selectedId, sendCount]);
+  function keepMine() {
+    closeImprove();
+    inputRef.current?.focus();
+  }
+  function applyRewrite(rewrite: string) {
+    improve.rememberUndo(inputText);
+    endPromptWalk();
+    setInputText(rewrite);
+    setPickerDismissedFor(null);
+    closeImprove();
+    inputRef.current?.focus();
+  }
+  function undoRewrite() {
+    if (improve.undoText === null) return;
+    endPromptWalk();
+    setInputText(improve.undoText);
+    clearImproveUndo();
+    inputRef.current?.focus();
+  }
 
   function pickSkill(row: InvocableSkill) {
     session.setInvokedSkill({
@@ -2192,6 +2244,14 @@ export default function ChatScreen({
               />
             )}
 
+            <ImprovePromptPanel
+              phase={improve.phase}
+              onUse={applyRewrite}
+              onKeep={keepMine}
+              onRetry={() => void improve.run(inputText)}
+            />
+            {improve.undoText !== null && <ImprovePromptUndo onUndo={undoRewrite} />}
+
             {/* Composer row */}
             <div
               ref={composerRowRef}
@@ -2294,6 +2354,12 @@ export default function ChatScreen({
                 }}
               />
               {suggestion !== null && <ComposerSuggestionHint suggestion={suggestion} />}
+              {canImprovePrompt && (
+                <ImprovePromptButton
+                  running={improve.phase.kind === "running"}
+                  onClick={() => void improve.run(inputText)}
+                />
+              )}
               {canSaveDraft && <SaveDraftButton onSave={() => void session.saveDraft()} />}
               {canStop && (
                 // While a turn runs (or waits in the server's queue) Stop

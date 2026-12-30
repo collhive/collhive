@@ -1,10 +1,18 @@
 "use client";
 
-import { setMarkdownWorkerFactory } from "@collhive/chat-ui";
+import {
+  ImprovePromptButton,
+  ImprovePromptPanel,
+  ImprovePromptUndo,
+  setMarkdownWorkerFactory,
+  useImprovePrompt,
+} from "@collhive/chat-ui";
 import { createMarkdownWorker } from "@collhive/chat-ui/src/markdownWorkerWeb";
+import { usePathname } from "next/navigation";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { uploadErrorText } from "@/lib/adminAgentFiles";
+import { useClient } from "@/lib/client";
 import { useCurrentAdmin } from "@/lib/useCurrentAdmin";
 import type { AdminFileChip } from "../_lib/adminTurn";
 import { useAdminAgent } from "../_lib/useAdminAgent";
@@ -40,8 +48,26 @@ export function AgentPanel({ className }: { className?: string }) {
   const attachments = useAdminAgentFiles();
   // The Debug toggle follows the caller's per-user grant
   // (`/api/me`'s `can_debug`), the same flag the server gates the payloads on.
-  const { canDebug } = useCurrentAdmin();
+  const { canDebug, canImprovePrompt } = useCurrentAdmin();
+  const client = useClient();
+  const pathname = usePathname();
   const [input, setInput] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // "Improve my prompt": one call on the draft; the suggestion waits in a panel and the draft
+  // changes only through Use (Undo until the next send). Offered only when an admin has set the
+  // Prompt improvement model list (`/api/me`'s `can_improve_prompt`) and the box has text.
+  const improve = useImprovePrompt((draft) =>
+    client.admin.improveAdminPrompt({
+      draft,
+      page: pathname ?? undefined,
+      files: attachments.files.map((f) => ({
+        name: f.name,
+        media_type: f.mediaType || undefined,
+        size: f.size,
+      })),
+    })
+  );
+  const showImprove = canImprovePrompt && input.trim().length > 0 && !isStreaming;
   const [detailed, setDetailed] = useState(false);
   const [debug, setDebug] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -68,7 +94,28 @@ export function AgentPanel({ className }: { className?: string }) {
     if (sent) {
       attachments.take();
       setInput("");
+      improve.close();
+      improve.clearUndo();
     }
+  }
+
+  function keepMine() {
+    improve.close();
+    inputRef.current?.focus();
+  }
+
+  function applyRewrite(rewrite: string) {
+    improve.rememberUndo(input);
+    setInput(rewrite);
+    improve.close();
+    inputRef.current?.focus();
+  }
+
+  function undoRewrite() {
+    if (improve.undoText === null) return;
+    setInput(improve.undoText);
+    improve.clearUndo();
+    inputRef.current?.focus();
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -182,6 +229,13 @@ export function AgentPanel({ className }: { className?: string }) {
             {attachments.notice}
           </p>
         )}
+        <ImprovePromptPanel
+          phase={improve.phase}
+          onUse={applyRewrite}
+          onKeep={keepMine}
+          onRetry={() => void improve.run(input)}
+        />
+        {improve.undoText !== null && <ImprovePromptUndo onUndo={undoRewrite} />}
         <div
           className="flex items-end gap-2 rounded-none p-2"
           style={{
@@ -198,6 +252,7 @@ export function AgentPanel({ className }: { className?: string }) {
         >
           <AttachButton onFiles={attachments.add} disabled={isStreaming} />
           <textarea
+            ref={inputRef}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -208,6 +263,12 @@ export function AgentPanel({ className }: { className?: string }) {
             className="flex-1 resize-none bg-transparent text-sm outline-none disabled:opacity-50"
             style={{ color: T.textPrimary }}
           />
+          {showImprove && (
+            <ImprovePromptButton
+              running={improve.phase.kind === "running"}
+              onClick={() => void improve.run(input)}
+            />
+          )}
           <button
             type="button"
             onClick={handleSend}
