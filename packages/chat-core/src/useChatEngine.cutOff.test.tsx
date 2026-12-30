@@ -462,6 +462,48 @@ describe("useChatEngine — cut-off answers", () => {
     expect(canContinue(result.current.turns[0])).toBe(false);
   });
 
+  it("a Continue clears the answer's Answer check so the bubble reads its state again; an error reply offers none", async () => {
+    const { result, ws } = await cutOffTurn();
+    const check = { state: "done", verdict: "holds_up", issues: [] };
+    await act(async () => {
+      result.current.hydrateTurns([
+        stored(1, "user", "Summarise it", { retry: RETRY_ALLOWED }),
+        stored(2, "assistant", "Half", { cut_off: true, answer_check: check, id: "a-1" }),
+        stored(3, "user", "Again"),
+        stored(4, "assistant", "It failed", { is_error: true, answer_check: check }),
+      ] as never);
+    });
+    // Stored state is kept as sent; an error reply is null, never undefined (no read on reload).
+    expect(result.current.turns[0].answerCheck).toEqual(check);
+    expect(result.current.turns[1].answerCheck).toBeNull();
+    // A live turn has not been read yet.
+    const live = await cutOffTurn();
+    expect(live.result.current.turns[0].answerCheck).toBeUndefined();
+    // Continue's closing frame drops what the old text had.
+    await act(async () => {
+      result.current.hydrateTurns([
+        stored(1, "user", "Summarise it", { retry: RETRY_ALLOWED }),
+        stored(2, "assistant", "Half", { cut_off: true, answer_check: check, id: "a-1" }),
+      ] as never);
+    });
+    const turnId = result.current.turns[0].id;
+    await act(async () => {
+      result.current.continueTurn(turnId);
+    });
+    await act(async () => {
+      ws.triggerFrame({
+        type: "response",
+        turn_id: turnId,
+        content: "Half and the rest.",
+        cut_off: false,
+        message_id: "a-1",
+      });
+    });
+    await waitFor(() => expect(result.current.turns[0].status).toBe("done"));
+    expect(result.current.turns[0].responseText).toBe("Half and the rest.");
+    expect(result.current.turns[0].answerCheck).toBeUndefined();
+  });
+
   it("Continue does nothing on an answer that is not cut off, not the latest, or while pending", async () => {
     const { result, ws } = await bootHook(makeAdapter());
     await startTurn(result);

@@ -801,6 +801,56 @@ export type AlwaysOnToolResponse = {
 };
 
 /**
+ * AnswerCheckIssueOut
+ *
+ * One problem the Answer check found in an answer.
+ */
+export type AnswerCheckIssueOut = {
+    /**
+     * Severity
+     */
+    severity: 'minor' | 'major' | 'critical';
+    /**
+     * Quote
+     */
+    quote: string;
+    /**
+     * Problem
+     */
+    problem: string;
+    /**
+     * Quote Matched
+     */
+    quote_matched?: boolean;
+};
+
+/**
+ * AnswerCheckOut
+ *
+ * The state of an answer's Answer check, for the thread under the answer.
+ *
+ * ``available``: the button is offered. ``running``: a check is in progress (the client
+ * reads again until it changes). ``done``: ``verdict`` and ``issues`` are the stored
+ * result and ``usage`` what the check used (by the viewer's Show-usage boxes).
+ * Null on a message that offers no check.
+ */
+export type AnswerCheckOut = {
+    /**
+     * State
+     */
+    state: 'available' | 'running' | 'done';
+    /**
+     * Verdict
+     */
+    verdict?: 'holds_up' | 'doubts' | 'likely_wrong' | null;
+    /**
+     * Issues
+     */
+    issues?: Array<AnswerCheckIssueOut>;
+    usage?: UsageOut | null;
+};
+
+/**
  * ArgvGroup
  *
  * An "only when" group of argv tokens: its tokens are
@@ -892,6 +942,10 @@ export type AuditEventResponse = {
      * User Role
      */
     user_role: string;
+    /**
+     * Answer Check Message Id
+     */
+    answer_check_message_id?: string | null;
     /**
      * Skill Group
      */
@@ -8524,6 +8578,7 @@ export type MessageOut = {
      * Summary Note
      */
     summary_note?: boolean;
+    answer_check?: AnswerCheckOut | null;
 };
 
 /**
@@ -8813,7 +8868,7 @@ export type ModelChainUsage = {
     /**
      * Kind
      */
-    kind: 'persona' | 'skill' | 'system';
+    kind: 'persona' | 'persona_check' | 'skill' | 'system';
     /**
      * Id
      */
@@ -9732,6 +9787,10 @@ export type PersonaCreate = {
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
+     * Check Models
+     */
+    check_models?: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
      * Enabled
      */
     enabled?: boolean;
@@ -9783,6 +9842,10 @@ export type PersonaListItem = {
      * Models
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
+     * Check Models
+     */
+    check_models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
      * Enabled
      */
@@ -9872,6 +9935,10 @@ export type PersonaPatch = {
      */
     models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
     /**
+     * Check Models
+     */
+    check_models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
+    /**
      * Enabled
      */
     enabled?: boolean | null;
@@ -9938,6 +10005,10 @@ export type PersonaResponse = {
      * Models
      */
     models: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
+     * Check Models
+     */
+    check_models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
      * Enabled
      */
@@ -21050,6 +21121,76 @@ export type BranchFromAnswerApiConversationsConversationIdBranchPostResponses = 
 };
 
 export type BranchFromAnswerApiConversationsConversationIdBranchPostResponse = BranchFromAnswerApiConversationsConversationIdBranchPostResponses[keyof BranchFromAnswerApiConversationsConversationIdBranchPostResponses];
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetData = {
+    body?: never;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: string;
+        /**
+         * Message Id
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/api/conversations/{conversation_id}/messages/{message_id}/answer-check';
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetError = ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors[keyof ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetErrors];
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses = {
+    /**
+     * Response Read Answer Check Api Conversations  Conversation Id  Messages  Message Id  Answer Check Get
+     *
+     * Successful Response
+     */
+    200: AnswerCheckOut | null;
+};
+
+export type ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponse = ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses[keyof ReadAnswerCheckApiConversationsConversationIdMessagesMessageIdAnswerCheckGetResponses];
+
+export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostData = {
+    body?: never;
+    path: {
+        /**
+         * Conversation Id
+         */
+        conversation_id: string;
+        /**
+         * Message Id
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/api/conversations/{conversation_id}/messages/{message_id}/answer-check';
+};
+
+export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostError = CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostErrors[keyof CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostErrors];
+
+export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: AnswerCheckOut;
+};
+
+export type CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostResponse = CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostResponses[keyof CheckAnswerApiConversationsConversationIdMessagesMessageIdAnswerCheckPostResponses];
 
 export type DeleteConversationApiConversationsConversationIdDeleteData = {
     body?: never;

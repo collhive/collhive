@@ -425,6 +425,14 @@ class TraceEventType(StrEnum):
     AUTOMATION_RENAMED = "automation_renamed"
 
 
+class AnswerCheckStatus(StrEnum):
+    """``message_answer_checks.status``: a check in progress (the claim) or finished (the
+    verdict is stored)."""
+
+    RUNNING = "running"
+    DONE = "done"
+
+
 class TurnStatus(StrEnum):
     """A chat turn's explicit state on its prompt (``messages.turn_status``;
     The prompt is stored and waits for
@@ -482,6 +490,9 @@ class CopiedAnswerStatus(StrEnum):
 
     ERROR = "error"
     CLARIFICATION = "clarification"
+    # A reply the Answer check never reviews (a policy-blocked or skill-unavailable reply
+    # of the source): drawn as an ordinary reply, branchable, but offers no check.
+    NOT_CHECKABLE = "not_checkable"
 
 
 class CutOffReason(StrEnum):
@@ -1133,6 +1144,7 @@ class TraceActor(StrEnum):
     title_generator — the conversation title's model call (its retries send
                    no `recovery` frame)
     summariser   — the rolling summary's model call
+    answer_checker — the Answer check's model call
     """
 
     SUPERVISOR = "supervisor"
@@ -1142,6 +1154,7 @@ class TraceActor(StrEnum):
     AUTOMATION = "automation"
     TITLE_GENERATOR = "title_generator"
     SUMMARISER = "summariser"
+    ANSWER_CHECKER = "answer_checker"
 
 
 class AutomationBlockKind(StrEnum):

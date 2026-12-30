@@ -23,6 +23,7 @@ export function deleteRefusalUsages(e: unknown): ModelChainUsage[] | null {
 
 const KIND_LABELS: Record<ModelChainUsage["kind"], string> = {
   persona: "Persona",
+  persona_check: "Persona",
   skill: "Skill",
   system: "Model setting",
 };

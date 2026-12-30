@@ -209,9 +209,10 @@ describe("PersonaNewPageInner", () => {
     // The first choice starts as the first model loaded; make it model-1 on purpose.
     await user.selectOptions(screen.getByLabelText("Entry 1 model"), "model-1");
 
-    await user.click(screen.getByRole("button", { name: "Add model or chain" }));
+    const models = within(screen.getByRole("group", { name: "Models setting" }));
+    await user.click(models.getByRole("button", { name: "Add model or chain" }));
     await user.selectOptions(screen.getByLabelText("Entry 2 model"), "model-2");
-    await user.click(screen.getByRole("button", { name: "Add model or chain" }));
+    await user.click(models.getByRole("button", { name: "Add model or chain" }));
     const rows = within(screen.getByRole("list", { name: "Models list" })).getAllByRole("listitem");
     await user.click(within(rows[2]).getByRole("radio", { name: "Chain" }));
     await user.selectOptions(screen.getByLabelText("Entry 3 chain"), "chain-1");
@@ -248,6 +249,49 @@ describe("PersonaNewPageInner", () => {
     await user.click(screen.getByText(/create persona/i));
     expect(await screen.findByText("Name and a model are required.")).toBeInTheDocument();
     expect(routerPush).not.toHaveBeenCalled();
+  });
+
+  it("sends an empty Answer check list by default and the chosen one when set", async () => {
+    const user = userEvent.setup();
+    routeFetch();
+    renderPage();
+    fireEvent.change(await screen.findByLabelText(/^name$/i), { target: { value: "Marketing" } });
+    await waitFor(() => expect(screen.getByLabelText("Entry 1 model")).toHaveValue("model-1"));
+    const check = within(screen.getByRole("group", { name: "Answer check setting" }));
+    expect(check.getByText(/no answer check/i)).toBeInTheDocument();
+    await user.click(check.getByRole("button", { name: "Add model or chain" }));
+    await user.selectOptions(check.getByLabelText("Entry 1 model"), "model-2");
+    await user.click(screen.getByText(/create persona/i));
+    await waitFor(() => expect(routerPush).toHaveBeenCalled());
+    const post = fetchStub.mock.calls.find(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.includes("/api/admin/personas") &&
+        (init as RequestInit | undefined)?.method === "POST"
+    );
+    const body = JSON.parse((post?.[1] as RequestInit).body as string);
+    expect(body.models).toEqual([{ model_id: "model-1" }]);
+    expect(body.check_models).toEqual([{ model_id: "model-2" }]);
+  });
+
+  it("shows a refusal of the Answer check list at that setting, not at the models", async () => {
+    const user = userEvent.setup();
+    routeFetch({
+      onPost: () =>
+        jsonResponse(
+          { detail: { code: "unknown_model", setting: "check_models", message: "server wording" } },
+          422
+        ),
+    });
+    renderPage();
+    fireEvent.change(await screen.findByLabelText(/^name$/i), { target: { value: "Marketing" } });
+    await waitFor(() => expect(screen.queryByText(/Loading models/)).toBeNull());
+    await user.click(screen.getByText(/create persona/i));
+    const check = screen.getByRole("group", { name: "Answer check setting" });
+    expect(await within(check).findByRole("alert")).toHaveTextContent(/no longer exists/);
+    expect(
+      within(screen.getByRole("group", { name: "Models setting" })).queryByRole("alert")
+    ).toBeNull();
   });
 
   it("shows a 422 model-setting refusal inline at the model setting", async () => {

@@ -50,6 +50,7 @@ class ListPersonaServersInput(BaseModel):
     description=(
         "List every persona (id, name, description, its ordered models "
         "list of models and model chains — entry 1 the first choice — "
+        "and check_models, its Answer check list, empty = no answer check, "
         "enabled flag, tool-call "
         "limits per answer — the optional tool_call_hard_limit (null = off, "
         "unlimited), the optional tool_call_soft_limit and "
@@ -73,7 +74,9 @@ async def list_personas(args: ListPersonasInput, *, actor: Actor) -> list[Person
         "Get full details of one persona by its id — its ordered models "
         'list (each entry {"model_id": …} or '
         '{"chain_id": …}, a model chain expanding to its models in '
-        "order; entry 1 is the first choice), its tool-call limits per "
+        "order; entry 1 is the first choice), its check_models (the Answer "
+        "check list — same entry shape; empty = the persona offers no answer "
+        "check), its tool-call limits per "
         "answer (tool_call_hard_limit — null "
         "= off, unlimited; tool_call_soft_limit — null = never ask; "
         "automation_tool_call_hard_limit — null = off, unlimited; "

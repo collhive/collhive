@@ -81,6 +81,7 @@ function makePersonaListItem(overrides: Partial<PersonaListItem> = {}): PersonaL
     prompt: "",
     icon_url: null,
     models: [],
+    check_models: [],
     enabled: true,
     skill_count: 1,
     automation_count: 0,
@@ -659,6 +660,51 @@ describe("PersonasPageInner — Models", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);
     expect(screen.getByLabelText("Entry 1 chain")).toBeInTheDocument();
     expect(screen.getByLabelText("Entry 3 model")).toHaveValue("model-2");
+  });
+
+  it("Save PATCHes only the Answer check list when only it changed, and [] turns it off", async () => {
+    const user = userEvent.setup();
+    const patches: Record<string, unknown>[] = [];
+    const checked = { ...persona, check_models: [{ model_id: "model-2" }] };
+    routeFetch({
+      list: [checked],
+      models: MODELS,
+      onPatch: (body) => {
+        patches.push(body);
+        return jsonResponse({ ...checked, check_models: body.check_models });
+      },
+    });
+    renderPage();
+    await openModels(user);
+
+    const check = within(screen.getByRole("group", { name: "Answer check setting" }));
+    await waitFor(() => expect(check.getByLabelText("Entry 1 model")).toHaveValue("model-2"));
+    await user.click(check.getByRole("button", { name: /^Remove / }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    // Only the changed list: the persona's own models are not re-sent.
+    expect(patches[0]).toEqual({ check_models: [] });
+  });
+
+  it("shows a refusal of the Answer check list at that setting only", async () => {
+    const user = userEvent.setup();
+    routeFetch({
+      list: [{ ...persona, check_models: [{ model_id: "model-2" }] }],
+      models: MODELS,
+      onPatch: () =>
+        jsonResponse(
+          { detail: { code: "unknown_model", setting: "check_models", message: "server" } },
+          422
+        ),
+    });
+    renderPage();
+    const setting = await openModels(user);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const check = screen.getByRole("group", { name: "Answer check setting" });
+    expect(await within(check).findByRole("alert")).toHaveTextContent(/no longer exists/);
+    expect(within(setting).queryByRole("alert")).toBeNull();
   });
 
   it("shows a 422 model-setting refusal inline at the setting, panel open", async () => {

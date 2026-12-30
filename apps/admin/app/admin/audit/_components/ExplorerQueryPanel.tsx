@@ -42,7 +42,7 @@ const METRIC_LABELS: Record<StatMetric, string> = {
   avg_requests_per_turn: "Avg Requests/Turn",
   // The estimated cost (USD) from each turn's stored cost snapshot.
   sum_cost_usd: "Estimated Cost (≈ USD)",
-  count_cost_partial: "Turns with a partial cost",
+  count_cost_partial: "Calls with a partial cost",
 };
 
 const ALL_METRICS: StatMetric[] = [

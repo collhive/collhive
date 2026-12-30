@@ -12,7 +12,8 @@ list follows.
   ``{"model_id": …}`` / ``{"chain_id": …}`` (each variant forbids the
   other key, so a mixed or empty object is a 422 at the schema layer).
 - The owner APIs carry the list as ``models`` on a persona and a skill and
-  ``<setting>_models`` on the system config (see the owners' schemas); the
+  ``<setting>_models`` on the system config and ``check_models`` on a persona's
+  Answer check list (see the owners' schemas); the
   one value ``backend.services.model_settings`` validates, persists and
   expands is a plain ``list[ModelListEntry]``.
 
@@ -50,7 +51,7 @@ ModelListEntry = ModelListModelEntry | ModelListChainEntry
 
 
 #: Which kind of owner a setting belongs to — one model-entry table each.
-ModelSettingOwnerKind = Literal["persona", "skill", "system"]
+ModelSettingOwnerKind = Literal["persona", "persona_check", "skill", "system"]
 
 
 #: Why a model setting was refused —

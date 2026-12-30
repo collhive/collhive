@@ -87,10 +87,10 @@ _INSERT_CALL_NAMES = frozenset(
 # `writer._track(...)`.
 ALLOWED_CALL_SITES: frozenset[tuple[str, int]] = frozenset(
     {
-        (_WRITER_REL_PATH, 212),
-        (_WRITER_REL_PATH, 293),
-        (_WRITER_REL_PATH, 321),
-        (_WRITER_REL_PATH, 371),
+        (_WRITER_REL_PATH, 213),
+        (_WRITER_REL_PATH, 295),
+        (_WRITER_REL_PATH, 323),
+        (_WRITER_REL_PATH, 373),
     }
 )
 

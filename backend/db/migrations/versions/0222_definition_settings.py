@@ -1,7 +1,7 @@
 """Definition settings: a workspace or a service declares values an admin sets in Studio.
 
-Revision ID: 0221
-Revises: 0220
+Revision ID: 0222
+Revises: 0221
 Create Date: 2026-12-29
 
 Decisions 2026-12-29: a definition declares ``settings`` (name, label, type, limits, default); an
@@ -38,8 +38,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0221"
-down_revision = "0220"
+revision = "0222"
+down_revision = "0221"
 branch_labels = None
 depends_on = None
 
@@ -162,7 +162,7 @@ def downgrade() -> None:
             sa.text(f"SELECT 1 FROM {table} WHERE settings IS NOT NULL LIMIT 1")
         ).first():
             raise RuntimeError(
-                "Cannot downgrade 0221 while a workspace or a service declares settings: remove "
+                "Cannot downgrade 0222 while a workspace or a service declares settings: remove "
                 "the settings from those definitions first."
             )
     op.drop_table("environment_secrets")

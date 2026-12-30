@@ -375,7 +375,7 @@ async def _check_model_delete_blockers(db: AsyncSession, model_id: UUID) -> Mode
     persona_assignments = [
         ModelAssignment(id=u.id, name=u.name, via_chain=u.via_chain)
         for u in users
-        if u.kind == "persona" and u.id
+        if u.kind in ("persona", "persona_check") and u.id
     ]
     skill_assignments = [
         ModelAssignment(id=u.id, name=u.name, via_chain=u.via_chain)

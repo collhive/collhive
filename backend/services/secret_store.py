@@ -1,7 +1,7 @@
 """The secret store shared by a service's secrets and a workspace's.
 
 ``service_secrets`` (a service's own secrets, migration 0176) and ``environment_secrets`` (the
-values of a workspace's ``secret`` settings, migration 0221) are the same thing on two tables:
+values of a workspace's ``secret`` settings, migration 0222) are the same thing on two tables:
 **named, encrypted, shared by every version, write-only**. This module is the one implementation
 of that thing; the two owners add only what is theirs (the service's source scan and its
 network-access guard, the workspace's declaration). Nothing here is copied per owner.

@@ -131,3 +131,18 @@ textarea.chat-field {
     animation: none;
   }
 }
+
+/* The Answer check's spinner while a review runs. */
+.chat-answer-check-spin {
+  animation: chat-answer-check-spin 0.9s linear infinite;
+}
+@keyframes chat-answer-check-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-answer-check-spin {
+    animation: none;
+  }
+}

@@ -70,6 +70,9 @@ export function PersonaNewPageInner() {
     );
   }, [modelOptions]);
   const [modelError, setModelError] = useState<ModelSettingErrorCode | null>(null);
+  // The optional Answer check list: empty = the persona offers no answer check.
+  const [checkModels, setCheckModels] = useState<ModelListEntry[]>([]);
+  const [checkError, setCheckError] = useState<ModelSettingErrorCode | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -90,6 +93,7 @@ export function PersonaNewPageInner() {
     setSaving(true);
     setError(null);
     setModelError(null);
+    setCheckError(null);
     try {
       const body: PersonaCreate = {
         name,
@@ -97,6 +101,7 @@ export function PersonaNewPageInner() {
         prompt,
         icon_url: iconUrl || null,
         models: completeEntries(model),
+        check_models: completeEntries(checkModels),
       };
       const created = await client.admin.createPersona(body);
       router.push(`/admin/personas?persona=${created.id}`);
@@ -104,7 +109,8 @@ export function PersonaNewPageInner() {
       // A refused model setting (422) — inline at the setting.
       const refusal = modelSettingErrorOf(e);
       if (refusal) {
-        setModelError(refusal.code);
+        if (refusal.setting === "check_models") setCheckError(refusal.code);
+        else setModelError(refusal.code);
         return;
       }
       // 409: another persona already has this name,
@@ -200,6 +206,20 @@ export function PersonaNewPageInner() {
             required
             emptyMessage="No models — a persona needs at least one."
             error={modelError}
+            disabled={saving}
+          />
+
+          <ModelSetting
+            id="form-persona-new-check-model"
+            label="Answer check"
+            description="The models that review an answer this persona wrote when an employee clicks “Check this answer”. Leave empty to turn the answer check off for this persona."
+            value={checkModels}
+            onChange={(v) => {
+              setCheckModels(v);
+              setCheckError(null);
+            }}
+            emptyMessage="No models — this persona offers no answer check."
+            error={checkError}
             disabled={saving}
           />
 

@@ -59,10 +59,17 @@ from backend.services.skills import update_skill as _update_skill
 from backend.services.system_config import update_system_config as _update_system_config
 
 ModelSettingName = Literal[
-    "supervisor", "admin_agent", "title_generator", "guard", "summary", "persona", "skill"
+    "supervisor",
+    "admin_agent",
+    "title_generator",
+    "guard",
+    "summary",
+    "persona",
+    "persona_check",
+    "skill",
 ]
 
-_OWNED = ("persona", "skill")
+_OWNED = ("persona", "persona_check", "skill")
 
 
 class SetModelSettingInput(BaseModel):
@@ -92,16 +99,20 @@ def _result(args: SetModelSettingInput, models: list[ModelListEntry], route: str
     description=(
         "Set one model setting's ordered model list. "
         "setting: supervisor, admin_agent, title_generator, guard or summary (the "
-        "system settings), persona or skill (a skill's model override) — "
-        "for persona and skill also pass owner_id (the persona's or skill's "
-        "id). models: the WHOLE ordered list, tried in order — entry 1 is the "
+        "system settings), persona, persona_check (a persona's Answer check "
+        "list: the models that review an answer the persona wrote) or skill "
+        "(a skill's model override) — "
+        "for persona, persona_check and skill also pass owner_id (the "
+        "persona's or skill's id). models: the WHOLE ordered list, tried in order — entry 1 is the "
         "first choice, the rest are used when the earlier ones fail; each "
         'entry is {"model_id": <id>} or {"chain_id": <model chain id>} (a '
         "chain expands to its models in order, so a chain as entry 1 means "
         "its models first, then the rest of the list), each at most once. "
-        "It replaces the current list and [] clears it (the system settings "
-        "and a skill's override may be empty — a skill then uses its "
-        "persona's list; a persona needs at least one). Use "
+        "It replaces the current list and [] clears it (the system settings, "
+        "a skill's override and a persona's Answer check list may be empty — "
+        "a skill then uses its persona's list, and a persona with an empty "
+        "Answer check list offers no answer check; a persona's own list needs "
+        "at least one). Use "
         "get_system_config / get_persona / get_skill to read the current "
         "setting, list_model_chains for chain ids. MUTATING — this call is "
         "blocked until the admin explicitly confirms it in the panel; if "
@@ -113,13 +124,20 @@ async def set_model_setting(args: SetModelSettingInput, *, actor: Actor) -> dict
         raise ValidationError(f"owner_id is required for a {args.setting} setting.")
     if args.setting not in _OWNED and args.owner_id is not None:
         raise ValidationError(
-            f"owner_id is only for a persona or skill setting, not {args.setting!r}."
+            f"owner_id is only for a persona, persona_check or skill setting, not {args.setting!r}."
         )
 
     if args.setting == "persona":
         assert args.owner_id is not None
         persona = await _update_persona(actor, args.owner_id, PersonaPatch(models=args.models))
         return _result(args, persona.models, ADMIN_PAGE_ROUTES[AdminPage.PERSONAS])
+
+    if args.setting == "persona_check":
+        assert args.owner_id is not None
+        persona = await _update_persona(
+            actor, args.owner_id, PersonaPatch(check_models=args.models)
+        )
+        return _result(args, persona.check_models, ADMIN_PAGE_ROUTES[AdminPage.PERSONAS])
 
     if args.setting == "skill":
         assert args.owner_id is not None

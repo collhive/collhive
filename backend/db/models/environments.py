@@ -153,7 +153,7 @@ DAEMONS_CHECK = (
     "daemons IS NULL OR (jsonb_typeof(daemons) = 'array' AND jsonb_array_length(daemons) "
     "BETWEEN 1 AND 4)"
 )
-# NULL: none; else 1 to 32 declared settings (the fields are the service layer's, migration 0221).
+# NULL: none; else 1 to 32 declared settings (the fields are the service layer's, migration 0222).
 SETTINGS_CHECK = (
     "settings IS NULL OR (jsonb_typeof(settings) = 'array' AND jsonb_array_length(settings) "
     "BETWEEN 1 AND 32)"
@@ -389,7 +389,7 @@ class ExecutionEnvironment(Base):
     # Migration 0217: the daemons, the JSON of WorkspaceDaemonDefinition per daemon (at most 4);
     # NULL: none. Started with every session's sandbox (backend/schemas/workspace_daemons.py).
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # Migration 0221: the settings the workspace declares (the canonical JSON of
+    # Migration 0222: the settings the workspace declares (the canonical JSON of
     # backend/environments/definition_settings.py, at most 32); NULL: none. The admin's values are
     # in ``definition_setting_values`` and, for a secret setting, ``environment_secrets``. Part of
     # the image hash when there are some.
@@ -702,7 +702,7 @@ class EnvironmentBuild(Base):
     )
     # Migration 0217: the daemons the sandboxes of this image start, frozen (NULL: none).
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # Migration 0221: the settings declaration this build was queued with, frozen (NULL: none).
+    # Migration 0222: the settings declaration this build was queued with, frozen (NULL: none).
     settings = sa.Column(JSONB(none_as_null=True), nullable=True)
     installed = sa.Column(JSONB, nullable=True)
     status = sa.Column(
@@ -1096,7 +1096,7 @@ class EnvironmentEgressRefusal(Base):
 
 
 class EnvironmentSecret(Base):
-    """One named secret of a workspace (migration 0221): the value of a ``secret`` setting its
+    """One named secret of a workspace (migration 0222): the value of a ``secret`` setting its
     definition declares. The same shape as ``service_secrets`` and owned by the same shared code
     (``backend/services/secret_store.py``, ``backend/services/environment_secrets.py``):
     ``value`` is ``pgp_sym_encrypt``-ed BYTEA, **write-only** (no API returns it), delivered to a
@@ -1126,7 +1126,7 @@ class EnvironmentSecret(Base):
 
 class DefinitionSettingValue(Base):
     """The value an admin set for an ordinary (non-secret) setting of a workspace or a service
-    (migration 0221): one row per value set, a missing row meaning the declared default. Keyed by
+    (migration 0222): one row per value set, a missing row meaning the declared default. Keyed by
     the server (``mcp_servers.id``: the workspace's or the service's) and the setting's name, so
     one value serves every build and every published version; a row whose setting a newer
     definition dropped is kept, unused, and comes back if the setting returns. Owned by
@@ -1152,7 +1152,7 @@ class DefinitionSettingValue(Base):
 
 
 class DefinitionSettingNotice(Base):
-    """A setting whose value an update reset (migration 0221): the value no longer fit the new
+    """A setting whose value an update reset (migration 0222): the value no longer fit the new
     declaration, so its row in ``definition_setting_values`` was deleted and the setting fell back
     to its default. The reason is shown once on Studio's Settings card; removed when the admin
     dismisses it or sets the setting again. Owned by ``backend/services/definition_settings.py``."""

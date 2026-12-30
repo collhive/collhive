@@ -53,6 +53,10 @@ class PersonaCreate(BaseModel):
     # entry (a persona always needs a model: every skill it offers without
     # an override runs on it) — an empty list is a 422 ``empty_list``.
     models: list[ModelListEntry]
+    # The persona's Answer check list: the models that review an answer this persona
+    # wrote, same entry shape as ``models``. Optional and MAY be empty: empty means the
+    # persona offers no answer check (there is no workspace-wide fallback).
+    check_models: list[ModelListEntry] = []
     enabled: bool = True
     # Tool calls per answer — the optional hard limit
     # (null = off = unlimited, the default; else 1..100), the optional soft
@@ -82,6 +86,9 @@ class PersonaPatch(BaseModel):
     # 422 ``empty_list`` — a persona always needs a model (every skill it
     # offers without an override runs on it).
     models: list[ModelListEntry] | None = None
+    # The Answer check list, written whole like ``models``; ``[]`` clears it (no check is
+    # offered). An explicit ``null`` is rejected (400): send ``[]`` to clear.
+    check_models: list[ModelListEntry] | None = None
     # A disabled persona drops out of every picker, routing
     # choice set and access check. An explicit null is rejected.
     enabled: bool | None = None
@@ -110,6 +117,8 @@ class PersonaListItem(BaseModel):
     # The ordered model list — models and chains; entry
     # 1 is the first choice.
     models: list[ModelListEntry]
+    # The Answer check list (empty = the persona offers no answer check).
+    check_models: list[ModelListEntry]
     # The persona's own ``enabled`` flag (the backing group's
     # before it) — the Users page's connect picker offers enabled shared
     # personas only, the same set the employee picker can show.
@@ -189,6 +198,8 @@ class PersonaResponse(BaseModel):
     # The ordered model list — models and chains; entry
     # 1 is the first choice.
     models: list[ModelListEntry]
+    # The Answer check list (empty = the persona offers no answer check).
+    check_models: list[ModelListEntry]
     enabled: bool
     # Tool calls per answer (see PersonaCreate).
     tool_call_hard_limit: int | None = None

@@ -9,6 +9,8 @@ import {
   useLastSeenAge,
   waitingLabel,
 } from "@collhive/chat-core";
+import type { AnswerCheckOut } from "@collhive/types";
+import AnswerCheck from "./AnswerCheck";
 import AutomationRunRedoControls from "./AutomationRunRedoControls";
 import ConsentPopupStatus from "./ConsentPopupStatus";
 import ConsultDivider from "./ConsultDivider";
@@ -154,6 +156,9 @@ interface Props {
    * conversation opened. Absent, the answer's menu has no Branch.
    */
   onBranch?: (messageId: string) => Promise<string | undefined>;
+  /** The Answer check under an answer: run it, and read an answer's state. Absent, none is drawn. */
+  onCheckAnswer?: (messageId: string) => Promise<AnswerCheckOut>;
+  onReadAnswerCheck?: (messageId: string) => Promise<AnswerCheckOut | null>;
 }
 
 export default function MessageBubble({
@@ -187,6 +192,8 @@ export default function MessageBubble({
   onLoadSummary,
   summaryVersion = 0,
   onBranch,
+  onCheckAnswer,
+  onReadAnswerCheck,
 }: Props) {
   const payloadEvents = turn.traceEvents.filter(
     (e) => e.event_type === "llm_request_payload" || e.event_type === "llm_response_payload"
@@ -249,6 +256,17 @@ export default function MessageBubble({
       ? turn.messageId
       : null;
   const showAnswerMenu = answerCopy !== null || branchMessageId !== null;
+  // The Answer check: only under a stored, finished answer, like Branch.
+  const checkMessageId =
+    settled &&
+    onCheckAnswer &&
+    onReadAnswerCheck &&
+    turn.messageId &&
+    !turn.isClarification &&
+    !turn.automationRunId &&
+    turn.answerCheck !== null
+      ? turn.messageId
+      : null;
   // The answer dropped mid-stream and is (or was) regenerated.
   const regeneration = regenerationNote(turn);
   // The dot flips with the "This answer stopped" line, on its clock.
@@ -557,6 +575,7 @@ export default function MessageBubble({
           {/* Response text — shown progressively as chunks stream in */}
           {(turn.responseText || turn.consult) && (
             <div
+              data-answer-text={turn.messageId ?? undefined}
               style={{
                 marginTop: detailedView && turn.traceEvents.length > 0 ? 10 : 0,
                 // A clarifying question (the Supervisor's own words) stays plain text.
@@ -726,7 +745,7 @@ export default function MessageBubble({
 
           {/* Tokens and estimated cost, only when the server sent them */}
           {/* The bottom line: the ⋯ menu (Copy; Branch) beside the usage line */}
-          {turn.status === "done" && (turn.usage || showAnswerMenu) && (
+          {turn.status === "done" && (turn.usage || showAnswerMenu || checkMessageId !== null) && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
               {showAnswerMenu && (
                 <MessageMenu
@@ -738,6 +757,20 @@ export default function MessageBubble({
                   }
                   align="start"
                   testId="answer-menu"
+                />
+              )}
+              {checkMessageId !== null && onCheckAnswer && onReadAnswerCheck && (
+                <AnswerCheck
+                  messageId={checkMessageId}
+                  initial={turn.answerCheck}
+                  version={turn.responseText.length}
+                  onCheck={onCheckAnswer}
+                  onRead={onReadAnswerCheck}
+                  getAnswerRoot={() =>
+                    document.querySelector<HTMLElement>(
+                      `[data-answer-text="${CSS.escape(checkMessageId)}"]`
+                    )
+                  }
                 />
               )}
               {turn.usage && <UsageLine usage={turn.usage} />}

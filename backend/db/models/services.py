@@ -211,7 +211,7 @@ class Service(Base):
     # daemons (``service_revisions.stream`` is the frozen copy). An admin's switch per tool
     # (``service_tool_settings.live_view``) overrides it, on or off.
     stream = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The DRAFT's settings declaration (migration 0221, the canonical JSON of
+    # The DRAFT's settings declaration (migration 0222, the canonical JSON of
     # backend/environments/definition_settings.py, at most 32; NULL: none). Rides with the version
     # like the daemons (``service_revisions.settings`` is the frozen copy); the admin's values are
     # in ``definition_setting_values`` and ``service_secrets``.
@@ -579,7 +579,7 @@ class ServiceRevision(Base):
     # against the tools read from the code when the revision builds, and an export of this version
     # carries it. Part of ``source_hash`` (see ``service_revisions.source_hash``).
     stream = sa.Column(JSONB(none_as_null=True), nullable=True)
-    # The draft's settings declaration when this revision was queued (migration 0221), frozen like
+    # The draft's settings declaration when this revision was queued (migration 0222), frozen like
     # the code: what the published version's calls read and an export of it carries. Part of
     # ``source_hash`` only when present.
     settings = sa.Column(JSONB(none_as_null=True), nullable=True)

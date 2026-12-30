@@ -1,4 +1,4 @@
-"""Migration 0221 - definition settings.
+"""Migration 0222 - definition settings.
 
 A real up / down / up on a private database: the nullable ``settings`` column on the four
 definition tables (an existing workspace and service keep NULL: no settings, so no hash moves),
@@ -35,7 +35,7 @@ def _environment(conn) -> str:
 
 
 def test_up_down_up(migrated_db):
-    db = migrated_db("0220")
+    db = migrated_db("0221")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         with engine.begin() as conn:
@@ -43,7 +43,7 @@ def test_up_down_up(migrated_db):
         for table in TABLES:
             assert "settings" not in _columns(engine, table)
 
-        command.upgrade(db.cfg, "0221")
+        command.upgrade(db.cfg, "0222")
         for table in TABLES:
             assert "settings" in _columns(engine, table)
         tables = set(sqlalchemy.inspect(engine).get_table_names())
@@ -56,12 +56,12 @@ def test_up_down_up(migrated_db):
                 is None
             )
 
-        command.downgrade(db.cfg, "0220")
+        command.downgrade(db.cfg, "0221")
         assert not set(NEW) & set(sqlalchemy.inspect(engine).get_table_names())
         for table in TABLES:
             assert "settings" not in _columns(engine, table)
 
-        command.upgrade(db.cfg, "0221")
+        command.upgrade(db.cfg, "0222")
         assert set(NEW) <= set(sqlalchemy.inspect(engine).get_table_names())
     finally:
         engine.dispose()
@@ -69,7 +69,7 @@ def test_up_down_up(migrated_db):
 
 @pytest.mark.parametrize("settings", ["[]", "'{}'::jsonb", "to_jsonb(1)"])
 def test_the_check_refuses_an_empty_list_and_a_non_list(migrated_db, settings):
-    db = migrated_db("0221")
+    db = migrated_db("0222")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         with engine.begin() as conn:
@@ -85,7 +85,7 @@ def test_the_check_refuses_an_empty_list_and_a_non_list(migrated_db, settings):
 
 
 def test_the_downgrade_refuses_while_a_workspace_declares_settings(migrated_db):
-    db = migrated_db("0221")
+    db = migrated_db("0222")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         with engine.begin() as conn:
@@ -98,16 +98,16 @@ def test_the_downgrade_refuses_while_a_workspace_declares_settings(migrated_db):
                 },
             )
         with pytest.raises(RuntimeError, match="declares settings"):
-            command.downgrade(db.cfg, "0220")
+            command.downgrade(db.cfg, "0221")
         with engine.begin() as conn:
             conn.execute(T("UPDATE execution_environments SET settings = NULL"))
-        command.downgrade(db.cfg, "0220")
+        command.downgrade(db.cfg, "0221")
     finally:
         engine.dispose()
 
 
 def test_the_new_audit_actions_are_allowed(migrated_db):
-    db = migrated_db("0221")
+    db = migrated_db("0222")
     engine = sqlalchemy.create_engine(db.sync_url)
     try:
         with engine.begin() as conn:

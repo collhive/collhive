@@ -89,7 +89,7 @@ from backend.schemas.conversations import (
     TraceEventOut,
 )
 from backend.schemas.usage import ConversationUsageModelOut, ConversationUsageOut
-from backend.services import environment_sessions, message_secrets
+from backend.services import answer_checks, environment_sessions, message_secrets
 from backend.services._conversations_crypto import (
     encrypt_message_content,
     try_decrypt_many,
@@ -665,6 +665,13 @@ async def get_conversation_detail(
             if copied_persona_ids
             else {}
         )
+        check_by_message = await answer_checks.read_states(
+            db,
+            user_id=user_id,
+            rows=list(msg_rows),
+            plain_by_id=plain_by_id,
+            visibility=visibility,
+        )
         messages = []
         unreadable: list[tuple[UUID, int]] = []
         for m in msg_rows:
@@ -703,6 +710,7 @@ async def get_conversation_detail(
                     cut_off_reason=m.cut_off_reason if m.cut_off else None,
                     chain_step=m.chain_step if m.role == "assistant" else None,
                     tool_results_compacted=bool(m.tool_results_compacted),
+                    answer_check=check_by_message.get(m.id),
                     summary_note=(
                         conv.rolling_summary is not None
                         and conv.summary_marker_sequence is not None

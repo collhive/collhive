@@ -38,7 +38,7 @@ import {
   usePromptHistory,
   useRunRedo,
 } from "@collhive/chat-core";
-import type { EmployeePersona } from "@collhive/types";
+import type { AnswerCheckOut, EmployeePersona } from "@collhive/types";
 import { ArrowUp, Square, X } from "lucide-react";
 import type React from "react";
 import {
@@ -740,6 +740,19 @@ export default function ChatScreen({
         ? "This answer cannot be branched."
         : "Could not branch this answer.";
     }
+  }
+
+  // The Answer check under an answer: run it (the call returns once the review is stored) and
+  // read an answer's state. The conversation is the open one, or the one just created.
+  async function handleCheckAnswer(messageId: string): Promise<AnswerCheckOut> {
+    const sourceId = selectedId ?? conversationCreatedRef.current;
+    if (!session.readyClient || sourceId === null) throw new Error("No open conversation");
+    return session.readyClient.checkAnswer(sourceId, messageId);
+  }
+  async function handleReadAnswerCheck(messageId: string): Promise<AnswerCheckOut | null> {
+    const sourceId = selectedId ?? conversationCreatedRef.current;
+    if (!session.readyClient || sourceId === null) return null;
+    return session.readyClient.readAnswerCheck(sourceId, messageId);
   }
 
   // On a narrow window, choosing a conversation (or + New) from
@@ -1879,6 +1892,8 @@ export default function ChatScreen({
                         onLoadSummary={loadSummary}
                         summaryVersion={summaryVersion}
                         onBranch={handleBranchAnswer}
+                        onCheckAnswer={handleCheckAnswer}
+                        onReadAnswerCheck={handleReadAnswerCheck}
                         // ↻ Retry: the latest turn only, when it
                         // may be retried; disabled while any turn is pending.
                         onRetry={
