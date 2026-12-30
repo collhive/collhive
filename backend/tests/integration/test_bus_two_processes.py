@@ -749,18 +749,29 @@ async def test_a_gap_in_the_sequence_resyncs_the_clients(nodes, session_factory)
     remote = Viewer()
     await b.runner.watch(user.id, conv.id, remote)
     real_publish = a.bus.publish
-    calls = {"n": 0}
+    # Count only the conversation's channel. The turn's closing activity frame goes
+    # out on the user's channel from a task of its own (it reads the activity from
+    # the database first), so it can land third overall, ahead of the second
+    # conversation publish. A count over every publish then landed its third on
+    # that frame, dropped nothing, and left no gap to resync.
+    conv_publishes = {"n": 0, "dropped": False}
 
     async def lossy(channel, payload, *, session=None):
-        calls["n"] += 1
-        if channel == conv_channel(conv.id) and calls["n"] == 3:
-            return None  # a notification that never arrives
+        if channel == conv_channel(conv.id):
+            conv_publishes["n"] += 1
+            if conv_publishes["n"] == 3:
+                conv_publishes["dropped"] = True
+                return None  # a notification that never arrives
         return await real_publish(channel, payload, session=session)
 
     frames = [{"type": "trace_event", "n": i} for i in range(5)]
     with patch.object(a.bus, "publish", lossy):
         run_scripted(a, user.id, conv.id, Viewer(), scripted(frames))
         await idle(a.runner)
+        assert conv_publishes["dropped"], (
+            f"only {conv_publishes['n']} publishes on the conversation channel; "
+            "the test dropped nothing"
+        )
         await until(lambda: remote.of_type("resync") != [])
     resync = remote.of_type("resync")[0]
     assert resync["conversation_id"] == str(conv.id)
