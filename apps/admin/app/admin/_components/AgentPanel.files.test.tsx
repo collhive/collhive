@@ -11,6 +11,8 @@ const mockDownload = vi.fn();
 const mockAgent = {
   turns: [] as AdminTurn[],
   isStreaming: false,
+  ready: true,
+  connection: "open",
   send: mockSend,
   reset: vi.fn(),
   respondConfirm: vi.fn(),
@@ -72,6 +74,9 @@ function type(text: string) {
 
 beforeEach(() => {
   mockSend.mockReset();
+  mockSend.mockReturnValue(true);
+  mockAgent.ready = true;
+  mockAgent.connection = "open";
   mockDownload.mockReset();
   mockUpload.mockReset();
   mockDiscard.mockReset().mockResolvedValue(undefined);
@@ -106,6 +111,23 @@ describe("AgentPanel — attaching files", () => {
     // The composer is emptied; the server keeps the file with the prompt (no discard).
     expect(screen.queryByText("smb.zip")).toBeNull();
     expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it("keeps the attached file on the composer when the prompt is declined", async () => {
+    mockUpload.mockResolvedValue(stored("f1", "smb.zip"));
+    mockSend.mockReturnValue(false);
+    await renderPanel();
+    attach(new File(["zip"], "smb.zip", { type: "application/zip" }));
+    await waitFor(() => expect(screen.queryByText("Uploading…")).toBeNull());
+    type("import this");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("smb.zip")).toBeTruthy();
+
+    mockSend.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(mockSend.mock.calls[1][1].files).toHaveLength(1);
+    expect(screen.queryByText("smb.zip")).toBeNull();
   });
 
   it("waits for an upload in flight before it sends", async () => {

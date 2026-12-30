@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
+import { askAssistant } from "./fixtures/assistant";
 import { loginAsDevAdmin } from "./fixtures/login";
 import { pointAdminAgentModelAtMockLlm } from "./fixtures/mockLlm";
 
@@ -49,9 +50,7 @@ test.describe("a scripted admin-assistant turn creates a block via the real conf
 
       await loginAsDevAdmin(page);
 
-      const textarea = page.getByPlaceholder("Ask the assistant…");
-      await textarea.fill(`Create a scheduled trigger block named "${blockName}".`);
-      await textarea.press("Enter");
+      await askAssistant(page, `Create a scheduled trigger block named "${blockName}".`);
 
       // The REAL confirm gate (ConfirmPrompt), rendered from a REAL
       // confirm_request frame the backend sent mid-turn — not injected.
@@ -109,9 +108,7 @@ test.describe("a scripted admin-assistant turn creates a block via the real conf
 
       await loginAsDevAdmin(page);
 
-      const textarea = page.getByPlaceholder("Ask the assistant…");
-      await textarea.fill(`Create a scheduled trigger block named "${blockName}".`);
-      await textarea.press("Enter");
+      await askAssistant(page, `Create a scheduled trigger block named "${blockName}".`);
 
       await expect(page.getByText("I won't create anything right now.")).toBeVisible();
       // No tool call was made, so the confirm gate never opens.

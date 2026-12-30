@@ -15,6 +15,8 @@ const mockSend = vi.fn();
 const mockAgent = {
   turns: [],
   isStreaming: false,
+  ready: true,
+  connection: "open",
   send: mockSend,
   reset: vi.fn(),
   respondConfirm: vi.fn(),
@@ -67,6 +69,9 @@ function sendPrompt(text: string) {
 
 beforeEach(() => {
   mockSend.mockReset();
+  mockSend.mockReturnValue(true);
+  mockAgent.ready = true;
+  mockAgent.connection = "open";
   mockGetMe.mockReset();
   mockToken = "dev";
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -124,5 +129,74 @@ describe("AgentPanel — the composer and the message list", () => {
     expect(root.style.background).toBe("var(--color-chrome)");
     const list = screen.getByText(/Ask me to help configure/).parentElement as HTMLElement;
     expect(list.style.background).toBe("var(--color-ink)");
+  });
+});
+
+describe("AgentPanel — the composer before the panel is ready", () => {
+  it("keeps typed text, sends nothing on Enter or Send, then sends once ready", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockAgent.ready = false;
+    const { rerender } = render(<AgentPanel />);
+    await act(async () => {});
+
+    const box = screen.getByPlaceholderText("Ask the assistant…") as HTMLTextAreaElement;
+    expect(box.getAttribute("data-ready")).toBe("false");
+    expect(box.disabled).toBe(false);
+
+    fireEvent.change(box, { target: { value: "create a block" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(box.value).toBe("create a block");
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+
+    mockAgent.ready = true;
+    rerender(<AgentPanel />);
+    expect(box.getAttribute("data-ready")).toBe("true");
+    expect(box.value).toBe("create a block");
+
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend.mock.calls[0][0]).toBe("create a block");
+    expect(box.value).toBe("");
+  });
+
+  it("keeps the text when the hook declines the prompt", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockSend.mockReturnValue(false);
+    await renderPanel();
+    const box = screen.getByPlaceholderText("Ask the assistant…") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(box.value).toBe("hello");
+  });
+});
+
+describe("AgentPanel — connection lost and Reset", () => {
+  it("shows a notice when the connection is lost for good, and none otherwise", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockAgent.ready = false;
+    mockAgent.connection = "connecting";
+    const { rerender } = render(<AgentPanel />);
+    await act(async () => {});
+    expect(screen.queryByText("Not connected. Reload the page.")).toBeNull();
+    mockAgent.connection = "lost";
+    rerender(<AgentPanel />);
+    expect(screen.getByText("Not connected. Reload the page.")).toBeTruthy();
+  });
+
+  it("disables Reset until the panel is ready", async () => {
+    mockGetMe.mockResolvedValue(me(false));
+    mockAgent.ready = false;
+    const { rerender } = render(<AgentPanel />);
+    await act(async () => {});
+    expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    mockAgent.ready = true;
+    rerender(<AgentPanel />);
+    expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
   });
 });
