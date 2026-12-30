@@ -6,7 +6,7 @@
 import type { CollHiveClient } from "@collhive/api-client";
 import type { PushDevice } from "@collhive/chat-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forgetThisDevice } from "./pushSignOut";
+import { forgetThisDevice, signOutForgettingDevice } from "./pushSignOut";
 
 const HASH = "e".repeat(64);
 
@@ -67,5 +67,35 @@ describe("forgetThisDevice", () => {
     const done = forgetThisDevice(client, push);
     await vi.advanceTimersByTimeAsync(3100);
     await expect(done).resolves.toBeUndefined();
+  });
+});
+
+describe("signOutForgettingDevice", () => {
+  it("deletes the device while the session still exists, and only then ends the session", async () => {
+    const events: string[] = [];
+    let sessionActive = true;
+    const push = device({
+      unsubscribe: vi.fn(async () => {
+        events.push("unsubscribe");
+      }),
+    });
+    const client = clientWith(async () => {
+      // The call needs the session: it would be refused once the session is cleared.
+      events.push(sessionActive ? "delete(session ok)" : "delete(NO SESSION)");
+    });
+    await signOutForgettingDevice(client, push, () => {
+      events.push("signOut");
+      sessionActive = false;
+    });
+    expect(events).toEqual(["delete(session ok)", "unsubscribe", "signOut"]);
+  });
+
+  it("still signs out when the server cannot be told", async () => {
+    const signOut = vi.fn();
+    const client = clientWith(async () => {
+      throw new Error("offline");
+    });
+    await signOutForgettingDevice(client, device(), signOut).catch(() => {});
+    expect(signOut).toHaveBeenCalledOnce();
   });
 });

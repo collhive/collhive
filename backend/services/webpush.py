@@ -15,12 +15,15 @@ or payload.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextvars
 import ipaddress
 import json
 import logging
 import os
+import re
+import socket
 import struct
 import time
 from dataclasses import dataclass
@@ -47,6 +50,9 @@ _PAYLOAD_MAX_BYTES = _RECORD_SIZE - 86 - 16 - 1
 _LAST_RECORD_DELIMITER = b"\x02"
 _UNCOMPRESSED_POINT_LENGTH = 65
 _AUTH_SECRET_LENGTH = 16
+
+#: A last host label that is a number in decimal, hex or octal form (no top-level domain is).
+_NUMERIC_LABEL = re.compile(r"^(0x[0-9a-f]*|[0-9]+)$")
 
 #: Host suffixes that are never a public push service.
 _INTERNAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet")
@@ -101,12 +107,19 @@ def validate_endpoint(endpoint: str, *, allow_local: bool = False) -> None:
         return
     if parts.scheme != "https":
         raise PushEndpointError("The push endpoint must be an https URL.")
+    if parts.port not in (None, 443):
+        raise PushEndpointError("The push endpoint must use the https port.")
     host = host.lower().rstrip(".")
     if "." not in host or host == "localhost" or host.endswith(_INTERNAL_SUFFIXES):
         raise PushEndpointError("The push endpoint is not a public host.")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        # Not a canonical address. A name whose last label looks like a number ("127.1",
+        # "0x7f.0.0.1", "0177.0.0.1", "2130706433") is an address in the short, hex or octal
+        # forms some resolvers accept: never a public push service.
+        if _NUMERIC_LABEL.match(host.rsplit(".", 1)[-1]):
+            raise PushEndpointError("The push endpoint is not a public host.") from None
         return
     if not address.is_global:
         raise PushEndpointError("The push endpoint is not a public address.")
@@ -218,6 +231,25 @@ class VapidIdentity:
     private_key: str
 
 
+async def resolve_public_addresses(host: str) -> list[str]:
+    """The addresses *host* resolves to, every one of which must be global. Raises
+    ``PushEndpointError`` when any is not (a public name pointing at a private address, like
+    ``127.0.0.1.nip.io``), and ``OSError`` when the name does not resolve."""
+    infos = await asyncio.get_running_loop().getaddrinfo(
+        host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+    )
+    addresses: list[str] = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        address = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        if not address.is_global:
+            raise PushEndpointError("The push endpoint resolves to a non-public address.")
+        if sockaddr[0] not in addresses:
+            addresses.append(sockaddr[0])
+    if not addresses:
+        raise OSError("The push endpoint did not resolve.")
+    return addresses
+
+
 async def send(
     client: httpx.AsyncClient,
     *,
@@ -231,11 +263,32 @@ async def send(
 ) -> int:
     """POST one encrypted notification and return the push service's status code (201 = accepted;
     404 and 410 = the subscription is gone). Raises ``httpx.HTTPError`` when the service cannot be
-    reached; the redirect is never followed."""
+    reached, ``TimeoutError`` past *timeout* for the WHOLE exchange (httpx's own timeout is per
+    phase, so a server dripping a byte at a time would hold the socket for minutes), and
+    ``PushEndpointError`` when the endpoint fails the guard now (checked again here, not only at
+    subscribe). The redirect is never followed.
+
+    Outside development the host is resolved here, every address must be global, and the request
+    goes to the checked address itself (TLS server name and ``Host`` stay the name), so a DNS answer
+    that changes between the check and the connection cannot aim the send inward."""
+    local = allow_local_endpoints()
+    validate_endpoint(endpoint, allow_local=local)
     body = encrypt_payload(payload, p256dh, auth)
     marker = _SENDING.set(True)
     try:
-        response = await _post(client, endpoint, body, vapid, ttl_seconds, timeout)
+        async with asyncio.timeout(timeout):
+            target, headers, extensions = endpoint, {}, {}
+            if not local:
+                parts = urlsplit(endpoint)
+                host = parts.hostname or ""
+                address = (await resolve_public_addresses(host))[0]
+                literal = f"[{address}]" if ":" in address else address
+                target = parts._replace(netloc=literal).geturl()
+                headers = {"Host": host}
+                extensions = {"sni_hostname": host}
+            response = await _post(
+                client, endpoint, target, body, vapid, ttl_seconds, timeout, headers, extensions
+            )
     finally:
         _SENDING.reset(marker)
     return response.status_code
@@ -244,15 +297,19 @@ async def send(
 async def _post(
     client: httpx.AsyncClient,
     endpoint: str,
+    target: str,
     body: bytes,
     vapid: VapidIdentity,
     ttl_seconds: int,
     timeout: float,
+    extra_headers: dict[str, str],
+    extensions: dict[str, str],
 ) -> httpx.Response:
     return await client.post(
-        endpoint,
+        target,
         content=body,
         headers={
+            **extra_headers,
             "Authorization": vapid_authorization(
                 endpoint,
                 subject=vapid.subject,
@@ -264,6 +321,7 @@ async def _post(
             "TTL": str(ttl_seconds),
             "Urgency": "normal",
         },
+        extensions=extensions,
         timeout=timeout,
         follow_redirects=False,
     )

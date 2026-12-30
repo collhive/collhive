@@ -12,6 +12,7 @@ import logging
 import os
 import struct
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -38,7 +39,7 @@ from backend.db.models.automations import AutomationRun
 from backend.db.models.platform import SystemConfig
 from backend.db.models.push import PushSubscription, PushVapidKey
 from backend.main import create_app
-from backend.services import admin_users
+from backend.services import admin_users, webpush
 from backend.services import push_notifications as push
 from backend.services._conversations_persistence import create_conversation, persist_user_message
 from backend.services.push_notifications import PushKind, hash_endpoint
@@ -124,17 +125,22 @@ class PushServices:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        device = self.devices[str(request.url)]
+        # The send connects to the checked address and keeps the name in Host.
+        device = self.devices[f"https://{request.headers['host']}{request.url.raw_path.decode()}"]
         if device.status in (201, 202):
             device.received.append(device.open(request))
         return httpx.Response(device.status)
 
     def patch(self):
-        return patch.object(
-            push,
-            "_new_client",
-            lambda: httpx.AsyncClient(transport=httpx.MockTransport(self)),
+        stack = ExitStack()
+        stack.enter_context(
+            patch.object(
+                push,
+                "_new_client",
+                lambda: httpx.AsyncClient(transport=httpx.MockTransport(self)),
+            )
         )
+        return stack
 
 
 @pytest.fixture
@@ -633,3 +639,71 @@ async def test_no_endpoint_key_title_or_text_reaches_a_log_line(db, services, ca
         assert secret not in logged, secret
     assert any("outcome=sent" in r.getMessage() for r in push_lines)
     assert any("outcome=gone status=410" in r.getMessage() for r in push_lines)
+
+
+@pytest.mark.asyncio
+async def test_a_device_whose_endpoint_now_resolves_inward_is_deleted_without_a_request(
+    db, services, monkeypatch
+):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    inward, fine = services.add(Device()), services.add(Device("fcm2"))
+    await _subscribe(user, inward)
+    await _subscribe(user, fine)
+
+    async def resolve(host: str) -> list[str]:
+        if host.startswith("fcm2"):
+            return ["93.184.216.34"]
+        raise webpush.PushEndpointError("resolves to a private address")
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 1
+    assert [r.headers["host"] for r in services.requests] == ["fcm2.googleapis.com"]
+    rows = (await db.execute(select(PushSubscription.endpoint_hash))).scalars().all()
+    assert rows == [fine.hash]
+
+
+@pytest.mark.asyncio
+async def test_a_name_lookup_that_fails_keeps_the_device(db, services, monkeypatch):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+
+    async def resolve(host: str) -> list[str]:
+        raise OSError("temporary failure in name resolution")
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 0
+    assert (await push.get_settings(user.id, device.hash)).endpoint_hash == device.hash
+
+
+@pytest.mark.asyncio
+async def test_this_process_never_has_more_sends_in_flight_than_its_cap(db, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(push, "PUSH_SEND_PROCESS_CONCURRENCY", 2)
+    monkeypatch.setattr(push, "PUSH_SEND_CONCURRENCY", 8)
+    push._process_slots.clear()
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    services = PushServices()
+    for _ in range(6):
+        await _subscribe(user, services.add(Device()))
+    running = peak = 0
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        return services(request)
+
+    with patch.object(
+        push, "_new_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow))
+    ):
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 6
+    assert peak == 2

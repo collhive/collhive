@@ -59,6 +59,7 @@ import { useConversation } from "../hooks/useConversation";
 import { useConversations } from "../hooks/useConversations";
 import { useDeliveries } from "../hooks/useDeliveries";
 import { useFittedPlaceholder } from "../hooks/useFittedPlaceholder";
+import { useForgetStaleDevice } from "../hooks/useForgetStaleDevice";
 import { useImprovePrompt } from "../hooks/useImprovePrompt";
 import { useMyTokens } from "../hooks/useMyTokens";
 import { useOpenConversationRequests } from "../hooks/useOpenConversationRequests";
@@ -68,7 +69,7 @@ import { useSkills } from "../hooks/useSkills";
 import { useWorkforceOpenKeys } from "../hooks/useWorkforceOpenKeys";
 import { getSetting, setSetting } from "../localUserSettings";
 import { isNarrowWindow } from "../narrowWindow";
-import { forgetThisDevice } from "../pushSignOut";
+import { signOutForgettingDevice } from "../pushSignOut";
 import { focusIsOnAControl, latestQuestionCard } from "../questionCard";
 import AttachButton from "./AttachButton";
 import AttachmentThumbnailRow from "./AttachmentThumbnailRow";
@@ -915,6 +916,7 @@ export default function ChatScreen({
     send: session.sendPresence,
     version: pushVersion,
   });
+  useForgetStaleDevice(session.readyClient, adapter.push);
   useOpenConversationRequests((conversationId) =>
     requestShowChat(() => setSelectedId(conversationId))
   );
@@ -1738,9 +1740,9 @@ export default function ChatScreen({
                     // This device's notifications go off first (the call needs the session).
                     // A sign-out that fails leaves the screen, and its unsaved
                     // flag, as they were.
-                    void forgetThisDevice(session.readyClient, adapter.push)
-                      .then(() => session.signOut())
-                      .catch(() => {});
+                    void signOutForgettingDevice(session.readyClient, adapter.push, () =>
+                      session.signOut()
+                    ).catch(() => {});
                   });
                 },
               },

@@ -131,6 +131,18 @@ def test_the_vapid_token_names_the_push_service_and_verifies_with_the_public_key
         "https:///nohost",
         "",
         "https://fcm.googleapis.com/" + "a" * 3000,
+        # Numeric hosts in the short, hex, octal and decimal forms some resolvers accept.
+        "https://127.1/push",
+        "https://0x7f.0.0.1/push",
+        "https://0177.0.0.1/push",
+        "https://10.1/push",
+        "https://192.168.1/push",
+        "https://2130706433/push",
+        "https://0x7f000001/push",
+        # Any port but the https one.
+        "https://fcm.googleapis.com:8443/fcm/send/abc",
+        "https://fcm.googleapis.com:22/x",
+        "https://fcm.googleapis.com:0/x",
     ],
 )
 def test_an_endpoint_that_is_not_a_public_https_url_is_refused(endpoint):
@@ -165,7 +177,13 @@ def test_local_endpoints_need_a_development_install_and_the_switch(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_send_posts_the_encrypted_body_with_the_headers_a_push_service_needs():
+async def test_a_send_posts_the_encrypted_body_with_the_headers_a_push_service_needs(
+    monkeypatch,
+):
+    async def resolve(host):
+        return ["142.250.1.95"]
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
     private, public, auth = _device()
     seen: list[httpx.Request] = []
 
@@ -191,3 +209,126 @@ async def test_a_send_posts_the_encrypted_body_with_the_headers_a_push_service_n
     assert request.headers["Content-Encoding"] == "aes128gcm"
     assert request.headers["Authorization"].startswith("vapid t=")
     assert _decrypt(request.content, private, public, auth) == b'{"title":"t"}'
+
+
+# --- the guard at send time, the pinned address and the overall deadline -------------------------
+
+
+def _vapid():
+    public, private = webpush.generate_vapid_keypair()
+    return webpush.VapidIdentity("https://chat.example.com", public, private)
+
+
+async def _send(client, endpoint="https://fcm.googleapis.com/fcm/send/abc", timeout=5):
+    _private, public, auth = _device()
+    return await webpush.send(
+        client,
+        endpoint=endpoint,
+        p256dh=e(public),
+        auth=e(auth),
+        payload=b"{}",
+        vapid=_vapid(),
+        ttl_seconds=300,
+        timeout=timeout,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_send_connects_to_the_checked_address_and_keeps_the_name(monkeypatch):
+    async def resolve(host):
+        assert host == "fcm.googleapis.com"
+        return ["142.250.1.95"]
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
+    seen: list[httpx.Request] = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(201)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await _send(client) == 201
+    (request,) = seen
+    assert request.url.host == "142.250.1.95"
+    assert request.url.path == "/fcm/send/abc"
+    assert request.headers["Host"] == "fcm.googleapis.com"
+    assert request.extensions["sni_hostname"] == "fcm.googleapis.com"
+    # The VAPID audience is still the push service's own origin.
+    assert "vapid t=" in request.headers["Authorization"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.8", "169.254.169.254", "::1", "fd00::1"])
+async def test_a_name_that_resolves_to_a_private_address_is_refused_before_any_request(
+    monkeypatch, address
+):
+    """``127.0.0.1.nip.io`` style names pass the syntactic check; the answer is checked too."""
+
+    async def fake_getaddrinfo(self, host, port, **kw):
+        family = 10 if ":" in address else 2
+        return [(family, 1, 6, "", (address, port))]
+
+    monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", fake_getaddrinfo)
+    called: list[httpx.Request] = []
+
+    def handler(request):
+        called.append(request)
+        return httpx.Response(201)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(webpush.PushEndpointError):
+            await _send(client, "https://127.0.0.1.nip.io/push")
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_one_private_answer_among_public_ones_refuses_the_name(monkeypatch):
+    async def fake_getaddrinfo(self, host, port, **kw):
+        return [(2, 1, 6, "", ("93.184.216.34", port)), (2, 1, 6, "", ("10.0.0.8", port))]
+
+    monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(webpush.PushEndpointError):
+        await webpush.resolve_public_addresses("push.example.com")
+
+
+@pytest.mark.asyncio
+async def test_the_guard_runs_at_send_time_too(monkeypatch):
+    """A stored endpoint that would no longer be accepted is not sent to."""
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(201))
+    ) as client:
+        for endpoint in ("https://127.1/push", "http://fcm.googleapis.com/x", "https://x.io:8443/"):
+            with pytest.raises(webpush.PushEndpointError):
+                await _send(client, endpoint)
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_drips_forever_is_cut_off_at_the_deadline(monkeypatch):
+    """httpx's timeout is per phase; a byte every 0.2 s never trips a 1 s read timeout, so the
+    whole send is bounded by its own deadline."""
+    import asyncio
+    import time
+
+    monkeypatch.setattr(webpush, "allow_local_endpoints", lambda: True)
+
+    async def drip(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+        try:
+            while True:
+                writer.write(b"x")
+                await writer.drain()
+                await asyncio.sleep(0.2)
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(TimeoutError):
+                await _send(client, f"http://127.0.0.1:{port}/push", timeout=1.0)
+    finally:
+        server.close()
+    assert time.monotonic() - started < 2.5

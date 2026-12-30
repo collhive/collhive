@@ -30,13 +30,14 @@ import asyncio
 import hashlib
 import json
 import logging
+import weakref
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from uuid import UUID
 
 import httpx
-from sqlalchemy import delete, false, func, select, update
+from sqlalchemy import case, delete, false, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from backend.constants import (
@@ -46,6 +47,7 @@ from backend.constants import (
     PUSH_LABEL_MAX_CHARS,
     PUSH_PRESENCE_FRESH_SECONDS,
     PUSH_SEND_CONCURRENCY,
+    PUSH_SEND_PROCESS_CONCURRENCY,
     PUSH_SEND_TIMEOUT_SECONDS,
     PUSH_SUBSCRIPTIONS_PER_USER_MAX,
     PUSH_TITLE_MAX_CHARS,
@@ -293,20 +295,39 @@ async def subscribe(
             "auth": encrypted_auth,
             "label": cleaned_label,
         }
-        if existing is None:
-            row = PushSubscription(endpoint_hash=digest, **values)
-            db.add(row)
-        else:
-            row = await db.get(PushSubscription, existing.id)
-            assert row is not None
-            if row.user_id != user_id:
-                row.notify_answers = row.notify_waiting = row.notify_automations = True
-            for key, value in values.items():
-                setattr(row, key, value)
-        row.viewing_conversation_id = None
-        row.viewing_at = None
+        # One statement, so two first subscribes of the same endpoint cannot both insert. The
+        # choices stay when the device is the same employee's and start again from "all on" when
+        # a browser changes hands.
+        insert = pg_insert(PushSubscription).values(
+            endpoint_hash=digest,
+            viewing_conversation_id=None,
+            viewing_at=None,
+            **values,
+        )
+        table = PushSubscription.__table__
+        same_owner = table.c.user_id == insert.excluded.user_id
+        await db.execute(
+            insert.on_conflict_do_update(
+                index_elements=[table.c.endpoint_hash],
+                set_={
+                    **{key: insert.excluded[key] for key in values},
+                    "viewing_conversation_id": None,
+                    "viewing_at": None,
+                    **{
+                        flag: case((same_owner, table.c[flag]), else_=true())
+                        for flag in ("notify_answers", "notify_waiting", "notify_automations")
+                    },
+                },
+            )
+        )
         await db.commit()
-        await db.refresh(row)
+        row = (
+            await db.execute(
+                select(PushSubscription)
+                .where(PushSubscription.endpoint_hash == digest)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
         return _settings_of(row)
 
 
@@ -471,6 +492,21 @@ async def _vapid_identity(db) -> webpush.VapidIdentity:
     )
 
 
+_process_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _process_slot() -> asyncio.Semaphore:
+    """The process-wide cap on sends in flight (one per event loop: a semaphore binds to the loop
+    that first waits on it)."""
+    loop = asyncio.get_running_loop()
+    slot = _process_slots.get(loop)
+    if slot is None:
+        slot = _process_slots[loop] = asyncio.Semaphore(PUSH_SEND_PROCESS_CONCURRENCY)
+    return slot
+
+
 def _new_client() -> httpx.AsyncClient:
     """The HTTP client of one dispatch (a seam: tests answer for the push services)."""
     return httpx.AsyncClient()
@@ -486,7 +522,7 @@ async def _send_one(
 ) -> tuple[UUID, str, int | None]:
     """``(device id, outcome, status)``; an outcome is ``sent``, ``gone``, ``refused`` or
     ``error``. Never raises; nothing about the device or the payload is logged."""
-    async with semaphore:
+    async with semaphore, _process_slot():
         try:
             status = await webpush.send(
                 client,
@@ -498,6 +534,11 @@ async def _send_one(
                 ttl_seconds=PUSH_TTL_SECONDS,
                 timeout=PUSH_SEND_TIMEOUT_SECONDS,
             )
+        except webpush.PushEndpointError:
+            # The endpoint fails the guard now (or its name resolves inward): the device is
+            # unusable, so its row goes like a subscription the push service reports gone.
+            logger.warning("Push endpoint refused: kind=%s", kind.value)
+            return device.id, "gone", None
         except Exception as exc:  # noqa: BLE001 - a push never fails what caused it
             logger.warning("Push send failed: kind=%s error=%s", kind.value, type(exc).__name__)
             return device.id, "error", None

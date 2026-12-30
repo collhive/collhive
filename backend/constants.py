@@ -4433,9 +4433,14 @@ LIVE_VIEW_PART_MAX_BYTES = STREAM_MAX_FRAME_BYTES_MAX + 1024
 #: How long a push service keeps an undelivered notification (RFC 8030 `TTL`): a stale "answer
 #: ready" is not delivered hours later.
 PUSH_TTL_SECONDS = 300
-#: Timeout of one send to a push service, and the most sends of one event run at once.
+#: The whole of one send to a push service (name lookup, connection, request and answer) ends
+#: within this long, however slowly the service answers.
 PUSH_SEND_TIMEOUT_SECONDS = 10.0
+#: The most sends of one event that run at once.
 PUSH_SEND_CONCURRENCY = 8
+#: The most sends this PROCESS has in flight at once, across every event and employee: a device
+#: that answers slowly holds a socket for up to the timeout above, and the rest wait.
+PUSH_SEND_PROCESS_CONCURRENCY = 16
 #: A device counts as "looking at the conversation" while its last presence report is this fresh;
 #: the chat repeats the report at `PUSH_PRESENCE_HEARTBEAT_SECONDS`, so a socket that died
 #: without saying so stops suppressing notifications after at most this long.

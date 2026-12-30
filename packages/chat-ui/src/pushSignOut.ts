@@ -8,8 +8,10 @@ const FORGET_TIMEOUT_MS = 3000;
  * Signing out turns this device's notifications off: the server forgets its subscription and the
  * browser drops it, so the next person to sign in on this browser starts from off. Done BEFORE the
  * session ends (the call needs it), best effort and bounded: a failure or a slow server never keeps
- * the employee signed in. A session that already expired cannot do this; that device's row goes
- * when the push service says the subscription is gone, or when someone signs in on it.
+ * the employee signed in. A session that already expired (or was ended some other way) cannot do this: the
+ * browser keeps its subscription and the old employee's row stays on the server, so the next
+ * employee's chat load drops it (`useForgetStaleDevice`: the server answers 404 for a device that
+ * is not theirs). Until then the old employee's row can still be notified.
  */
 export async function forgetThisDevice(
   client: CollHiveClient | null,
@@ -38,4 +40,17 @@ export async function forgetThisDevice(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * The sign-out sequence: this device's notifications go off first (the call needs the session),
+ * and only then does the session end. A failure of the first never stops the second.
+ */
+export async function signOutForgettingDevice(
+  client: CollHiveClient | null,
+  push: PushDevice | undefined,
+  signOut: () => Promise<void> | void
+): Promise<void> {
+  await forgetThisDevice(client, push);
+  await signOut();
 }

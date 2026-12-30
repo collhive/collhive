@@ -140,6 +140,17 @@ def _no_push_notification_hooks(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _push_hosts_resolve_publicly(monkeypatch):
+    """A push endpoint's name is resolved at send time (and must resolve to a global address);
+    the suite has no network, so every name resolves to one public address."""
+
+    async def _resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("backend.services.webpush.resolve_public_addresses", _resolve)
+
+
+@pytest.fixture(autouse=True)
 def _own_automation_persona_default(request):
     global _default_own_persona_enabled
     _default_own_persona_enabled = (
