@@ -7,15 +7,16 @@ export function connectChat(config: ClientConfig, handlers: ChatHandlers): ChatC
     .replace(/^https?/, (p) => (p === "https" ? "wss" : "ws"));
   const token = config.getToken();
   const csrf = config.getCsrfToken?.();
-  const qs = token
-    ? `?token=${encodeURIComponent(token)}`
-    : csrf
-      ? `?csrf=${encodeURIComponent(csrf)}`
-      : "";
+  // A bearer token goes in the FIRST FRAME, never in the URL (a URL is written to access logs).
+  // The web app's cookie session sends only the CSRF value, which is no credential on its own.
+  const qs = !token && csrf ? `?csrf=${encodeURIComponent(csrf)}` : "";
   // No `?debug=`: debug is requested per turn, in the frame.
   const ws = new WebSocket(`${base}/ws/chat${qs}`);
 
-  ws.onopen = () => handlers.onOpen?.();
+  ws.onopen = () => {
+    if (token) ws.send(JSON.stringify({ type: "auth", token }));
+    handlers.onOpen?.();
+  };
   ws.onerror = (e) => handlers.onError?.(e);
   ws.onclose = (e) => handlers.onClose?.(e);
   ws.onmessage = (e) => {

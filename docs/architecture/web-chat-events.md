@@ -26,7 +26,7 @@ stored). This page says what crosses the wire while that happens.
   own React Native rendering. See UX.md "Chat — model recovery and ↻ Retry
  ", **Mobile**.
 - **The admin portal and the Studio Assistant socket** (`/ws/admin/agent`,
-  `backend/api/admin/agent_ws.py`). See ARCHITECTURE.md "Studio Assistant".
+  `backend/api/admin/agent_ws.py`). See ARCHITECTURE.md "Studio Assistant". Its client sends the bearer token as the first frame, `{"type":"auth","token":"…"}`, in the same way as above (no cookie, no CSRF).
 - **The sidebar and the conversation list**: listing, pinning, deleting,
   the Workforce panel (`packages/chat-ui/src/components/ConversationsSidebar.tsx`,
   `packages/chat-core/src/useConversations.ts`).
@@ -159,7 +159,7 @@ server's retry decision, made by `retry_eligibility`, the same rule that
 | | |
 | --- | --- |
 | URL | `ws(s)://<workspace>/ws/chat?csrf=<token>`. The workspace is `NEXT_PUBLIC_BACKEND_URL`, else the page's origin (`apps/web/src/adapter.ts:119-124`). The scheme is swapped `http`→`ws` and `https`→`wss` (`packages/api-client/src/chat.ts:16-27`) |
-| Auth | The browser sends the session cookie with the upgrade. `?csrf=` is the non-HttpOnly `collhive_csrf` cookie's value (`adapter.ts:135-143`), read again on every connect. The backend reads `collhive_web_session` (or the legacy name) and checks the CSRF value against the session row (`backend/api/chat.py:1181-1190`, `backend/auth/session.py::validate_ws_session`). There is no `?token=` (that path is for native clients) and no `?debug=` (`chat.ts:26`) |
+| Auth | The browser sends the session cookie with the upgrade. `?csrf=` is the non-HttpOnly `collhive_csrf` cookie's value (`adapter.ts:135-143`), read again on every connect. The backend reads `collhive_web_session` (or the legacy name) and checks the CSRF value against the session row (`backend/api/chat.py:1181-1190`, `backend/auth/session.py::validate_ws_session`). There is no token in the URL: a bearer client (the parked native apps, `connectChat` with `getToken()`) sends `{"type":"auth","token":"…"}` as its FIRST frame, the server reads it (within `WS_AUTH_FRAME_TIMEOUT_SECONDS`, as a text frame of at most `WS_AUTH_FRAME_MAX_BYTES`) before anything else and runs the same ladder (dev bypass, session token, IdP JWT); a missing, wrong or late frame closes the socket with **4001** "Unauthorized". The old `?token=` query form is deprecated: still accepted for now, to be removed in a later release; every log redacts a `token=` value either way (`backend/telemetry/logging.py::TokenRedactionFilter`). There is no `?debug=` either (`chat.ts:26`) |
 | Accept | The socket is accepted first and then authenticated (`chat.py:183-203`). A failure closes it with **4001** "Unauthorized" and sends no frame |
 | Per turn | Every turn opens a fresh database session and authenticates again (`chat.py:223-240`). This also renews the cookie session's 12-hour idle window (`session.py::load_and_renew_session`). If that fails, the backend sends one `error` frame with `code: "session_expired"` and no `turn_id`, then closes with **4001** "Session expired" (`chat.py:229-237`) |
 
