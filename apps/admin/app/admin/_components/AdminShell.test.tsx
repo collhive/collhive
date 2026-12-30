@@ -138,6 +138,36 @@ describe("AdminShell route guard", () => {
   });
 });
 
+describe("AdminShell signed-out pages show only their card", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mockPush.mockClear();
+  });
+
+  it.each([
+    "/admin/login",
+    "/admin/setup/some-token-value",
+  ])("%s has no sidebar, top bar or Assistant (its panel, and so its socket, is never mounted)", async (path) => {
+    renderLayout(path);
+    await act(async () => {});
+    expect(screen.getByTestId("page-content")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("topbar-breadcrumb")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument();
+    expect(screen.queryByText("Studio Assistant")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/assistant panel/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveStyle({ marginRight: "0px" });
+  });
+
+  it("a signed-in page still has the sidebar, top bar and Assistant", async () => {
+    renderLayout("/admin", "my-valid-token");
+    await act(async () => {});
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    expect(screen.getByTestId("topbar-breadcrumb")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-panel")).toBeInTheDocument();
+  });
+});
+
 describe("AdminShell sidebar navigation", () => {
   beforeEach(() => {
     localStorage.clear();
