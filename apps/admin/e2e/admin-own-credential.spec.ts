@@ -1,8 +1,7 @@
-import type { Server } from "node:http";
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
 import { loginAsDevAdmin } from "./fixtures/login";
-import { startMcpStub } from "./fixtures/mcpStub";
+import { type McpStub, startMcpStub } from "./fixtures/mcpStub";
 
 /** Mirrors apps/admin/app/admin/_components/RowMenu.tsx's own rowMenuTriggerId(). */
 function rowMenuTriggerId(rowId: string): string {
@@ -23,14 +22,12 @@ function rowMenuTriggerId(rowId: string): string {
  * `credential_scope` different).
  */
 
-const STUB_PORT = 39646;
 const STUB_USER = "e2e-admin-own-credential-user";
 const STUB_PASS = "e2e-admin-own-credential-pass";
 const EXPECTED_AUTH_HEADER = `Basic ${Buffer.from(`${STUB_USER}:${STUB_PASS}`).toString("base64")}`;
 
-function startStubMcpServer(): Promise<Server> {
+function startStubMcpServer(): Promise<McpStub> {
   return startMcpStub({
-    port: STUB_PORT,
     requiredAuthorization: EXPECTED_AUTH_HEADER,
     tools: () => [
       { name: "stub_tool", description: "A stub tool", inputSchema: { type: "object" } },
@@ -39,14 +36,14 @@ function startStubMcpServer(): Promise<Server> {
 }
 
 test.describe("per_user MCP server, no shared key: admin's own credential", () => {
-  let stub: Server;
+  let stub: McpStub | undefined;
 
   test.beforeAll(async () => {
     stub = await startStubMcpServer();
   });
 
   test.afterAll(async () => {
-    await new Promise<void>((resolve) => stub.close(() => resolve()));
+    await stub?.close();
   });
 
   test("Test connection needs a credential, the admin stores their own inline, then it succeeds and fetches the manifest", async ({
@@ -57,7 +54,7 @@ test.describe("per_user MCP server, no shared key: admin's own credential", () =
     // at all — a per-user server never uses a shared key.
     const server = await client.admin.createMcpServer({
       display_name: `E2E admin-own-credential Per-User Basic Server ${Date.now()}`,
-      base_url: `http://localhost:${STUB_PORT}`,
+      base_url: `http://localhost:${stub?.port}`,
       auth_type: "static_api_key",
       credential_scope: "per_user",
       credential_scheme: "basic",
