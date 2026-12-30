@@ -252,6 +252,22 @@ describe("DeliveryThreadStrip collapse", () => {
     expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
   });
 
+  it("keeps focus on the toggle for a successful run with a persona", async () => {
+    renderStrip();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Expand run details" }));
+    expect(document.activeElement).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
+  it("keeps the toggle as the strip's last child in both states", async () => {
+    renderStrip();
+    const strip = screen.getByTestId("delivery-thread-strip");
+    expect(strip.lastElementChild).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+    await userEvent.click(screen.getByRole("button", { name: "Collapse run details" }));
+    expect(strip.lastElementChild).toBe(screen.getByTestId("delivery-thread-strip-toggle"));
+  });
+
   it("is already collapsed on the first render at a phone width with no choice", () => {
     setWidth(390);
     const html = renderToString(

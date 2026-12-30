@@ -136,6 +136,29 @@ test.describe("delivery thread", () => {
         "true"
       );
       await expect(page.getByTestId("delivery-thread-strip")).toContainText("delivery thread");
+      // The narrowest phone, a long automation name: the expanded strip must keep its
+      // toggle inside the chat column (the column clips overflow) and clickable.
+      psql(
+        `UPDATE automations SET display_name = 'A very long automation name that must not push the toggle out of the column ${Date.now()}' ` +
+          `WHERE display_name = '${seededDelivery.displayName}';`
+      );
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.reload();
+      await waitForChatReady(page);
+      const narrowStrip = page.getByTestId("delivery-thread-strip");
+      const narrowToggle = page.getByTestId("delivery-thread-strip-toggle");
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "true");
+      await expect(narrowStrip).toContainText("very long automation name");
+      const stripBox = await narrowStrip.boundingBox();
+      const toggleBox = await narrowToggle.boundingBox();
+      if (!stripBox || !toggleBox) throw new Error("strip or toggle has no box");
+      expect(toggleBox.x).toBeGreaterThanOrEqual(stripBox.x);
+      expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(stripBox.x + stripBox.width + 0.5);
+      expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(320);
+      await narrowToggle.click();
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "false");
+      await narrowToggle.click();
+      await expect(narrowToggle).toHaveAttribute("aria-expanded", "true");
       await page.evaluate(() => {
         const key = "collhive.user-settings";
         const cur = JSON.parse(window.localStorage.getItem(key) ?? "{}");

@@ -1,6 +1,6 @@
 import type { AutomationDeliveryOut, EmployeePersona } from "@collhive/types";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { getDeliveryStripCollapsed, setDeliveryStripCollapsed } from "../localUserSettings";
 import { isNarrowWindow } from "../narrowWindow";
 import {
@@ -99,20 +99,33 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
       <Chevron size={14} aria-hidden="true" />
     </button>
   );
+  const mono = {
+    fontFamily: "var(--font-mono)",
+    letterSpacing: "0.04em",
+  } as const;
+  // The toggle is the strip's last child, outside the content that can overflow or
+  // wrap, so it stays inside the chat column at any width (the column clips overflow).
+  const frame = (collapsedStrip: boolean, content: ReactNode) => (
+    <div
+      data-testid="delivery-thread-strip"
+      data-collapsed={collapsedStrip ? "true" : undefined}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        padding: collapsedStrip ? "4px 24px" : "8px 24px",
+        borderBottom: "1px solid var(--color-border-dark)",
+        flexShrink: 0,
+      }}
+    >
+      {content}
+      {toggleButton}
+    </div>
+  );
   if (collapsed) {
-    return (
-      <div
-        data-testid="delivery-thread-strip"
-        data-collapsed="true"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "4px 24px",
-          borderBottom: "1px solid var(--color-border-dark)",
-          flexShrink: 0,
-        }}
-      >
+    return frame(
+      true,
+      <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
         {persona && <PersonaAvatar name={persona.name} iconUrl={persona.icon_url} size={18} />}
         <span
           style={{
@@ -123,21 +136,14 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
             whiteSpace: "nowrap",
             fontSize: 11,
             color: "var(--color-text-secondary)",
-            fontFamily: "var(--font-mono)",
-            letterSpacing: "0.04em",
+            ...mono,
           }}
         >
           {delivery.display_name}
         </span>
         {!isOkStatus(delivery.status) && (
           <span
-            style={{
-              flexShrink: 0,
-              fontSize: 11,
-              color: "var(--color-text-secondary)",
-              fontFamily: "var(--font-mono)",
-              letterSpacing: "0.04em",
-            }}
+            style={{ flexShrink: 0, fontSize: 11, color: "var(--color-text-secondary)", ...mono }}
           >
             {statusLabel}
           </span>
@@ -154,20 +160,19 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
             background: runStatusColorToken(delivery.status),
           }}
         />
-        {toggleButton}
       </div>
     );
   }
-  return (
+  return frame(
+    false,
     <div
-      data-testid="delivery-thread-strip"
       style={{
+        flex: 1,
+        minWidth: 0,
         display: "flex",
+        flexWrap: "wrap",
         alignItems: "center",
-        gap: 10,
-        padding: "8px 24px",
-        borderBottom: "1px solid var(--color-border-dark)",
-        flexShrink: 0,
+        gap: "4px 10px",
       }}
     >
       {persona && (
@@ -176,6 +181,8 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
             display: "inline-flex",
             alignItems: "center",
             gap: 8,
+            minWidth: 0,
+            maxWidth: "100%",
             padding: "2px 8px 2px 2px",
             background: "color-mix(in srgb, var(--color-warm-authority) 10%, transparent)",
             border: "1px solid var(--color-border-accent)",
@@ -184,10 +191,13 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
           <PersonaAvatar name={persona.name} iconUrl={persona.icon_url} size={18} />
           <span
             style={{
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
               fontSize: 11,
               color: "var(--color-accent-text)",
-              fontFamily: "var(--font-mono)",
-              letterSpacing: "0.04em",
+              ...mono,
             }}
           >
             {persona.name}
@@ -196,31 +206,25 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
       )}
       <span
         style={{
+          minWidth: 0,
+          overflowWrap: "anywhere",
           fontSize: 10,
           color: "var(--color-text-secondary)",
-          fontFamily: "var(--font-mono)",
-          letterSpacing: "0.04em",
+          ...mono,
         }}
       >
         {delivery.display_name} · delivery thread · run {formatRunDateTime(delivery.run_at)} ·{" "}
-        <span
-          style={{
-            color: runStatusColorToken(delivery.status),
-          }}
-        >
-          {statusLabel}
-        </span>
+        <span style={{ color: runStatusColorToken(delivery.status) }}>{statusLabel}</span>
         {tokenLabel && <> · {tokenLabel}</>}
       </span>
-      <span style={{ flex: 1 }} />
       <button
         type="button"
         onClick={onOpenAutomation}
         style={{
+          marginLeft: "auto",
           fontSize: 10,
           color: "var(--color-accent-text)",
-          fontFamily: "var(--font-mono)",
-          letterSpacing: "0.04em",
+          ...mono,
           background: "none",
           border: "none",
           cursor: "pointer",
@@ -229,7 +233,6 @@ export default function DeliveryThreadStrip({ delivery, persona, onOpenAutomatio
       >
         view automation ›
       </button>
-      {toggleButton}
     </div>
   );
 }
