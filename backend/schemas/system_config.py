@@ -58,6 +58,8 @@ class SystemConfigPatch(BaseModel):
     # The "Conversation summary" list; empty = the answering
     # persona's own list writes the summary.
     summary_models: list[ModelListEntry] | None = None
+    # The "Prompt improvement" list; empty = the Improve my prompt button is offered nowhere.
+    prompt_improvement_models: list[ModelListEntry] | None = None
     update_channel: UpdateChannel | None = None
     offline_mode: bool | None = None
     maintenance_mode: bool | None = None
@@ -129,6 +131,7 @@ class SystemConfigResponse(BaseModel):
     title_generator_models: list[ModelListEntry]
     guard_models: list[ModelListEntry]
     summary_models: list[ModelListEntry]
+    prompt_improvement_models: list[ModelListEntry]
     last_migration: str | None
     maintenance_mode: bool
     maintenance_message: str | None

@@ -112,6 +112,10 @@ _TRANSPORT_ERRORS: tuple[type[BaseException], ...] = tuple(
 # Set to True by the chat handler when the client requests debug mode AND all
 # security conditions are met (DEV_AUTH_BYPASS + the dev-bypass seed user).
 debug_mode_ctx: ContextVar[bool] = ContextVar("debug_mode_ctx", default=False)
+# Set around a call whose text is the employee's draft ("Improve my prompt"): the trace rows of
+# its output-validation retries then record no rejected payload and no feedback, which quote
+# the model's output (the rewrite).
+trace_without_content_ctx: ContextVar[bool] = ContextVar("trace_without_content_ctx", default=False)
 
 # Set by the chat handler to stream text chunks to the client as they arrive.
 # Callback signature: async (chunk: str) -> None.
@@ -764,6 +768,10 @@ def _emit_output_validation_retries(
                             rejected,
                         )
                         feedback = REDACTED_TOOL_LOOP_FEEDBACK
+                        rejected = {}
+
+                    if trace_without_content_ctx.get():
+                        feedback = "[not recorded]"
                         rejected = {}
 
                     # Truncate to 500 chars (persisted payload only — the

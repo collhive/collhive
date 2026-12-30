@@ -45,6 +45,9 @@ class MeResponse(BaseModel):
     usage: UsageBoxesOut
     last_seen_at: datetime | None
     created_at: datetime
+    # Whether the composer offers "Improve my prompt": true when an admin has set the Prompt
+    # improvement model list (Models). A boolean only, never the model.
+    can_improve_prompt: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -88,6 +91,7 @@ def build_me_response(profile: me_service.MeProfile) -> MeResponse:
         usage=_boxes_out(effective_visibility(profile.debug_enabled, profile.usage)),
         last_seen_at=profile.last_seen_at,
         created_at=profile.created_at,
+        can_improve_prompt=profile.prompt_improvement,
     )
 
 

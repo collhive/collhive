@@ -1122,6 +1122,8 @@ class SystemModelSetting(StrEnum):
     TITLE_GENERATOR = "title_generator"
     GUARD = "guard"
     SUMMARY = "summary"
+    # Migration 0223: the "Prompt improvement" list; empty = the feature is off everywhere.
+    PROMPT_IMPROVEMENT = "prompt_improvement"
 
 
 class Modality(StrEnum):
@@ -1145,6 +1147,7 @@ class TraceActor(StrEnum):
                    no `recovery` frame)
     summariser   — the rolling summary's model call
     answer_checker — the Answer check's model call
+    prompt_improver — the "Improve my prompt" model call
     """
 
     SUPERVISOR = "supervisor"
@@ -1155,6 +1158,7 @@ class TraceActor(StrEnum):
     TITLE_GENERATOR = "title_generator"
     SUMMARISER = "summariser"
     ANSWER_CHECKER = "answer_checker"
+    PROMPT_IMPROVER = "prompt_improver"
 
 
 class AutomationBlockKind(StrEnum):

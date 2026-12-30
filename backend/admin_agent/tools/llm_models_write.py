@@ -248,7 +248,8 @@ def blockers_message(exc: ConflictError, noun: str = "model") -> str:
     description=(
         "Delete a model by provider id + model id. Fails (409) while the model "
         "appears in any model list — a persona's, a skill's model override or "
-        "a system setting's (supervisor, admin_agent, title_generator, guard, summary), "
+        "a system setting's (supervisor, admin_agent, title_generator, guard, summary, "
+        "prompt_improvement), "
         "either as an entry or inside a model chain that list holds — or has "
         "audit history; the refusal names each list: take the model out of "
         "them first. A model chain no list holds never blocks the delete: the "

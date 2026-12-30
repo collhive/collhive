@@ -1,9 +1,9 @@
 """Model settings — the ONE owner of every ordered model list
 (the reuse requirement; the whole setting).
 
-Eight settings share this shape: the Supervisor, the Admin Assistant, the
-title generator, the chat-policy guard and the conversation summary
-(``system_config``), each persona, each persona's Answer check list (the
+Nine settings share this shape: the Supervisor, the Admin Assistant, the
+title generator, the chat-policy guard, the conversation summary and the prompt
+improvement (``system_config``), each persona, each persona's Answer check list (the
 only list that may be empty: empty means no check is offered)
 and each skill's model override. A setting is ONE ordered list — each entry
 a model or a chain — stored in one table per owner kind
@@ -84,6 +84,7 @@ SYSTEM_SETTING_LABELS: dict[SystemModelSetting, str] = {
     SystemModelSetting.TITLE_GENERATOR: "Title generator",
     SystemModelSetting.GUARD: "Chat-policy guard",
     SystemModelSetting.SUMMARY: "Conversation summary",
+    SystemModelSetting.PROMPT_IMPROVEMENT: "Prompt improvement",
 }
 
 

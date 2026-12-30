@@ -1033,8 +1033,9 @@ async def latest_attempt_restarted_daemons(
             .where(
                 AuditEvent.conversation_id == conversation_id,
                 AuditEvent.timestamp >= message.created_at,
-                # An Answer check's row is nobody's attempt.
+                # An Answer check's and a prompt improvement's row are nobody's attempt.
                 AuditEvent.answer_check_message_id.is_(None),
+                AuditEvent.prompt_improvement.is_(False),
             )
             .order_by(AuditEvent.timestamp.desc())
             .limit(1)
@@ -1180,8 +1181,9 @@ async def retry_eligibility(
             .where(
                 AuditEvent.conversation_id == conversation_id,
                 AuditEvent.timestamp >= message.created_at,
-                # An Answer check's row is nobody's attempt.
+                # An Answer check's and a prompt improvement's row are nobody's attempt.
                 AuditEvent.answer_check_message_id.is_(None),
+                AuditEvent.prompt_improvement.is_(False),
             )
             .order_by(AuditEvent.timestamp)
         )

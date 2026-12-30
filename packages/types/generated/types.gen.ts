@@ -752,6 +752,30 @@ export type AdminGroupUsageVisibilityRequest = {
 };
 
 /**
+ * AdminPromptImprovementRequest
+ *
+ * ``POST /api/admin/prompt-improvement`` (the Studio Assistant's prompt box).
+ */
+export type AdminPromptImprovementRequest = {
+    /**
+     * Draft
+     *
+     * The prompt being written. Not stored. Up to the service's limit, else 409 `prompt_too_long`.
+     */
+    draft: string;
+    /**
+     * Files
+     */
+    files?: Array<PromptFileIn>;
+    /**
+     * Page
+     *
+     * The path of the Studio page the admin has open, e.g. `/admin/models`.
+     */
+    page?: string | null;
+};
+
+/**
  * AdminUserConversationsSummary
  */
 export type AdminUserConversationsSummary = {
@@ -946,6 +970,10 @@ export type AuditEventResponse = {
      * Answer Check Message Id
      */
     answer_check_message_id?: string | null;
+    /**
+     * Prompt Improvement
+     */
+    prompt_improvement?: boolean;
     /**
      * Skill Group
      */
@@ -8351,6 +8379,10 @@ export type MeResponse = {
      * Created At
      */
     created_at: string;
+    /**
+     * Can Improve Prompt
+     */
+    can_improve_prompt?: boolean;
 };
 
 /**
@@ -10411,6 +10443,37 @@ export type ProcessOut = {
 };
 
 /**
+ * PromptChangeOut
+ */
+export type PromptChangeOut = {
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * PromptFileIn
+ *
+ * One attached file, as the composer shows it: only its name, type and size are used;
+ * the model never sees a file's content.
+ */
+export type PromptFileIn = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Media Type
+     */
+    media_type?: string | null;
+    /**
+     * Size
+     */
+    size?: number | null;
+};
+
+/**
  * PromptHistoryItem
  *
  * One of the caller's own sent prompts.
@@ -10458,6 +10521,68 @@ export type PromptHistoryOut = {
      * Truncated
      */
     truncated?: boolean;
+};
+
+/**
+ * PromptImprovementOut
+ *
+ * The result. Exactly one of three shapes: a block (`blocked`, `message` is the chat
+ * policy's refusal, no rewrite), an unchanged draft (`changes` empty, `rewrite` is the draft:
+ * "already clear") or a rewrite with the reasons.
+ */
+export type PromptImprovementOut = {
+    /**
+     * Blocked
+     */
+    blocked?: boolean;
+    /**
+     * Message
+     */
+    message?: string | null;
+    /**
+     * Changes
+     */
+    changes?: Array<PromptChangeOut>;
+    /**
+     * Rewrite
+     */
+    rewrite?: string | null;
+};
+
+/**
+ * PromptImprovementRequest
+ *
+ * ``POST /api/prompt-improvement`` (the employee chat).
+ */
+export type PromptImprovementRequest = {
+    /**
+     * Draft
+     *
+     * The prompt being written. Not stored. Up to the service's limit, else 409 `prompt_too_long`.
+     */
+    draft: string;
+    /**
+     * Files
+     */
+    files?: Array<PromptFileIn>;
+    /**
+     * Persona Ids
+     *
+     * The personas selected for the turn. Empty with a `conversation_id`: the conversation's own selection.
+     */
+    persona_ids?: Array<string>;
+    /**
+     * Conversation Id
+     *
+     * The open conversation, absent for a new chat.
+     */
+    conversation_id?: string | null;
+    /**
+     * Skill Id
+     *
+     * The `/` skill invoked for the turn.
+     */
+    skill_id?: string | null;
 };
 
 /**
@@ -14535,6 +14660,10 @@ export type SystemConfigPatch = {
      * Summary Models
      */
     summary_models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
+    /**
+     * Prompt Improvement Models
+     */
+    prompt_improvement_models?: Array<ModelListModelEntry | ModelListChainEntry> | null;
     update_channel?: UpdateChannel | null;
     /**
      * Offline Mode
@@ -14633,6 +14762,10 @@ export type SystemConfigResponse = {
      * Summary Models
      */
     summary_models: Array<ModelListModelEntry | ModelListChainEntry>;
+    /**
+     * Prompt Improvement Models
+     */
+    prompt_improvement_models: Array<ModelListModelEntry | ModelListChainEntry>;
     /**
      * Last Migration
      */
@@ -21696,6 +21829,31 @@ export type UploadAttachmentApiConversationsConversationIdAttachmentsPostRespons
 
 export type UploadAttachmentApiConversationsConversationIdAttachmentsPostResponse = UploadAttachmentApiConversationsConversationIdAttachmentsPostResponses[keyof UploadAttachmentApiConversationsConversationIdAttachmentsPostResponses];
 
+export type ImprovePromptApiPromptImprovementPostData = {
+    body: PromptImprovementRequest;
+    path?: never;
+    query?: never;
+    url: '/api/prompt-improvement';
+};
+
+export type ImprovePromptApiPromptImprovementPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImprovePromptApiPromptImprovementPostError = ImprovePromptApiPromptImprovementPostErrors[keyof ImprovePromptApiPromptImprovementPostErrors];
+
+export type ImprovePromptApiPromptImprovementPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PromptImprovementOut;
+};
+
+export type ImprovePromptApiPromptImprovementPostResponse = ImprovePromptApiPromptImprovementPostResponses[keyof ImprovePromptApiPromptImprovementPostResponses];
+
 export type GetDashboardApiDashboardGetData = {
     body?: never;
     path?: never;
@@ -27819,6 +27977,31 @@ export type GetAdminFeaturesApiAdminSystemFeaturesGetResponses = {
 };
 
 export type GetAdminFeaturesApiAdminSystemFeaturesGetResponse = GetAdminFeaturesApiAdminSystemFeaturesGetResponses[keyof GetAdminFeaturesApiAdminSystemFeaturesGetResponses];
+
+export type ImproveAdminPromptApiAdminAgentPromptImprovementPostData = {
+    body: AdminPromptImprovementRequest;
+    path?: never;
+    query?: never;
+    url: '/api/admin/agent/prompt-improvement';
+};
+
+export type ImproveAdminPromptApiAdminAgentPromptImprovementPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImproveAdminPromptApiAdminAgentPromptImprovementPostError = ImproveAdminPromptApiAdminAgentPromptImprovementPostErrors[keyof ImproveAdminPromptApiAdminAgentPromptImprovementPostErrors];
+
+export type ImproveAdminPromptApiAdminAgentPromptImprovementPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: PromptImprovementOut;
+};
+
+export type ImproveAdminPromptApiAdminAgentPromptImprovementPostResponse = ImproveAdminPromptApiAdminAgentPromptImprovementPostResponses[keyof ImproveAdminPromptApiAdminAgentPromptImprovementPostResponses];
 
 export type GetAdminConversationApiAdminAgentConversationGetData = {
     body?: never;
