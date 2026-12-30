@@ -103,6 +103,7 @@ from backend.db.models.environments import (
     DEBIAN_PACKAGE_NAME_PATTERN,
     FILES_CHECK,
     HELPER_FILES_CHECK,
+    SETTINGS_CHECK,
     _spec_list_check,
 )
 from backend.environments.image import NPM_SPEC_PATTERN, PIP_SPEC_PATTERN
@@ -210,6 +211,11 @@ class Service(Base):
     # daemons (``service_revisions.stream`` is the frozen copy). An admin's switch per tool
     # (``service_tool_settings.live_view``) overrides it, on or off.
     stream = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The DRAFT's settings declaration (migration 0222, the canonical JSON of
+    # backend/environments/definition_settings.py, at most 32; NULL: none). Rides with the version
+    # like the daemons (``service_revisions.settings`` is the frozen copy); the admin's values are
+    # in ``definition_setting_values`` and ``service_secrets``.
+    settings = sa.Column(JSONB(none_as_null=True), nullable=True)
     # The live limits of every streaming tool of the service (migration 0215) and the statement
     # that no daemon produces what is streamed (a daemon is shared by every employee). Not
     # versioned; audited with the save.
@@ -375,6 +381,7 @@ class Service(Base):
         ),
         sa.CheckConstraint(FILES_CHECK, name="ck_services_files"),
         sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_services_helper_files"),
+        sa.CheckConstraint(SETTINGS_CHECK, name="ck_services_settings"),
         sa.CheckConstraint(
             _spec_list_check(
                 "pip_packages",
@@ -572,6 +579,10 @@ class ServiceRevision(Base):
     # against the tools read from the code when the revision builds, and an export of this version
     # carries it. Part of ``source_hash`` (see ``service_revisions.source_hash``).
     stream = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # The draft's settings declaration when this revision was queued (migration 0222), frozen like
+    # the code: what the published version's calls read and an export of it carries. Part of
+    # ``source_hash`` only when present.
+    settings = sa.Column(JSONB(none_as_null=True), nullable=True)
     # The draft's pinned build-time files when this revision was queued (migration 0211): what its
     # image was built from, and what an export of this version carries. They are part of the
     # image hash, so ``image_hash`` already tells two revisions with different files apart.
@@ -622,6 +633,7 @@ class ServiceRevision(Base):
         sa.CheckConstraint(
             "jsonb_typeof(helper_files) = 'array'", name="ck_service_revisions_helper_files"
         ),
+        sa.CheckConstraint(SETTINGS_CHECK, name="ck_service_revisions_settings"),
         sa.CheckConstraint(
             "stream IS NULL OR (jsonb_typeof(stream) = 'object' "
             "AND jsonb_typeof(stream -> 'tools') = 'array' "

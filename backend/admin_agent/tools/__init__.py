@@ -29,6 +29,9 @@ from backend.admin_agent.tools import (
 )
 from backend.admin_agent.tools import chat_runners as chat_runners  # noqa: F401
 from backend.admin_agent.tools import (
+    definition_settings as definition_settings,  # noqa: F401
+)
+from backend.admin_agent.tools import (
     definition_sources as definition_sources,  # noqa: F401
 )
 from backend.admin_agent.tools import (

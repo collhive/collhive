@@ -199,7 +199,7 @@ def _package(
 
 
 def test_the_provided_context_api_is_7_and_daemons_need_3():
-    assert SERVICE_CONTEXT_API_VERSION == 7
+    assert SERVICE_CONTEXT_API_VERSION == 8
     assert SERVICE_DAEMONS_MIN_CONTEXT_API == 3
 
 
@@ -233,9 +233,9 @@ def test_a_definition_newer_than_this_collhive_is_listed_as_needing_an_update():
     assert parsed.incompatible.code == "context_api_unsupported"
 
 
-def test_listings_of_context_api_1_to_7_are_accepted():
+def test_listings_of_context_api_1_to_8_are_accepted():
     # Every listing up to the current context API is accepted.
-    assert SERVICE_LISTING_CONTEXT_APIS == (1, 2, 3, 4, 5, 6, 7)
+    assert SERVICE_LISTING_CONTEXT_APIS == (1, 2, 3, 4, 5, 6, 7, 8)
 
 
 # --- the container's config hash ------------------------------------------------------------------

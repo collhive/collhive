@@ -123,6 +123,7 @@ from backend.db.constants import (
     ServiceRuntime,
     TraceEventType,
 )
+from backend.environments import definition_settings as settings_rules
 from backend.environments import live_view, service_files
 from backend.environments.context import DeliveredFile, turn_output_collector
 from backend.environments.dispatch import _check_arguments, _refuse_unknown
@@ -146,9 +147,14 @@ from backend.sandbox_runner.schemas import (
     StreamSpec,
     StreamSummary,
 )
+from backend.services import (
+    definition_settings,
+    service_daemon_state,
+    service_secrets,
+    service_sessions,
+)
 from backend.services import sandbox_runners as runners
 from backend.services import service_containers as containers
-from backend.services import service_daemon_state, service_secrets, service_sessions
 from backend.services.environment_sessions import install_id, sandbox_label
 from backend.services.mcp_credentials import ServiceIdentity
 from backend.services.service_containers import ContainerRow, ServiceCallInfo
@@ -843,6 +849,21 @@ class _Refused(ModelRetry):
     """The global ceiling is reached (the call's ``outcome`` is ``refused``)."""
 
 
+async def _daemons_with_settings(info: ServiceCallInfo) -> list[Any] | None:
+    """The service's daemons as the runner is told them, each with the ordinary settings of the
+    published revision's declaration as ``COLLHIVE_SETTING_<NAME>`` in its start environment. A
+    daemon never receives a secret (secret settings are not read here), a user's id or a
+    credential. Read now, so a daemon starts with the values the admin has set at that moment; a
+    change reaches it when its container next starts."""
+    daemons = info.daemons_request
+    if not daemons:
+        return daemons
+    resolved = await definition_settings.resolve(info.service_id, load_secrets=False)
+    if not resolved.env:
+        return daemons
+    return [d.model_copy(update={"env": {**(d.env or {}), **resolved.env}}) for d in daemons]
+
+
 async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> ContainerRow:
     """Start the reserved *row*'s sandbox through ``start_sandbox``, write the
     revision's code, bounded by *deadline*. On any failure the row ends
@@ -878,7 +899,7 @@ async def _start(info: ServiceCallInfo, row: ContainerRow, deadline: float) -> C
                     call_nproc=info.call_nproc,
                     cpus=info.cpus,
                     storage=info.storage,
-                    daemons=info.daemons_request,
+                    daemons=await _daemons_with_settings(info),
                     proxy_env=is_context_api_3(info.daemons, definition.files),
                 ),
             )
@@ -1266,6 +1287,13 @@ async def dispatch_service_tool(
     record.files_read = service_files.files_read_summary(list(prepared.files))
     identity = replace(identity, secrets=await service_secrets.load_values(info.service_id))
     try:
+        resolved = await definition_settings.resolve(info.service_id, load_secrets=False)
+        if resolved.missing:
+            # Nothing runs: the model says what the admin has to set; the trace shows the
+            # refusal.
+            record.outcome = OUTCOME_REFUSED
+            raise ServiceCallError(settings_rules.missing_message(resolved.missing))
+        identity = replace(identity, settings=resolved.typed)
         response, row = await _run_and_settle(prepared, identity, call_id, record)
         was_renewed = False
         if (
@@ -1343,6 +1371,10 @@ async def dispatch_hook_call(prepared: PreparedServiceCall, identity: ServiceIde
     assert info.revision_id is not None and info.image_hash is not None
     record = _Record()
     identity = replace(identity, secrets=await service_secrets.load_values(info.service_id))
+    identity = replace(
+        identity,
+        settings=(await definition_settings.resolve(info.service_id, load_secrets=False)).typed,
+    )
     runner_id = await containers.effective_runner_of(info.runner_id)
     sandbox_id: str | None = None
     client = None

@@ -30,6 +30,7 @@ from backend.constants import (
     DEFAULT_STREAM_MAX_FRAME_BYTES,
     EnvironmentGpu,
 )
+from backend.environments.definition_settings import CheckedSettingsList, SettingDeclaration
 from backend.environments.validation import EnvironmentRefusalCode
 from backend.schemas._tool_source_create import RefusesNameField
 from backend.schemas.definition_provenance import DefinitionProvenance, UpdateAvailable
@@ -194,6 +195,11 @@ class ExecutionEnvironmentCreate(RefusesNameField):
     # between calls (their memory and processes are counted inside the sandbox's own); changing
     # them rebuilds the image.
     daemons: WorkspaceDaemonsBody = []
+    # Settings: values an admin sets in Studio that every call of a declared tool gets (at most
+    # 32; the rules are `backend/environments/definition_settings.py`). A secret setting makes the
+    # workspace take secrets (no command tool, file writing or helpers). Changing the declaration
+    # rebuilds the image.
+    settings: CheckedSettingsList | None = None
     internet_access: bool = False
     # The sites a workspace with internet access may reach: null = the whole public web; a list =
     # only these hosts (`host` or `*.host`, at most 64; no port, no IP address). Needs
@@ -264,6 +270,9 @@ class ExecutionEnvironmentPatch(BaseModel):
     helper_files: list[HelperFileBody] | None = None
     # Replaces the whole list when sent ([] clears it); null is "unchanged".
     daemons: WorkspaceDaemonsBody | None = None
+    # Replaces the whole declaration when sent ([] removes it); null is "unchanged". The admin's
+    # values are kept by name.
+    settings: CheckedSettingsList | None = None
     internet_access: bool | None = None
     # The other field where an explicit null is a value: it removes the list (the whole public
     # web). Absent = unchanged; a list replaces the current one.
@@ -411,6 +420,10 @@ class ExecutionEnvironmentResponse(BaseModel):
     helper_files: list[HelperFileSummary] = []
     # The daemons the workspace declares (what a new session's sandbox starts).
     daemons: list[WorkspaceDaemonDefinition] = []
+    # The settings the workspace declares (the values are read from `.../settings`).
+    settings: list[SettingDeclaration] = []
+    # A required setting is not set yet: the tools cannot be used until an admin sets it.
+    needs_setup: bool = False
     internet_access: bool
     # null = the whole public web; a list = only these hosts (canonical form).
     network_allowlist: list[str] | None = None
@@ -432,7 +445,10 @@ class ExecutionEnvironmentResponse(BaseModel):
         (no command tool, no file writing, no helpers)."""
         from backend.environments.manifest import takes_secrets
 
-        return takes_secrets(t.input_schema for t in self.tools)
+        return takes_secrets(
+            (t.input_schema for t in self.tools),
+            [s.model_dump() for s in self.settings],
+        )
 
     # The synthesised manifest's tool names, in manifest order: the built-ins
     # and the declared tools.

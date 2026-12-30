@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Union
 
-CONTEXT_API = 7
+CONTEXT_API = 8
 
 
 def allow_helper_imports(path: str) -> None:

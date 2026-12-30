@@ -83,12 +83,14 @@ from backend.db.models.services import (
     ServiceSecret,
 )
 from backend.environments import helper_files as helper_rules
+from backend.environments.definition_settings import dump_declaration, parse_declaration
 from backend.environments.service_manifest import service_manifest
 from backend.environments.service_tool_settings import ToolSetting, apply_settings
 from backend.environments.service_validation import (
     ServiceDefinitionError,
     check_credential_guard,
     check_live_view,
+    check_service_settings,
     default_lifecycle,
     default_max_warm_sessions,
     resolve_network_access,
@@ -137,6 +139,7 @@ from backend.schemas.tool_services import (
     ServiceToolResponse,
 )
 from backend.services import (
+    definition_settings,
     environment_builds,
     sandbox_runners,
     sandbox_sizes,
@@ -457,8 +460,13 @@ def _response(
         source=service.source,
         launch=_launch_of(service),
         source_hash=service_revisions.source_hash(
-            service.source, service.daemons, service.stream, service.helper_files
+            service.source,
+            service.daemons,
+            service.stream,
+            service.helper_files,
+            service.settings,
         ),
+        settings=parse_declaration(service.settings),
         base_image=service.base_image,
         packages=list(service.packages or []),
         pip_packages=list(service.pip_packages or []),
@@ -643,6 +651,7 @@ async def _full_response(db: AsyncSession, server: McpServer, service: Service) 
     response.runner_id = service.runner_id
     response.runner = refs[service.runner_id]
     _set_pending_forgets(response, (await service_forget.pending_for_services(db, [service.id])))
+    response.needs_setup = bool(await definition_settings.needs_setup_ids([service.id]))
     return response
 
 
@@ -695,6 +704,9 @@ async def list_services() -> list[ServiceResponse]:
         pending = await service_forget.pending_for_services(db, [s.id for s in services])
         for response in responses:
             _set_pending_forgets(response, pending)
+        waiting = await definition_settings.needs_setup_ids([r.id for r in responses])
+        for response in responses:
+            response.needs_setup = response.id in waiting
         return responses
 
 
@@ -728,6 +740,7 @@ def _audit_fields(fields: dict[str, Any]) -> dict[str, Any]:
             fields.get("daemons"),
             fields.get("stream"),
             fields.get("helper_files"),
+            fields.get("settings"),
         )
         out["source_bytes"] = len(fields["source"].encode())
     return out
@@ -821,6 +834,11 @@ def validate_create(
             daemon_safe=body.stream_daemon_safe,
         )
         network_access = resolve_network_access(body.network_access, allowlist)
+        check_service_settings(
+            runtime=body.runtime,
+            network_access=network_access,
+            settings=dump_declaration(body.settings),
+        )
         auth_type = _normalise_auth_type(body.auth_type)
         check_credential_guard(
             network_access,
@@ -956,6 +974,7 @@ async def create_service(
             storage_size_mb=body.storage_size_mb,
             daemons=daemons_json(body.daemons),
             stream=stream_json(body.stream),
+            settings=dump_declaration(body.settings),
             stream_max_fps=body.stream_max_fps,
             stream_max_frame_bytes=body.stream_max_frame_bytes,
             stream_daemon_safe=body.stream_daemon_safe,
@@ -995,6 +1014,7 @@ async def create_service(
                         "source": stored_source,
                         "daemons": daemons_json(body.daemons),
                         "stream": stream_json(body.stream),
+                        "settings": dump_declaration(body.settings),
                         "pip_packages": stored_pip,
                         "npm_packages": stored_npm,
                     }
@@ -1074,6 +1094,9 @@ async def update_service(
         }
         if helper_edit is not None:
             changes["helper_files"] = helper_edit([dict(h) for h in service.helper_files or []])
+        if "settings" in changes:
+            # Stored canonical (None: none); an empty list removes the declaration.
+            changes["settings"] = dump_declaration(parse_declaration(changes["settings"]))
         runner_sent = "runner_id" in sent
         # The CPUs too: an explicit null clears them (the runner's default).
         cpus_sent = "cpus" in sent
@@ -1192,6 +1215,11 @@ async def update_service(
                 else server.auth_type
             )
             await _check_update_guard(db, service_id, new_access, new_auth_type, changes)
+            check_service_settings(
+                runtime=service.runtime,
+                network_access=new_access,
+                settings=effective("settings", service.settings),
+            )
             if new_auth_type == McpAuthType.STATIC_API_KEY:
                 # Switching to a credential: the service default is each employee's own.
                 default_scope = (
@@ -1373,6 +1401,7 @@ async def update_service(
             "npm_packages",
             "files",
             "helper_files",
+            "settings",
             "allow_install_scripts",
             "call_timeout_seconds",
             "max_concurrent_calls",
@@ -1429,6 +1458,8 @@ async def update_service(
             raise_on_display_name_conflict(e)
         await db.refresh(server)
         await db.refresh(service)
+        # A draft edit never touches the values: employees call the published version, whose
+        # declaration is unchanged. They are reconciled when a version is published.
 
         payload: dict[str, Any] = {
             "service_id": str(service_id),
@@ -1792,6 +1823,7 @@ async def get_revision(service_id: UUID, revision_id: UUID) -> ServiceRevisionRe
                 if isinstance(revision.tools, list)
                 else None
             ),
+            settings=parse_declaration(revision.settings),
             daemons=[ServiceDaemonDefinition.model_validate(d) for d in revision.daemons or []]
             or None,
             stream=(
@@ -1868,6 +1900,10 @@ async def publish_revision(actor: Actor, service_id: UUID, revision_id: UUID) ->
         await db.commit()
         await db.refresh(server)
         await db.refresh(service)
+        # Values are kept by name; one that no longer fits the declaration of the version now
+        # called (a publish, or a rollback) falls back to its default: its row deleted, audited,
+        # flagged once on the card.
+        await definition_settings.reconcile(actor, service_id)
 
         before = _tool_names(previous.tools) if previous is not None else []
         after = _tool_names(revision.tools)

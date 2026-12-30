@@ -241,6 +241,8 @@ def test_the_spec_cannot_express_a_container_setting():
         # own limits do not change).
         "daemon_defs",
         "daemon_uids",
+        # Whether the create carried daemon stdin: a marker label only, never the value.
+        "daemon_stdin",
     }
     # Egress names only a per-sandbox network key and the proxy URL
     # (egress); the builder checks both.

@@ -22,6 +22,7 @@ from backend.db.constants import AdminActionType
 from backend.main import create_app
 from backend.sandbox_runner.client import SandboxDaemonNotReadyClientError, _create_body
 from backend.sandbox_runner.schemas import DaemonInfo, ExecResponse
+from backend.services import definition_settings as settings_svc
 from backend.tests.fixtures.environment_sessions import (
     make_environment,
     use_runner,
@@ -192,6 +193,32 @@ async def test_the_view_page_shows_each_daemon_and_scrubs_control_characters(db)
     assert [s["has_daemons"] for s in listing] == [True]
     assert read.status_code == 200 and read.json()["id"] == str(row.id)
     assert sandbox_id in w.runner.sandboxes
+
+
+@pytest.mark.asyncio
+async def test_a_secret_setting_a_daemon_printed_is_scrubbed_from_the_view_page(db):  # noqa: F811
+    secret = "daemon-secret-value-5521"
+    w = await _world(
+        db,
+        daemons=DAEMONS,
+        exec_tool_enabled=False,
+        settings=[{"name": "API_KEY", "label": "API key", "type": "secret"}],
+    )
+    with patch("backend.services.environment_secrets.write_admin_action"):
+        await settings_svc.set_secret(
+            make_actor(w.user, is_admin=True), w.env.id, "API_KEY", secret, kind="environment"
+        )
+    await w.call("convert", {"input": "a.png", "width": 10})
+    [row] = await _sessions(db, w.env.id)
+    w.runner.daemon_list = [_info(log=f"key={secret}\nlistening\n")]
+    admin = await _committed_admin()
+    with use_runner(w.runner):
+        async with _client(admin) as client:
+            detail = (await client.get(f"{_BASE}/sessions/{row.id}")).json()
+            read = (await client.get(f"{_BASE}/sessions/{row.id}/daemons")).json()
+    shown = [detail["live"]["daemons"][0]["log_tail"], read["daemons"][0]["log_tail"]]
+    for tail in shown:
+        assert secret not in tail and "[secret API_KEY]" in tail and "listening" in tail
 
 
 @pytest.mark.asyncio

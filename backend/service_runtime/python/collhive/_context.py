@@ -10,6 +10,10 @@ context.oauth_token    the employee's OAuth access token, or None
 context.secrets        the service's own secrets, a read-only mapping NAME -> value
                        (context.secrets["API_KEY"]); set by an admin on the service's
                        page, shared by every version, never shown after they are saved
+context.settings       (context API 8) the service's settings an admin sets in Studio, a read-only
+                       mapping NAME -> value, typed as declared (bool, int, float, str, list of
+                       str); a secret setting is read as context.secrets["NAME"]. Read afresh
+                       for each call; an unset setting is its declared default
 context.secret_origin(name)
                        (context API 7) the site (``https://host[:port]``) the employee was asked
                        for the secret parameter ``name`` for, or None. The tool, not CollHive,
@@ -173,6 +177,37 @@ class Secrets(Mapping):
         return f"Secrets(names={sorted(self._values)!r})"
 
 
+class Settings(Mapping):
+    """The service's settings: read-only, typed as the definition declares them."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, raw: Any) -> None:
+        values = {}
+        if isinstance(raw, dict):
+            values = {k: v for k, v in raw.items() if isinstance(k, str)}
+        object.__setattr__(self, "_values", values)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("context.settings is read-only")
+
+    def __getitem__(self, name: str) -> Any:
+        try:
+            value = self._values[name]
+        except KeyError:
+            raise KeyError(f"the setting {name!r} is not declared by this service") from None
+        return list(value) if isinstance(value, list) else value
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __repr__(self) -> str:
+        return f"Settings({self._values!r})"
+
+
 class Context:
     """``__slots__`` keeps the secrets out of ``vars(context)``."""
 
@@ -182,6 +217,7 @@ class Context:
         "credential",
         "oauth_token",
         "secrets",
+        "settings",
         "_secret_origins",
         "_typed_values",
         "_logs",
@@ -208,6 +244,7 @@ class Context:
         token = raw.get("oauth_token")
         self.oauth_token = token if isinstance(token, str) else None
         self.secrets = Secrets(raw.get("secrets"))
+        self.settings = Settings(raw.get("settings"))
         origins = raw.get("secret_origins")
         self._secret_origins = (
             {k: v for k, v in origins.items() if isinstance(k, str) and isinstance(v, str)}

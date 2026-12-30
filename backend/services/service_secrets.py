@@ -27,20 +27,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import select
 
 from backend.constants import (
     SERVICE_SECRET_NAME_PATTERN,
     SERVICE_SECRET_SCRUB_MIN_CHARS,
-    SERVICE_SECRET_VALUE_MAX_BYTES,
     SERVICE_SECRETS_MAX,
 )
 from backend.db.constants import (
-    AdminActionStatus,
     AdminActionType,
     McpServerKind,
     ServiceNetworkAccess,
@@ -50,11 +46,11 @@ from backend.db.models.configuration import McpServer
 from backend.db.models.services import Service, ServiceSecret
 from backend.environments.stdio_mcp_spec import LaunchSpecError, parse_launch_spec
 from backend.schemas.tool_services import ServiceRefusal
-from backend.services import service_sessions
+from backend.services import secret_store, service_sessions
 from backend.services._session import session
 from backend.services.actor import Actor
-from backend.services.credential_crypto import decrypt_value, encrypt_value
 from backend.services.errors import NotFoundError, ValidationError
+from backend.services.secret_store import SecretStatus, redact_secrets
 from backend.telemetry.writer import write_admin_action
 
 _NOT_FOUND = "Service not found"
@@ -83,24 +79,6 @@ class SourceWarning:
     line: int
     kind: str  # "stored_secret" | "credential_literal"
     message: str
-
-
-def redact_secrets(text: str, values: dict[str, str]) -> str:
-    """*text* with every stored secret value (4 or more characters) replaced by
-    ``[secret NAME]``, longest value first: what the Admin Assistant and the
-    audit may see of code that someone pasted a secret into."""
-    pairs = sorted(
-        (
-            (name, value)
-            for name, value in values.items()
-            if len(value) >= SERVICE_SECRET_SCRUB_MIN_CHARS
-        ),
-        key=lambda p: len(p[1]),
-        reverse=True,
-    )
-    for name, value in pairs:
-        text = text.replace(value, f"[secret {name}]")
-    return text
 
 
 #: An env variable name that says "credential" (a stdio MCP launch spec's env).
@@ -187,14 +165,6 @@ def source_warnings(
 
 
 @dataclass(frozen=True)
-class SecretStatus:
-    """What a person may know of a secret: that it exists, and when it was set."""
-
-    name: str
-    updated_at: datetime
-
-
-@dataclass(frozen=True)
 class SecretsOverview:
     secrets: list[SecretStatus]
     #: Names the draft source reads (a static scan), set or not.
@@ -214,14 +184,24 @@ def _refusal(code: str, field: str, message: str) -> ValidationError:
 
 def check_name(name: str) -> str:
     """The secret name, or a ``ValidationError`` saying the rule."""
-    if not _NAME_RE.fullmatch(name):
-        raise _refusal(
-            "secret_name_invalid",
-            "name",
-            "A secret name is upper-case letters, digits and underscores, starting with a "
-            "letter, at most 64 characters (for example API_KEY).",
-        )
-    return name
+    return secret_store.check_name(SPEC, name)
+
+
+def _audit(**row) -> None:
+    write_admin_action(**row)
+
+
+SPEC = secret_store.SecretStoreSpec(
+    model=ServiceSecret,
+    owner_column="service_id",
+    set_action=AdminActionType.SERVICE_SECRET_SET,
+    cleared_action=AdminActionType.SERVICE_SECRET_CLEARED,
+    table="service_secrets",
+    max_secrets=SERVICE_SECRETS_MAX,
+    refuse=_refusal,
+    owner_noun="service",
+    audit=_audit,
+)
 
 
 def referenced_names(source: str, runtime: str) -> list[str]:
@@ -251,14 +231,7 @@ async def list_secrets(service_id: UUID) -> SecretsOverview:
     source reads that are not set. ``NotFoundError`` (404)."""
     async with session() as db:
         service = await _service_or_404(db, service_id)
-        rows = (
-            await db.execute(
-                select(ServiceSecret.name, ServiceSecret.updated_at)
-                .where(ServiceSecret.service_id == service_id)
-                .order_by(ServiceSecret.name)
-            )
-        ).all()
-        secrets = [SecretStatus(name=name, updated_at=updated_at) for name, updated_at in rows]
+        secrets = await secret_store.list_statuses(SPEC, db, service_id)
         referenced = referenced_names(service.source, service.runtime)
         have = {s.name for s in secrets}
         return SecretsOverview(
@@ -273,19 +246,10 @@ async def set_secret(actor: Actor, service_id: UUID, name: str, value: str) -> S
     or audited; the audit row names the secret only. ``NotFoundError`` (404),
     ``ValidationError`` (422) for a bad name, an empty or oversized value, or
     more than ``SERVICE_SECRETS_MAX`` secrets."""
-    check_name(name)
-    if not value:
-        raise _refusal("secret_value_required", "value", "A secret needs a value.")
-    if "\x00" in value:
-        raise _refusal("secret_value_invalid", "value", "A secret cannot contain a NUL character.")
-    if len(value.encode()) > SERVICE_SECRET_VALUE_MAX_BYTES:
-        raise _refusal(
-            "secret_value_too_large",
-            "value",
-            f"A secret value is at most {SERVICE_SECRET_VALUE_MAX_BYTES // 1024} KiB.",
-        )
+    secret_store.check_name(SPEC, name)
+    secret_store.check_value(SPEC, value)
     async with session() as db:
-        # Serialise this service's secret writes: the cap below is a count.
+        # Serialise this service's secret writes: the cap is a count.
         service = (
             await db.execute(
                 select(Service)
@@ -307,54 +271,10 @@ async def set_secret(actor: Actor, service_id: UUID, name: str, value: str) -> S
                 "allowlist is what keeps them from being sent anywhere else. Switch its network "
                 "to listed hosts or none first.",
             )
-        existing = await db.get(ServiceSecret, (service_id, name))
-        if existing is None:
-            count = (
-                await db.execute(
-                    select(func.count())
-                    .select_from(ServiceSecret)
-                    .where(ServiceSecret.service_id == service_id)
-                )
-            ).scalar_one()
-            if count >= SERVICE_SECRETS_MAX:
-                raise _refusal(
-                    "too_many_secrets",
-                    "name",
-                    f"A service has at most {SERVICE_SECRETS_MAX} secrets.",
-                )
-        encrypted = await encrypt_value(db, value)
-        assert encrypted is not None
-        now = (await db.execute(select(func.now()))).scalar_one()
-        if existing is None:
-            db.add(
-                ServiceSecret(
-                    service_id=service_id,
-                    name=name,
-                    value=encrypted,
-                    created_at=now,
-                    updated_at=now,
-                    updated_by=actor.id,
-                )
-            )
-        else:
-            existing.value = encrypted
-            existing.updated_at = now
-            existing.updated_by = actor.id
-        await db.commit()
-        write_admin_action(
-            admin_user_id=actor.id,
-            action_type=AdminActionType.SERVICE_SECRET_SET,
-            status=AdminActionStatus.CONFIRMED,
-            confirmed_payload={
-                "service_id": str(service_id),
-                "name": name,
-                "replaced": existing is not None,
-            },
-            tables_written=["service_secrets"],
-        )
+        status_ = await secret_store.set_secret(SPEC, db, actor, service_id, name, value)
     # The kept-open processes of a per-user service were started with the old values.
     await service_sessions.end_sessions(service_id)
-    return SecretStatus(name=name, updated_at=now)
+    return status_
 
 
 async def clear_secret(actor: Actor, service_id: UUID, name: str) -> None:
@@ -362,47 +282,14 @@ async def clear_secret(actor: Actor, service_id: UUID, name: str) -> None:
     does not exist. Audited by name only."""
     async with session() as db:
         await _service_or_404(db, service_id)
-        result = await db.execute(
-            delete(ServiceSecret)
-            .where(ServiceSecret.service_id == service_id, ServiceSecret.name == name)
-            .returning(ServiceSecret.name)
-        )
-        if result.scalar_one_or_none() is None:
-            raise NotFoundError("Secret not found")
-        await db.commit()
-        write_admin_action(
-            admin_user_id=actor.id,
-            action_type=AdminActionType.SERVICE_SECRET_CLEARED,
-            status=AdminActionStatus.CONFIRMED,
-            confirmed_payload={"service_id": str(service_id), "name": name},
-            tables_written=["service_secrets"],
-        )
+        await secret_store.clear_secret(SPEC, db, actor, service_id, name)
     await service_sessions.end_sessions(service_id)
 
 
 async def load_values(service_id: UUID) -> dict[str, str]:
     """The decrypted values of the service's secrets, for ONE call's stdin
-    payload. The only function that returns values; its callers keep them out of
-    every row, log and model-facing text. A value that cannot be decrypted (a
-    rotated key) is left out."""
-    async with session() as db:
-        rows = (
-            await db.execute(
-                select(ServiceSecret.name, ServiceSecret.value).where(
-                    ServiceSecret.service_id == service_id
-                )
-            )
-        ).all()
-        values: dict[str, str] = {}
-        for name, ciphertext in rows:
-            try:
-                plaintext = await decrypt_value(db, ciphertext)
-            except DBAPIError:
-                await db.rollback()  # a wrong key raises: this secret is unreadable, skip it
-                continue
-            if plaintext is not None:
-                values[name] = plaintext
-        return values
+    payload (``secret_store.load_values``): the only function that returns values."""
+    return await secret_store.load_values(SPEC, service_id)
 
 
 __all__ = [

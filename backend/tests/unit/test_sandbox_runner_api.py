@@ -221,7 +221,7 @@ async def test_exec_stdin_reaches_the_command_and_is_never_logged(runner, caplog
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stdin", ["not base64!", "", "AAAA" * 30000])
+@pytest.mark.parametrize("stdin", ["not base64!", "", "AAAA" * 100000])
 async def test_exec_refuses_a_bad_stdin_without_echoing_it(runner, stdin):
     sandbox_id = await runner.create()
     response = await runner.http.post(

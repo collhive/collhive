@@ -42,7 +42,7 @@ import base64
 import logging
 import ssl
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
@@ -325,6 +325,23 @@ class SandboxRunnerPredatesSecretStdinClientError(SandboxRunnerRequestError):
         return self.detail
 
 
+class SandboxRunnerPredatesSettingsClientError(SandboxRunnerRequestError):
+    """`POST /sandboxes/{id}/exec` refused a call with settings: the runner predates the exec
+    request's `env` and rejects the field as unknown. The command is never run without its
+    settings. `str()` says what to do."""
+
+    def __init__(self, runner_name: str | None, body: Any = None) -> None:
+        who = f"The sandbox runner «{runner_name}»" if runner_name else "The sandbox runner"
+        message = (
+            f"{who} predates tools that take settings; update the sandbox runner to run this tool."
+        )
+        super().__init__(422, message, body)
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.detail
+
+
 class SandboxRunnerPredatesProxyEnvClientError(SandboxRunnerRequestError):
     """`POST /sandboxes` refused a context API 3 service: the runner predates the egress proxy
     variables and rejects `proxy_env` as unknown. The sandbox is never started without them (the
@@ -368,6 +385,21 @@ def _call_exclusions(request: CallRequest) -> set[str] | None:
     if request.stream is None:
         out.add("stream")
     return out or None
+
+
+def _names_exec_field(body: Any, name: str) -> bool:
+    """Whether a 422 body says an exec request's field *name* is unknown (``extra_forbidden``):
+    what a runner that predates it answers."""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(detail, list):
+        return False
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("loc"), list)
+        and item["loc"][-1:] == [name]
+        and item.get("type") == "extra_forbidden"
+        for item in detail
+    )
 
 
 def _names_exec_stdin(body: Any) -> bool:
@@ -566,6 +598,11 @@ def _create_body(request: CreateSandboxRequest) -> dict[str, Any]:
     # The workspace's daemons likewise: absent, never null, when it has none.
     if not body.get("daemons"):
         body.pop("daemons", None)
+    # Their start stdin (the secret settings) likewise: only when there is some.
+    if not body.get("daemon_stdin"):
+        body.pop("daemon_stdin", None)
+    if not body.get("daemon_env"):
+        body.pop("daemon_env", None)
     # The GPU is sent only when an environment asks for one.
     if body.get("gpu") == EnvironmentGpu.NONE:
         del body["gpu"]
@@ -850,6 +887,8 @@ class SandboxRunnerClient:
                 raise SandboxRunnerPredatesStorageClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_daemons(exc.body):
                 raise SandboxRunnerPredatesDaemonsClientError(self._runner_name, exc.body) from exc
+            if exc.status_code == 422 and _names_exec_field(exc.body, "daemon_stdin"):
+                raise SandboxRunnerPredatesSettingsClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_proxy_env(exc.body):
                 raise SandboxRunnerPredatesProxyEnvClientError(self._runner_name, exc.body) from exc
             if exc.status_code == 422 and _names_size_field(exc.body):
@@ -911,8 +950,13 @@ class SandboxRunnerClient:
         stop: ExecStop | None = None,
         daemons: bool = False,
         stdin: bytes | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> ExecResponse:
-        """Run a command. *stdin*: what it reads on stdin (a declared tool's secret inputs),
+        """Run a command. *env*: extra variables for this one command (a workspace's ordinary
+        settings, ``COLLHIVE_SETTING_<NAME>``), sent only when given and never logged; a runner
+        that predates them is refused with a message saying so
+        (`SandboxRunnerPredatesSettingsClientError`). *stdin*: what it reads on stdin (a declared
+        tool's secret inputs),
         sent only when given so every other request is what it always was; a runner that
         predates them is refused with a message saying so
         (`SandboxRunnerPredatesSecretStdinClientError`),
@@ -933,8 +977,11 @@ class SandboxRunnerClient:
             declared=declared,
             call_id=None if stop is None else stop.call_id,
             stdin=base64.b64encode(stdin).decode() if stdin else None,
+            env=dict(env) if env else None,
         )
         excluded = {"stream"} if stream is None else set()
+        if not env:
+            excluded.add("env")
         if not declared:
             excluded.add("declared")
         if stop is None:
@@ -961,6 +1008,8 @@ class SandboxRunnerClient:
                 raise not_ready from exc
             if stdin and exc.status_code == 422 and _names_exec_stdin(exc.body):
                 raise SandboxRunnerPredatesSecretStdinClientError(self._runner_name, None) from exc
+            if env and exc.status_code == 422 and _names_exec_field(exc.body, "env"):
+                raise SandboxRunnerPredatesSettingsClientError(self._runner_name, None) from exc
             raise
 
     async def _exec_stoppable(

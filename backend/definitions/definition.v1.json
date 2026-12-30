@@ -28,6 +28,116 @@
       "title": "ArgvGroup",
       "type": "object"
     },
+    "BooleanSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "boolean",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean",
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "default"
+      ],
+      "title": "BooleanSetting",
+      "type": "object"
+    },
+    "ChoiceSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "choice",
+          "title": "Type",
+          "type": "string"
+        },
+        "choices": {
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 2,
+          "title": "Choices",
+          "type": "array"
+        },
+        "default": {
+          "type": "string",
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "choices",
+        "default"
+      ],
+      "title": "ChoiceSetting",
+      "type": "object"
+    },
     "DefinitionHelper": {
       "additionalProperties": false,
       "description": "A helper file of a workspace or a service, listed in ``definition.yaml``: its bytes are\nthe file ``helpers/<path>`` of the version folder (and of the zip), pinned by ``sha256`` and\n``size``. Text only (UTF-8, no NUL byte).",
@@ -70,7 +180,7 @@
       "description": "What the importing CollHive must support.",
       "properties": {
         "definition_schema": {
-          "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret).",
+          "description": "The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist, 6 when a tool takes a secret input (x-collhive-secret) and 7 when it declares settings.",
           "minimum": 1,
           "title": "Definition Schema",
           "type": "integer"
@@ -210,6 +320,288 @@
       ],
       "title": "EnvironmentGpu",
       "type": "string"
+    },
+    "IntegerSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "integer",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "type": "integer",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "title": "Default"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "default"
+      ],
+      "title": "IntegerSetting",
+      "type": "object"
+    },
+    "ListSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "list",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "Default"
+        },
+        "max_items": {
+          "default": 50,
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_length": {
+          "default": 200,
+          "description": "The most characters one item may have.",
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Length",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "default"
+      ],
+      "title": "ListSetting",
+      "type": "object"
+    },
+    "NumberSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "number",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Default"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "default"
+      ],
+      "title": "NumberSetting",
+      "type": "object"
+    },
+    "SecretSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "secret",
+          "title": "Type",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "description": "The tool cannot work until an admin sets the secret.",
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "title": "SecretSetting",
+      "type": "object"
     },
     "ServiceDaemonDefinition": {
       "additionalProperties": false,
@@ -708,6 +1100,57 @@
           "maxItems": 50,
           "title": "Secrets",
           "type": "array"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "boolean": "#/$defs/BooleanSetting",
+                    "choice": "#/$defs/ChoiceSetting",
+                    "integer": "#/$defs/IntegerSetting",
+                    "list": "#/$defs/ListSetting",
+                    "number": "#/$defs/NumberSetting",
+                    "secret": "#/$defs/SecretSetting",
+                    "text": "#/$defs/TextSetting"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/BooleanSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/IntegerSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/NumberSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/ChoiceSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/TextSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/ListSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/SecretSetting"
+                  }
+                ]
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Values an admin sets in Studio and every call gets: at most 32, each with a name, a label, a type (boolean, integer, number, choice, text, list or secret), its limits and a default (a secret has none). The code reads context.settings['NAME'] (typed) and, for a secret, context.secrets['NAME']. A stdio_mcp service takes only secret settings (its secrets, declared). Needs requires.context_api 8. Absent: none; when a record is updated from a newer version, absent removes the declaration (the values are kept, unused).",
+          "title": "Settings"
         }
       },
       "required": [
@@ -801,6 +1244,68 @@
       ],
       "title": "StreamKind",
       "type": "string"
+    },
+    "TextSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "label": {
+          "description": "Shown in Studio.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Plain text under the field in Studio.",
+          "title": "Help"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "type": "string",
+          "title": "Default"
+        },
+        "max_length": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "required": {
+          "default": false,
+          "description": "The tool cannot work until an admin sets a value (the default is empty).",
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type",
+        "default"
+      ],
+      "title": "TextSetting",
+      "type": "object"
     },
     "WorkspaceDaemonDefinition": {
       "additionalProperties": false,
@@ -1112,6 +1617,57 @@
           ],
           "default": null,
           "description": "The rate and frame-size limits of the tools with `live_view: true`. Needs requires.definition_schema 2. Absent: the defaults; when a record is updated from a newer version, absent leaves the record's own limits."
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "boolean": "#/$defs/BooleanSetting",
+                    "choice": "#/$defs/ChoiceSetting",
+                    "integer": "#/$defs/IntegerSetting",
+                    "list": "#/$defs/ListSetting",
+                    "number": "#/$defs/NumberSetting",
+                    "secret": "#/$defs/SecretSetting",
+                    "text": "#/$defs/TextSetting"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/BooleanSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/IntegerSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/NumberSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/ChoiceSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/TextSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/ListSetting"
+                  },
+                  {
+                    "$ref": "#/$defs/SecretSetting"
+                  }
+                ]
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Values an admin sets in Studio and every call gets: at most 32, each with a name, a label, a type (boolean, integer, number, choice, text, list or secret), its limits and a default (a secret has none). A declared tool reads COLLHIVE_SETTING_<NAME> in its environment; a secret setting arrives on the tool's stdin, so a workspace with one offers no command tool, file writing or helpers. Needs requires.definition_schema 7. Absent: none; when a record is updated from a newer version, absent removes the declaration (the values are kept, unused).",
+          "title": "Settings"
         },
         "tools": {
           "default": [],

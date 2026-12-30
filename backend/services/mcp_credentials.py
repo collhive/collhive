@@ -328,6 +328,9 @@ class ServiceIdentity:
     # The subset of ``typed_secrets`` this call was handed as parameters: told to the shim so its
     # own logs and live-view lines scrub them (it already holds them as parameters).
     delivered_secrets: tuple[str, ...] = field(default=(), repr=False)
+    # The service's ordinary settings, typed (``context.settings``): not secrets, the admin's
+    # values (or the declared defaults), read afresh for each call.
+    settings: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def deleted_user(cls, user_id: UUID) -> ServiceIdentity:
@@ -354,6 +357,8 @@ class ServiceIdentity:
             context["oauth_token"] = self.oauth_token
         if self.secrets:
             context["secrets"] = dict(self.secrets)
+        if self.settings:
+            context["settings"] = dict(self.settings)
         if self.secret_origins:
             context["secret_origins"] = dict(self.secret_origins)
         if self.delivered_secrets:

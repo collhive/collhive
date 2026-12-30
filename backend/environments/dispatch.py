@@ -106,7 +106,8 @@ from backend.db.constants import (
     EnvironmentSessionStatus,
     TraceEventType,
 )
-from backend.environments import live_view
+from backend.environments import definition_settings as settings_rules
+from backend.environments import live_view, secret_inputs
 from backend.environments.context import (
     DeliveredFile,
     SessionOwner,
@@ -135,12 +136,13 @@ from backend.sandbox_runner.client import (
     SandboxRunnerRequestError,
 )
 from backend.sandbox_runner.schemas import ExecResponse
+from backend.services import definition_settings, sandbox_gpus
 from backend.services import environment_files as files_service
 from backend.services import environment_helpers as helpers_service
 from backend.services import environment_sessions as sessions
-from backend.services import sandbox_gpus
 from backend.services import sandbox_runners as runners
 from backend.services.environment_sessions import EnvironmentRuntime, SessionRow
+from backend.services.secret_store import redact_secrets
 from backend.telemetry.writer import write_trace_event
 
 logger = logging.getLogger(__name__)
@@ -643,6 +645,22 @@ def _scrubbed(text: str) -> str:
     return scrub(text) if scrub is not None else text
 
 
+def _with_setting_secrets(
+    scrub: Callable[[str], str] | None, secrets: dict[str, str]
+) -> Callable[[str], str] | None:
+    """The call's text scrub with the workspace's secret setting values added: each one (4 or
+    more characters) shown as ``[secret NAME]`` wherever it comes back (command output, a file,
+    an error). The turn's own scrub runs first."""
+    if not secrets:
+        return scrub
+
+    def scrubbed(text: str) -> str:
+        text = scrub(text) if scrub is not None else text
+        return redact_secrets(text, secrets)
+
+    return scrubbed
+
+
 def _clip(text: str) -> tuple[str, bool]:
     """Bound one output stream to ``ENVIRONMENT_TOOL_OUTPUT_MAX_CHARS`` (the
     trace's capture): its start and its end around a marker
@@ -732,6 +750,7 @@ async def _run(
     row: SessionRow,
     live: live_view.LiveCall | None = None,
     secret_stdin: bytes | None = None,
+    settings_env: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Run one call in the sandbox. Returns ``(result, destroyed)`` —
     *destroyed* when the runner had to destroy the sandbox. Raises
@@ -767,6 +786,7 @@ async def _run(
                 stop=stop,
                 daemons=has_daemons,
                 secret_stdin=secret_stdin,
+                settings_env=settings_env,
             )
         except SandboxGoneClientError as exc:
             raise _LostMidCommand(str(exc)) from exc
@@ -803,6 +823,7 @@ async def _run_call(
     stop: ExecStop | None = None,
     daemons: bool = False,
     secret_stdin: bytes | None = None,
+    settings_env: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     if tool == EnvironmentBuiltinTool.READ_FILE:
         path = confine_path(args.get("path"))
@@ -862,6 +883,9 @@ async def _run_call(
     if secret_stdin and tool != EnvironmentBuiltinTool.EXEC:
         # Only a declared tool's command gets its secret inputs, on its stdin.
         daemon_options["stdin"] = secret_stdin
+    if settings_env:
+        # The workspace's ordinary settings, for this one command (the file tools run no command).
+        daemon_options["env"] = settings_env
     try:
         if spec is not None:
             await live_view.announce(
@@ -1173,7 +1197,9 @@ async def _collect_outputs(
         if key in collector.seen:
             continue
         collector.seen.add(key)
-        label = f"{entry.name} ({human_size(entry.size)})"
+        # A name is text a command chose: it is scrubbed like the contents before the model, the
+        # trace or the employee sees it (the sandbox path keeps the real one).
+        label = f"{_scrubbed(entry.name)} ({human_size(entry.size)})"
         if entry.size > ENVIRONMENT_FILE_MAX_BYTES:
             skipped.append(
                 f"{label}: over the {human_size(ENVIRONMENT_FILE_MAX_BYTES)} limit "
@@ -1208,7 +1234,7 @@ async def _collect_outputs(
                 skipped.append(f"{label}: holds a secret typed in this turn (left at {moved})")
                 continue
         media_type = sniff_media_type(data)
-        name = sanitize_filename(entry.name)
+        name = sanitize_filename(_scrubbed(entry.name))
         file = DeliveredFile(name=name, media_type=media_type, data=data)
         collector.files.append(file)
         delivered.append(file)
@@ -1230,7 +1256,7 @@ async def _collect_outputs(
             + "."
         )
     if skipped:
-        notes.append("Not delivered: " + "; ".join(skipped) + ".")
+        notes.append("Not delivered: " + "; ".join(_scrubbed(x) for x in skipped) + ".")
     return delivered, notes
 
 
@@ -1287,6 +1313,43 @@ async def dispatch_environment_tool(
     secret_stdin: bytes | None = None,
     scrub_text: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
+    """``_dispatch_environment_tool`` (the rules are on it) with every model-facing refusal
+    scrubbed: whatever text a ``ModelRetry`` carries - a daemon's last output, a runner's
+    message, any future one - shows no secret value of the workspace or of the turn."""
+    try:
+        return await _dispatch_environment_tool(
+            environment_id,
+            tool,
+            arguments,
+            user_id=user_id,
+            audit_event_id=audit_event_id,
+            seq_ref=seq_ref,
+            attachment_refs=attachment_refs,
+            persona_id=persona_id,
+            secret_stdin=secret_stdin,
+            scrub_text=scrub_text,
+        )
+    except ModelRetry as exc:
+        message = str(exc)
+        clean = _scrubbed(message)
+        if clean == message:
+            raise
+        raise ModelRetry(clean) from None
+
+
+async def _dispatch_environment_tool(
+    environment_id: Any,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    user_id: Any,
+    audit_event_id: Any,
+    seq_ref: list[int],
+    attachment_refs: list[AttachmentRef] | None = None,
+    persona_id: Any = None,
+    secret_stdin: bytes | None = None,
+    scrub_text: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
     """Run one call to an environment's tool (rules: module docstring).
     Returns the tool's result; every refusal raises ``ModelRetry``.
 
@@ -1306,7 +1369,6 @@ async def dispatch_environment_tool(
     (``backend.environments.secret_inputs``): what this one command reads on its stdin, never
     argv, the environment or a file, never recorded. Only a declared tool is given any, and
     never in a workspace that offers model-written code (``takes_secrets``)."""
-    _scrub_text.set(scrub_text)
     owner = turn_session_owner.get()
     if owner is None:
         raise ModelRetry(NO_OWNER_MESSAGE)
@@ -1322,11 +1384,16 @@ async def dispatch_environment_tool(
     args = dict(arguments or {})
     # A workspace that takes secrets runs no code the model wrote: never the command tool nor
     # file writing, no helpers; and no secret is delivered where the stored row offers `exec`.
-    secret_workspace = takes_secrets(spec.input_schema for spec in env.tools.values())
+    resolved = await definition_settings.resolve(env.environment_id)
+    _scrub_text.set(_with_setting_secrets(scrub_text, resolved.secrets))
+    secret_workspace = resolved.takes_secrets or takes_secrets(
+        (spec.input_schema for spec in env.tools.values()),
+        [s for s in env.settings],
+    )
     if secret_workspace:
         if tool in (EnvironmentBuiltinTool.EXEC, EnvironmentBuiltinTool.WRITE_FILE):
             raise ModelRetry(f"The «{env.display_name}» environment has no {tool} tool.")
-        if secret_stdin and env.exec_tool_enabled:
+        if (secret_stdin or resolved.secrets) and env.exec_tool_enabled:
             logger.error(
                 "refused to deliver a secret: environment %s takes secrets but its row offers exec",
                 env.environment_id,
@@ -1336,6 +1403,15 @@ async def dispatch_environment_tool(
                 "tool. Tell the user to ask an admin to turn the command tool off."
             )
         persona_id = None  # no helpers are synced into it
+    declared_tool = tool in env.tools
+    if declared_tool and resolved.missing:
+        # Nothing runs: the model says what the admin has to set, the trace shows the refusal.
+        raise ModelRetry(settings_rules.missing_message(resolved.missing))
+    if declared_tool and resolved.secrets:
+        # The workspace's secret settings ride on the same stdin object as the secret inputs,
+        # only for a declared tool (never exec, never a file tool).
+        secret_stdin = secret_inputs.with_secrets(secret_stdin, resolved.secrets)
+    settings_env = resolved.env or None
 
     if tool in (EnvironmentBuiltinTool.SESSION_END, EnvironmentBuiltinTool.SESSION_START):
         _refuse_unknown({}, args)
@@ -1425,7 +1501,9 @@ async def dispatch_environment_tool(
                     live = live_view.LiveCall(
                         live_view.environment_stream_spec(env, tool, str(uuid.uuid4())), user_id
                     )
-                    result, destroyed = await _run(env, tool, args, row, live, secret_stdin)
+                    result, destroyed = await _run(
+                        env, tool, args, row, live, secret_stdin, settings_env
+                    )
                     if live.spec is not None:
                         _settle_live(env, tool, live, trace)
                     if helper_names:

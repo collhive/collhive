@@ -46,6 +46,7 @@ from backend.constants import (
     WORKSPACE_HELPERS_DIR,
 )
 from backend.environments import build_files, helper_files
+from backend.environments.definition_settings import declaration_hash_part
 
 # Debian Policy §5.6.1 — the same pattern as the packages CHECK. The last
 # character is never '-': apt reads "pkg-" as "remove pkg". A trailing '+'
@@ -247,6 +248,7 @@ def image_hash(
     files: Iterable[Mapping[str, Any]] = (),
     helpers: Iterable[Mapping[str, Any]] = (),
     daemons: Iterable[Mapping[str, Any]] | None = None,
+    settings: Iterable[Mapping[str, Any]] | None = None,
 ) -> str:
     """The image's hash: the base image, the sorted packages and the
     Python / Node.js switches, the sorted pip / npm lists and the
@@ -315,6 +317,14 @@ def image_hash(
         payload["daemons"] = sorted(
             (json.loads(json.dumps(d, sort_keys=True)) for d in started), key=lambda d: d["name"]
         )
+    declared = declaration_hash_part(list(settings or ()))
+    if declared is not None:
+        if service_runtime_version is not None:
+            raise ValueError("a service's settings are part of its revision, not its image")
+        # A workspace's settings are not IN the image, but a session reads the declaration of the
+        # image it starts on, so a change is a new image. Joined only when declared, so every
+        # image built before settings keeps its hash.
+        payload["settings"] = json.loads(declared)
     return _digest(payload)
 
 
@@ -345,6 +355,11 @@ def definition_image_hash(definition: Any) -> str:
             None
             if getattr(definition, "service_runtime_version", None) is not None
             else getattr(definition, "daemons", None)
+        ),
+        settings=(
+            None
+            if getattr(definition, "service_runtime_version", None) is not None
+            else getattr(definition, "settings", None)
         ),
     )
 

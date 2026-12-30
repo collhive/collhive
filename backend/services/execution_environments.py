@@ -80,6 +80,7 @@ from backend.db.models.environments import (
     ExecutionEnvironment,
 )
 from backend.environments import helper_files as helper_rules
+from backend.environments.definition_settings import dump_declaration, parse_declaration
 from backend.environments.image import definition_image_hash
 from backend.environments.manifest import environment_manifest, takes_secrets
 from backend.environments.network_allowlist import validate_network_allowlist
@@ -110,6 +111,7 @@ from backend.schemas.execution_environments import (
 from backend.schemas.helper_files import HelperFileSummary
 from backend.schemas.workspace_daemons import WorkspaceDaemonDefinition, daemons_json
 from backend.services import (
+    definition_settings,
     environment_builds,
     environment_sessions,
     sandbox_gpus,
@@ -196,6 +198,7 @@ def _validate(
     network_allowlist: list[str] | None,
     exec_tool_enabled: bool = False,
     stored_input_schemas: list[dict[str, Any]] | None = None,
+    settings: list[dict[str, Any]] | None = None,
 ) -> None:
     """*stored_input_schemas*: the input schemas of the tools already stored, for a patch that
     sends no ``tools`` (the workspace's tools are then those)."""
@@ -226,6 +229,7 @@ def _validate(
             input_schemas=(
                 [t.input_schema for t in tools] if tools is not None else stored_input_schemas or []
             ),
+            settings=settings,
         )
     except EnvironmentDefinitionError as exc:
         raise _refusal(exc) from exc
@@ -293,6 +297,7 @@ def _response(
         display_name=server.display_name,
         exec_tool_enabled=environment.exec_tool_enabled,
         tools=tools,
+        settings=environment.settings,
     )
     return ExecutionEnvironmentResponse(
         id=server.id,
@@ -314,6 +319,7 @@ def _response(
             HelperFileSummary(**h) for h in helper_rules.summary(environment.helper_files or [])
         ],
         daemons=[WorkspaceDaemonDefinition(**d) for d in environment.daemons or []],
+        settings=parse_declaration(environment.settings),
         internet_access=environment.internet_access,
         network_allowlist=list(environment.network_allowlist)
         if environment.network_allowlist is not None
@@ -387,6 +393,7 @@ async def _full_response(
     refs = await sandbox_runners.runner_refs(db, [environment.runner_id])
     response.runner_id = environment.runner_id
     response.runner = refs[environment.runner_id]
+    response.needs_setup = bool(await definition_settings.needs_setup_ids([environment.id]))
     return response
 
 
@@ -431,6 +438,9 @@ async def list_execution_environments() -> list[ExecutionEnvironmentResponse]:
             response.update_available = updates.get(response.id)
             response.runner_id = env.runner_id
             response.runner = refs[env.runner_id]
+        waiting = await definition_settings.needs_setup_ids([r.id for r in responses])
+        for response in responses:
+            response.needs_setup = response.id in waiting
         return responses
 
 
@@ -466,6 +476,7 @@ def validate_create(body: ExecutionEnvironmentCreate) -> None:
         exec_tool_enabled=body.exec_tool_enabled,
         internet_access=body.internet_access,
         network_allowlist=body.network_allowlist,
+        settings=dump_declaration(body.settings),
     )
 
 
@@ -532,6 +543,7 @@ async def create_execution_environment(
             files=[f.model_dump() for f in body.files],
             helper_files=helper_rules.check_helpers([h.model_dump() for h in body.helper_files]),
             daemons=daemons_json(body.daemons),
+            settings=dump_declaration(body.settings),
             internet_access=body.internet_access,
             network_allowlist=validate_network_allowlist(
                 body.network_allowlist, internet_access=body.internet_access
@@ -565,7 +577,12 @@ async def create_execution_environment(
             status=AdminActionStatus.CONFIRMED,
             confirmed_payload={
                 "environment_id": str(server.id),
-                **body.model_dump(exclude={"tools", "runner_id", "helper_files"}),
+                **body.model_dump(exclude={"tools", "runner_id", "helper_files", "settings"}),
+                **(
+                    {"settings": [s["name"] for s in environment.settings]}
+                    if environment.settings
+                    else {}
+                ),
                 **(
                     {"helper_files": helper_rules.audit_summary(environment.helper_files)}
                     if environment.helper_files
@@ -621,6 +638,9 @@ async def update_execution_environment(
         }
         if helper_edit is not None:
             changes["helper_files"] = helper_edit([dict(h) for h in environment.helper_files or []])
+        if "settings" in changes:
+            # Stored canonical (None: none); an empty list removes the declaration.
+            changes["settings"] = dump_declaration(parse_declaration(changes["settings"]))
         if "daemons" in changes:
             # Stored in the models' own JSON (None: none), whatever fields the request spelled.
             changes["daemons"] = daemons_json(
@@ -669,15 +689,18 @@ async def update_execution_environment(
             stored_input_schemas=stored_schemas,
             internet_access=effective("internet_access", environment.internet_access),
             network_allowlist=sent["network_allowlist"] if allowlist_sent else allowlist_before,
+            settings=effective("settings", environment.settings),
         )
         # The workspace now takes secrets and did not: its live sessions may hold code the model
         # ran in them, so they end and the next one starts clean (after the commit, below).
         takes_after = takes_secrets(
-            [t.input_schema for t in body.tools] if body.tools is not None else stored_schemas
+            [t.input_schema for t in body.tools] if body.tools is not None else stored_schemas,
+            effective("settings", environment.settings),
         )
-        became_secret = not takes_secrets(stored_schemas) and takes_after
+        became_secret = not takes_secrets(stored_schemas, environment.settings) and takes_after
 
         hash_before = definition_image_hash(environment)
+        settings_before = list(environment.settings or [])
         helper_files_before = helper_rules.audit_summary(environment.helper_files or [])
         if "helper_files" in changes:
             # Stored in its normal form (sorted by path).
@@ -766,6 +789,7 @@ async def update_execution_environment(
             "files",
             "helper_files",
             "daemons",
+            "settings",
             "internet_access",
             "exec_tool_enabled",
             "idle_timeout_seconds",
@@ -831,9 +855,13 @@ async def update_execution_environment(
 
         payload: dict[str, Any] = {
             "environment_id": str(environment_id),
-            **{k: v for k, v in changes.items() if k not in ("tools", "helper_files")},
+            **{k: v for k, v in changes.items() if k not in ("tools", "helper_files", "settings")},
             **size_sent,
         }
+        if "settings" in changes:
+            # Names only: what the definition declares now and did before.
+            payload["settings"] = [s["name"] for s in environment.settings or []]
+            payload["previous_settings"] = [s["name"] for s in settings_before]
         if "helper_files" in changes:
             # Never the content: each file's path, size, sha256 and executable flag, before and
             # after.
@@ -877,6 +905,10 @@ async def update_execution_environment(
                 },
                 tables_written=[*_TABLES, "environment_builds"] if build_id else _TABLES,
             )
+        if "settings" in changes:
+            # Values are kept by name; one that no longer fits the new declaration falls back to
+            # its default (its row deleted, audited, flagged once on the card).
+            await definition_settings.reconcile(actor, environment_id)
         response = await _full_response(db, server, environment)
     if became_secret:
         ended = await environment_sessions.end_environment_sessions(

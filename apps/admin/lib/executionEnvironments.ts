@@ -1226,7 +1226,7 @@ export function environmentBodyOf(
 ): Required<
   Omit<
     ExecutionEnvironmentCreate,
-    "name" | "runner_id" | "cpus" | "memory_mib" | "work_mib" | "gpu" | "helper_files"
+    "name" | "runner_id" | "cpus" | "memory_mib" | "work_mib" | "gpu" | "helper_files" | "settings"
   >
 > &
   EnvironmentSizeBody & { gpu?: EnvironmentGpu } {
