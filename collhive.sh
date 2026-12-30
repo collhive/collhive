@@ -595,10 +595,12 @@ _ensure_blob_dir_ownership() {
     return 0
   fi
   if chown "$want" "$blob_dir" 2>/dev/null; then
+    UPDATE_CHANGED=true
     step_done_line "Set the owner of the attachments folder ($blob_dir) to $want"
     return 0
   fi
   if sudo -n chown "$want" "$blob_dir" 2>/dev/null; then
+    UPDATE_CHANGED=true
     step_done_line "Set the owner of the attachments folder ($blob_dir) to $want, using sudo (it needed no password)"
     return 0
   fi
@@ -615,6 +617,7 @@ _ensure_blob_dir_ownership() {
   fi
   if $may_sudo; then
     if sudo chown -R "$want" "$blob_dir"; then
+      UPDATE_CHANGED=true
       step_done_line "Set the owner of the attachments folder ($blob_dir) to $want, using sudo (you approved it)"
       return 0
     fi

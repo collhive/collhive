@@ -3352,6 +3352,20 @@ test_ownership_asks_before_an_interactive_sudo_and_runs_it_on_yes() {
   assert_contains "$OUT" "CollHive 2.0.0 is running." "the update went on"
 }
 
+test_a_checksum_failure_after_an_interactive_sudo_chown_keeps_the_log() {
+  new_case; local dir="$CASE_DEPLOY_DIR"
+  seed_plain_update "$dir"
+  : > "$CHOWN_STUB_DIR/chown-fail"; : > "$CHOWN_STUB_DIR/sudo-n-fail"
+  echo "# tampered" >> "$RELEASE_STUB_DIR/releases/v2.0.0/docker-compose.yml"
+  # Confirm the update, say yes to sudo; the release then fails its checksum.
+  run_tty "y\ny\n" bash -c "cd '$dir' && ./collhive.sh update --no-backup"
+  assert_eq "$CODE" "1" "exit code"
+  assert_contains "$(cat "$CHOWN_STUB_DIR/calls.log")" "sudo chown -R 10001:10001" "the interactive sudo ran"
+  assert_contains "$OUT" "Checksum mismatch" "the reason"
+  assert_contains "$OUT" "Log: ./logs/" "the log is named: the owner was changed"
+  assert_file_exists "$(latest_log "$dir")" "and kept"
+}
+
 test_ownership_no_to_sudo_prints_the_command_and_stops() {
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_plain_update "$dir"
@@ -3575,11 +3589,7 @@ test_update_removes_the_retired_update_sh() {
 # updates to, so each release still carries the retired shim. The old script installs the shim;
 # the first run of the current one deletes it.
 test_an_old_collhive_sh_still_updates_to_a_release_and_the_next_run_removes_update_sh() {
-  local old_sh="$WORK/collhive-0.1.3.sh"
-  if ! git -C "$REPO_ROOT" show v0.1.3:collhive.sh > "$old_sh" 2>/dev/null; then
-    echo "SKIP: the v0.1.3 tag is not in this checkout (git fetch --tags to run the old-script check)"
-    return 0
-  fi
+  local old_sh="$SCRIPT_DIR/fixtures/collhive-0.1.3.sh"
   new_case; local dir="$CASE_DEPLOY_DIR"
   seed_plain_update "$dir"
   cp "$old_sh" "$dir/collhive.sh"; chmod +x "$dir/collhive.sh"
@@ -3681,6 +3691,7 @@ run_extra_tests() {
     test_ownership_failure_without_a_terminal_prints_only_the_command \
     test_ownership_asks_before_an_interactive_sudo_and_runs_it_on_yes \
     test_ownership_no_to_sudo_prints_the_command_and_stops test_ownership_with_yes_never_asks \
+    test_a_checksum_failure_after_an_interactive_sudo_chown_keeps_the_log \
     test_cached_or_passwordless_sudo_is_not_called_passwordless \
     test_failure_after_the_change_shows_the_reason_warnings_rollback_and_log \
     test_failure_with_a_log_that_is_not_json_shows_its_error_lines test_failure_without_jq_falls_back_to_the_last_lines \
@@ -3782,7 +3793,7 @@ if [[ -z "${TEST_ONLY_EXTRA:-}" ]]; then
   ENTRY_CMD=(./collhive.sh update --verbose); ENTRY_LABEL=""
   run_update_tests
   # The same cases again in the default (quiet) mode, which moves the detail to the log file:
-  # the assertions on that detail are skipped (see quiet_skip), everything else -- exit codes,
+  # the assertions on that detail are skipped (see with_log), everything else -- exit codes,
   # refusals, rollback blocks, file states -- still applies.
   ENTRY_CMD=(./collhive.sh update); ENTRY_LABEL="quiet: "; QUIET_PASS=1
   run_update_tests

@@ -398,6 +398,7 @@ jobs:
               - 'docker-compose*.yml'
               - 'collhive.sh'
               - 'scripts/test-collhive-sh.sh'
+              - 'scripts/fixtures/**'
 
       - name: Set up Docker Buildx
         if: steps.changes.outputs.docker == 'true'
