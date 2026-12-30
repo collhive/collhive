@@ -18,7 +18,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthProvider } from "@/lib/auth";
+import { AuthProvider, useAuth } from "@/lib/auth";
 import { useAdminAgent } from "./useAdminAgent";
 
 // A stable router object is required: useClient()'s useMemo deps include
@@ -114,7 +114,9 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeWebSocket);
   mockRouter.push.mockReset();
   fetchStub.mockReset();
-  fetchStub.mockResolvedValue(
+  // A fresh Response per call: a body can be read once, and a second history
+  // load must not get an already-used one.
+  fetchStub.mockImplementation(async () =>
     jsonResponse({ id: "conv-1", created_at: new Date().toISOString(), messages: [] })
   );
   localStorage.setItem("collhive_token", "test-admin-token");
@@ -133,6 +135,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("hello assistant", { detailed: true });
@@ -174,6 +177,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("list the blocks", {});
@@ -222,6 +226,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("what tools exist?", { detailed: true });
@@ -251,6 +256,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("delete the foo skill", {});
@@ -300,6 +306,7 @@ describe("useAdminAgent WebSocket transport", () => {
 
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     act(() => {
       result.current.send("boom", {});
@@ -318,6 +325,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
 
     const chip = {
       id: "f1",
@@ -346,6 +354,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
     act(() => {
       result.current.send("export it", {});
     });
@@ -428,6 +437,7 @@ describe("useAdminAgent WebSocket transport", () => {
     const { result } = renderHook(() => useAdminAgent(), { wrapper });
     const ws = await waitForAuthenticatedSocket();
     act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
     act(() => {
       result.current.send("export it", {});
     });
@@ -449,5 +459,239 @@ describe("useAdminAgent WebSocket transport", () => {
     expect(turn?.status).toBe("error");
     expect(turn?.files?.map((f) => f.id)).toEqual(["f1"]);
     expect(turn?.userFiles).toBeUndefined();
+  });
+});
+
+describe("useAdminAgent readiness", () => {
+  it("is ready only once the socket is open and the history has loaded; a send before that does nothing", async () => {
+    let resolveHistory: (r: Response) => void = () => {};
+    fetchStub.mockReturnValue(new Promise<Response>((res) => (resolveHistory = res)));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    expect(result.current.ready).toBe(false);
+
+    // Socket open, history still loading: not ready, the prompt is declined.
+    act(() => ws.simulateOpen());
+    expect(result.current.ready).toBe(false);
+    let accepted = true;
+    act(() => {
+      accepted = result.current.send("too early", {});
+    });
+    expect(accepted).toBe(false);
+    expect(result.current.turns).toHaveLength(0);
+    expect(ws.sent).toHaveLength(0);
+
+    await act(async () => {
+      resolveHistory(jsonResponse({ id: "c", created_at: "2026-01-01T00:00:00Z", messages: [] }));
+    });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    act(() => {
+      accepted = result.current.send("on time", {});
+    });
+    expect(accepted).toBe(true);
+    expect(result.current.turns.map((t) => t.userText)).toEqual(["on time"]);
+    expect(ws.sent).toHaveLength(1);
+  });
+
+  it("is ready after a failed history load, and not ready while the socket is closed", async () => {
+    fetchStub.mockRejectedValue(new Error("network"));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 1006 });
+    });
+    expect(result.current.ready).toBe(false);
+  });
+});
+
+describe("useAdminAgent history reload on a token change", () => {
+  const saved = [
+    {
+      id: "m1",
+      sequence: 1,
+      role: "user",
+      content: "first",
+      agent_actions: null,
+      draft_data: null,
+      trace_events: null,
+      files: [],
+      created_at: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: "m2",
+      sequence: 2,
+      role: "assistant",
+      content: "answer",
+      agent_actions: null,
+      draft_data: null,
+      trace_events: null,
+      files: [],
+      created_at: "2026-01-01T00:00:01Z",
+    },
+  ];
+
+  it("shows each turn exactly once after the token is refreshed", async () => {
+    fetchStub.mockImplementation(async () =>
+      jsonResponse({ id: "conv-1", created_at: "2026-01-01T00:00:00Z", messages: saved })
+    );
+    const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
+      wrapper,
+    });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
+
+    act(() => result.current.auth.setToken("refreshed-token"));
+    await waitFor(() =>
+      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
+    );
+    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
+    act(() => ws2?.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    expect(result.current.agent.turns.map((t) => t.userText)).toEqual(["first"]);
+  });
+
+  it("ends a turn that was streaming when the token is refreshed as an error, and frees the composer", async () => {
+    const { result } = renderHook(() => ({ agent: useAdminAgent(), auth: useAuth() }), {
+      wrapper,
+    });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    act(() => {
+      result.current.agent.send("in flight", {});
+    });
+    expect(result.current.agent.isStreaming).toBe(true);
+    act(() => result.current.auth.setToken("refreshed-token"));
+    await waitFor(() =>
+      expect(FakeWebSocket.instances.some((w) => w.url.includes("refreshed-token"))).toBe(true)
+    );
+    await act(async () => {});
+    // The saved copy (empty here) must not wipe the turn the admin just made.
+    const turns = result.current.agent.turns;
+    expect(turns.map((t) => t.userText)).toEqual(["in flight"]);
+    expect(turns[0].status).toBe("error");
+    expect(turns[0].errorDetail).toBe(
+      "Connection lost before the answer arrived. Reload the page to see what was saved."
+    );
+    expect(result.current.agent.isStreaming).toBe(false);
+
+    const ws2 = FakeWebSocket.instances.find((w) => w.url.includes("refreshed-token"));
+    act(() => ws2?.simulateOpen());
+    await waitFor(() => expect(result.current.agent.ready).toBe(true));
+    let accepted = false;
+    act(() => {
+      accepted = result.current.agent.send("again", {});
+    });
+    expect(accepted).toBe(true);
+  });
+});
+
+describe("useAdminAgent connection state", () => {
+  it("is connecting, then open, and lost after a close that never reconnects (4001)", async () => {
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    expect(result.current.connection).toBe("connecting");
+    act(() => ws.simulateOpen());
+    expect(result.current.connection).toBe("open");
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 4001 });
+    });
+    expect(result.current.connection).toBe("lost");
+    expect(result.current.ready).toBe(false);
+  });
+
+  it("goes back to connecting on a transport drop and is lost once the retries are used up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { result } = renderHook(() => useAdminAgent(), { wrapper });
+      let ws = await waitForAuthenticatedSocket();
+      act(() => ws.simulateOpen());
+      // Five retries are allowed; each drop before the socket opens uses one.
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          ws.readyState = FakeWebSocket.CLOSED;
+          ws.onclose?.({ code: 1006 });
+        });
+        expect(result.current.connection).toBe("connecting");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20000);
+        });
+        ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+      }
+      act(() => {
+        ws.readyState = FakeWebSocket.CLOSED;
+        ws.onclose?.({ code: 1006 });
+      });
+      expect(result.current.connection).toBe("lost");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a streaming turn as an error when the socket closes", async () => {
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    const ws = await waitForAuthenticatedSocket();
+    act(() => ws.simulateOpen());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => {
+      result.current.send("hello", {});
+    });
+    ws.simulateMessage({
+      type: "confirm_request",
+      request_id: "r1",
+      tool: "create_automation_block",
+      arguments: {},
+    });
+    await waitFor(() => expect(result.current.turns[0].pendingConfirm).toBeDefined());
+    act(() => {
+      ws.readyState = FakeWebSocket.CLOSED;
+      ws.onclose?.({ code: 1006 });
+    });
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.turns[0].status).toBe("error");
+    expect(result.current.turns[0].pendingConfirm).toBeUndefined();
+  });
+});
+
+describe("useAdminAgent reset during the first history load", () => {
+  it("does not bring the cleared conversation back when the load lands after a reset", async () => {
+    let resolveHistory: (r: Response) => void = () => {};
+    fetchStub.mockReturnValueOnce(new Promise<Response>((res) => (resolveHistory = res)));
+    const { result } = renderHook(() => useAdminAgent(), { wrapper });
+    await waitForAuthenticatedSocket();
+    fetchStub.mockImplementation(async () => new Response(null, { status: 204 }));
+    await act(async () => {
+      await result.current.reset();
+    });
+    await act(async () => {
+      resolveHistory(
+        jsonResponse({
+          id: "c",
+          created_at: "2026-01-01T00:00:00Z",
+          messages: [
+            {
+              id: "m1",
+              sequence: 1,
+              role: "user",
+              content: "old",
+              agent_actions: null,
+              draft_data: null,
+              trace_events: null,
+              files: [],
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        })
+      );
+    });
+    expect(result.current.turns).toEqual([]);
   });
 });

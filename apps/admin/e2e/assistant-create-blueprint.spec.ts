@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
+import { askAssistant } from "./fixtures/assistant";
 import { loginAsDevAdmin } from "./fixtures/login";
 import { pointAdminAgentModelAtMockLlm } from "./fixtures/mockLlm";
 
@@ -47,9 +48,7 @@ test.describe("a scripted admin-assistant turn creates a blueprint via the real 
 
       await loginAsDevAdmin(page);
 
-      const textarea = page.getByPlaceholder("Ask the assistant…");
-      await textarea.fill(`Create an automation blueprint named "${blueprintName}".`);
-      await textarea.press("Enter");
+      await askAssistant(page, `Create an automation blueprint named "${blueprintName}".`);
 
       // The REAL confirm gate (ConfirmPrompt), rendered from a REAL
       // confirm_request frame the backend sent mid-turn — not injected.
