@@ -298,3 +298,23 @@ def test_needs_setup_reads_the_value_a_call_would_get_not_the_raw_stored_one():
     # Stored text that no longer fits (longer than max_length) is read as the default: empty.
     assert [s.name for s in ds.needs_setup([setting], {"HOST": "far-too-long"}, [])] == ["HOST"]
     assert ds.needs_setup([setting], {"HOST": "ok"}, []) == []
+
+
+def test_an_integer_is_a_signed_64_bit_number_everywhere():
+    top, bottom = 2**63 - 1, -(2**63)
+    setting = accepted(entry(type="integer", default=0, min=bottom, max=top))[0]
+    assert ds.check_value(setting, top) == top and ds.check_value(setting, bottom) == bottom
+    for too_big in (top + 1, bottom - 1, 1e30):
+        with pytest.raises(ds.SettingValueError, match="between"):
+            ds.check_value(setting, too_big)
+    assert "less than or equal" in refused(entry(type="integer", default=0, max=top + 1))
+    assert "greater than or equal" in refused(entry(type="integer", default=0, min=bottom - 1))
+    assert "less than or equal" in refused(entry(type="integer", default=top + 1))
+    # The worst case a declaration is budgeted at is the longest such number.
+    assert len(str(bottom)) == 20 == ds._worst_case_value_bytes(setting)  # noqa: SLF001
+
+
+def test_a_huge_whole_float_of_a_number_setting_stays_short():
+    setting = accepted(entry(type="number", default=0))[0]
+    assert ds.env_text(setting, 1e300) == "1e+300"
+    assert ds.check_value(setting, 2.0**40) == 2**40

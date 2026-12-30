@@ -98,11 +98,16 @@ class BooleanSetting(_Base):
     default: StrictBool
 
 
+#: An ``integer`` setting (its value, default, ``min`` and ``max``) is a signed 64-bit whole number:
+#: at most 20 characters, which the environment budget counts on.
+_Int64 = Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
+
+
 class IntegerSetting(_Base):
     type: Literal["integer"]
-    default: StrictInt
-    min: StrictInt | None = None
-    max: StrictInt | None = None
+    default: _Int64
+    min: _Int64 | None = None
+    max: _Int64 | None = None
 
     @model_validator(mode="after")
     def _limits(self) -> IntegerSetting:
@@ -250,10 +255,7 @@ def _worst_case_value_bytes(setting: Any) -> int:
     if kind == "boolean":
         return 5
     if kind == "integer":
-        bounds = [setting.min, setting.max]
-        if None in bounds:
-            return 24
-        return max(len(str(b)) for b in bounds)
+        return 20  # a signed 64-bit whole number: "-9223372036854775808"
     if kind == "number":
         return 32
     if kind == "choice":
@@ -364,6 +366,8 @@ def check_value(setting: Any, value: Any) -> Any:
         if isinstance(value, float) and not math.isfinite(value):
             raise _fail(name, "must be a finite number")
         value = _whole_as_int(value)
+        if kind == "integer" and not -(2**63) <= value <= 2**63 - 1:
+            raise _fail(name, "must be between -9223372036854775808 and 9223372036854775807")
         if setting.min is not None and value < setting.min:
             raise _fail(name, f"must be at least {setting.min}")
         if setting.max is not None and value > setting.max:
@@ -398,7 +402,10 @@ def check_value(setting: Any, value: Any) -> Any:
 def _whole_as_int(value: Any) -> Any:
     """A number with no fraction as an ``int``: ``5.0`` and ``5`` are one value, and a workspace
     or service reads it the same way whichever the admin typed."""
-    return int(value) if isinstance(value, float) and value.is_integer() else value
+    # Only below 2**53, where a float is exact: a huge float stays a float (its text is short).
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return int(value)
+    return value
 
 
 def default_of(setting: Any) -> Any:

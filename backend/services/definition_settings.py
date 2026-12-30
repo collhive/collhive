@@ -34,7 +34,12 @@ from backend.constants import (
     DEFINITION_SETTINGS_STDIN_HEADROOM_BYTES,
     SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES,
 )
-from backend.db.constants import AdminActionStatus, AdminActionType, McpServerKind
+from backend.db.constants import (
+    AdminActionStatus,
+    AdminActionType,
+    EnvironmentSessionEndReason,
+    McpServerKind,
+)
 from backend.db.models.configuration import McpServer
 from backend.db.models.environments import (
     DefinitionSettingNotice,
@@ -54,7 +59,7 @@ from backend.schemas.definition_settings import (
 )
 from backend.schemas.execution_environments import ExecutionEnvironmentRefusal
 from backend.schemas.tool_services import ServiceRefusal
-from backend.services import environment_secrets, service_secrets
+from backend.services import environment_secrets, environment_sessions, service_secrets
 from backend.services._session import session
 from backend.services.actor import Actor
 from backend.services.errors import NotFoundError, ValidationError
@@ -413,6 +418,7 @@ async def set_secret(
     await _check_stdin_fits(target.kind, store, server_id, name, value)
     status = await store.set_secret(actor, server_id, name, value)
     await _dismiss(server_id, name)
+    await _end_sessions_holding_old_secret(target, server_id)
     return status
 
 
@@ -446,6 +452,20 @@ async def clear_secret(actor: Actor, server_id: UUID, name: str, kind: str | Non
         )
     store = environment_secrets if target.kind == "environment" else service_secrets
     await store.clear_secret(actor, server_id, name)
+    await _end_sessions_holding_old_secret(target, server_id)
+
+
+async def _end_sessions_holding_old_secret(target: _Target, server_id: UUID) -> None:
+    """A workspace's daemon keeps the secrets it started with. When a secret setting is set,
+    replaced or cleared, the workspace's live sessions end (as when it starts taking secrets), so
+    nothing that still holds the old value keeps running, and the next call starts a session
+    with the current ones."""
+    if target.kind != "environment" or not target.has_daemons:
+        return
+    ended = await environment_sessions.end_environment_sessions(
+        server_id, EnvironmentSessionEndReason.ADMIN_STOPPED, elsewhere_than=None, everywhere=True
+    )
+    await environment_sessions.remove_sandboxes(ended, EnvironmentSessionEndReason.ADMIN_STOPPED)
 
 
 async def _dismiss(server_id: UUID, name: str) -> None:

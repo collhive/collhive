@@ -11,6 +11,7 @@ scrubbed from the output; a secret is never in a response, an audit row or the t
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
@@ -20,6 +21,7 @@ from sqlalchemy import select
 
 from backend.db.constants import AdminActionType
 from backend.db.models.governance import AdminAction, AuditToolCallStep
+from backend.environments.context import OutputCollector, output_collector
 from backend.sandbox_runner.client import (
     SandboxDaemonNotReadyClientError,
     SandboxRunnerRequestError,
@@ -33,6 +35,7 @@ from backend.schemas.execution_environments import (
 from backend.services import definition_settings as settings_svc
 from backend.services import execution_environments as environments_svc
 from backend.services.errors import ValidationError
+from backend.tests.fixtures.environment_sessions import use_runner
 from backend.tests.integration.conftest import make_actor
 from backend.tests.integration.test_environment_sessions_persona import (
     _call,
@@ -282,6 +285,56 @@ async def test_a_secret_a_daemon_or_the_runner_prints_never_reaches_the_model_te
         w.runner.exec_error = SandboxRunnerRequestError(400, f"bad request {TOKEN}")
         returned = text_of(await one_call(w))
         assert TOKEN not in returned
+    finally:
+        await w.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_replacing_a_secret_of_a_workspace_with_daemons_ends_its_live_sessions():
+    from backend.sandbox_runner.client import SandboxDaemonNotReadyClientError  # noqa: F401
+
+    OLD, NEW = "old-key-correct-horse-1", "new-key-battery-staple-2"
+    daemons = [{"name": "web", "command": ["web"], "ready": {"port": 9000}}]
+    w = await world([SECRET, *ORDINARY], exec_tool_enabled=False, daemons=daemons)
+    try:
+        await settings_svc.set_secret(admin_of(w), w.env.id, "API_KEY", OLD, kind="environment")
+        await one_call(w)
+        first = w.runner.created[-1]
+        assert json.loads(base64.b64decode(first.daemon_stdin))["secrets"] == {"API_KEY": OLD}
+        live_before = set(w.runner.sandboxes)
+        with use_runner(w.runner):
+            await settings_svc.set_secret(admin_of(w), w.env.id, "API_KEY", NEW, kind="environment")
+        # The session the daemon held the old key in is gone, and so is its sandbox.
+        assert not (live_before & set(w.runner.sandboxes))
+        await one_call(w)
+        second = w.runner.created[-1]
+        assert second is not first
+        assert json.loads(base64.b64decode(second.daemon_stdin))["secrets"] == {"API_KEY": NEW}
+        assert OLD not in json.dumps(second.model_dump(mode="json"))
+        # Clearing ends it too.
+        with use_runner(w.runner):
+            await settings_svc.clear_secret(admin_of(w), w.env.id, "API_KEY", kind="environment")
+        assert not w.runner.sandboxes
+    finally:
+        await w.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_file_whose_name_holds_a_secret_value_shows_it_scrubbed():
+    w = await world([SECRET], exec_tool_enabled=False)
+    try:
+        await settings_svc.set_secret(admin_of(w), w.env.id, "API_KEY", TOKEN, kind="environment")
+
+        def exec_result(argv):
+            for sid in w.runner.files:
+                w.runner.put(sid, f"/work/out/key-{TOKEN}.txt", b"report")
+            return ExecResponse(outcome="completed", exit_code=0, stdout="ok\n", stderr="")
+
+        w.runner.exec_result = exec_result
+        with output_collector(OutputCollector()):
+            returned = text_of(await one_call(w))
+        assert TOKEN not in returned
+        assert "Delivered to the user" in returned and "[secret API_KEY]" in returned
     finally:
         await w.engine.dispose()
 

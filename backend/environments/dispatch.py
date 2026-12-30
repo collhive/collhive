@@ -1197,7 +1197,9 @@ async def _collect_outputs(
         if key in collector.seen:
             continue
         collector.seen.add(key)
-        label = f"{entry.name} ({human_size(entry.size)})"
+        # A name is text a command chose: it is scrubbed like the contents before the model, the
+        # trace or the employee sees it (the sandbox path keeps the real one).
+        label = f"{_scrubbed(entry.name)} ({human_size(entry.size)})"
         if entry.size > ENVIRONMENT_FILE_MAX_BYTES:
             skipped.append(
                 f"{label}: over the {human_size(ENVIRONMENT_FILE_MAX_BYTES)} limit "
@@ -1232,7 +1234,7 @@ async def _collect_outputs(
                 skipped.append(f"{label}: holds a secret typed in this turn (left at {moved})")
                 continue
         media_type = sniff_media_type(data)
-        name = sanitize_filename(entry.name)
+        name = sanitize_filename(_scrubbed(entry.name))
         file = DeliveredFile(name=name, media_type=media_type, data=data)
         collector.files.append(file)
         delivered.append(file)
@@ -1254,7 +1256,7 @@ async def _collect_outputs(
             + "."
         )
     if skipped:
-        notes.append("Not delivered: " + "; ".join(skipped) + ".")
+        notes.append("Not delivered: " + "; ".join(_scrubbed(x) for x in skipped) + ".")
     return delivered, notes
 
 
