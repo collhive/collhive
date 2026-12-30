@@ -7,6 +7,8 @@ list lives here, one table per owner kind so every
 foreign key is real:
 
   persona_model_entries — a persona's list
+  persona_check_model_entries — a persona's Answer check list (migration 0221; may be empty —
+                          empty means the persona offers no answer check)
   skill_model_entries   — a skill's model-override list (empty = use the
                           offering persona's list)
   system_model_entries  — one list per ``system_config`` setting, keyed by
@@ -88,6 +90,21 @@ class PersonaModelEntry(_EntryColumns, Base):
 
     __tablename__ = "persona_model_entries"
     __table_args__ = _shared_table_args("persona_model_entries", "persona_id")
+
+    persona_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("personas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+
+class PersonaCheckModelEntry(_EntryColumns, Base):
+    """One entry of a persona's Answer check list: the models that review an answer the persona
+    wrote. Deleting the persona drops its list. Unlike the persona's own list it may be empty:
+    empty means the persona offers no check."""
+
+    __tablename__ = "persona_check_model_entries"
+    __table_args__ = _shared_table_args("persona_check_model_entries", "persona_id")
 
     persona_id = sa.Column(
         UUID(as_uuid=True),

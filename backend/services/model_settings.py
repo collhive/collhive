@@ -1,9 +1,10 @@
 """Model settings — the ONE owner of every ordered model list
 (the reuse requirement; the whole setting).
 
-Seven settings share this shape: the Supervisor, the Admin Assistant, the
+Eight settings share this shape: the Supervisor, the Admin Assistant, the
 title generator, the chat-policy guard and the conversation summary
-(``system_config``), each persona
+(``system_config``), each persona, each persona's Answer check list (the
+only list that may be empty: empty means no check is offered)
 and each skill's model override. A setting is ONE ordered list — each entry
 a model or a chain — stored in one table per owner kind
 (``backend/db/models/model_settings.py``); entry 1 is the first choice.
@@ -52,6 +53,7 @@ from backend.constants import BACKUP_LIST_LOCK_CLASS
 from backend.db.constants import SystemModelSetting
 from backend.db.models.configuration import Skill
 from backend.db.models.model_settings import (
+    PersonaCheckModelEntry,
     PersonaModelEntry,
     SkillModelEntry,
     SystemModelEntry,
@@ -92,9 +94,9 @@ SYSTEM_SETTING_LABELS: dict[SystemModelSetting, str] = {
 
 @dataclass(frozen=True)
 class SettingOwner:
-    """Whose list: a persona, a skill (its model override), or one
-    ``system_config`` setting. Build with ``persona`` / ``skill`` /
-    ``system``."""
+    """Whose list: a persona, a persona's Answer check list, a skill (its
+    model override), or one ``system_config`` setting. Build with
+    ``persona`` / ``persona_check`` / ``skill`` / ``system``."""
 
     kind: ModelSettingOwnerKind
     key: UUID | SystemModelSetting
@@ -102,6 +104,10 @@ class SettingOwner:
     @classmethod
     def persona(cls, persona_id: UUID) -> SettingOwner:
         return cls("persona", persona_id)
+
+    @classmethod
+    def persona_check(cls, persona_id: UUID) -> SettingOwner:
+        return cls("persona_check", persona_id)
 
     @classmethod
     def skill(cls, skill_id: UUID) -> SettingOwner:
@@ -126,6 +132,12 @@ _TABLES: dict[ModelSettingOwnerKind, _Table] = {
         "persona_id",
         "persona_model_entries_chain_id_fkey",
         "persona_model_entries_model_id_fkey",
+    ),
+    "persona_check": _Table(
+        PersonaCheckModelEntry,
+        "persona_id",
+        "persona_check_model_entries_chain_id_fkey",
+        "persona_check_model_entries_model_id_fkey",
     ),
     "skill": _Table(
         SkillModelEntry,
@@ -179,6 +191,11 @@ class ValidatedList:
 #: ``setting`` names (``ModelSettingError``).
 PERSONA_MODELS_FIELD = "models"
 SKILL_MODELS_FIELD = "models"
+PERSONA_CHECK_MODELS_FIELD = "check_models"
+
+#: How a persona's Answer check list is named to an admin (a refused chain or
+#: model delete): "<persona name> (Answer check)".
+ANSWER_CHECK_LABEL = "Answer check"
 
 
 def system_models_field(setting: SystemModelSetting) -> str:
@@ -190,6 +207,8 @@ def owner_models_field(owner: SettingOwner) -> str:
     """The API field *owner*'s list is carried in."""
     if owner.kind == "persona":
         return PERSONA_MODELS_FIELD
+    if owner.kind == "persona_check":
+        return PERSONA_CHECK_MODELS_FIELD
     if owner.kind == "skill":
         return SKILL_MODELS_FIELD
     return system_models_field(SystemModelSetting(owner.key))
@@ -534,9 +553,10 @@ async def _owner_refs(
     wanted = list(dict.fromkeys(keys))
     if not wanted:
         return []
-    if kind == "persona":
+    if kind in ("persona", "persona_check"):
         rows = await db.execute(select(Persona.id, Persona.name).where(Persona.id.in_(wanted)))
-        refs = [(pid, name) for pid, name in rows.all()]
+        suffix = f" ({ANSWER_CHECK_LABEL})" if kind == "persona_check" else ""
+        refs = [(pid, f"{name}{suffix}") for pid, name in rows.all()]
     elif kind == "skill":
         rows = await db.execute(select(Skill.id, Skill.display_name).where(Skill.id.in_(wanted)))
         refs = [(sid, name) for sid, name in rows.all()]
@@ -588,8 +608,8 @@ class ListOwner:
 async def models_using(db: AsyncSession, model_ids: Iterable[UUID]) -> list[ListOwner]:
     """Every list that holds one of *model_ids* — as a model entry, or
     through a chain the list holds (such a model
-    cannot be deleted). Persona lists first, then skills, then system
-    settings, each by name; an owner holding the model both ways is named
+    cannot be deleted). Persona lists first, then personas' Answer check lists,
+    then skills, then system settings, each by name; an owner holding the model both ways is named
     once (the direct entry)."""
     ids = set(model_ids)
     if not ids:
@@ -645,4 +665,7 @@ async def models_using(db: AsyncSession, model_ids: Iterable[UUID]) -> list[List
                     via_chain=None if key in direct else via[key],
                 )
             )
-    return sorted(out, key=lambda o: (("persona", "skill", "system").index(o.kind), o.name))
+    return sorted(
+        out,
+        key=lambda o: (("persona", "persona_check", "skill", "system").index(o.kind), o.name),
+    )

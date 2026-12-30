@@ -436,12 +436,13 @@ def test_every_fk_to_model_chains_has_a_registered_finder():
     }
     assert set(chain_fk_tables) == {
         "persona_model_entries",
+        "persona_check_model_entries",
         "skill_model_entries",
         "system_model_entries",
     }
     assert set(chains_svc._USAGE_FINDER_TABLES.values()) == set(chain_fk_tables)
     assert set(chain_fk_tables.values()) == {"RESTRICT"}
-    assert set(chains_svc._USAGE_FINDERS) == {"persona", "skill", "system"}
+    assert set(chains_svc._USAGE_FINDERS) == {"persona", "persona_check", "skill", "system"}
 
 
 def test_every_fk_to_llm_models_from_a_list_is_restrict():
@@ -455,6 +456,7 @@ def test_every_fk_to_llm_models_from_a_list_is_restrict():
     }
     assert fks == {
         "persona_model_entries": "RESTRICT",
+        "persona_check_model_entries": "RESTRICT",
         "skill_model_entries": "RESTRICT",
         "system_model_entries": "RESTRICT",
     }

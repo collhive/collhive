@@ -77,6 +77,11 @@ class AuditEvent(Base):
     # keeps) - so the answer's usage is the first turn plus every Continue.
     # No FK: nothing here may cascade into this append-only table.
     continues_audit_event_id = sa.Column(UUID(as_uuid=True), nullable=True, index=True)
+    # Migration 0221: set, in the same INSERT, on the row an Answer check writes - the message
+    # whose answer it reviewed. Such a row is not a turn or an attempt of any prompt: every
+    # reader that walks a conversation's audit rows as attempts, and the audit statistics,
+    # leave it out (``answer_check_message_id IS NULL``). No FK: this table is append-only.
+    answer_check_message_id = sa.Column(UUID(as_uuid=True), nullable=True)
     # The display name at call time; ``mcp_server_id`` is the identity the
     # stats group by (migration 0142) — NULL for a deleted server,
     # a consulted persona's row, or an old row whose text matched nothing.

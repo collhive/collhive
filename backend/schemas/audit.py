@@ -30,6 +30,8 @@ class AuditEventResponse(BaseModel):
     user_email: str | None = None
     user_display_name: str | None = None
     user_role: str
+    # Set on an Answer check's own row: the message whose answer it reviewed.
+    answer_check_message_id: UUID | None = None
     skill_group: str | None
     skill_name: str | None
     supervisor_model_id: UUID | None

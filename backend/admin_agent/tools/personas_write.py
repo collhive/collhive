@@ -108,6 +108,10 @@ class DetachAutomationFromPersonaInput(BaseModel):
         "when the earlier ones fail; each entry is "
         '{"model_id": <id>} or {"chain_id": <model chain id>} — a chain '
         "expands to its models in order — at most once each), "
+        "check_models (optional — the persona's Answer check list, same entry "
+        "shape: the models that review an answer this persona wrote when an "
+        "employee clicks the answer check; empty or omitted = the persona "
+        "offers no answer check), "
         "enabled (default true), "
         "tool_call_hard_limit (optional, tool calls per answer, 1-100; null "
         "or omitted = off, no limit at all — when set, the answer stops "
@@ -141,7 +145,7 @@ async def create_persona(args: PersonaCreate, *, actor: Actor) -> PersonaRespons
     description=(
         "Update an existing persona by id. Only the fields you provide are "
         "changed; omitted fields are left as-is: name, description, prompt, "
-        "icon_url, models, enabled, tool_call_hard_limit, "
+        "icon_url, models, check_models, enabled, tool_call_hard_limit, "
         "tool_call_soft_limit, automation_tool_call_hard_limit, "
         "tool_failure_retry_limit (a disabled persona "
         "drops out of every picker and routing). prompt is the persona's own "
@@ -152,6 +156,9 @@ async def create_persona(args: PersonaCreate, *, actor: Actor) -> PersonaRespons
         '{"model_id": <id>} or {"chain_id": <model chain id>} — a chain '
         "expands to its models in order; list_model_chains); it replaces "
         "the current list and must have at least one entry. "
+        "check_models is the persona's Answer check list (same entry shape; "
+        "it replaces the current one, [] clears it and turns the persona's "
+        "answer check off — never null). "
         "tool_call_hard_limit is the most tool calls per answer (1-100; the "
         "answer stops there and is written from what was gathered); null "
         "turns it off (no limit at all). "

@@ -265,3 +265,53 @@ async def test_a_row_with_no_usage_adds_no_cost_and_no_partial(db):
 
     assert cost["rows"][0][0] is None
     assert int(partial["rows"][0][0]) == 0
+
+
+@pytest.mark.asyncio
+async def test_an_answer_checks_spend_counts_but_it_is_not_a_turn(db):
+    """One turn plus one Answer check row, both priced: the turn-shaped metrics see one turn,
+    the spend metrics (overall, by model, by persona) see both, and the Users page's month
+    agrees with the analytics for that user."""
+    import uuid
+
+    from backend.services.usage_totals import month_usage_for_users
+
+    admin = await _make_admin_user(db)
+    user = await _make_regular_user(db)
+    turn_model = await _make_llm_model(db, display_name="Turn Model")
+    check_model = await _make_llm_model(db, display_name="Check Model")
+    await _row(
+        db, user, persona="Sales", details=[_call(turn_model, "tool_loop", 1000, 100, "0.01000000")]
+    )
+    await _row(
+        db, user, persona="Sales", answer_check_message_id=uuid.uuid4(),
+        details=[_call(check_model, "answer_check", 400, 40, "0.00400000")],
+    )  # fmt: skip
+
+    _, count = await _query(db, admin, {"metric": "count"})
+    assert count["rows"] == [[1]]
+    _, users = await _query(db, admin, {"metric": "distinct_users"})
+    assert users["rows"] == [[1]]
+    _, success = await _query(db, admin, {"metric": "success_rate"})
+    assert float(success["rows"][0][0]) == 1.0
+    _, by_model_count = await _query(db, admin, {"metric": "count", "dimensions": ["model"]})
+    # By model a count is a count of model CALLS: the check model's call shows beside its tokens.
+    assert {r[0]: r[1] for r in by_model_count["rows"]} == {"Turn Model": 1, "Check Model": 1}
+
+    _, cost = await _query(db, admin, {"metric": "sum_cost_usd"})
+    assert Decimal(cost["rows"][0][0]) == Decimal("0.014")
+    _, tokens = await _query(db, admin, {"metric": "sum_total_tokens"})
+    assert int(tokens["rows"][0][0]) == 1540
+    _, by_model = await _query(db, admin, {"metric": "sum_cost_usd", "dimensions": ["model"]})
+    assert {r[0]: Decimal(r[1]) for r in by_model["rows"]} == {
+        turn_model.display_name: Decimal("0.01"),
+        check_model.display_name: Decimal("0.004"),
+    }
+    _, by_persona = await _query(
+        db, admin, {"metric": "sum_cost_usd", "dimensions": ["skill_group"]}
+    )
+    assert {r[0]: Decimal(r[1]) for r in by_persona["rows"]} == {"Sales": Decimal("0.014")}
+
+    month = (await month_usage_for_users(db, [user.id]))[user.id]
+    assert month.cost_usd == Decimal(cost["rows"][0][0])
+    assert month.tokens == int(tokens["rows"][0][0])

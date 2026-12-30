@@ -28,6 +28,9 @@ export interface PersonaModelFields {
   id: string;
   /** The ordered model list: entry 1 is the first choice. */
   models: ModelListEntry[];
+  /** The Answer check list: the models that review an answer this persona
+   * wrote; empty = the persona offers no answer check. */
+  check_models?: ModelListEntry[];
   /** Tool calls per answer (null / absent = no hard
    * limit), the soft limit (null = never ask) and per automation step (null =
    * no limit; absent on an older row: the default). */
@@ -46,7 +49,8 @@ export interface PersonaModelFields {
  *
  * - the model setting (ONE ordered `models` list, entry 1
  *   the first choice, a chain allowed anywhere), through the shared
- *   `ModelSetting`;
+ *   `ModelSetting`, and the optional **Answer check** list (`check_models`,
+ *   the same control; empty turns the persona's answer check off);
  * - **Tool calls per answer**: the **Hard limit**
  *   (optional, 1–100; empty = no limit) and **Ask to continue after**
  *   (optional, 1–100; empty = never ask; below the hard limit when there is
@@ -76,6 +80,8 @@ export function PersonaModelsForm({
 }) {
   const client = useClient();
   const [model, setModel] = useState<ModelListEntry[]>(persona.models);
+  const [checkModels, setCheckModels] = useState<ModelListEntry[]>(persona.check_models ?? []);
+  const [checkError, setCheckError] = useState<ModelSettingErrorCode | null>(null);
   const initialLimits = limitsDraftOf(
     persona.tool_call_hard_limit,
     persona.tool_call_soft_limit,
@@ -91,12 +97,13 @@ export function PersonaModelsForm({
   const errorRef = useRef<HTMLParagraphElement>(null);
 
   const modelDirty = !entriesEqual(model, persona.models);
+  const checkDirty = !entriesEqual(checkModels, persona.check_models ?? []);
   const limitsDirty =
     limits.hard !== initialLimits.hard ||
     limits.soft !== initialLimits.soft ||
     limits.automation !== initialLimits.automation ||
     limits.failure !== initialLimits.failure;
-  const dirty = modelDirty || limitsDirty;
+  const dirty = modelDirty || checkDirty || limitsDirty;
   // Inline validation, as typed — the server's own rules (a refusal wins).
   const limitErrors = { ...validateToolCallLimits(limits), ...limitRefusal };
 
@@ -116,11 +123,15 @@ export function PersonaModelsForm({
     setSaving(true);
     setError(null);
     setModelError(null);
+    setCheckError(null);
     setLimitRefusal({});
     try {
       const patch: PersonaPatch = {};
-      if (modelDirty || !limitsDirty) {
+      if (modelDirty || (!limitsDirty && !checkDirty)) {
         patch.models = completeEntries(model);
+      }
+      if (checkDirty) {
+        patch.check_models = completeEntries(checkModels);
       }
       if (limitsDirty) {
         patch.tool_call_hard_limit = limits.hard.trim() === "" ? null : Number(limits.hard);
@@ -135,7 +146,8 @@ export function PersonaModelsForm({
       // A refused model setting (422) — inline at the setting.
       const refusal = modelSettingErrorOf(e);
       if (refusal) {
-        setModelError(refusal.code);
+        if (refusal.setting === "check_models") setCheckError(refusal.code);
+        else setModelError(refusal.code);
         return;
       }
       // A refused tool-call limit (422) — inline at its field.
@@ -164,6 +176,19 @@ export function PersonaModelsForm({
         required
         emptyMessage="No models — a persona needs at least one."
         error={modelError}
+        disabled={saving}
+      />
+      <ModelSetting
+        id="form-persona-check-model"
+        label="Answer check"
+        description="The models that review an answer this persona wrote when an employee clicks “Check this answer”. Leave empty to turn the answer check off for this persona."
+        value={checkModels}
+        onChange={(v) => {
+          setCheckModels(v);
+          setCheckError(null);
+        }}
+        emptyMessage="No models — this persona offers no answer check."
+        error={checkError}
         disabled={saving}
       />
       <fieldset className="flex flex-col gap-3" aria-describedby="form-persona-tool-limits-help">

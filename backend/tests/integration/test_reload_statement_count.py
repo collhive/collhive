@@ -108,8 +108,10 @@ async def test_a_clean_reload_costs_the_same_however_long_the_conversation(db):
     assert many[0] == few[0], (few, many)
     assert many[1] <= few[1] + 2, (few, many)
     # master ran 9 statements besides the decrypts; each batch adds its savepoint pair
-    # (the messages/title/draft batch and the attachment batch).
-    assert many[0] <= 9 + 4, many
+    # (the messages/title/draft batch and the attachment batch), and the Answer check adds two
+    # reads (which personas have a check list, the stored checks); the rest of its work runs
+    # only when a persona has a list.
+    assert many[0] <= 9 + 4 + 2, many
 
 
 @pytest.mark.asyncio

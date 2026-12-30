@@ -1,4 +1,4 @@
-import type { TraceEventFrame, UsageOut } from "@collhive/types";
+import type { AnswerCheckOut, TraceEventFrame, UsageOut } from "@collhive/types";
 
 /**
  * A file held in the composer. It is uploaded as soon as it is attached
@@ -572,6 +572,12 @@ export type Turn = {
    * Tokens, Cost) is on. Never derived on the client.
    */
   usage?: UsageOut;
+  /**
+   * The Answer check of this answer, as the server read it with the conversation
+   * (`MessageOut.answer_check`): `null` when the answer offers none. `undefined` on a turn
+   * streamed in this session, whose state the bubble reads once with `readAnswerCheck`.
+   */
+  answerCheck?: AnswerCheckOut | null;
   /**
    * Why the answer was cut off: `length` (the model's output
    * limit; Continue is offered) or `context_window` (the conversation filled

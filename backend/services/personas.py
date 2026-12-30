@@ -443,6 +443,9 @@ async def _persona_detail(db: AsyncSession, persona: Persona) -> PersonaResponse
         prompt=persona.prompt,
         icon_url=persona.icon_url,
         models=await model_settings.load_list(db, model_settings.SettingOwner.persona(persona.id)),
+        check_models=await model_settings.load_list(
+            db, model_settings.SettingOwner.persona_check(persona.id)
+        ),
         enabled=persona.enabled,
         tool_call_hard_limit=persona.tool_call_hard_limit,
         tool_call_soft_limit=persona.tool_call_soft_limit,
@@ -472,6 +475,9 @@ async def list_personas() -> list[PersonaListItem]:
         server_counts = await _server_counts(db, [p.id for p in personas])
         employee_automation_counts = await _employee_automation_counts(db, [p.id for p in personas])
         model_lists = await model_settings.load_lists_many(db, "persona", [p.id for p in personas])
+        check_lists = await model_settings.load_lists_many(
+            db, "persona_check", [p.id for p in personas]
+        )
 
         counts_result = await db.execute(
             select(PersonaSkill.persona_id, func.count(PersonaSkill.id))
@@ -497,6 +503,7 @@ async def list_personas() -> list[PersonaListItem]:
                 prompt=p.prompt,
                 icon_url=p.icon_url,
                 models=model_lists[p.id],
+                check_models=check_lists[p.id],
                 enabled=p.enabled,
                 tool_call_hard_limit=p.tool_call_hard_limit,
                 tool_call_soft_limit=p.tool_call_soft_limit,
@@ -629,6 +636,9 @@ async def create_persona(actor: Actor, body: PersonaCreate) -> PersonaResponse:
         setting = await model_settings.validate(
             db, body.models, field=model_settings.PERSONA_MODELS_FIELD, required=True
         )
+        check_setting = await model_settings.validate(
+            db, body.check_models, field=model_settings.PERSONA_CHECK_MODELS_FIELD
+        )
         await check_persona_name_unique(db, name)
 
         persona = Persona(
@@ -657,6 +667,10 @@ async def create_persona(actor: Actor, body: PersonaCreate) -> PersonaResponse:
             raise_on_persona_name_conflict(e, name)
             raise
         await model_settings.persist(db, model_settings.SettingOwner.persona(persona.id), setting)
+        if check_setting.entries:
+            await model_settings.persist(
+                db, model_settings.SettingOwner.persona_check(persona.id), check_setting
+            )
         await db.commit()
         await db.refresh(persona)
 
@@ -669,7 +683,9 @@ async def create_persona(actor: Actor, body: PersonaCreate) -> PersonaResponse:
                 "name": name,
                 **body.model_dump(exclude={"name"}, mode="json"),
             },
-            tables_written=["personas", "persona_model_entries"],
+            tables_written=["personas", "persona_model_entries", "persona_check_model_entries"]
+            if check_setting.entries
+            else ["personas", "persona_model_entries"],
         )
         return await _persona_detail(db, persona)
 
@@ -708,6 +724,11 @@ async def update_persona(actor: Actor, persona_id: UUID, patch: PersonaPatch) ->
         # is refused by the shared validation (422 `empty_list`).
         if "models" in updates and updates["models"] is None:
             raise ValidationError("models must not be null", status_code=400)
+        if "check_models" in updates and updates["check_models"] is None:
+            raise ValidationError(
+                "check_models must not be null (send [] to turn the answer check off)",
+                status_code=400,
+            )
         if "enabled" in updates and updates["enabled"] is None:
             raise ValidationError("enabled must not be null", status_code=400)
         if "tool_failure_retry_limit" in updates and updates["tool_failure_retry_limit"] is None:
@@ -742,6 +763,15 @@ async def update_persona(actor: Actor, persona_id: UUID, patch: PersonaPatch) ->
         # service; it is not a column on the persona's row.
         owner = model_settings.SettingOwner.persona(persona_id)
         updates.pop("models", None)
+        updates.pop("check_models", None)
+        check_owner = model_settings.SettingOwner.persona_check(persona_id)
+        check_setting = (
+            await model_settings.validate(
+                db, patch.check_models, field=model_settings.PERSONA_CHECK_MODELS_FIELD
+            )
+            if patch.check_models is not None
+            else None
+        )
         setting = (
             await model_settings.validate(
                 db, patch.models, field=model_settings.PERSONA_MODELS_FIELD, required=True
@@ -777,6 +807,8 @@ async def update_persona(actor: Actor, persona_id: UUID, patch: PersonaPatch) ->
             raise
         if setting is not None:
             await model_settings.persist(db, owner, setting)
+        if check_setting is not None:
+            await model_settings.persist(db, check_owner, check_setting)
 
         await db.commit()
         await db.refresh(persona)
@@ -789,9 +821,11 @@ async def update_persona(actor: Actor, persona_id: UUID, patch: PersonaPatch) ->
                 "id": str(persona_id),
                 **patch.model_dump(exclude_unset=True, mode="json"),
             },
-            tables_written=["personas", "persona_model_entries"]
-            if setting is not None
-            else ["personas"],
+            tables_written=[
+                "personas",
+                *(["persona_model_entries"] if setting is not None else []),
+                *(["persona_check_model_entries"] if check_setting is not None else []),
+            ],
         )
         return await _persona_detail(db, persona)
 
