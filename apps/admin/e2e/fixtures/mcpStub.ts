@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Server } from "node:http";
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 
 /**
  * A minimal MCP server over plain HTTP for specs that need the backend to
@@ -16,15 +16,23 @@ import http from "node:http";
  * the Authorization header matches exactly (the session end included).
  * `tools` is read on each `tools/list`, so a spec can change what the next
  * fetch returns.
+ *
+ * The stub listens on a port the OS picks (0), never a fixed one: a fixed port
+ * inside the ephemeral range can already be held by any outgoing connection
+ * on the machine. Read the port from the returned handle.
  */
 export interface McpStubOptions {
-  port: number;
   tools: () => object[];
   requiredAuthorization?: string;
 }
 
-export function startMcpStub(options: McpStubOptions): Promise<Server> {
-  return new Promise((resolve) => {
+export interface McpStub {
+  port: number;
+  close: () => Promise<void>;
+}
+
+export function startMcpStub(options: McpStubOptions): Promise<McpStub> {
+  return new Promise((resolve, reject) => {
     const sessions = new Set<string>();
     const server = http.createServer((req, res) => {
       let body = "";
@@ -96,6 +104,12 @@ export function startMcpStub(options: McpStubOptions): Promise<Server> {
         res.end(JSON.stringify({ jsonrpc: "2.0", id: payload.id, result }));
       });
     });
-    server.listen(options.port, () => resolve(server));
+    server.once("error", reject);
+    server.listen(0, () =>
+      resolve({
+        port: (server.address() as AddressInfo).port,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      })
+    );
   });
 }

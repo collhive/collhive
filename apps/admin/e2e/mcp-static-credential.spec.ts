@@ -1,8 +1,7 @@
-import type { Server } from "node:http";
 import { expect, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
 import { loginAsDevAdmin } from "./fixtures/login";
-import { startMcpStub } from "./fixtures/mcpStub";
+import { type McpStub, startMcpStub } from "./fixtures/mcpStub";
 
 /** Mirrors apps/admin/app/admin/_components/RowMenu.tsx's own rowMenuTriggerId(). */
 function rowMenuTriggerId(rowId: string): string {
@@ -24,14 +23,12 @@ function rowMenuTriggerId(rowId: string): string {
  * Authorization header.
  */
 
-const STUB_PORT = 39631;
 const STUB_USER = "e2e-user";
 const STUB_PASS = "e2e-pass";
 const EXPECTED_AUTH_HEADER = `Basic ${Buffer.from(`${STUB_USER}:${STUB_PASS}`).toString("base64")}`;
 
-function startStubMcpServer(): Promise<Server> {
+function startStubMcpServer(): Promise<McpStub> {
   return startMcpStub({
-    port: STUB_PORT,
     requiredAuthorization: EXPECTED_AUTH_HEADER,
     tools: () => [
       { name: "stub_tool", description: "A stub tool", inputSchema: { type: "object" } },
@@ -40,14 +37,14 @@ function startStubMcpServer(): Promise<Server> {
 }
 
 test.describe("native MCP server: shared Basic static credential", () => {
-  let stub: Server;
+  let stub: McpStub | undefined;
 
   test.beforeAll(async () => {
     stub = await startStubMcpServer();
   });
 
   test.afterAll(async () => {
-    await new Promise<void>((resolve) => stub.close(() => resolve()));
+    await stub?.close();
   });
 
   test("admin configures a Basic shared static credential and Test connection succeeds", async ({
@@ -56,7 +53,7 @@ test.describe("native MCP server: shared Basic static credential", () => {
     const client = adminApiClient();
     const server = await client.admin.createMcpServer({
       display_name: `E2E mcp-static-credential Basic Server ${Date.now()}`,
-      base_url: `http://localhost:${STUB_PORT}`,
+      base_url: `http://localhost:${stub?.port}`,
     });
 
     try {

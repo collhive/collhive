@@ -1,8 +1,7 @@
-import type { Server } from "node:http";
 import { expect, type Page, test } from "@playwright/test";
 import { adminApiClient } from "./fixtures/adminApi";
 import { loginAsDevAdmin } from "./fixtures/login";
-import { startMcpStub } from "./fixtures/mcpStub";
+import { type McpStub, startMcpStub } from "./fixtures/mcpStub";
 
 /**
  * The MCP Servers page's "View tools" panel, against a real
@@ -17,8 +16,6 @@ import { startMcpStub } from "./fixtures/mcpStub";
  * The stub is the shared MCP stub (`fixtures/mcpStub.ts`), started in this
  * spec. `stubTools` is what the next `tools/list` returns.
  */
-
-const STUB_PORT = 39699;
 
 const READ_ONLY_TOOL = {
   name: "e2e_tools_lookup_order",
@@ -50,8 +47,8 @@ const DROPPED_TOOL = {
 
 let stubTools: object[] = [];
 
-function startStubMcpServer(): Promise<Server> {
-  return startMcpStub({ port: STUB_PORT, tools: () => stubTools });
+function startStubMcpServer(): Promise<McpStub> {
+  return startMcpStub({ tools: () => stubTools });
 }
 
 async function openViewTools(page: Page, displayName: string) {
@@ -67,14 +64,14 @@ function toolRow(panel: ReturnType<Page["getByRole"]>, serverId: string, tool: s
 }
 
 test.describe("View tools on the MCP Servers page", () => {
-  let stub: Server;
+  let stub: McpStub | undefined;
 
   test.beforeAll(async () => {
     stub = await startStubMcpServer();
   });
 
   test.afterAll(async () => {
-    await new Promise<void>((resolve) => stub.close(() => resolve()));
+    await stub?.close();
   });
 
   test("a native server's tools: count, pills, schema, Used by, raw JSON, refresh after a removal", async ({
@@ -89,7 +86,7 @@ test.describe("View tools on the MCP Servers page", () => {
     try {
       const server = await client.admin.createMcpServer({
         display_name: displayName,
-        base_url: `http://localhost:${STUB_PORT}`,
+        base_url: `http://localhost:${stub?.port}`,
       });
       serverId = server.id;
       await client.admin.refreshManifest(server.id);
