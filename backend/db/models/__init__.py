@@ -25,8 +25,11 @@ from backend.db.models.credentials import (  # noqa: F401
     UserMcpToolView,
 )
 from backend.db.models.environments import (  # noqa: F401
+    DefinitionSettingNotice,
+    DefinitionSettingValue,
     EnvironmentBuild,
     EnvironmentHelper,
+    EnvironmentSecret,
     EnvironmentSession,
     EnvironmentSessionFile,
     EnvironmentSessionHelperSync,

@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TabStrip } from "@/app/admin/_components/TabStrip";
+import { DefinitionSettingsCard } from "@/app/admin/tools/_components/DefinitionSettingsCard";
 import { useAgentNavigateReload } from "@/hooks/useAgentNavigateReload";
 import { AGENT_NAVIGATE_EVENT, type AgentNavigateDetail } from "@/lib/agentEvents";
 import { apiErrorText } from "@/lib/apiErrorText";
@@ -373,14 +374,22 @@ export function ServiceEditPageInner({ serviceId }: { serviceId: string }) {
         )}
         {panel(
           "settings",
-          <ServiceSettingsTab
-            key={`settings:${reloadTick}`}
-            service={service}
-            onSaved={setService}
-            onDirtyChange={setTabDirty("settings")}
-            onDelete={() => setDeleting(true)}
-            onToolChanged={refresh}
-          />
+          <div className="flex flex-col gap-4">
+            <DefinitionSettingsCard
+              key={`definition-settings:${reloadTick}`}
+              kind="services"
+              recordId={service.id}
+              onChanged={refresh}
+            />
+            <ServiceSettingsTab
+              key={`settings:${reloadTick}`}
+              service={service}
+              onSaved={setService}
+              onDirtyChange={setTabDirty("settings")}
+              onDelete={() => setDeleting(true)}
+              onToolChanged={refresh}
+            />
+          </div>
         )}
         {selected === "tools" &&
           panel("tools", <ServiceToolsTab service={service} onChanged={refresh} />, false)}

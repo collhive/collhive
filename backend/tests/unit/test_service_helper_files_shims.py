@@ -58,7 +58,7 @@ def test_python_list_mode_imports_helpers(tmp_path):
     done = _python("collhive._list", _write_python(tmp_path))
     document = json.loads(done.stdout)
     assert done.returncode == 0, done.stderr
-    assert document["context_api"] == 7
+    assert document["context_api"] == 8
     assert [t["name"] for t in document["tools"]] == ["shout"]
 
 
@@ -128,5 +128,5 @@ def test_node_imports_a_helper_relative_to_the_entry_file(tmp_path):
     )
     document = json.loads(done.stdout)
     assert done.returncode == 0, (document, done.stderr)
-    assert document["context_api"] == 7
+    assert document["context_api"] == 8
     assert [t["name"] for t in document["tools"]] == ["loud"]

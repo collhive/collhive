@@ -27,6 +27,8 @@ from backend.constants import (
     DEFAULT_SERVICE_DAEMON_MEMORY_MIB,
     DEFAULT_SERVICE_MEMORY_MIB,
     DEFAULT_SERVICE_STORAGE_MB,
+    DEFINITION_SETTING_ENV_PREFIX,
+    DEFINITION_SETTINGS_MAX,
     EGRESS_RULE_MAX_ENTRIES,
     ENVIRONMENT_ARGV_MAX_TOKENS,
     ENVIRONMENT_IDLE_TIMEOUT_MAX_SECONDS,
@@ -45,6 +47,8 @@ from backend.constants import (
     SANDBOX_CPUS_MIN,
     SANDBOX_MEMORY_MIB_MAX,
     SANDBOX_MEMORY_MIB_MIN,
+    SANDBOX_RUNNER_EXEC_ENV_MAX,
+    SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES,
     SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
@@ -234,6 +238,27 @@ def _argv_ok(argv: list[str]) -> bool:
     return all(0 < len(token) <= SERVICE_DAEMON_ARGV_TOKEN_MAX_CHARS for token in argv)
 
 
+def _check_setting_env(value: dict[str, str] | None) -> dict[str, str] | None:
+    """The bounds of a ``COLLHIVE_SETTING_*`` environment a request carries (an exec's, or the
+    one a workspace's daemons start with): at most ``SANDBOX_RUNNER_EXEC_ENV_MAX`` variables and
+    ``SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES`` bytes, no NUL. The message names the field, never a
+    value."""
+    if value is None:
+        return value
+    if not 0 < len(value) <= SANDBOX_RUNNER_EXEC_ENV_MAX:
+        raise ValueError(f"env holds 1 to {SANDBOX_RUNNER_EXEC_ENV_MAX} variables")
+    total = 0
+    for name, text in value.items():
+        if not name.startswith(DEFINITION_SETTING_ENV_PREFIX) or not name.isascii():
+            raise ValueError(f"an env name must start with {DEFINITION_SETTING_ENV_PREFIX}")
+        total += len(name) + len(text.encode())
+        if "\0" in text:
+            raise ValueError("an env value must not hold a NUL character")
+    if total > SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES:
+        raise ValueError(f"env is larger than {SANDBOX_RUNNER_EXEC_ENV_MAX_BYTES} bytes")
+    return value
+
+
 class ServiceDaemon(_Request):
     """One daemon of a service: a long-running process kept up in the service's container. The
     runner's own copy of the backend's `ServiceDaemonDefinition` (the runner imports no backend
@@ -253,7 +278,10 @@ class ServiceDaemon(_Request):
         ge=SERVICE_DAEMON_MAX_PROCESSES_MIN,
         le=SERVICE_DAEMON_MAX_PROCESSES_MAX,
     )
-    env: dict[str, str] | None = Field(default=None, max_length=SERVICE_DAEMON_ENV_MAX)
+    # A workspace's daemon also gets one variable per setting its definition declares.
+    env: dict[str, str] | None = Field(
+        default=None, max_length=SERVICE_DAEMON_ENV_MAX + DEFINITION_SETTINGS_MAX
+    )
 
     @field_validator("command")
     @classmethod
@@ -351,6 +379,35 @@ class CreateSandboxRequest(_Request):
     daemons: list[ServiceDaemon] | None = Field(
         default=None, min_length=1, max_length=SERVICE_DAEMONS_MAX
     )
+    # What each daemon of an ENVIRONMENT sandbox reads on its stdin at every start (base64 of at
+    # most ``SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES`` bytes): the workspace's secret settings,
+    # ``{"collhive_stdin": 1, "secrets": {...}}``. Sent only when there are some; held in the
+    # runner's memory only (never in a label, a file or the log), so a sandbox the runner adopts
+    # after a restart starts its daemons without it.
+    daemon_stdin: str | None = None
+    # The ordinary settings of the workspace, ``COLLHIVE_SETTING_<NAME>`` variables added to every
+    # daemon's start environment: held in the runner's memory like ``daemon_stdin`` (never in a
+    # label, so they cannot overflow one), re-fed at each restart of a daemon, and absent after a
+    # runner restart adopts the sandbox. Sent only when there are some.
+    daemon_env: dict[str, str] | None = None
+
+    @field_validator("daemon_env")
+    @classmethod
+    def _daemon_env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        return _check_setting_env(value)
+
+    @field_validator("daemon_stdin")
+    @classmethod
+    def _daemon_stdin_bounded(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError):
+            raise ValueError("daemon_stdin is not base64") from None
+        if not 0 < len(raw) <= SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES:
+            raise ValueError(f"daemon_stdin holds 1 to {SANDBOX_RUNNER_EXEC_STDIN_MAX_BYTES} bytes")
+        return value
 
     @model_validator(mode="after")
     def _idle_within_lifetime(self) -> CreateSandboxRequest:
@@ -366,6 +423,10 @@ class CreateSandboxRequest(_Request):
                 raise ValueError(str(exc)) from exc
         if self.service is not None and self.gpu != "none":
             raise ValueError("a service sandbox gets no GPU")
+        if (self.daemon_stdin is not None or self.daemon_env is not None) and (
+            self.service is not None or not self.daemons
+        ):
+            raise ValueError("daemon_stdin and daemon_env go with a workspace's daemons")
         if self.daemons is not None:
             if self.service is not None:
                 raise ValueError("a service's daemons are in `service`")
@@ -470,6 +531,15 @@ class ExecRequest(_Request):
     # present, so every other call is the request it always was (stdin at EOF); never logged, and
     # never put in argv, the environment or a file.
     stdin: str | None = None
+    # Extra environment variables for this one command: a workspace's ordinary settings, each
+    # ``COLLHIVE_SETTING_<NAME>``. Sent only when there are some; never logged (a setting's value
+    # is the admin's, and an error names the field, never its input).
+    env: dict[str, str] | None = None
+
+    @field_validator("env")
+    @classmethod
+    def _env_bounded(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        return _check_setting_env(value)
 
     @field_validator("stdin")
     @classmethod
@@ -706,6 +776,9 @@ class BuildImageRequest(_Request):
     # A workspace's daemons (never on a service image): nothing of them reaches the Dockerfile,
     # but they are part of the hash, so the runner checks the hash against them too.
     daemons: list[ServiceDaemon] = Field(default=[], max_length=SERVICE_DAEMONS_MAX)
+    # A workspace's settings declaration (never on a service image): nothing of it reaches the
+    # Dockerfile, but it is part of the hash, so the runner checks the hash against it too.
+    settings: list[dict[str, Any]] = Field(default=[], max_length=DEFINITION_SETTINGS_MAX)
 
     @model_validator(mode="after")
     def _definition_valid(self) -> BuildImageRequest:
@@ -750,6 +823,8 @@ class BuildImageRequest(_Request):
             raise ValueError(str(exc)) from exc
         if self.daemons and self.service_runtime_version is not None:
             raise ValueError("a service image has no daemons (they are its revision's)")
+        if self.settings and self.service_runtime_version is not None:
+            raise ValueError("a service image has no settings (they are its revision's)")
         expected = image_hash(
             self.base_image,
             self.packages,
@@ -763,6 +838,7 @@ class BuildImageRequest(_Request):
             files=[f.model_dump() for f in self.files],
             helpers=[h.model_dump() for h in self.helpers],
             daemons=[d.model_dump(mode="json", exclude_none=True) for d in self.daemons],
+            settings=self.settings or None,
         )
         if expected != self.image_hash:
             raise ValueError("image_hash is not the hash of this definition")

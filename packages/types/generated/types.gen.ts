@@ -2849,6 +2849,38 @@ export type BodyImportOpenapiApiAdminToolsApiWrappersImportOpenapiPost = {
 };
 
 /**
+ * BooleanSetting
+ */
+export type BooleanSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'boolean';
+    /**
+     * Default
+     */
+    default: boolean;
+};
+
+/**
  * BranchFromAnswerRequest
  *
  * The answer (an assistant message of the conversation in the path) to fork at.
@@ -3338,6 +3370,42 @@ export type ChatSlotsOut = {
      * Cap
      */
     cap: number;
+};
+
+/**
+ * ChoiceSetting
+ */
+export type ChoiceSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'choice';
+    /**
+     * Choices
+     */
+    choices: Array<string>;
+    /**
+     * Default
+     */
+    default: string;
 };
 
 /**
@@ -4266,6 +4334,10 @@ export type DefinitionNeeds = {
      */
     secrets?: Array<string>;
     /**
+     * Settings
+     */
+    settings?: Array<DefinitionSettingNeed>;
+    /**
      * Tools
      */
     tools?: Array<string>;
@@ -4395,7 +4467,7 @@ export type DefinitionRefusal = {
     /**
      * Code
      */
-    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'helper_file_missing' | 'helper_file_mismatch' | 'helper_file_invalid' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'file_missing' | 'file_too_large' | 'not_a_zip' | 'zip_encrypted' | 'zip_unsafe_path' | 'zip_directory_entry' | 'zip_symlink' | 'zip_duplicate_file' | 'zip_too_many_files' | 'zip_unknown_file' | 'zip_too_large' | 'zip_ratio_too_high' | 'file_not_utf8' | 'helper_file_missing' | 'helper_file_mismatch' | 'helper_file_invalid' | 'definition_file_missing' | 'entry_file_missing' | 'entry_file_unexpected' | 'yaml_too_large' | 'yaml_invalid' | 'yaml_aliases_unsupported' | 'definition_invalid' | 'unknown_field' | 'forbidden_field' | 'definition_schema_unsupported' | 'context_api_unsupported' | 'definition_id_invalid' | 'version_invalid' | 'revision_not_found' | 'export_invalid' | 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'setting_value_invalid' | 'setting_unknown' | 'setting_is_secret' | 'setting_not_secret' | 'settings_declaration_invalid' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe' | 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'setting_value_invalid' | 'setting_unknown' | 'setting_is_secret' | 'setting_not_secret' | 'settings_declaration_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -4422,7 +4494,7 @@ export type DefinitionRequires = {
     /**
      * Definition Schema
      *
-     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret).
+     * The definition format version. A service reads 1; a workspace reads 1, 2 when a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it has a site allowlist, 6 when a tool takes a secret input (x-collhive-secret) and 7 when it declares settings.
      */
     definition_schema: number;
     /**
@@ -4431,6 +4503,30 @@ export type DefinitionRequires = {
      * A service only: the `context` API version its code is written against. A CollHive with an older one refuses the definition.
      */
     context_api?: number | null;
+};
+
+/**
+ * DefinitionSettingNeed
+ *
+ * One declared setting in a definition's needs.
+ */
+export type DefinitionSettingNeed = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Type
+     */
+    type: string;
+    /**
+     * Required
+     */
+    required?: boolean;
 };
 
 /**
@@ -6426,6 +6522,24 @@ export type ExecutionEnvironmentCreate = {
      */
     daemons?: Array<WorkspaceDaemonDefinition>;
     /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)> | null;
+    /**
      * Internet Access
      */
     internet_access?: boolean;
@@ -6544,6 +6658,24 @@ export type ExecutionEnvironmentPatch = {
      */
     daemons?: Array<WorkspaceDaemonDefinition> | null;
     /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)> | null;
+    /**
      * Internet Access
      */
     internet_access?: boolean | null;
@@ -6601,7 +6733,7 @@ export type ExecutionEnvironmentRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
+    code: 'display_name_blank' | 'name_blank' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'python_disabled_with_packages' | 'node_disabled_with_packages' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_timeout_exceeds_lifetime' | 'max_instances_out_of_range' | 'helper_max_count_out_of_range' | 'helper_max_bytes_out_of_range' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'network_allowlist_invalid' | 'network_allowlist_empty' | 'network_allowlist_without_internet' | 'too_many_network_allowlist_entries' | 'too_many_tools' | 'tool_name_invalid' | 'tool_name_reserved' | 'tool_name_duplicate' | 'input_schema_invalid' | 'input_schema_property_invalid' | 'secret_input_invalid' | 'secret_input_in_argv' | 'too_many_secret_inputs' | 'workspace_takes_secrets' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'setting_value_invalid' | 'setting_unknown' | 'setting_is_secret' | 'setting_not_secret' | 'settings_declaration_invalid' | 'argv_template_invalid' | 'argv_program_templated' | 'argv_placeholder_unknown' | 'argv_parameter_unused' | 'argv_group_invalid' | 'argv_group_condition_unknown' | 'argv_group_condition_required' | 'argv_boolean_placeholder' | 'input_schema_value_leading_dash' | 'tool_timeout_out_of_range' | 'tool_hints_conflict';
     /**
      * Field
      */
@@ -6695,6 +6827,28 @@ export type ExecutionEnvironmentResponse = {
      * Daemons
      */
     daemons?: Array<WorkspaceDaemonDefinition>;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
+    /**
+     * Needs Setup
+     */
+    needs_setup?: boolean;
     /**
      * Internet Access
      */
@@ -7408,6 +7562,46 @@ export type InstanceUpdateRequest = {
 };
 
 /**
+ * IntegerSetting
+ */
+export type IntegerSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'integer';
+    /**
+     * Default
+     */
+    default: number;
+    /**
+     * Min
+     */
+    min?: number | null;
+    /**
+     * Max
+     */
+    max?: number | null;
+};
+
+/**
  * LatestTestResult
  */
 export type LatestTestResult = {
@@ -7431,6 +7625,48 @@ export type LatestTestResult = {
      * Error Message
      */
     error_message?: string | null;
+};
+
+/**
+ * ListSetting
+ */
+export type ListSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'list';
+    /**
+     * Default
+     */
+    default: Array<string>;
+    /**
+     * Max Items
+     */
+    max_items?: number;
+    /**
+     * Max Length
+     *
+     * The most characters one item may have.
+     */
+    max_length?: number;
 };
 
 /**
@@ -9156,6 +9392,46 @@ export type NativeLogoutResponse = {
      * Idp Logout Url
      */
     idp_logout_url: string | null;
+};
+
+/**
+ * NumberSetting
+ */
+export type NumberSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'number';
+    /**
+     * Default
+     */
+    default: number | number;
+    /**
+     * Min
+     */
+    min?: number | number | null;
+    /**
+     * Max
+     */
+    max?: number | number | null;
 };
 
 /**
@@ -11291,6 +11567,40 @@ export type SecretItemOut = {
 };
 
 /**
+ * SecretSetting
+ */
+export type SecretSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'secret';
+    /**
+     * Required
+     *
+     * The tool cannot work until an admin sets the secret.
+     */
+    required?: boolean;
+};
+
+/**
  * SecretValueOut
  *
  * The value of one secret, from the owner-only Reveal route.
@@ -11974,6 +12284,24 @@ export type ServiceCreate = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)> | null;
     stream?: ServiceStreamDefinition | null;
     /**
      * Stream Max Fps
@@ -12347,6 +12675,24 @@ export type ServicePatch = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)> | null;
     stream?: ServiceStreamDefinition | null;
     /**
      * Stream Max Fps
@@ -12463,7 +12809,7 @@ export type ServiceRefusal = {
     /**
      * Code
      */
-    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe';
+    code: 'display_name_blank' | 'display_name_invalid' | 'source_invalid' | 'runtime_invalid' | 'runtime_immutable' | 'source_too_large' | 'base_image_invalid' | 'package_name_invalid' | 'package_duplicate' | 'too_many_packages' | 'pip_package_invalid' | 'pip_package_duplicate' | 'too_many_pip_packages' | 'npm_package_invalid' | 'npm_package_duplicate' | 'too_many_npm_packages' | 'pip_packages_need_python' | 'npm_packages_need_node' | 'file_url_invalid' | 'file_url_duplicate' | 'file_unpack_invalid' | 'file_strip_invalid' | 'file_sha256_invalid' | 'file_path_invalid' | 'file_path_duplicate' | 'too_many_files' | 'files_need_code_service' | 'helper_path_invalid' | 'helper_path_reserved' | 'helper_not_text' | 'helper_file_too_large' | 'helper_total_too_large' | 'helper_too_many' | 'helper_duplicate' | 'helper_folder_conflict' | 'helper_executable_invalid' | 'helper_files_need_code_service' | 'network_allowlist_invalid' | 'too_many_network_allowlist_entries' | 'call_timeout_out_of_range' | 'max_concurrent_calls_out_of_range' | 'max_concurrent_calls_too_high' | 'memory_out_of_range' | 'call_nproc_out_of_range' | 'storage_size_out_of_range' | 'idle_timeout_out_of_range' | 'max_lifetime_out_of_range' | 'idle_exceeds_lifetime' | 'lifecycle_invalid' | 'lifecycle_not_supported' | 'session_idle_out_of_range' | 'session_max_lifetime_out_of_range' | 'session_idle_exceeds_lifetime' | 'max_warm_sessions_out_of_range' | 'max_warm_sessions_too_high' | 'auth_type_unsupported' | 'shared_credential_unsupported' | 'oauth_authorize_url_required' | 'oauth_token_url_required' | 'oauth_client_id_required' | 'oauth_url_invalid' | 'oauth_https_required' | 'oauth_client_secret_required' | 'revision_not_succeeded' | 'arguments_too_large' | 'file_invalid' | 'files_too_large' | 'secret_name_invalid' | 'secret_value_required' | 'secret_value_invalid' | 'secret_value_too_large' | 'too_many_secrets' | 'setting_value_invalid' | 'setting_unknown' | 'setting_is_secret' | 'setting_not_secret' | 'settings_declaration_invalid' | 'launch_spec_invalid' | 'launch_package_required' | 'launch_package_not_pinned' | 'launch_package_invalid' | 'launch_package_multiple' | 'launch_command_required' | 'launch_command_shell' | 'launch_command_runner' | 'launch_command_program_invalid' | 'launch_command_placeholder' | 'launch_template_invalid' | 'launch_env_invalid' | 'launch_env_reserved' | 'launch_config_file_invalid' | 'package_lists_derived' | 'tool_settings_unsupported' | 'tool_not_found' | 'tool_flags_conflict' | 'tool_description_invalid' | 'tools_not_readable' | 'read_tools_published' | 'allowlist_with_network_none' | 'allowlist_required' | 'allowlist_with_public_web' | 'public_web_with_credential' | 'stream_max_fps_out_of_range' | 'stream_max_frame_bytes_out_of_range' | 'live_view_unsupported' | 'stream_daemons_unsafe';
     /**
      * Field
      */
@@ -12605,6 +12951,28 @@ export type ServiceResponse = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
+    /**
+     * Needs Setup
+     */
+    needs_setup?: boolean;
     stream?: ServiceStreamDefinition | null;
     /**
      * Stream Max Fps
@@ -12850,6 +13218,24 @@ export type ServiceRevisionResponse = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
     stream?: ServiceStreamDefinition | null;
     /**
      * Previous Number
@@ -13498,6 +13884,159 @@ export type SetMyCredentialRequest = {
      * Credential
      */
     credential: string;
+};
+
+/**
+ * SettingNotice
+ *
+ * A setting an update reset to its default because its value no longer fit.
+ */
+export type SettingNotice = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * SettingSecretBody
+ *
+ * ``PUT .../secrets/{name}``: the value of a secret setting. Write-only.
+ */
+export type SettingSecretBody = {
+    /**
+     * Value
+     */
+    value: string;
+};
+
+/**
+ * SettingSecretStatus
+ *
+ * What the API says of a secret after setting it: that it is set, and when.
+ */
+export type SettingSecretStatus = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * SettingView
+ *
+ * One declared setting, as Studio shows it.
+ */
+export type SettingView = {
+    /**
+     * Declaration
+     */
+    declaration: ({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting);
+    /**
+     * Value
+     */
+    value?: unknown;
+    /**
+     * Changed
+     */
+    changed?: boolean;
+    /**
+     * Is Set
+     */
+    is_set?: boolean | null;
+    /**
+     * Updated At
+     */
+    updated_at?: string | null;
+    /**
+     * Needs Setup
+     */
+    needs_setup?: boolean;
+};
+
+/**
+ * SettingsPatch
+ *
+ * ``PATCH``: set ordinary settings (a name maps to its new value; null resets it to the
+ * default), and dismiss the notices of an update's resets.
+ */
+export type SettingsPatch = {
+    /**
+     * Values
+     */
+    values?: {
+        [key: string]: unknown;
+    };
+    /**
+     * Dismiss Notices
+     */
+    dismiss_notices?: Array<string>;
+};
+
+/**
+ * SettingsResponse
+ *
+ * ``GET /api/admin/tools/{environments|services}/{id}/settings``.
+ */
+export type SettingsResponse = {
+    /**
+     * Kind
+     */
+    kind: 'environment' | 'service';
+    /**
+     * Settings
+     */
+    settings: Array<SettingView>;
+    /**
+     * Draft Settings
+     */
+    draft_settings?: Array<SettingView>;
+    /**
+     * Needs Setup
+     */
+    needs_setup: Array<string>;
+    /**
+     * Notices
+     */
+    notices?: Array<SettingNotice>;
+    /**
+     * Undeclared Secrets
+     */
+    undeclared_secrets?: Array<UndeclaredSecret>;
+    /**
+     * Has Daemons
+     */
+    has_daemons?: boolean;
+    /**
+     * Takes Secrets
+     */
+    takes_secrets?: boolean;
 };
 
 /**
@@ -14469,6 +15008,48 @@ export type TestSummary = {
 };
 
 /**
+ * TextSetting
+ */
+export type TextSetting = {
+    /**
+     * Name
+     *
+     * The setting's name: upper-case letters, digits and underscores, starting with a letter (a workspace tool gets COLLHIVE_SETTING_<NAME>, a service reads context.settings['<NAME>']).
+     */
+    name: string;
+    /**
+     * Label
+     *
+     * Shown in Studio.
+     */
+    label: string;
+    /**
+     * Help
+     *
+     * Plain text under the field in Studio.
+     */
+    help?: string | null;
+    /**
+     * Type
+     */
+    type: 'text';
+    /**
+     * Default
+     */
+    default: string;
+    /**
+     * Max Length
+     */
+    max_length?: number;
+    /**
+     * Required
+     *
+     * The tool cannot work until an admin sets a value (the default is empty).
+     */
+    required?: boolean;
+};
+
+/**
  * ThinkingBudgetSupport
  *
  * Whether a provider kind takes a thinking budget in tokens,
@@ -14871,6 +15452,22 @@ export type TurnOut = {
      * Connections Held
      */
     connections_held: number | null;
+};
+
+/**
+ * UndeclaredSecret
+ *
+ * A service secret the definition does not declare: it keeps working.
+ */
+export type UndeclaredSecret = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
 };
 
 /**
@@ -18358,6 +18955,28 @@ export type ExecutionEnvironmentResponseWritable = {
      */
     daemons?: Array<WorkspaceDaemonDefinition>;
     /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
+    /**
+     * Needs Setup
+     */
+    needs_setup?: boolean;
+    /**
      * Internet Access
      */
     internet_access: boolean;
@@ -18646,6 +19265,28 @@ export type ServiceResponseWritable = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
+    /**
+     * Needs Setup
+     */
+    needs_setup?: boolean;
     stream?: ServiceStreamDefinition | null;
     /**
      * Stream Max Fps
@@ -18891,6 +19532,24 @@ export type ServiceRevisionResponseWritable = {
      * Daemons
      */
     daemons?: Array<ServiceDaemonDefinition> | null;
+    /**
+     * Settings
+     */
+    settings?: Array<({
+        type: 'boolean';
+    } & BooleanSetting) | ({
+        type: 'integer';
+    } & IntegerSetting) | ({
+        type: 'number';
+    } & NumberSetting) | ({
+        type: 'choice';
+    } & ChoiceSetting) | ({
+        type: 'text';
+    } & TextSetting) | ({
+        type: 'list';
+    } & ListSetting) | ({
+        type: 'secret';
+    } & SecretSetting)>;
     stream?: ServiceStreamDefinition | null;
     /**
      * Previous Number
@@ -25120,6 +25779,150 @@ export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutRespo
 };
 
 export type WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponse = WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponses[keyof WriteHelperFileApiAdminToolsServicesServiceIdHelperFilesPathPutResponses];
+
+export type GetSettingsApiAdminToolsKindRecordIdSettingsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'environments' | 'services';
+        /**
+         * Record Id
+         */
+        record_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/{kind}/{record_id}/settings';
+};
+
+export type GetSettingsApiAdminToolsKindRecordIdSettingsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSettingsApiAdminToolsKindRecordIdSettingsGetError = GetSettingsApiAdminToolsKindRecordIdSettingsGetErrors[keyof GetSettingsApiAdminToolsKindRecordIdSettingsGetErrors];
+
+export type GetSettingsApiAdminToolsKindRecordIdSettingsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: SettingsResponse;
+};
+
+export type GetSettingsApiAdminToolsKindRecordIdSettingsGetResponse = GetSettingsApiAdminToolsKindRecordIdSettingsGetResponses[keyof GetSettingsApiAdminToolsKindRecordIdSettingsGetResponses];
+
+export type PatchSettingsApiAdminToolsKindRecordIdSettingsPatchData = {
+    body: SettingsPatch;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'environments' | 'services';
+        /**
+         * Record Id
+         */
+        record_id: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/{kind}/{record_id}/settings';
+};
+
+export type PatchSettingsApiAdminToolsKindRecordIdSettingsPatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PatchSettingsApiAdminToolsKindRecordIdSettingsPatchError = PatchSettingsApiAdminToolsKindRecordIdSettingsPatchErrors[keyof PatchSettingsApiAdminToolsKindRecordIdSettingsPatchErrors];
+
+export type PatchSettingsApiAdminToolsKindRecordIdSettingsPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: SettingsResponse;
+};
+
+export type PatchSettingsApiAdminToolsKindRecordIdSettingsPatchResponse = PatchSettingsApiAdminToolsKindRecordIdSettingsPatchResponses[keyof PatchSettingsApiAdminToolsKindRecordIdSettingsPatchResponses];
+
+export type DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'environments' | 'services';
+        /**
+         * Record Id
+         */
+        record_id: string;
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/{kind}/{record_id}/settings/secrets/{name}';
+};
+
+export type DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteError = DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteErrors[keyof DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteErrors];
+
+export type DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteResponse = DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteResponses[keyof DeleteSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNameDeleteResponses];
+
+export type PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutData = {
+    body: SettingSecretBody;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'environments' | 'services';
+        /**
+         * Record Id
+         */
+        record_id: string;
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/admin/tools/{kind}/{record_id}/settings/secrets/{name}';
+};
+
+export type PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutError = PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutErrors[keyof PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutErrors];
+
+export type PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutResponses = {
+    /**
+     * Successful Response
+     */
+    200: SettingSecretStatus;
+};
+
+export type PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutResponse = PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutResponses[keyof PutSettingSecretApiAdminToolsKindRecordIdSettingsSecretsNamePutResponses];
 
 export type DefinitionCatalogApiAdminToolsDefinitionsCatalogGetData = {
     body?: never;

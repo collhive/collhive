@@ -42,6 +42,7 @@ from backend.constants import (
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_HELPERS_MIN_CONTEXT_API,
     SERVICE_SECRET_MIN_CONTEXT_API,
+    SERVICE_SETTINGS_MIN_CONTEXT_API,
     SERVICE_SOURCE_FILE_NODE,
     SERVICE_SOURCE_FILE_PYTHON,
     SERVICE_SOURCE_FILE_STDIO_MCP,
@@ -52,6 +53,7 @@ from backend.constants import (
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
     WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA,
 )
 from backend.db.constants import (
@@ -70,6 +72,7 @@ from backend.definitions.package import (
     parse_definition_upload,
 )
 from backend.environments import helper_files as helper_rules
+from backend.environments.definition_settings import parse_declaration
 from backend.environments.manifest import declared_secret_inputs
 from backend.environments.service_validation import resolve_network_access
 from backend.environments.stdio_mcp_spec import LaunchSpecError, image_packages, parse_launch_spec
@@ -83,6 +86,7 @@ from backend.schemas.definitions import (
     DefinitionPreviewResponse,
     DefinitionRefusal,
     DefinitionRequires,
+    DefinitionSettingNeed,
     DefinitionTool,
     ServiceDefinition,
     ServiceStorageDefinition,
@@ -215,6 +219,7 @@ def environment_create_body(
         files=list(definition.files),
         helper_files=helper_bodies(definition, helper_contents),
         daemons=list(definition.daemons or []),
+        settings=list(definition.settings or []) or None,
         internet_access=definition.internet_access,
         # The definition's suggested sites: an import sets them, the admin may change them.
         network_allowlist=definition.network_allowlist,
@@ -305,6 +310,7 @@ def service_create_body(
         call_nproc=definition.call_nproc or DEFAULT_SERVICE_CALL_NPROC,
         **_storage_fields(definition),
         **_daemon_fields(definition),
+        **({"settings": definition.settings} if definition.settings else {}),
         **_stream_fields(definition),
         idle_timeout_seconds=definition.idle_timeout_seconds,
         max_lifetime_seconds=definition.max_lifetime_seconds,
@@ -319,6 +325,16 @@ def service_create_body(
         oauth_token_url=definition.oauth_token_url,
         oauth_scopes=definition.oauth_scopes,
     )
+
+
+def _setting_needs(settings: list[Any] | None) -> list[DefinitionSettingNeed]:
+    """The settings a definition declares, as its preview and import result list them."""
+    return [
+        DefinitionSettingNeed(
+            name=s.name, label=s.label, type=s.type, required=bool(getattr(s, "required", False))
+        )
+        for s in settings or []
+    ]
 
 
 def _needs(
@@ -353,6 +369,7 @@ def _needs(
             auth_type=definition.auth_type,
             credential_scope=definition.credential_scope,
             secrets=definition.secrets,
+            settings=_setting_needs(definition.settings),
             tools_read_from_code=True,
         )
     return DefinitionNeeds(
@@ -363,6 +380,7 @@ def _needs(
         files=list(definition.files),
         helpers=list(definition.helpers),
         daemons=[d.name for d in definition.daemons or []],
+        settings=_setting_needs(definition.settings),
         internet_access=definition.internet_access,
         network_allowlist=list(definition.network_allowlist or []),
         cpus=definition.cpus,
@@ -589,7 +607,9 @@ async def export_environment(
             # files the one before it, a live view the one before that, else 1.
             requires=DefinitionRequires(
                 definition_schema=(
-                    WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA
+                    WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA
+                    if environment.settings
+                    else WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA
                     if any(declared_secret_inputs(t.input_schema) for t in environment.tools)
                     else WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA
                     if environment.network_allowlist
@@ -612,6 +632,7 @@ async def export_environment(
             files=list(environment.files),
             helpers=helpers,
             daemons=list(environment.daemons) or None,
+            settings=list(environment.settings) or None,
             internet_access=environment.internet_access,
             network_allowlist=environment.network_allowlist,
             exec_tool_enabled=environment.exec_tool_enabled,
@@ -828,10 +849,28 @@ async def export_service(
             _reads_streaming_flag(source, service.runtime),
             helpers,
             _declares_secret_input(source, service.runtime),
+            await _export_settings(service, revision_id),
         ),
         source,
         helper_contents,
     )
+
+
+async def _export_settings(service: ServiceResponse, revision_id: UUID | None) -> list[Any]:
+    """The settings declaration to export: the chosen version's, else the published version's,
+    else the draft's."""
+    wanted = revision_id or (service.published_revision.id if service.published_revision else None)
+    if wanted is None:
+        return list(service.settings)
+    async with session() as db:
+        raw = (
+            await db.execute(
+                select(ServiceRevision.settings).where(
+                    ServiceRevision.id == wanted, ServiceRevision.service_id == service.id
+                )
+            )
+        ).scalar_one_or_none()
+    return parse_declaration(raw)
 
 
 def _effective_stream_tools(
@@ -863,6 +902,7 @@ def _service_definition(
     reads_streaming_flag: bool = False,
     helpers: list[DefinitionHelper] | None = None,
     takes_secret: bool = False,
+    settings: list[Any] | None = None,
 ) -> ServiceDefinition:
     try:
         return _build_service_definition(
@@ -878,6 +918,7 @@ def _service_definition(
             reads_streaming_flag,
             helpers,
             takes_secret,
+            settings,
         )
     except PydanticValidationError as exc:
         raise _export_invalid(exc) from exc
@@ -908,6 +949,7 @@ def _build_service_definition(
     reads_streaming_flag: bool = False,
     helpers: list[DefinitionHelper] | None = None,
     takes_secret: bool = False,
+    settings: list[Any] | None = None,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         kind="service",
@@ -922,7 +964,9 @@ def _build_service_definition(
             # `forget_user` hook (the exported version's stored hooks) needs v2; anything else
             # stays readable by an older CollHive.
             context_api=(
-                SERVICE_SECRET_MIN_CONTEXT_API
+                SERVICE_SETTINGS_MIN_CONTEXT_API
+                if settings
+                else SERVICE_SECRET_MIN_CONTEXT_API
                 if takes_secret
                 else SERVICE_HELPERS_MIN_CONTEXT_API
                 if helpers
@@ -982,6 +1026,7 @@ def _build_service_definition(
             else None
         ),
         daemons=daemons or None,
+        settings=settings or None,
         # The EFFECTIVE live view (the definition's tools with the admin's switches applied), and
         # only when a tool streams, so an ordinary export still imports into an older CollHive.
         stream=(

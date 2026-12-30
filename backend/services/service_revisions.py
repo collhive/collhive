@@ -64,6 +64,7 @@ from backend.db.models.configuration import McpServer
 from backend.db.models.environments import EnvironmentBuild
 from backend.db.models.services import Service, ServiceRevision
 from backend.environments import helper_files
+from backend.environments.definition_settings import declaration_hash_part
 from backend.environments.image import definition_image_hash
 from backend.environments.service_tool_settings import apply_settings, offered
 from backend.schemas.service_stream import stream_json, stream_tool_names
@@ -86,6 +87,7 @@ def source_hash(
     daemons: Sequence[Any] | None = None,
     stream: Mapping[str, Any] | None = None,
     helpers: Sequence[Mapping[str, Any]] | None = None,
+    settings: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """The hash of a service's source (64 lower-case hex characters), with its daemons and its
     live view definition when it declares any: a revision is the code AND its daemons AND the
@@ -97,7 +99,10 @@ def source_hash(
     helper files (``[{path, content, executable}]``), which sit beside the code: each one's path,
     the sha256 of its content and its executable flag, sorted by path (the order never matters), so
     changing one is a new revision (needs its own build and publish) and a rollback brings the
-    old ones back; none: the hash is what it was before helper files."""
+    old ones back; none: the hash is what it was before helper files. *settings*: the stored
+    settings declaration, which a revision freezes with its code (what the version's calls read
+    and its export carries), so a different declaration is a different revision; none: the hash
+    is what it was before settings."""
     body = source.encode()
     if daemons:
         document = json.dumps(
@@ -119,6 +124,9 @@ def source_hash(
                 helper_files.helpers_payload(helpers), sort_keys=True, separators=(",", ":")
             ).encode()
         )
+    declared = declaration_hash_part(settings)
+    if declared is not None:
+        body += b"\0settings\0" + declared.encode()
     return hashlib.sha256(body).hexdigest()
 
 
@@ -139,7 +147,13 @@ async def published_daemons(db: AsyncSession, service: Service) -> list[Any] | N
 def current_hashes(service: Service) -> tuple[str, str]:
     """The service's current ``(source hash, image hash)``: the draft's."""
     return (
-        source_hash(service.source, service.daemons, service.stream, service.helper_files),
+        source_hash(
+            service.source,
+            service.daemons,
+            service.stream,
+            service.helper_files,
+            service.settings,
+        ),
         definition_image_hash(service),
     )
 
@@ -305,6 +319,7 @@ async def queue_revision(
                 stream=stream_json(service.stream),
                 files=list(service.files or []),
                 helper_files=list(service.helper_files or []),
+                settings=service.settings,
                 source_hash=source_hash_,
                 image_hash=image_hash,
                 runtime=service.runtime,

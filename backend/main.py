@@ -74,6 +74,9 @@ from backend.api.admin.builtin_tools import router as admin_builtin_tools_router
 from backend.api.admin.chat_runners import router as admin_chat_runners_router  # noqa: E402
 from backend.api.admin.conversations import router as admin_conversations_router  # noqa: E402
 from backend.api.admin.credentials import router as admin_credentials_router  # noqa: E402
+from backend.api.admin.definition_settings import (  # noqa: E402
+    router as admin_definition_settings_router,
+)
 from backend.api.admin.definition_sources import (  # noqa: E402
     router as admin_definition_sources_router,
 )
@@ -703,6 +706,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_local_mcp_router)
     app.include_router(admin_execution_environments_router)
     app.include_router(admin_services_router)
+    app.include_router(admin_definition_settings_router)
     app.include_router(admin_definitions_router)
     app.include_router(admin_definition_sources_router)
     app.include_router(admin_sandbox_runners_router)

@@ -9,7 +9,7 @@
 //
 // This runs inside a sandbox: it must not require anything from CollHive's backend.
 
-const CONTEXT_API = 7;
+const CONTEXT_API = 8;
 const ATTACHMENT_KEYWORD = "x-collhive-attachment";
 const SECRET_KEYWORD = "x-collhive-secret";
 const SECRET_HINT =

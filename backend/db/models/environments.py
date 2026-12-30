@@ -82,6 +82,7 @@ from backend.constants import (
     SANDBOX_RUNNER_URL_MAX_LENGTH,
     SANDBOX_WORK_MIB_MAX,
     SANDBOX_WORK_MIB_MIN,
+    SERVICE_SECRET_NAME_PATTERN,
     STREAM_MAX_FPS_MAX,
     STREAM_MAX_FPS_MIN,
     STREAM_MAX_FRAME_BYTES_MAX,
@@ -151,6 +152,11 @@ _HELPER_ENTRY = (
 DAEMONS_CHECK = (
     "daemons IS NULL OR (jsonb_typeof(daemons) = 'array' AND jsonb_array_length(daemons) "
     "BETWEEN 1 AND 4)"
+)
+# NULL: none; else 1 to 32 declared settings (the fields are the service layer's, migration 0222).
+SETTINGS_CHECK = (
+    "settings IS NULL OR (jsonb_typeof(settings) = 'array' AND jsonb_array_length(settings) "
+    "BETWEEN 1 AND 32)"
 )
 HELPER_FILES_CHECK = (
     "jsonb_typeof(helper_files) = 'array' "
@@ -383,6 +389,11 @@ class ExecutionEnvironment(Base):
     # Migration 0217: the daemons, the JSON of WorkspaceDaemonDefinition per daemon (at most 4);
     # NULL: none. Started with every session's sandbox (backend/schemas/workspace_daemons.py).
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # Migration 0222: the settings the workspace declares (the canonical JSON of
+    # backend/environments/definition_settings.py, at most 32); NULL: none. The admin's values are
+    # in ``definition_setting_values`` and, for a secret setting, ``environment_secrets``. Part of
+    # the image hash when there are some.
+    settings = sa.Column(JSONB(none_as_null=True), nullable=True)
     # Egress off by default.
     internet_access = sa.Column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
@@ -487,6 +498,7 @@ class ExecutionEnvironment(Base):
         sa.CheckConstraint(FILES_CHECK, name="ck_execution_environments_files"),
         sa.CheckConstraint(HELPER_FILES_CHECK, name="ck_execution_environments_helper_files"),
         sa.CheckConstraint(DAEMONS_CHECK, name="ck_execution_environments_daemons"),
+        sa.CheckConstraint(SETTINGS_CHECK, name="ck_execution_environments_settings"),
         *sandbox_size_checks("execution_environments", ("cpus", "memory_mib", "work_mib")),
         sa.CheckConstraint(
             f"helper_max_count BETWEEN {ENVIRONMENT_HELPER_MAX_COUNT_MIN} "
@@ -690,6 +702,8 @@ class EnvironmentBuild(Base):
     )
     # Migration 0217: the daemons the sandboxes of this image start, frozen (NULL: none).
     daemons = sa.Column(JSONB(none_as_null=True), nullable=True)
+    # Migration 0222: the settings declaration this build was queued with, frozen (NULL: none).
+    settings = sa.Column(JSONB(none_as_null=True), nullable=True)
     installed = sa.Column(JSONB, nullable=True)
     status = sa.Column(
         sa.Text,
@@ -726,6 +740,7 @@ class EnvironmentBuild(Base):
             "jsonb_typeof(helper_files) = 'array'", name="ck_environment_builds_helper_files"
         ),
         sa.CheckConstraint(DAEMONS_CHECK, name="ck_environment_builds_daemons"),
+        sa.CheckConstraint(SETTINGS_CHECK, name="ck_environment_builds_settings"),
         sa.CheckConstraint(
             "(status IN ('queued', 'running')) = (finished_at IS NULL)",
             name="ck_environment_builds_finished",
@@ -1077,4 +1092,82 @@ class EnvironmentEgressRefusal(Base):
             "jsonb_typeof(proxy_totals) = 'object'", name="ck_environment_egress_refusals_totals"
         ),
         sa.Index("ix_environment_egress_refusals_recent", "mcp_server_id", "last_seen"),
+    )
+
+
+class EnvironmentSecret(Base):
+    """One named secret of a workspace (migration 0222): the value of a ``secret`` setting its
+    definition declares. The same shape as ``service_secrets`` and owned by the same shared code
+    (``backend/services/secret_store.py``, ``backend/services/environment_secrets.py``):
+    ``value`` is ``pgp_sym_encrypt``-ed BYTEA, **write-only** (no API returns it), delivered to a
+    declared tool on stdin only."""
+
+    __tablename__ = "environment_secrets"
+
+    environment_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("execution_environments.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    name = sa.Column(sa.Text, primary_key=True)
+    value = sa.Column(sa.LargeBinary, nullable=False)  # pgcrypto BYTEA
+    created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    updated_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    updated_by = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            f"name ~ '^{SERVICE_SECRET_NAME_PATTERN}$'", name="ck_environment_secrets_name"
+        ),
+    )
+
+
+class DefinitionSettingValue(Base):
+    """The value an admin set for an ordinary (non-secret) setting of a workspace or a service
+    (migration 0222): one row per value set, a missing row meaning the declared default. Keyed by
+    the server (``mcp_servers.id``: the workspace's or the service's) and the setting's name, so
+    one value serves every build and every published version; a row whose setting a newer
+    definition dropped is kept, unused, and comes back if the setting returns. Owned by
+    ``backend/services/definition_settings.py``."""
+
+    __tablename__ = "definition_setting_values"
+
+    mcp_server_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    name = sa.Column(sa.Text, primary_key=True)
+    value = sa.Column(JSONB(none_as_null=False), nullable=False)
+    updated_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+    updated_by = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            f"name ~ '^{SERVICE_SECRET_NAME_PATTERN}$'", name="ck_definition_setting_values_name"
+        ),
+    )
+
+
+class DefinitionSettingNotice(Base):
+    """A setting whose value an update reset (migration 0222): the value no longer fit the new
+    declaration, so its row in ``definition_setting_values`` was deleted and the setting fell back
+    to its default. The reason is shown once on Studio's Settings card; removed when the admin
+    dismisses it or sets the setting again. Owned by ``backend/services/definition_settings.py``."""
+
+    __tablename__ = "definition_setting_notices"
+
+    mcp_server_id = sa.Column(
+        UUID(as_uuid=True), sa.ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    name = sa.Column(sa.Text, primary_key=True)
+    reason = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=False, server_default=NOW)
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            f"name ~ '^{SERVICE_SECRET_NAME_PATTERN}$'", name="ck_definition_setting_notices_name"
+        ),
     )

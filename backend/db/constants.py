@@ -614,6 +614,12 @@ class AdminActionType(StrEnum):
     SERVICE_PUBLISHED = "service_published"
     SERVICE_SECRET_SET = "service_secret_set"
     SERVICE_SECRET_CLEARED = "service_secret_cleared"
+    # A workspace's secret setting set or cleared (by name only), and an admin's value for an
+    # ordinary setting of a workspace or a service changed or reset by an update.
+    ENVIRONMENT_SECRET_SET = "environment_secret_set"
+    ENVIRONMENT_SECRET_CLEARED = "environment_secret_cleared"
+    DEFINITION_SETTING_CHANGED = "definition_setting_changed"
+    DEFINITION_SETTING_RESET = "definition_setting_reset"
     SERVICE_TRIED = "service_tried"
     SERVICE_CONTAINER_STOPPED = "service_container_stopped"
     # An admin set a tool's own "Ask before running"

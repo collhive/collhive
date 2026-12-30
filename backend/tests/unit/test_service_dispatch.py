@@ -1003,7 +1003,14 @@ def _stub_start(monkeypatch, *, files, seen):
     monkeypatch.setattr(containers, "revision_source", revision_source)
     monkeypatch.setattr(containers, "effective_runner_of", runner_of)
     monkeypatch.setattr(containers, "end_container", end_container)
+
+    async def resolve(*_a, **_k):
+        from backend.services.definition_settings import Resolved
+
+        return Resolved(env={}, typed={}, secrets={}, missing=[], takes_secrets=False)
+
     monkeypatch.setattr(sd.service_secrets, "load_values", load_values)
+    monkeypatch.setattr(sd.definition_settings, "resolve", resolve)
     monkeypatch.setattr(sd, "install_id", install_id)
     monkeypatch.setattr(orchestrator, "start_sandbox", start_sandbox)
 

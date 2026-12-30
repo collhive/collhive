@@ -59,6 +59,7 @@ from backend.constants import (
     SERVICE_DEFINITION_SCHEMA_VERSIONS,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_HELPERS_MIN_CONTEXT_API,
+    SERVICE_SETTINGS_MIN_CONTEXT_API,
     SERVICE_SOURCE_MAX_BYTES,
     SERVICE_STORAGE_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
@@ -66,6 +67,7 @@ from backend.constants import (
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
     WORKSPACE_SECRET_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_SITE_ALLOWLIST_MIN_DEFINITION_SCHEMA,
 )
 from backend.definitions.errors import DefinitionError
@@ -253,7 +255,34 @@ def _check_shape(raw: object) -> WorkspaceDefinition | ServiceDefinition:
     _check_workspace_daemons_version(definition)
     _check_workspace_site_allowlist_version(definition)
     _check_workspace_secret_version(definition)
+    _check_settings_version(definition)
     return definition
+
+
+def _check_settings_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:
+    """A definition with ``settings`` needs a newer CollHive than one that does not know them: a
+    workspace declares ``definition_schema`` 7 or more, a service ``context_api`` 8 or more, so an
+    older CollHive says "needs a newer CollHive" instead of failing on an unknown field."""
+    if not definition.settings:
+        return
+    if isinstance(definition, WorkspaceDefinition):
+        declared_schema = definition.requires.definition_schema
+        if declared_schema < WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA:
+            raise DefinitionError(
+                "definition_invalid",
+                "requires.definition_schema",
+                f"requires.definition_schema must be {WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA} "
+                f"or more for a workspace with settings (it declares {declared_schema}).",
+            )
+        return
+    declared = definition.requires.context_api
+    if declared is not None and declared < SERVICE_SETTINGS_MIN_CONTEXT_API:
+        raise DefinitionError(
+            "definition_invalid",
+            "requires.context_api",
+            f"requires.context_api must be {SERVICE_SETTINGS_MIN_CONTEXT_API} or more for a "
+            f"service with settings (it declares {declared}).",
+        )
 
 
 def _check_workspace_secret_version(definition: WorkspaceDefinition | ServiceDefinition) -> None:

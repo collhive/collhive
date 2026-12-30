@@ -112,6 +112,24 @@ for union_name, union_type in _extra_unions:
 
 # ---------------------------------------------------------------------------
 
+
+def _exact_int64_bounds(node: Any) -> None:
+    """FastAPI's OpenAPI model types ``minimum`` / ``maximum`` as floats, so the signed 64-bit
+    bounds of an ``integer`` setting come out as ``+-9.223372036854776e+18``: not an integer and not
+    the bound. Put the exact integers back (2**63 as a float is only ever that bound)."""
+    if isinstance(node, dict):
+        for key, exact in (("maximum", 2**63 - 1), ("minimum", -(2**63))):
+            if isinstance(node.get(key), float) and abs(node[key]) == 2.0**63:
+                node[key] = exact
+        for value in node.values():
+            _exact_int64_bounds(value)
+    elif isinstance(node, list):
+        for value in node:
+            _exact_int64_bounds(value)
+
+
+_exact_int64_bounds(schema)
+
 out = Path(__file__).parent.parent / "packages" / "types" / "schema" / "openapi.json"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(schema, indent=2) + "\n")

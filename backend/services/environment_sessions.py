@@ -129,6 +129,8 @@ class EnvironmentRuntime:
     helper_files: tuple[dict[str, Any], ...] = ()
     # The daemons of the image the session starts on: its sandbox starts them.
     daemons: tuple[dict[str, Any], ...] = ()
+    # The declaration of the image the session starts on (what its calls read).
+    settings: tuple[dict[str, Any], ...] = ()
     # True while this is an earlier build's image, because the environment's
     # current definition has no usable build yet.
     using_previous_build: bool = False
@@ -338,6 +340,7 @@ async def load_environment(environment_id: UUID) -> EnvironmentRuntime | None:
             files=image.files,
             helper_files=image.helper_files,
             daemons=image.daemons,
+            settings=image.settings,
             using_previous_build=image.using_previous_build,
             exec_tool_enabled=environment.exec_tool_enabled,
             internet_access=environment.internet_access,
@@ -742,7 +745,7 @@ async def reserve(
                     work_mib=size.work_mib if size is not None else None,
                     # Under a workspace that takes secrets the manifest has neither exec nor
                     # write_file; otherwise write_file is always offered.
-                    offered_model_code=not takes_secrets(tool_schemas),
+                    offered_model_code=not takes_secrets(tool_schemas, environment.settings),
                 )
                 .on_conflict_do_nothing(**conflict)
                 .returning(EnvironmentSession.id)

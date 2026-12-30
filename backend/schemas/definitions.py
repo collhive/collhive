@@ -68,6 +68,10 @@ from backend.constants import (
 from backend.db.constants import DEFAULT_MCP_CREDENTIAL_HEADER
 from backend.definitions.errors import DefinitionRefusalCode
 from backend.environments import helper_files as helper_rules
+from backend.environments.definition_settings import (
+    SettingsList,
+    check_settings,
+)
 from backend.environments.network_allowlist import validate_network_allowlist
 from backend.environments.service_validation import ServiceRefusalCode
 from backend.environments.validation import EnvironmentDefinitionError, EnvironmentRefusalCode
@@ -110,7 +114,8 @@ class DefinitionRequires(BaseModel):
         description=(
             "The definition format version. A service reads 1; a workspace reads 1, 2 when "
             "a tool has a live view, 3 when it has helper files, 4 when it has daemons, 5 when it "
-            "has a site allowlist and 6 when a tool takes a secret input (x-collhive-secret)."
+            "has a site allowlist, 6 when a tool takes a secret input (x-collhive-secret) and "
+            "7 when it declares settings."
         ),
     )
     context_api: int | None = Field(
@@ -306,7 +311,24 @@ class WorkspaceDefinition(_DefinitionBase):
             "a newer version, absent leaves the record's own limits."
         ),
     )
+    settings: SettingsList | None = Field(
+        default=None,
+        description=(
+            "Values an admin sets in Studio and every call gets: at most 32, each with a name, a "
+            "label, a type (boolean, integer, number, choice, text, list or secret), its limits "
+            "and a default (a secret has none). A declared tool reads COLLHIVE_SETTING_<NAME> in "
+            "its environment; a secret setting arrives on the tool's stdin, so a workspace with "
+            "one offers no command tool, file writing or helpers. Needs "
+            "requires.definition_schema 7. Absent: none; when a record is updated from a newer "
+            "version, absent removes the declaration (the values are kept, unused)."
+        ),
+    )
     tools: list[DefinitionTool] = []
+
+    @field_validator("settings")
+    @classmethod
+    def _settings_rules(cls, v: SettingsList | None) -> SettingsList | None:
+        return check_settings(v)
 
     @model_validator(mode="after")
     def _no_context_api(self) -> WorkspaceDefinition:
@@ -465,6 +487,31 @@ class ServiceDefinition(_DefinitionBase):
         max_length=SERVICE_SECRETS_MAX,
         description="The names of the secrets the code reads. Never their values.",
     )
+    settings: SettingsList | None = Field(
+        default=None,
+        description=(
+            "Values an admin sets in Studio and every call gets: at most 32, each with a name, a "
+            "label, a type (boolean, integer, number, choice, text, list or secret), its limits "
+            "and a default (a secret has none). The code reads context.settings['NAME'] (typed) "
+            "and, for a secret, context.secrets['NAME']. A stdio_mcp service takes only secret "
+            "settings (its secrets, declared). Needs requires.context_api 8. Absent: none; when "
+            "a record is updated from a newer version, absent removes the declaration (the "
+            "values are kept, unused)."
+        ),
+    )
+
+    @field_validator("settings")
+    @classmethod
+    def _settings_rules(cls, v: SettingsList | None) -> SettingsList | None:
+        return check_settings(v)
+
+    @model_validator(mode="after")
+    def _stdio_settings_are_secrets(self) -> ServiceDefinition:
+        if self.runtime == "stdio_mcp" and any(s.type != "secret" for s in self.settings or []):
+            raise ValueError(
+                "a stdio_mcp service takes only secret settings (its secrets, declared)"
+            )
+        return self
 
     @field_validator("credential_header")
     @classmethod
@@ -536,6 +583,15 @@ DEFINITION_REFUSAL_RESPONSES: dict[int | str, dict[str, object]] = {
 }
 
 
+class DefinitionSettingNeed(BaseModel):
+    """One declared setting in a definition's needs."""
+
+    name: str
+    label: str
+    type: str
+    required: bool = False
+
+
 class DefinitionNeeds(BaseModel):
     """What importing the definition asks of the admin and the host: shown in the
     preview, read from the definition."""
@@ -577,6 +633,10 @@ class DefinitionNeeds(BaseModel):
     # none | per_user | shared: whose credential a sign-in uses.
     credential_scope: str | None = None
     secrets: list[str] = []
+    # The settings the definition declares: each one's name, label and type, and whether an admin
+    # must set it before a call works ("Needs setup"). Values and secrets are set after the
+    # import, in Studio.
+    settings: list[DefinitionSettingNeed] = []
     # A workspace's declared tools. A service's are read from its code after the build.
     tools: list[str] = []
     tools_read_from_code: bool = False
@@ -667,6 +727,10 @@ def definition_json(definition: WorkspaceDefinition | ServiceDefinition) -> dict
         # Absent means the whole public web: the key stays out unless the workspace is limited to
         # some sites, so an older CollHive still reads an ordinary workspace.
         body.pop("network_allowlist", None)
+    if not body.get("settings"):
+        # Absent means no settings: the key stays out unless some are declared, so an older
+        # CollHive still reads an ordinary definition.
+        body.pop("settings", None)
     if body.get("gpu") == EnvironmentGpu.NONE:
         # Absent means no GPU: the key stays out unless one is asked for, so an
         # older CollHive still reads an ordinary workspace.

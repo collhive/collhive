@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -46,6 +46,7 @@ from pydantic_ai import ModelRetry
 from backend.constants import (
     ASK_USER_SECRET_PLACEHOLDER_PREFIX,
     ENVIRONMENT_SECRET_STDIN_VERSION,
+    ENVIRONMENT_STDIN_SECRETS_KEY,
     SECRET_SCRUB_MARKER,
 )
 from backend.services import turn_secrets
@@ -145,13 +146,27 @@ class SecretSwap:
             pending.extend([current.__cause__, current.__context__])
 
 
-def stdin_document(inputs: dict[str, dict[str, str]]) -> bytes:
-    """What a declared workspace tool reads on stdin: one JSON object, UTF-8."""
-    return json.dumps(
-        {"collhive_stdin": ENVIRONMENT_SECRET_STDIN_VERSION, "inputs": inputs},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
+def stdin_document(
+    inputs: dict[str, dict[str, str]], secrets: Mapping[str, str] | None = None
+) -> bytes:
+    """What a declared workspace tool reads on stdin: one JSON object, UTF-8. *secrets*: the
+    values of the workspace's secret settings (``{"NAME": "value"}``), present only when it
+    declares some that are set."""
+    document: dict[str, Any] = {
+        "collhive_stdin": ENVIRONMENT_SECRET_STDIN_VERSION,
+        "inputs": inputs,
+    }
+    if secrets:
+        document[ENVIRONMENT_STDIN_SECRETS_KEY] = dict(secrets)
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def with_secrets(stdin: bytes | None, secrets: Mapping[str, str]) -> bytes:
+    """The call's stdin with the workspace's secret settings added under ``"secrets"`` (the same
+    object that carries the secret inputs, never a second channel); *stdin* None: a document with
+    no inputs."""
+    inputs = json.loads(stdin).get("inputs", {}) if stdin else {}
+    return stdin_document(inputs, secrets)
 
 
 def no_swap(arguments: dict[str, Any]) -> SecretSwap:

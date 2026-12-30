@@ -182,6 +182,9 @@ import type {
   ServiceTryLive,
   ServiceTryRequest,
   ServiceTryResponse,
+  SettingSecretStatus,
+  SettingsPatch,
+  SettingsResponse,
   SetupLinkResult,
   SingleOpDiscoverRequest,
   SkillCreate,
@@ -1031,6 +1034,42 @@ export function createClient(config: ClientConfig) {
         http(
           "DELETE",
           `/api/admin/tools/services/${serviceId}/secrets/${encodeURIComponent(name)}`
+        ),
+
+      // The settings a workspace ("environments") or a service ("services") declares: each
+      // value and state. A secret is only ever "set" or not; its value is never returned.
+      getDefinitionSettings: (
+        kind: "environments" | "services",
+        id: string
+      ): Promise<SettingsResponse> => http("GET", `/api/admin/tools/${kind}/${id}/settings`),
+
+      // Sets ordinary settings (a null value resets one to its default) and dismisses the
+      // notices of an update's resets.
+      patchDefinitionSettings: (
+        kind: "environments" | "services",
+        id: string,
+        body: SettingsPatch
+      ): Promise<SettingsResponse> =>
+        http("PATCH", `/api/admin/tools/${kind}/${id}/settings`, { body }),
+
+      setDefinitionSecret: (
+        kind: "environments" | "services",
+        id: string,
+        name: string,
+        value: string
+      ): Promise<SettingSecretStatus> =>
+        http("PUT", `/api/admin/tools/${kind}/${id}/settings/secrets/${encodeURIComponent(name)}`, {
+          body: { value },
+        }),
+
+      clearDefinitionSecret: (
+        kind: "environments" | "services",
+        id: string,
+        name: string
+      ): Promise<void> =>
+        http(
+          "DELETE",
+          `/api/admin/tools/${kind}/${id}/settings/secrets/${encodeURIComponent(name)}`
         ),
 
       // Try it's live view: mint the call id and access handle BEFORE the run (which

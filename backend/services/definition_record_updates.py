@@ -36,10 +36,12 @@ from backend.constants import (
     SERVICE_DAEMONS_MIN_CONTEXT_API,
     SERVICE_FILES_MIN_CONTEXT_API,
     SERVICE_HELPERS_MIN_CONTEXT_API,
+    SERVICE_SETTINGS_MIN_CONTEXT_API,
     SERVICE_STREAM_MIN_CONTEXT_API,
     WORKSPACE_DAEMONS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_HELPERS_MIN_DEFINITION_SCHEMA,
     WORKSPACE_LIVE_VIEW_MIN_DEFINITION_SCHEMA,
+    WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA,
     EnvironmentGpu,
 )
 from backend.db.constants import (
@@ -504,6 +506,41 @@ def _daemons_after(
     return current.daemons
 
 
+def _settings_stated(definition: ServiceDefinition | WorkspaceDefinition) -> bool:
+    """Whether the definition speaks for the settings: it declares some, or is of a version that
+    knows them (workspace schema 7, context API 8; then no list means none declared)."""
+    if definition.settings is not None:
+        return True
+    if isinstance(definition, WorkspaceDefinition):
+        return definition.requires.definition_schema >= WORKSPACE_SETTINGS_MIN_DEFINITION_SCHEMA
+    declared = definition.requires.context_api
+    return declared is not None and declared >= SERVICE_SETTINGS_MIN_CONTEXT_API
+
+
+def _settings_text(settings: list[Any] | None) -> str:
+    if not settings:
+        return "none"
+    return "; ".join(
+        f"{s.name} ({s.type}{', required' if getattr(s, 'required', False) else ''})"
+        for s in settings
+    )
+
+
+def _settings_changes(current: Any, definition: Any) -> list[Any]:
+    """The settings declaration difference, a change of the DRAFT (of the record, for a
+    workspace): the admin's values are kept by name, one that no longer fits goes back to its
+    default and a setting that is new and required needs setting up."""
+    if not _settings_stated(definition):
+        return []
+    change = _change(
+        "settings",
+        "Settings",
+        _settings_text(list(current.settings)),
+        _settings_text(list(definition.settings or [])),
+    )
+    return [change] if change is not None else []
+
+
 def _stream_stated(definition: ServiceDefinition) -> bool:
     """Whether the definition speaks for the live view: it has a ``stream`` block, or is of a
     version that knows it (context API 4 or more; then no block means no live view)."""
@@ -883,6 +920,7 @@ async def _service_preview(view: _ServiceView) -> DefinitionUpdatePreview:
             current, _helpers_after(current, definition, _service_helpers_stated(definition))
         )
         + _daemon_changes(current, definition)
+        + _settings_changes(current, definition)
         + _stream_changes(current, definition),
         setting_changes=_setting_changes(
             current, definition, view.allowlist, view.auth_type, view.network_access
@@ -960,6 +998,8 @@ async def apply_service_update(
             if _daemons_stated(definition)
             else {}
         ),
+        # The settings declaration likewise: replaced by the definition's, the values kept by name.
+        **({"settings": list(definition.settings or [])} if _settings_stated(definition) else {}),
         # The live view's tools likewise (with the definition's own statement about daemons, which
         # the save's daemon rule needs; an update never revokes one).
         **(
@@ -1182,6 +1222,7 @@ def _workspace_preview(view: _WorkspaceView) -> DefinitionUpdatePreview:
                 else []
             ),
             *_workspace_daemon_changes(current, definition),
+            *_settings_changes(current, definition),
             *_site_list_changes(current, definition),
             *_tool_changes(current, definition),
         ],
@@ -1226,6 +1267,7 @@ async def apply_workspace_update(
         ),
         # The daemons likewise (schema 4 or more, or it lists some), else the record's own stay.
         **({"daemons": list(d.daemons or [])} if _workspace_daemons_stated(d) else {}),
+        **({"settings": list(d.settings or [])} if _settings_stated(d) else {}),
         internet_access=d.internet_access,
         # The admin's site list is kept, whatever the definition suggests (see
         # `suggested_network_allowlist` of the answer), except when internet access turns off (the
