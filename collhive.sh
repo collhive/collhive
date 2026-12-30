@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # CollHive — the one host script, shipped as a release asset: `collhive.sh install` sets up
-# a fresh deployment, `collhive.sh update` upgrades a running one. (The older `update.sh`
-# is now a few-line stand-in that runs `collhive.sh update`.)
+# a fresh deployment, `collhive.sh update` upgrades a running one.
 #
 #   collhive.sh install [options]   # the wizard: checks the machine, asks a few questions,
 #                                   # writes .env, starts the stack (see "collhive.sh --help")
@@ -32,9 +31,15 @@
 #   ./collhive.sh update --yes          # never ask (see "interactive" below)
 #
 # `update` is interactive when stdin and stdout are both terminals (and neither --yes nor
-# --dry-run is given): it shows the running and the target version and the release notes,
-# asks to confirm, and offers each setting the release added to env.example. Without a
-# terminal (cron, CI, a pipe), or with --yes or --dry-run, it runs exactly as it always did.
+# --dry-run is given): it shows the running and the target version and a link to the release
+# notes, asks to confirm, and offers each setting the release added to env.example. Without a
+# terminal (cron, CI, a pipe), or with --yes or --dry-run, it asks nothing.
+#
+# Output: one short line per step on the terminal. The full output (every command, Compose's
+# own output, every health poll) goes to logs/update-<timestamp>.log (install-<timestamp>.log
+# for `install`) in the install folder, mode 0600, whose path is the last line printed;
+# --verbose prints it all to the terminal too. A --dry-run writes no log and prints every
+# command it would run.
 #
 # See DEPLOYMENT.md "Upgrading a running deployment" for the full walkthrough and
 # "What collhive.sh update does" for a step-by-step of exactly what this runs.
@@ -66,7 +71,7 @@ COMPOSE_OVERRIDE_FILE="docker-compose.override.yml"
 # as the filename this script normalises whatever GitHub actually calls it to (see
 # ENV_EXAMPLE_ASSET_CANDIDATES below).
 ENV_EXAMPLE="env.example"
-ASSET_NAMES=(docker-compose.yml Caddyfile env.example update.sh)
+ASSET_NAMES=(docker-compose.yml Caddyfile env.example)
 # Taken when the release carries it, skipped with a log line when it doesn't: a release that
 # predates collhive.sh (an `update --allow-downgrade` to an old version) has no such asset.
 OPTIONAL_ASSET_NAMES=(collhive.sh)
@@ -104,7 +109,7 @@ MIN_COMPOSE_VERSION="2.20.0"
 # names, in order, against the live release. Order matters: the first one found wins.
 ENV_EXAMPLE_ASSET_CANDIDATES=(env.example default.env.example .env.example)
 
-# The record of what update.sh itself last installed as Caddyfile — the baseline the
+# The record of what collhive.sh itself last installed as Caddyfile — the baseline the
 # customisation guard diffs the operator's current Caddyfile against when it exists (see
 # caddyfile_is_customised). Dotfile, deployment-local, never shipped by a release.
 CADDYFILE_SIDECAR=".caddyfile-installed-by-update.sh"
@@ -150,7 +155,7 @@ POSTGRES_STARTED_FOR_BACKUP=false
 # try a plain `sudo` after `sudo -n` (which never prompts) failed. Always false for `update`,
 # which must never block waiting for a password.
 SUDO_INTERACTIVE=false
-# Interactive `update` (see interactive_update_begin): the target release's metadata it
+# Interactive `update` (see read_release_notes): the target release's metadata it
 # already fetched for the notes, whether the assets were already downloaded, and whether the
 # new-settings step already covered env.example's new keys (so install_assets does not warn
 # about them a second time).
@@ -160,10 +165,273 @@ NEW_SETTINGS_OFFERED=false
 # `install` sets this: it never goes on without a SHA256SUMS to check against.
 REQUIRE_CHECKSUMS=false
 
-log() { printf '[collhive] %s\n' "$*" >&2; }
-die() { printf '[collhive] ERROR: %s\n' "$*" >&2; exit 1; }
+# --- output: what the operator sees, and what goes to the log file ---------------------------
+#
+# The terminal gets one short line per step. Everything else -- the commands run, Compose's own
+# output, every poll -- goes to logs/<command>-<timestamp>.log in the install folder, or to the
+# terminal too with --verbose. File descriptors 3 and 4 are the terminal's stdout and stderr,
+# kept aside before stdout and stderr are pointed at the log.
+#
+#   say / say_err  a line the operator sees (and the log keeps)
+#   log            detail: the log only (the terminal too with --verbose or --dry-run)
+#   warn           a short "!" line on the terminal, the full text in the log
+#   step_begin / step_ok / step_fail / step_tick   a step's one line; on a terminal it
+#                  updates in place with the elapsed seconds, without one it prints a
+#                  plain line at most every PROGRESS_INTERVAL_SECONDS
+exec 3>&1 4>&2
+
+VERBOSE=false
+# QUIET: the terminal shows steps only (no --verbose, no --dry-run). SPLIT: stdout and stderr
+# are the log file. LOG_BUFFERING: the log file is not open yet (install, before its folder
+# exists), so log lines wait in LOG_BUFFER.
+QUIET=false
+SPLIT=false
+LOG_BUFFERING=false
+LOG_BUFFER=""
+LOG_FILE=""
+# Set when a run leaves nothing worth keeping (nothing to do, declined, a precondition).
+LOG_DISCARD=false
+TEE_PID=""
+IS_TTY=false
+if [[ -t 1 && "${TERM:-}" != "dumb" ]]; then IS_TTY=true; fi
+# A plain progress line at most this often, where there is no terminal to update in place.
+PROGRESS_INTERVAL_SECONDS="${PROGRESS_INTERVAL_SECONDS:-30}"
+STEP_LABEL=""
+STEP_T0=0
+STEP_LAST=0
+STEP_PAINTED=-1
+STEP_SHOWN=false
+
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) SYM_OK="✓"; SYM_ARROW="→"; SYM_DOTS="…" ;;
+  *) SYM_OK="[ok]"; SYM_ARROW="->"; SYM_DOTS="..." ;;
+esac
+
+# A line for the log only: the file when it is stdout, else the buffer waiting for it.
+_log_only() {
+  if $SPLIT; then
+    printf '%s\n' "$1"
+  elif $LOG_BUFFERING; then
+    LOG_BUFFER+="$1"$'\n'
+  fi
+}
+
+log() {
+  local line="[collhive] $*"
+  if $QUIET; then
+    _log_only "$line"
+  else
+    printf '%s\n' "$line" >&2
+    if $LOG_BUFFERING; then LOG_BUFFER+="$line"$'\n'; fi
+  fi
+}
+
+# Clears a step's in-place line before something else is printed over it.
+_step_unpaint() {
+  if $STEP_SHOWN; then
+    printf '\r\033[K' >&3
+    STEP_PAINTED=-1
+  fi
+}
+
+# Text for the log (the terminal too with --verbose or --dry-run), without a prefix.
+_detail() {
+  if $QUIET; then _log_only "$1"; else printf '%s\n' "$1" >&2; fi
+}
+
+# A line the operator sees on stdout. $*: the text, printed as is.
+say() {
+  if $QUIET; then
+    _step_unpaint
+    printf '%s\n' "$*" >&3
+    _log_only "$*"
+  else
+    printf '%s\n' "$*"
+    if $LOG_BUFFERING; then LOG_BUFFER+="$*"$'\n'; fi
+  fi
+}
+
+# Reads stdin and says it.
+_say_stdin() {
+  local text
+  text=$(cat)
+  if [[ -n "$text" ]]; then say "$text"; fi
+}
+
+die() {
+  local line="[collhive] ERROR: $*"
+  if $QUIET; then
+    _log_only "$line"
+    _step_unpaint
+    printf '%s\n' "$line" >&4
+  else
+    printf '%s\n' "$line" >&2
+  fi
+  exit 1
+}
+
+# An error line that does not end the run (the caller returns failure itself).
+say_err() {
+  local line="[collhive] ERROR: $*"
+  if $QUIET; then
+    _log_only "$line"
+    _step_unpaint
+    printf '%s\n' "$line" >&4
+  else
+    printf '%s\n' "$line" >&2
+  fi
+}
+
+# warn SHORT [LONG]: SHORT is the one line the terminal shows, LONG the full text for the log
+# (and for --verbose and --dry-run, which show the log's text).
+warn() {
+  local short="$1" long="${2:-$1}"
+  log "WARNING: $long"
+  if $QUIET; then
+    _step_unpaint
+    printf '  ! %s\n' "$short" >&3
+  fi
+}
+
 # Every line a --dry-run would otherwise print as it previews a step goes through this.
 dryrun_note() { printf '[dry-run] %s\n' "$*"; }
+
+# --- steps ------------------------------------------------------------------------------------
+
+_step_suffix() {
+  local el=$((SECONDS - STEP_T0))
+  if ((el >= 2)); then printf ' (%d s)' "$el"; fi
+}
+
+step_begin() {
+  STEP_LABEL="$1"
+  STEP_T0=$SECONDS
+  STEP_LAST=$SECONDS
+  STEP_PAINTED=-1
+  STEP_SHOWN=false
+  if $DRY_RUN; then return 0; fi
+  log "$1"
+  step_tick
+}
+
+# Called from a wait loop or while a command runs: repaints the one in-place line on a terminal
+# (once a second), or prints a plain line at most every PROGRESS_INTERVAL_SECONDS without one.
+step_tick() {
+  [[ -n "$STEP_LABEL" ]] || return 0
+  $QUIET || return 0
+  local el=$((SECONDS - STEP_T0))
+  if $IS_TTY; then
+    if ((el != STEP_PAINTED)); then
+      printf '\r\033[K  %s %s (%d s)' "$SYM_DOTS" "$STEP_LABEL" "$el" >&3
+      STEP_PAINTED=$el
+      STEP_SHOWN=true
+    fi
+  elif ((SECONDS - STEP_LAST >= PROGRESS_INTERVAL_SECONDS)); then
+    printf '  %s %s (%d s)\n' "$SYM_DOTS" "$STEP_LABEL" "$el" >&3
+    _log_only "  $SYM_DOTS $STEP_LABEL ($el s)"
+    STEP_LAST=$SECONDS
+  fi
+}
+
+# The step is done. $1: the line to show (default: the step's own label).
+step_ok() {
+  local msg="${1:-$STEP_LABEL}"
+  if $DRY_RUN; then return 0; fi
+  say "  $SYM_OK $msg$(_step_suffix)"
+  STEP_LABEL=""
+  STEP_SHOWN=false
+}
+
+# The step failed: the in-place line is cleared so the error reads cleanly.
+step_fail() {
+  _step_unpaint
+  STEP_LABEL=""
+  STEP_SHOWN=false
+}
+
+# A step that was left out on purpose.
+step_skip() {
+  if $DRY_RUN; then return 0; fi
+  say "  - $1"
+}
+
+# Runs a command in the background so the step's line keeps counting while it works; the
+# command's own output goes to the log. Only for commands that change no variable of this
+# shell (a pull, an up, a dump): it runs in a subshell. Plain foreground without --verbose's
+# or --dry-run's terminal, where the command's output is wanted anyway.
+_with_progress() {
+  if ! $QUIET; then
+    "$@"
+    return
+  fi
+  local pid rc=0
+  "$@" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    step_tick
+    sleep 0.2
+  done
+  wait "$pid" || rc=$?
+  return "$rc"
+}
+
+# --- the log file -----------------------------------------------------------------------------
+
+# Opens logs/<kind>-<stamp>.log under $2 (a folder that exists), mode 0600, writes what was
+# buffered before it existed, and points stdout and stderr at it (through tee with --verbose).
+# Not for --dry-run, which touches nothing. A log that cannot be written is not fatal: the
+# run goes on with everything on the terminal.
+_log_open() {
+  local kind="$1" dir="$2/logs" file
+  if $DRY_RUN; then return 0; fi
+  file="$dir/$kind-${STAMP:-$(date +%Y%m%d-%H%M%S)}.log"
+  if [[ -e "$file" ]]; then file="$dir/$kind-${STAMP:-x}-$$.log"; fi
+  if ! { mkdir -p "$dir" && ( umask 077; : > "$file" ) && chmod 0600 "$file"; } 2>/dev/null; then
+    printf '  ! Could not write a log file in %s -- showing everything here instead.\n' "$dir" >&3
+    QUIET=false
+    return 0
+  fi
+  LOG_FILE="$file"
+  {
+    printf '[collhive] collhive.sh %s (%s), %s\n' "$kind" "$COLLHIVE_SH_VERSION" "$(date '+%Y-%m-%d %H:%M:%S %z')"
+    printf '%s' "$LOG_BUFFER"
+  } >> "$LOG_FILE"
+  LOG_BUFFER=""
+  LOG_BUFFERING=false
+  if $VERBOSE; then
+    exec > >(tee -a "$LOG_FILE") 2>&1
+    TEE_PID=$!
+  else
+    exec >> "$LOG_FILE" 2>&1
+    SPLIT=true
+  fi
+}
+
+# Points stdout and stderr back at the terminal (waiting for tee to flush), after which
+# nothing more is written to the log.
+_log_close_output() {
+  if [[ -n "$TEE_PID" || "$SPLIT" == true ]]; then
+    exec 1>&3 2>&4
+    if [[ -n "$TEE_PID" ]]; then wait "$TEE_PID" 2>/dev/null || true; fi
+  fi
+  TEE_PID=""
+  SPLIT=false
+  QUIET=false
+}
+
+# At exit: the output is the terminal's again, and the last line names the log file -- except
+# for a run that did nothing worth a log.
+_log_finish() {
+  _step_unpaint
+  _log_close_output
+  [[ -n "$LOG_FILE" ]] || return 0
+  if $LOG_DISCARD; then
+    rm -f "$LOG_FILE"
+    rmdir "$(dirname "$LOG_FILE")" 2>/dev/null || true
+    return 0
+  fi
+  printf 'Log: %s\n' "$LOG_FILE"
+}
 
 # Every wait loop's own *_POLL_INTERVAL_SECONDS constant is passed straight to `sleep`
 # inside a `while` whose exit condition is time-based, never attempt-counted -- a 0 (or
@@ -209,6 +477,7 @@ run() {
   if $DRY_RUN; then
     dryrun_note "$desc"
   else
+    log "\$ $desc"
     "$@"
   fi
 }
@@ -256,7 +525,7 @@ verify_profile_services() {
     done
   done
   if ((${#missing[@]})); then
-    log "ERROR: these services of an enabled compose profile are not running after the update: ${missing[*]} (COMPOSE_PROFILES=$(compose_profiles | paste -sd, -))."
+    say_err "these services of an enabled compose profile are not running after the update: ${missing[*]} (COMPOSE_PROFILES=$(compose_profiles | paste -sd, -))."
     return 1
   fi
 }
@@ -290,41 +559,84 @@ BLOB_GID=10001
 # entrypoint's own writability check then fails on the very first `up -d`
 # (or the first upgrade that introduces the mount) with a crash loop.
 #
-# Tries plain `chown` first (this script is already root -- rare but
-# possible, e.g. inside another container), then `sudo -n` (non-interactive:
-# never blocks waiting for a password this script has no way to prompt
-# for). If BOTH fail, this function itself fails and `do_pull_and_up`
-# stops BEFORE `up -d` -- deliberately NEVER falling back to a
-# world-writable `chmod 1777` (a world-LISTABLE
-# blob root would let any local user on this host enumerate every
-# attachment owner's user id via `ls`, even though the individual files
-# stay locked down at 0600 -- a real information leak, not a hardening
-# shortcut worth taking to avoid one more manual step).
+# Runs FIRST, before the release files are downloaded and swapped and before any image is
+# pulled, so a failure here changes nothing and needs no rollback. A folder that already has
+# the right owner is left alone. Otherwise it tries plain `chown` (this script is already
+# root -- rare but possible, e.g. inside another container), then `sudo -n` (never prompts:
+# it works with a NOPASSWD rule or a cached sudo login). If both fail and there is a terminal
+# (and no --yes), it asks, then runs an interactive `sudo chown -R`; without a terminal, or on
+# no, it prints the exact command and fails. It deliberately NEVER falls back to a
+# world-writable `chmod 1777` (a world-LISTABLE blob root would let any local user on this
+# host enumerate every attachment owner's user id via `ls`, even though the individual files
+# stay locked down at 0600 -- a real information leak, not a hardening shortcut worth taking to
+# avoid one more manual step).
+#
+# On failure it prints only the problem and the command, so the caller leaves without a log
+# or a rollback block (see ensure_blob_dir_ownership_or_stop).
 _ensure_blob_dir_ownership() {
-  local blob_dir abs_dir
+  local blob_dir abs_dir want="${BLOB_UID}:${BLOB_GID}" have
   blob_dir=$(read_env_var BLOB_DATA_PATH)
   blob_dir="${blob_dir:-./data/blobs}"
   mkdir -p "$blob_dir"
   abs_dir=$(cd "$blob_dir" 2>/dev/null && pwd -P || printf '%s' "$blob_dir")
 
-  if chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir" 2>/dev/null; then
-    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} (the backend container's fixed uid/gid)."
+  have=$(stat -c %u:%g "$blob_dir" 2>/dev/null || true)
+  if [[ "$have" == "$want" ]]; then
+    log "$blob_dir is already owned by $want."
     return 0
   fi
-  if sudo -n chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir" 2>/dev/null; then
-    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} via passwordless sudo (the backend container's fixed uid/gid)."
+  if chown "$want" "$blob_dir" 2>/dev/null; then
+    step_done_line "Set the owner of the attachments folder ($blob_dir) to $want"
+    return 0
+  fi
+  if sudo -n chown "$want" "$blob_dir" 2>/dev/null; then
+    step_done_line "Set the owner of the attachments folder ($blob_dir) to $want, using sudo (it needed no password)"
     return 0
   fi
 
-  if $SUDO_INTERACTIVE && sudo chown "${BLOB_UID}:${BLOB_GID}" "$blob_dir"; then
-    log "Set ownership of $blob_dir to ${BLOB_UID}:${BLOB_GID} via sudo (the backend container's fixed uid/gid)."
-    return 0
+  # A terminal to ask on: install already told the operator that sudo may ask for a password
+  # (SUDO_INTERACTIVE); update asks the question itself, and never with --yes.
+  local may_sudo=false
+  if $SUDO_INTERACTIVE; then
+    may_sudo=true
+  elif ! $YES && ! $NON_INTERACTIVE && ! $DRY_RUN && { : <"$PROMPT_TTY"; } 2>/dev/null; then
+    if _ask_yes_no "The attachments folder must be owned by the backend's user (${want}). Run \`sudo chown -R ${want} ${abs_dir}\` now?" no; then
+      may_sudo=true
+    fi
+  fi
+  if $may_sudo; then
+    if sudo chown -R "$want" "$blob_dir"; then
+      step_done_line "Set the owner of the attachments folder ($blob_dir) to $want, using sudo (you approved it)"
+      return 0
+    fi
   fi
 
-  log "ERROR: $blob_dir is not owned by ${BLOB_UID}:${BLOB_GID} (the backend's fixed, non-root uid/gid) and this script could not fix it itself -- plain chown failed (not root) and passwordless sudo isn't available either. Refusing to start the stack with the wrong owner rather than falling back to a world-writable directory."
-  log "Run this yourself, then re-run $0 update:"
-  log "  sudo chown -R ${BLOB_UID}:${BLOB_GID} $abs_dir"
+  log "$blob_dir is not owned by $want and this script could not fix it: plain chown failed (not root) and sudo is not available without a password. Refusing to start the stack with the wrong owner rather than falling back to a world-writable directory."
+  say_err "The attachments folder $abs_dir must be owned by the backend's user ($want), and this script could not set that itself."
+  say "Run this, then try again:"
+  say "  sudo chown -R ${want} ${abs_dir}"
   return 1
+}
+
+# A finished line that is not a step of its own (nothing was waited for).
+step_done_line() {
+  log "$1"
+  if $DRY_RUN; then return 0; fi
+  say "  $SYM_OK $1"
+}
+
+# The first thing that can fail without the stack having changed: stops the run (exit 1, no log
+# kept, no rollback block) when the attachments folder's owner cannot be fixed. In a dry run it
+# shows the step.
+ensure_blob_dir_ownership_or_stop() {
+  if $DRY_RUN; then
+    dryrun_note "mkdir -p \${BLOB_DATA_PATH:-./data/blobs} && chown ${BLOB_UID}:${BLOB_GID} (sudo -n as a fallback; with a terminal it asks before an interactive 'sudo chown -R'; stops here if all fail)"
+    return 0
+  fi
+  if ! _ensure_blob_dir_ownership; then
+    LOG_DISCARD=true
+    exit 1
+  fi
 }
 
 usage_update() {
@@ -347,6 +659,11 @@ Options:
   --dry-run            Print every command this would run, without running it.
   --yes                Never ask. In a terminal this runs as it would without one: no
                         questions, the defaults, no new settings added to .env.
+  --verbose, -v         Print everything to the terminal as well (the commands, Compose's
+                        own output, every health poll). By default the terminal shows one
+                        line per step, and the full output goes to
+                        logs/update-<timestamp>.log in this folder (mode 0600), whose path
+                        is the last line printed.
   --force              Reinstall even if already on the target version.
   --allow-downgrade    Allow installing a version OLDER than what's currently running
                         (refused by default — migrations only ever run forward, so an
@@ -361,11 +678,11 @@ Options:
                         correct.
   --strict-probe        After a healthy backend, fail the update (and roll back) if either
                         hostname isn't reachable through Caddy. Off by default: that probe
-                        is advisory only, since the host running update.sh often can't reach
+                        is advisory only, since the host running this script often can't reach
                         its own public hostname (no NAT hairpinning, split-horizon DNS) even
                         when everything is actually fine.
   --assets-dir DIR      Skip GitHub entirely; take docker-compose.yml, Caddyfile,
-                        env.example, update.sh and collhive.sh from this directory instead, and skip
+                        env.example and collhive.sh from this directory instead, and skip
                         `docker compose pull` (the referenced images are assumed already
                         present locally). Requires an explicit version argument — there is
                         no release to resolve "latest"/"--qa" against. (offline / CI)
@@ -373,9 +690,9 @@ Options:
 
 Interactive mode:
   With a terminal on both stdin and stdout (and neither --yes nor --dry-run), the update
-  first shows the running and the target version and the release notes, asks "Update to
-  X?", and offers each setting the release added to env.example that .env lacks (Enter
-  keeps the default). Any other run -- cron, CI, a pipe, --yes, --dry-run -- asks nothing.
+  first shows the running and the target version and a link to the release notes, asks
+  "Update to X?", and offers each setting the release added to env.example that .env lacks
+  (Enter keeps the default). Any other run -- cron, CI, a pipe, --yes, --dry-run -- asks nothing.
 
 GitHub:
   The repository and its releases are public: this script needs no GitHub account, token
@@ -396,6 +713,7 @@ parse_update_args() {
       --allow-downgrade) ALLOW_DOWNGRADE=true; shift ;;
       --accept-caddyfile) ACCEPT_CADDYFILE=true; shift ;;
       --strict-probe) STRICT_PROBE=true; shift ;;
+      --verbose|-v) VERBOSE=true; shift ;;
       --assets-dir)
         [[ $# -ge 2 ]] || die "--assets-dir requires a value"
         ASSETS_DIR="$2"
@@ -418,7 +736,7 @@ parse_update_args() {
     die "--qa and an explicit version are mutually exclusive."
   fi
   if [[ -n "$ASSETS_DIR" && -z "$VERSION_ARG" ]]; then
-    die "--assets-dir requires an explicit version argument (e.g. './update.sh 9.9.9 --assets-dir DIR') -- there is no GitHub release to resolve \"latest\"/\"--qa\" against."
+    die "--assets-dir requires an explicit version argument (e.g. './collhive.sh update 9.9.9 --assets-dir DIR') -- there is no GitHub release to resolve \"latest\"/\"--qa\" against."
   fi
 }
 
@@ -640,6 +958,7 @@ wait_for_postgres_health() {
     health=$(compose ps --format '{{.Health}}' postgres 2>/dev/null | head -n1 || true)
     log "[$((SECONDS - start))s/${POSTGRES_START_MAX_SECONDS}s] postgres health: ${health:-<none>}"
     [[ "$health" == "healthy" ]] && return 0
+    step_tick
     sleep "$POSTGRES_START_POLL_INTERVAL_SECONDS"
   done
   return 1
@@ -671,6 +990,7 @@ do_backup() {
   local postgres_state="$1" dir
   dir="backups/pre-update-${STAMP}"
   BACKUP_DIR="$dir"
+  step_begin "Backing up the database"
 
   # An external-Postgres topology (DATABASE_URL pointed elsewhere -- see
   # DEPLOYMENT.md) has no postgres service in the compose file at all -- don't try to
@@ -701,7 +1021,7 @@ do_backup() {
   fi
 
   run "mkdir -p $dir" -- mkdir -p "$dir"
-  run "docker compose -f $COMPOSE_FILE exec -T postgres pg_dump ... > $dir/collhive.dump (via a .tmp + rename)" -- _pg_dump_to "$dir/collhive.dump"
+  run "docker compose -f $COMPOSE_FILE exec -T postgres pg_dump ... > $dir/collhive.dump (via a .tmp + rename)" -- _with_progress _pg_dump_to "$dir/collhive.dump"
 
   # Reminder, not a copy: PGCRYPTO_KEY / MESSAGE_ENCRYPTION_KEY are what make this dump
   # meaningful (see DEPLOYMENT.md "Backups") -- this script deliberately does not copy
@@ -710,6 +1030,7 @@ do_backup() {
     dryrun_note "reminder: $dir/collhive.dump is only restorable with the SAME PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY currently in .env -- back those up separately (not copied by this script; see DEPLOYMENT.md 'Backups')"
   else
     log "Wrote $dir/collhive.dump"
+    step_ok "Backed up the database ($dir/collhive.dump)"
     log "REMINDER: this dump is only restorable with the SAME PGCRYPTO_KEY / MESSAGE_ENCRYPTION_KEY currently in .env -- back those up separately (not copied here; see DEPLOYMENT.md 'Backups')."
   fi
 
@@ -740,7 +1061,8 @@ verify_asset_checksums() {
     if $REQUIRE_CHECKSUMS || [[ -f "$dir/collhive.sh" ]]; then
       die "This release publishes no $CHECKSUMS_FILE -- refusing to use files that cannot be verified. (Only a release that predates collhive.sh may lack it.)"
     fi
-    log "WARNING: this release publishes no $CHECKSUMS_FILE (it predates it) -- the downloaded files were NOT verified."
+    warn "This release publishes no $CHECKSUMS_FILE (it predates it): the downloaded files were NOT verified." \
+      "this release publishes no $CHECKSUMS_FILE (it predates it) -- the downloaded files were NOT verified."
     return 0
   fi
   : > "$checks"
@@ -758,7 +1080,7 @@ verify_asset_checksums() {
   log "Verified $count files against $CHECKSUMS_FILE."
 }
 
-# Downloads/copies docker-compose.yml, Caddyfile, env.example, update.sh (and collhive.sh,
+# Downloads/copies docker-compose.yml, Caddyfile, env.example (and collhive.sh,
 # when the release carries it) and the release's SHA256SUMS into $1, then verifies them.
 # Assets are looked up by name in the release's metadata and downloaded from each one's
 # public `browser_download_url`; a name the release does not carry is caught by the
@@ -792,7 +1114,7 @@ fetch_assets() {
   if $DRY_RUN; then
     dryrun_note "curl -sS -L --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag"
     dryrun_note "# then, for each asset's public 'browser_download_url': curl -fsSL --connect-timeout 10 --max-time 300 -o $dest/<name> <browser_download_url>"
-    dryrun_note "verify docker-compose.yml, Caddyfile and update.sh actually landed, and find whichever of ${ENV_EXAMPLE_ASSET_CANDIDATES[*]} this release actually shipped for env.example (GitHub renames a leading-dot asset name on upload)"
+    dryrun_note "verify docker-compose.yml, and Caddyfile actually landed, and find whichever of ${ENV_EXAMPLE_ASSET_CANDIDATES[*]} this release actually shipped for env.example (GitHub renames a leading-dot asset name on upload)"
     dryrun_note "download $CHECKSUMS_FILE and check every asset against it with sha256sum -c (a release without one is used with a warning)"
     return
   fi
@@ -805,7 +1127,7 @@ fetch_assets() {
     release_json=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag") \
       || github_api_die $? "Failed to fetch release $tag metadata from the GitHub API."
   fi
-  for name in docker-compose.yml Caddyfile update.sh; do
+  for name in docker-compose.yml Caddyfile; do
     asset_url=$(printf '%s' "$release_json" | jq -r --arg n "$name" '.assets[] | select(.name==$n) | .browser_download_url')
     [[ -n "$asset_url" && "$asset_url" != "null" ]] || die "Release $tag has no asset named $name."
     curl -fsSL --connect-timeout 10 --max-time 300 -o "$dest/$name" "$asset_url" \
@@ -834,7 +1156,7 @@ fetch_assets() {
 
   # Verify what actually landed.
   local f
-  for f in docker-compose.yml Caddyfile update.sh; do
+  for f in docker-compose.yml Caddyfile; do
     [[ -f "$dest/$f" ]] || die "Release $tag did not provide $f (asset missing or renamed)."
   done
   if [[ ! -f "$dest/$ENV_EXAMPLE" ]]; then
@@ -918,12 +1240,19 @@ fetch_release_caddyfile() {
 # Warn about any KEY= present in the new env.example but absent from the current .env.
 # Never touches .env itself -- informational only.
 warn_new_env_keys() {
-  local example="$1" key
+  local example="$1" key missing=()
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
-    grep -q "^${key}=" .env 2>/dev/null \
-      || log "New variable in this release's env.example, not present in .env: $key (see $example for its default)"
+    if ! grep -q "^${key}=" .env 2>/dev/null; then
+      log "New variable in this release's env.example, not present in .env: $key (see $example for its default)"
+      missing+=("$key")
+    fi
   done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$example" | sed 's/=$//')
+  if ((${#missing[@]})); then
+    local list
+    list=$(printf '%s, ' "${missing[@]}")
+    warn "New settings in this release that .env does not have (their defaults apply): ${list%, }. See env.example."
+  fi
 }
 
 # --- interactive update -----------------------------------------------------------------------
@@ -970,27 +1299,55 @@ _needs_env_quoting() {
   [[ "$1" =~ ^[[:space:]]|[[:space:]]$|[[:space:]]#|\$ ]]
 }
 
-# Shows the running and the target version and the target release's notes (the first 40
-# lines of its GitHub release body), then asks "Update to X?". Before any change.
-interactive_update_begin() {
-  local current="$1" notes=""
+# The release's page, shown instead of its notes.
+_release_url() {
+  printf 'https://github.com/%s/releases/tag/v%s' "$GITHUB_REPO" "$1"
+}
+
+# One line out of a release's notes (its GitHub body): the first line that says something, its
+# markdown marks removed, cut to 100 characters.
+_notes_summary() {
+  local line
+  line=$(printf '%s\n' "$1" | sed -E 's/\r$//; /^[[:space:]]*(#|$)/d; s/^[[:space:]]*([-*+]|[0-9]+\.)[[:space:]]+//; s/\*\*//g; s/`//g' | head -n1)
+  if ((${#line} > 100)); then line="${line:0:99}${SYM_DOTS}"; fi
+  printf '%s' "$line"
+}
+
+# What the update is about to do, in the terms of the header line: the running and the target
+# version once, a one-line summary of the release's notes and a link to them.
+print_update_header() {
+  local current="$1" target_display="$2" summary="${3:-}" qa=""
+  if $QA_MODE; then qa=" (QA)"; fi
+  say "CollHive update: $current $SYM_ARROW $target_display$qa"
+  if [[ -n "$summary" ]]; then say "  $summary"; fi
+  if [[ -n "$TARGET_VERSION" && -z "$ASSETS_DIR" ]]; then
+    say "  Release notes: $(_release_url "$TARGET_VERSION")"
+  fi
+}
+
+# Interactive mode: reads the target release's notes (the release's metadata is kept for
+# fetch_assets) and sets RELEASE_SUMMARY, the one line the header shows.
+RELEASE_SUMMARY=""
+read_release_notes() {
+  local notes=""
+  RELEASE_SUMMARY=""
   if [[ -n "$ASSETS_DIR" ]]; then
-    notes="(release notes are not available with --assets-dir)"
+    return 0
   elif RELEASE_JSON_CACHE=$(github_api_get "https://api.github.com/repos/$GITHUB_REPO/releases/tags/v${TARGET_VERSION}" 2>/dev/null); then
-    notes=$(printf '%s' "$RELEASE_JSON_CACHE" | jq -r '.body // ""' 2>/dev/null | head -n 40 || true)
-    [[ -n "$notes" ]] || notes="(this release has no notes)"
+    notes=$(printf '%s' "$RELEASE_JSON_CACHE" | jq -r '.body // ""' 2>/dev/null || true)
+    RELEASE_SUMMARY=$(_notes_summary "$notes")
   else
     RELEASE_JSON_CACHE=""
-    notes="(could not read the release notes from GitHub)"
+    RELEASE_SUMMARY="(could not read the release notes from GitHub)"
   fi
-  {
-    printf '\n'
-    printf '  Running:  %s\n' "$current"
-    printf '  Target:   %s\n' "$TARGET_VERSION"
-    printf '\nRelease notes for v%s (first 40 lines):\n\n%s\n\n' "$TARGET_VERSION" "$notes"
-  } >"$PROMPT_TTY"
+}
+
+# Asks "Update to X?" on the terminal. Before any change.
+confirm_update() {
+  printf '\n' >"$PROMPT_TTY"
   if ! _ask_yes_no "Update to ${TARGET_VERSION}?" no; then
-    log "Cancelled -- nothing was changed."
+    say "Cancelled -- nothing was changed."
+    LOG_DISCARD=true
     exit 0
   fi
 }
@@ -1073,11 +1430,11 @@ offer_new_settings() {
 }
 
 # Is the operator's CURRENT Caddyfile customised (e.g. `tls internal` for "Internal / no
-# public DNS") relative to what update.sh should treat as its own baseline?
+# public DNS") relative to what this script should treat as its own baseline?
 #
 #  - If $CADDYFILE_SIDECAR exists (written every time this script itself last replaced
 #    Caddyfile), compare against THAT -- fast, no network needed.
-#  - If not (this deployment has never been updated by update.sh before), NEVER default to
+#  - If not (this deployment has never been updated by collhive.sh before), NEVER default to
 #    "unchanged": fetch the CURRENTLY-INSTALLED release's own
 #    shipped Caddyfile instead (via current_version()) and compare against THAT. If it
 #    can't be resolved, treat the deployment as customised and stop -- the safe default is
@@ -1106,7 +1463,7 @@ caddyfile_is_customised() {
   fi
 
   CADDYFILE_CUSTOMISED_REASON="unresolvable"
-  log "Could not resolve the currently-installed release's own Caddyfile to compare against (${CADDYFILE_FETCH_REASON:-no baseline recorded here yet}) -- treating $CADDY_FILE as customised, out of caution."
+  say "Could not resolve the currently-installed release's own Caddyfile to compare against (${CADDYFILE_FETCH_REASON:-no baseline recorded here yet}) -- treating $CADDY_FILE as customised, out of caution."
   return 0
 }
 
@@ -1138,15 +1495,15 @@ install_assets() {
     run "cp $src/$CADDY_FILE $CADDY_FILE.new" -- cp "$src/$CADDY_FILE" "$CADDY_FILE.new"
     if [[ "$CADDYFILE_CUSTOMISED_REASON" == "unresolvable" ]]; then
       if ! $DRY_RUN; then
-        log "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
-        diff -u "$CADDY_FILE" "$src/$CADDY_FILE" || true
+        say "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
+        diff -u "$CADDY_FILE" "$src/$CADDY_FILE" | _say_stdin || true
       fi
       die "Could not determine whether $CADDY_FILE has been customised (see the message above). If you have NOT changed it by hand, re-run with --accept-caddyfile to install $CADDY_FILE.new and record it as the baseline. If you HAVE, review the diff above (and $CADDY_FILE.new) first, merge your changes into it, then re-run with --accept-caddyfile. Nothing else was changed."
     fi
-    log "Caddyfile has been customised locally (differs from what update.sh should treat as its own baseline) -- NOT overwriting it, and not touching $COMPOSE_FILE either."
+    say "Caddyfile has been customised locally (differs from what this script should treat as its own baseline) -- NOT overwriting it, and not touching $COMPOSE_FILE either."
     if ! $DRY_RUN; then
-      log "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
-      diff -u "$CADDY_FILE" "$src/$CADDY_FILE" || true
+      say "--- diff -u $CADDY_FILE $CADDY_FILE.new ---"
+      diff -u "$CADDY_FILE" "$src/$CADDY_FILE" | _say_stdin || true
       local rp_diff
       # Deliberately NOT `grep -n`: prefixing with a LINE NUMBER makes every reverse_proxy
       # line "differ" the moment an earlier line shifts the numbering (e.g. the operator's
@@ -1154,11 +1511,11 @@ install_assets() {
       # whose TEXT actually changed.
       rp_diff="$(diff <(grep 'reverse_proxy' "$CADDY_FILE") <(grep 'reverse_proxy' "$src/$CADDY_FILE") 2>/dev/null || true)"
       if [[ -n "$rp_diff" ]]; then
-        log "--- routing (reverse_proxy) lines that changed -- these are what to merge into your customisation ---"
-        printf '%s\n' "$rp_diff" >&2
+        say "--- routing (reverse_proxy) lines that changed -- these are what to merge into your customisation ---"
+        say "$rp_diff"
       fi
     fi
-    die "Caddyfile customisation detected. Merge the changes above ($CADDY_FILE.new) into your $CADDY_FILE by hand, then re-run ./update.sh -- or, once reviewed, re-run with --accept-caddyfile to install $CADDY_FILE.new directly and record it as the new baseline. Nothing else was changed."
+    die "Caddyfile customisation detected. Merge the changes above ($CADDY_FILE.new) into your $CADDY_FILE by hand, then re-run ./collhive.sh update -- or, once reviewed, re-run with --accept-caddyfile to install $CADDY_FILE.new directly and record it as the new baseline. Nothing else was changed."
   fi
 
   run "cp $COMPOSE_FILE $COMPOSE_FILE.bak.$STAMP" -- cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak.$STAMP"
@@ -1190,20 +1547,21 @@ _write_caddyfile_in_place() {
 # route it through the SAME log-tail + rollback-block failure handler as a health-check
 # failure, instead of `set -e` just killing the script mid-upgrade with no guidance.
 do_pull_and_up() {
+  local started_label="${1:-Started the new version}"
   if [[ -n "$ASSETS_DIR" ]]; then
     log "--assets-dir set: images are assumed already present locally (offline/CI) -- skipping 'docker compose pull'."
+    step_skip "Did not pull images (--assets-dir: they are taken as already present)"
   else
-    run "docker compose -f $COMPOSE_FILE pull" -- compose pull || return 1
+    step_begin "Pulling the new images"
+    run "docker compose -f $COMPOSE_FILE pull" -- _with_progress compose pull || return 1
+    step_ok "Pulled the new images"
   fi
-  # Create+chown BLOB_DATA_PATH BEFORE
-  # `up -d` -- the FIRST upgrade that introduces this mount is exactly the
-  # moment Compose would otherwise create it root-owned and the backend's
-  # own entrypoint check would crash-loop on it. Stops HERE, before
-  # touching compose at all, if ownership could not be fixed (no chmod-1777
-  # fallback -- see _ensure_blob_dir_ownership).
-  run "mkdir -p \${BLOB_DATA_PATH:-./data/blobs} && chown ${BLOB_UID}:${BLOB_GID} (sudo -n as a fallback; stops here if both fail)" -- _ensure_blob_dir_ownership || return 1
-  run "docker compose -f $COMPOSE_FILE up -d --remove-orphans" -- compose up -d --remove-orphans || return 1
+  # The attachments folder's owner was checked and fixed before anything was downloaded or
+  # swapped (ensure_blob_dir_ownership_or_stop), so this step cannot fail on it.
+  step_begin "Starting the new version"
+  run "docker compose -f $COMPOSE_FILE up -d --remove-orphans" -- _with_progress compose up -d --remove-orphans || return 1
   run "verify the services of the enabled compose profiles (COMPOSE_PROFILES) are running" -- verify_profile_services || return 1
+  step_ok "$started_label"
 }
 
 caddy_in_compose() {
@@ -1241,7 +1599,8 @@ apply_caddyfile_reload() {
   if compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile; then
     log "Caddy reloaded the new Caddyfile."
   else
-    log "WARNING: 'caddy reload' failed -- Caddy may still be serving the OLD Caddyfile. Restart it by hand: docker compose -f $COMPOSE_FILE restart caddy"
+    warn "'caddy reload' failed -- Caddy may still be serving the OLD Caddyfile. Restart it by hand: docker compose -f $COMPOSE_FILE restart caddy" \
+      "'caddy reload' failed -- Caddy may still be serving the OLD Caddyfile. Restart it by hand: docker compose -f $COMPOSE_FILE restart caddy"
   fi
 }
 
@@ -1292,6 +1651,7 @@ wait_for_caddy_running() {
     state=$(caddy_container_state)
     log "[$((SECONDS - start))s/${CADDY_HEALTH_MAX_SECONDS}s] caddy state: ${state:-<none>}"
     [[ "$state" == "running" ]] && return 0
+    step_tick
     sleep "$CADDY_HEALTH_POLL_INTERVAL_SECONDS"
   done
   return 1
@@ -1312,17 +1672,17 @@ wait_for_caddy_running() {
 check_caddy_after_up() {
   local caddy_state_before="$1"
   if $DRY_RUN; then
-    dryrun_note "docker compose ps --format '{{.State}}' caddy  -- polled every ${CADDY_HEALTH_POLL_INTERVAL_SECONDS}s for up to ${CADDY_HEALTH_MAX_SECONDS}s; skipped if this deployment has no caddy service, or if caddy was already stopped (deliberately) before this update; on failure, prints caddy's last 30 log lines"
+    dryrun_note "docker compose ps --format '{{.State}}' caddy  -- polled every ${CADDY_HEALTH_POLL_INTERVAL_SECONDS}s for up to ${CADDY_HEALTH_MAX_SECONDS}s; skipped if this deployment has no caddy service, or if caddy was already stopped (deliberately) before this update; on failure, prints the last 20 warnings or errors of caddy's log"
     return 0
   fi
   caddy_in_compose || return 0
   if [[ -n "$caddy_state_before" && "$caddy_state_before" != "running" ]]; then
-    log "caddy was not running before this update started (state: $caddy_state_before) -- treating that as deliberate and skipping the post-update running check."
+    warn "Caddy was not running before this update (state: $caddy_state_before); not checking it afterwards." \
+      "caddy was not running before this update started (state: $caddy_state_before) -- treating that as deliberate and skipping the post-update running check."
     return 0
   fi
   wait_for_caddy_running && return 0
-  log "Caddy is not running (see the state above). Likely causes: (1) DOMAIN and ADMIN_DOMAIN resolve to the SAME hostname -- Caddy logs \"ambiguous site definition\" and refuses to start; (2) something else on this host already has port 80 or 443 bound. Last 30 Caddy log lines:"
-  compose logs --no-color --tail=30 caddy || true
+  say_err "Caddy is not running. Likely causes: (1) DOMAIN and ADMIN_DOMAIN resolve to the SAME hostname -- Caddy logs \"ambiguous site definition\" and refuses to start; (2) something else on this host already has port 80 or 443 bound."
   return 1
 }
 
@@ -1349,7 +1709,8 @@ probe_via_caddy() {
   fi
 
   if ! command -v curl >/dev/null 2>&1; then
-    log "WARNING: curl not found on PATH -- skipping the through-Caddy reachability probe (advisory only; pass --strict-probe if a missing curl should fail the update)."
+    warn "curl is not installed, so the check that the hostnames answer through Caddy was skipped." \
+      "curl not found on PATH -- skipping the through-Caddy reachability probe (advisory only; pass --strict-probe if a missing curl should fail the update)."
     return 1
   fi
 
@@ -1372,10 +1733,14 @@ probe_via_caddy() {
     if curl -fsS "${curl_extra[@]}" -o /dev/null "$scheme://$host/" 2>/dev/null; then
       log "Reachable through Caddy: $scheme://$host/"
     else
-      log "WARNING: could not reach $scheme://$host/ through Caddy after the update. This is often benign, not a real failure -- likely causes: this host can't reach its own public hostname (no NAT hairpinning for $host from here, common on cloud hosts), split-horizon/internal DNS resolving $host differently than real clients will, or a transient network blip. Verify from a real client if you're unsure. Not treated as a failure by default; pass --strict-probe to make this fatal."
+      warn "Could not reach $scheme://$host/ through Caddy from this host. Often harmless (no route to its own public name); --strict-probe makes it fatal." \
+        "could not reach $scheme://$host/ through Caddy after the update. This is often benign, not a real failure -- likely causes: this host can't reach its own public hostname (no NAT hairpinning for $host from here, common on cloud hosts), split-horizon/internal DNS resolving $host differently than real clients will, or a transient network blip. Verify from a real client if you're unsure. Not treated as a failure by default; pass --strict-probe to make this fatal."
       ok=false
     fi
   done
+  if $ok && ! $DRY_RUN; then
+    say "  $SYM_OK Reachable at $scheme://$domain and $scheme://$admin_domain"
+  fi
   $ok
 }
 
@@ -1432,6 +1797,7 @@ wait_for_health() {
     return 0
   fi
 
+  step_begin "Waiting for the backend to become healthy"
   local status start=$SECONDS deadline=$((SECONDS + HEALTH_MAX_SECONDS)) absolute_deadline=$((SECONDS + HEALTH_ABSOLUTE_MAX_SECONDS))
   # Two nested loops, not one with a pre-emptive "about to hit the deadline" check: the old pre-emptive check compared HEALTH_POLL_INTERVAL_SECONDS against
   # the deadline inside bash's integer-only `(( ))`, which errors out the moment that
@@ -1445,7 +1811,11 @@ wait_for_health() {
     while ((SECONDS < deadline)); do
       status=$(backend_health_status || echo "unreachable")
       log "[$((SECONDS - start))s/$((deadline - start))s] backend health: $status"
-      [[ "$status" == "ok" ]] && return 0
+      if [[ "$status" == "ok" ]]; then
+        step_ok "Backend healthy"
+        return 0
+      fi
+      step_tick
       sleep "$HEALTH_POLL_INTERVAL_SECONDS"
     done
     if ((deadline < absolute_deadline)) && backend_log_shows_migration_in_progress; then
@@ -1458,19 +1828,68 @@ wait_for_health() {
   done
 }
 
-# Prints the container log tail (best-effort) and the rollback block, then dies with
-# $1 -- the ONE place a post-install failure (pull/up or backend health; and, with
-# --strict-probe, the Caddy reachability probe) ends up, so nothing after install_assets
-# can ever fail silently.
-handle_failure() {
-  local reason="$1"
+# How many lines of a service's log the failure report shows, and how many it reads to find them.
+LOG_EXCERPT_LINES=20
+LOG_EXCERPT_READ_LINES=500
+
+# The warnings and errors out of a service's recent log, not its access log: the last
+# $LOG_EXCERPT_LINES lines that are WARNING, ERROR or CRITICAL. The backend (and Caddy) log
+# JSON with a `level` field, read with jq; a line that is not JSON (a migration's traceback)
+# is kept when it mentions a warning, error or exception. Without jq, or with a log that has
+# no JSON line at all, the plain last lines are shown instead. A setup link is never shown.
+# $1 = the compose service.
+print_log_excerpt() {
+  local svc="$1" raw plain json_count found
   if $DRY_RUN; then
-    dryrun_note "docker compose logs --no-color --tail=100 backend"
-  else
-    compose logs --no-color --tail=100 backend || true
+    dryrun_note "docker compose logs --no-color --tail=$LOG_EXCERPT_READ_LINES $svc  # the last $LOG_EXCERPT_LINES warnings or errors are shown"
+    return 0
   fi
-  print_rollback
-  die "$reason"
+  raw=$(compose logs --no-color --tail="$LOG_EXCERPT_READ_LINES" "$svc" 2>&1 || true)
+  # The log file keeps the tail an operator would have been shown before.
+  log "last 100 lines of the $svc log:"
+  _detail "$(printf '%s\n' "$raw" | tail -n 100 | _scrub_secrets)"
+  plain=$(printf '%s\n' "$raw" | sed -E 's/^[A-Za-z0-9_.-]+[[:space:]]+\| //' | _scrub_secrets)
+  found=""
+  if command -v jq >/dev/null 2>&1; then
+    json_count=$(printf '%s\n' "$plain" | jq -R 'try (fromjson | select(type == "object")) catch empty' 2>/dev/null | grep -c '^{' || true)
+    found=$(printf '%s\n' "$plain" | jq -R -r '
+      (try fromjson catch null) as $j
+      | if ($j | type) == "object" then
+          ((($j.level // "") | tostring | ascii_upcase) as $l
+           | if ($l == "WARNING" or $l == "WARN" or $l == "ERROR" or $l == "CRITICAL" or $l == "FATAL")
+             then "\($j.ts // $j.time // "") \($l) \($j.logger // ""): \($j.msg // $j.message // "")"
+             else empty end)
+        elif test("warning|error|critical|exception|traceback"; "i") then .
+        else empty end' 2>/dev/null | tail -n "$LOG_EXCERPT_LINES" | cut -c1-300 || true)
+    if [[ -z "$found" && "${json_count:-0}" -gt 0 ]]; then
+      say "  The $svc log has no warnings or errors in its last $LOG_EXCERPT_READ_LINES lines."
+      return 0
+    fi
+  fi
+  if [[ -z "$found" ]]; then
+    found=$(printf '%s\n' "$plain" | tail -n "$LOG_EXCERPT_LINES" | cut -c1-300)
+    [[ -z "$found" ]] || say "  The last $LOG_EXCERPT_LINES lines of the $svc log:"
+  else
+    say "  The last warnings and errors from the $svc log:"
+  fi
+  if [[ -n "$found" ]]; then say "$(printf '%s\n' "$found" | sed 's/^/    /')"; fi
+}
+
+# A one-time setup link is a credential: its token never reaches the terminal or the log.
+_scrub_secrets() {
+  sed -E 's#(/setup/)[A-Za-z0-9_-]+#\1<hidden>#g'
+}
+
+# After the stack has been changed: the reason, the log excerpt of $2 (default backend), the
+# rollback block, and -- as the last line, from the exit handler -- where the log file is. The
+# ONE place a post-change failure ends up, so nothing after install_assets can fail silently.
+handle_failure() {
+  local reason="$1" svc="${2:-backend}"
+  step_fail
+  say_err "$reason"
+  print_log_excerpt "$svc"
+  print_rollback | _say_stdin
+  exit 1
 }
 
 # Ordering: down everything first (so a broken new backend isn't churning while we
@@ -1531,11 +1950,11 @@ EOF
   echo "--------------------------------------------------------------------------------"
 }
 
-# Replaces collhive.sh (this script) and the update.sh stand-in next to it with the copies
-# just downloaded/copied, last, only once everything else has succeeded. If a file's real
-# path isn't writable, the new copy is saved beside it as <name>.new instead of being lost
-# when $src is cleaned up. A release that carries no collhive.sh (an old one, reached with
-# --allow-downgrade) leaves collhive.sh alone and replaces only update.sh.
+# Replaces collhive.sh (this script) with the copy just downloaded/copied, last, only once
+# everything else has succeeded. If its real path isn't writable, the new copy is saved beside
+# it as collhive.sh.new instead of being lost when $src is cleaned up. A release that carries no
+# collhive.sh (an old one, reached with --allow-downgrade) leaves this script alone. It also
+# removes the retired update.sh from the install folder, if one is still there.
 self_update() {
   local src="$1" self_path self_dir
   self_path=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")
@@ -1543,14 +1962,24 @@ self_update() {
 
   if $DRY_RUN; then
     dryrun_note "mv $src/collhive.sh $self_path  # (falls back to ./collhive.sh.new next to it if $self_path isn't writable)"
-    dryrun_note "mv $src/update.sh $self_dir/update.sh  # (falls back to ./update.sh.new)"
+    dryrun_note "rm update.sh  # only if one is still in this folder: it is retired"
     return
   fi
 
   if [[ -f "$src/collhive.sh" ]]; then
     _replace_script "$src/collhive.sh" "$self_path" collhive.sh
   fi
-  _replace_script "$src/update.sh" "$self_dir/update.sh" update.sh
+  remove_retired_update_sh "$self_dir"
+}
+
+# update.sh was retired: it only ran `collhive.sh update`. An old install still has one.
+remove_retired_update_sh() {
+  local dir f removed=false
+  for dir in "$@" "."; do
+    f="$dir/update.sh"
+    if [[ -f "$f" ]] && rm -f "$f" 2>/dev/null; then removed=true; fi
+  done
+  if $removed; then say "  Removed update.sh: it is retired; use ./collhive.sh update"; fi
 }
 
 # $1 = the new copy, $2 = where it goes, $3 = its name (for the messages).
@@ -1560,9 +1989,10 @@ _replace_script() {
     chmod +x "$dest" 2>/dev/null || true
     log "$name replaced with the v${TARGET_VERSION} release copy at $dest"
   elif cp "$new" "./$name.new" 2>/dev/null; then
-    log "Could not replace $dest (not writable?). The new version was saved to $(pwd)/$name.new -- review it, then 'mv $name.new $name && chmod +x $name'."
+    warn "Could not replace $dest (not writable?). The new version was saved to $(pwd)/$name.new -- review it, then: mv $name.new $name && chmod +x $name" \
+      "Could not replace $dest (not writable?). The new version was saved to $(pwd)/$name.new -- review it, then 'mv $name.new $name && chmod +x $name'."
   else
-    log "Could not replace $dest, and could not save the new copy either. Re-download $name from the release page."
+    warn "Could not replace $dest, and could not save the new copy either. Re-download $name from the release page."
   fi
 }
 
@@ -1634,8 +2064,15 @@ cmd_update() {
   # Created unconditionally, before anything that could need it -- including the API
   # response files version resolution writes, not just fetch_assets/install_assets below.
   TMP_DIR=$(mktemp -d)
-  trap 'rm -rf "$TMP_DIR"' EXIT
+  trap '_update_exit' EXIT
   STAMP="$(date +%Y%m%d-%H%M%S)"
+
+  # From here on the run has a log file (not in a dry run, which touches nothing): the full
+  # output goes there, the terminal shows one line per step.
+  if ! $DRY_RUN; then
+    if ! $VERBOSE; then QUIET=true; fi
+    _log_open update "."
+  fi
 
   # Fail before any backup when GitHub will be needed but curl/jq are missing.
   if [[ -z "$ASSETS_DIR" ]] && ! $DRY_RUN; then require_curl_jq; fi
@@ -1657,10 +2094,24 @@ cmd_update() {
   # (see caddy_container_state_before_update()'s own comment) so check_caddy_after_up() can
   # tell "already running" / "genuinely new" apart from "deliberately stopped already".
   caddy_state_before="$(caddy_container_state_before_update)"
-  log "Current: $current"
-  log "Target:  $target_display"
+
+  if [[ -n "$TARGET_VERSION" && "$current" == "$TARGET_VERSION" && "$backend_state" == "running" ]] && ! $FORCE; then
+    say "Already on $TARGET_VERSION -- nothing to do (pass --force to reinstall anyway)."
+    LOG_DISCARD=true
+    exit 0
+  fi
+
+  # Interactive mode: stdin and stdout are both terminals, and neither --yes nor --dry-run
+  # is given -- whatever release is targeted. Anything else (cron, CI, a pipe) runs exactly
+  # as it always did, with no question asked.
+  local interactive=false
+  if ! $YES && ! $DRY_RUN && [[ -t 0 && -t 3 ]]; then interactive=true; fi
+  if $interactive; then read_release_notes; fi
+
+  print_update_header "$current" "$target_display" "$RELEASE_SUMMARY"
   if [[ -n "$backend_state" && "$backend_state" != "running" ]]; then
-    log "WARNING: the backend container's state is '$backend_state', not 'running' -- it may be crash-looping (e.g. behind a previously refused migration). Not treating this deployment as already up to date."
+    warn "The backend container is '$backend_state', not running. It may be crash-looping." \
+      "the backend container's state is '$backend_state', not 'running' -- it may be crash-looping (e.g. behind a previously refused migration). Not treating this deployment as already up to date."
   fi
 
   if [[ -n "$TARGET_VERSION" ]]; then
@@ -1669,26 +2120,24 @@ cmd_update() {
         if ! $ALLOW_DOWNGRADE; then
           die "Target $TARGET_VERSION is OLDER than the currently-installed $current -- refusing a downgrade. Migrations only ever run forward (there is no schema-downgrade path this script can drive), so installing an older backend against an already-migrated-forward database is very likely to break at startup. Pass --allow-downgrade if you really mean this -- you may also need to restore a pre-upgrade database dump separately; see DEPLOYMENT.md 'Restoring a dump'."
         fi
-        log "--allow-downgrade: installing $TARGET_VERSION over the newer $current anyway. This does NOT roll back the database schema -- if anything between $TARGET_VERSION and $current added a migration, restore a pre-upgrade dump yourself first if you need that too."
+        warn "Installing $TARGET_VERSION over the newer $current (--allow-downgrade). The database schema is NOT rolled back." \
+          "--allow-downgrade: installing $TARGET_VERSION over the newer $current anyway. This does NOT roll back the database schema -- if anything between $TARGET_VERSION and $current added a migration, restore a pre-upgrade dump yourself first if you need that too."
       fi
     elif [[ "$current" != "<unknown>" ]]; then
       log "Skipping the downgrade guard: '$current' or '$target_display' isn't a plain X.Y.Z version, so the two can't be compared."
     fi
   fi
 
-  if [[ -n "$TARGET_VERSION" && "$current" == "$TARGET_VERSION" && "$backend_state" == "running" ]] && ! $FORCE; then
-    log "Already on $TARGET_VERSION -- nothing to do (pass --force to reinstall anyway)."
-    exit 0
-  fi
+  if $interactive; then confirm_update; fi
 
-  # Interactive mode: stdin and stdout are both terminals, and neither --yes nor --dry-run
-  # is given -- whatever release is targeted. Anything else (cron, CI, a pipe) runs exactly
-  # as it always did, with no question asked.
-  if ! $YES && ! $DRY_RUN && [[ -t 0 && -t 1 ]]; then
-    interactive_update_begin "$current"
+  # Everything that can fail without changing anything comes first: the attachments folder's
+  # owner (it may need sudo), then the release files. Only then is the stack touched.
+  ensure_blob_dir_ownership_or_stop
+
+  if $interactive; then
     # The new settings come from the target's env.example, so its files are fetched (and
     # checked) now, still before anything is changed.
-    fetch_assets "$TMP_DIR"
+    fetch_release_files
     ASSETS_PREFETCHED=true
     if [[ -f "$TMP_DIR/$ENV_EXAMPLE" ]]; then
       offer_new_settings "$TMP_DIR/$ENV_EXAMPLE"
@@ -1697,43 +2146,90 @@ cmd_update() {
 
   if $NO_BACKUP; then
     log "--no-backup: skipping the pre-update dump."
+    step_skip "Skipped the database backup (--no-backup)"
   else
     do_backup "$postgres_state"
   fi
 
   if ! $ASSETS_PREFETCHED; then
-    fetch_assets "$TMP_DIR"
+    fetch_release_files
   fi
   install_assets "$TMP_DIR"
 
   if ! do_pull_and_up; then
-    handle_failure "docker compose pull/up failed -- see the log tail and rollback block above."
+    handle_failure "docker compose pull/up failed -- the output below is what the backend logged, then how to roll back."
   fi
 
   apply_caddyfile_reload
 
   if ! wait_for_health; then
-    handle_failure "backend did not become healthy after the update."
+    handle_failure "The backend did not become healthy after the update."
   fi
 
   if ! check_caddy_after_up "$caddy_state_before"; then
-    handle_failure "caddy did not report running after the update -- see the log excerpt and likely causes above."
+    handle_failure "caddy did not report running after the update." caddy
   fi
 
   if caddy_in_compose; then
     if ! probe_via_caddy && $STRICT_PROBE; then
-      handle_failure "backend is healthy, but --strict-probe is set and one or more hostnames were not reachable through Caddy after the update -- see the WARNING lines above."
+      handle_failure "The backend is healthy, but --strict-probe is set and one or more hostnames were not reachable through Caddy after the update -- see the warnings above."
     fi
   fi
 
   log "backend is healthy."
-  if $DRY_RUN; then
-    dryrun_note "docker compose ps"
-  else
-    compose ps || true
-  fi
-  log "Now running $target_display"
+  report_unhealthy_services
   self_update "$TMP_DIR"
+  if $DRY_RUN; then
+    say "Dry run: nothing was changed."
+    return 0
+  fi
+  say "CollHive $target_display is running."
+  print_backup_reminders_once
+}
+
+# Downloads (or copies) and verifies the release's files as one step.
+fetch_release_files() {
+  step_begin "Downloading the release files"
+  fetch_assets "$TMP_DIR"
+  if [[ -n "$ASSETS_DIR" ]]; then
+    step_ok "Took the release files from $ASSETS_DIR and verified them"
+  else
+    step_ok "Downloaded and verified the release files"
+  fi
+}
+
+# After a healthy backend: one line per service that is not running and healthy -- nothing at
+# all when they all are (no `docker compose ps` table).
+report_unhealthy_services() {
+  if $DRY_RUN; then
+    dryrun_note "docker compose ps --format '{{.Service}}|{{.State}}|{{.Health}}'  # only a service that is not running and healthy is reported"
+    return 0
+  fi
+  local svc state health
+  while IFS='|' read -r svc state health; do
+    [[ -n "$svc" && -n "$state" ]] || continue
+    if [[ "$state" != "running" || "$health" == "unhealthy" || "$health" == "starting" ]]; then
+      warn "Service $svc is $state${health:+ ($health)}."
+    fi
+  done < <(compose ps --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null || true)
+}
+
+# The backup reminders (the keys the dump needs, the attachments folder it does not hold) are
+# shown once per install, marked by a dotfile, instead of on every update.
+REMINDERS_MARKER=".backup-reminders-shown"
+print_backup_reminders_once() {
+  if $NO_BACKUP || [[ -f "$REMINDERS_MARKER" ]]; then return 0; fi
+  say "Backups: a dump only restores with the same PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY that are in .env, and the attachments folder (data/blobs) is not in it."
+  say "  Keep both somewhere other than this server (see DEPLOYMENT.md \"Backups\"). This note is shown once."
+  : > "$REMINDERS_MARKER" 2>/dev/null || true
+}
+
+# The EXIT handler of `update`.
+_update_exit() {
+  local rc=$?
+  [[ -z "$TMP_DIR" ]] || rm -rf "$TMP_DIR"
+  _log_finish
+  return "$rc"
 }
 
 # =============================================================================================
@@ -1812,7 +2308,12 @@ Options:
   --non-interactive      Never ask: every answer comes from flags or the environment, and
                          the first missing one is named and stops the run.
   --dry-run              Print every action, touching nothing.
-  --assets-dir DIR       Take docker-compose.yml, Caddyfile, env.example, update.sh,
+  --verbose, -v          Print everything to the terminal as well. By default the terminal
+                         shows one line per step, and the full output goes to
+                         logs/install-<timestamp>.log in the install folder (mode 0600,
+                         never holding a key or the setup link), whose path is the last
+                         line printed.
+  --assets-dir DIR       Take docker-compose.yml, Caddyfile, env.example,
                          collhive.sh (and SHA256SUMS) from DIR instead of GitHub, and skip
                          `docker compose pull`. Requires --version. (offline / CI)
   -h, --help             Show this help.
@@ -1837,6 +2338,7 @@ parse_install_args() {
       --yes) ASSUME_YES=true; shift ;;
       --non-interactive) NON_INTERACTIVE=true; shift ;;
       --dry-run) DRY_RUN=true; shift ;;
+      --verbose|-v) VERBOSE=true; shift ;;
       -h|--help) usage_install; exit 0 ;;
       *) die "Unknown option: $1 (see collhive.sh install --help)" ;;
     esac
@@ -1920,7 +2422,8 @@ install_preflight_machine() {
   # `docker compose version` prints "Docker Compose version v2.27.0"; --short prints "2.27.0".
   compose_version=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$compose_version" | head -n1 || true)
   if [[ -z "$compose_version" ]]; then
-    log "WARNING: could not read the Docker Compose version -- going on, but v${MIN_COMPOSE_VERSION} or newer is needed."
+    warn "Could not read the Docker Compose version; v${MIN_COMPOSE_VERSION} or newer is needed." \
+      "could not read the Docker Compose version -- going on, but v${MIN_COMPOSE_VERSION} or newer is needed."
   elif semver_lt "$compose_version" "$MIN_COMPOSE_VERSION"; then
     die "Docker Compose $compose_version is too old (this needs v${MIN_COMPOSE_VERSION} or newer, and Compose v2, not the old docker-compose). Upgrade it: $COMPOSE_INSTALL_URL"
   fi
@@ -1928,11 +2431,13 @@ install_preflight_machine() {
   local mem_mb
   mem_mb=$(_memory_mb)
   if [[ -z "$mem_mb" ]]; then
-    log "WARNING: could not read this machine's memory from $PROC_MEMINFO -- skipping that check."
+    warn "Could not read this machine's memory, so that check was skipped." \
+      "could not read this machine's memory from $PROC_MEMINFO -- skipping that check."
   elif ((mem_mb < MIN_MEMORY_MB_STOP)); then
     die "This machine has ${mem_mb} MB of memory; CollHive needs at least ${MIN_MEMORY_MB_STOP} MB (4 GB or more is recommended). Use a bigger machine."
   elif ((mem_mb < MIN_MEMORY_MB_WARN)); then
-    log "WARNING: this machine has ${mem_mb} MB of memory; 4 GB or more is recommended, and chat turns or sandboxes may run short."
+    warn "This machine has ${mem_mb} MB of memory; 4 GB or more is recommended, and chat turns or sandboxes may run short." \
+      "this machine has ${mem_mb} MB of memory; 4 GB or more is recommended, and chat turns or sandboxes may run short."
   fi
 
   local port holder
@@ -1942,10 +2447,11 @@ install_preflight_machine() {
     fi
   done
   if ! command -v ss >/dev/null 2>&1 && ! command -v netstat >/dev/null 2>&1; then
-    log "WARNING: neither ss nor netstat is installed -- could not check that ports 80 and 443 are free."
+    warn "Neither ss nor netstat is installed, so ports 80 and 443 were not checked." \
+      "neither ss nor netstat is installed -- could not check that ports 80 and 443 are free."
   fi
 
-  log "Machine checks passed: Linux, Docker and Compose ${compose_version:-?}, ${mem_mb:-?} MB memory, ports 80 and 443 free."
+  say "  $SYM_OK Machine checks passed: Linux, Docker and Compose ${compose_version:-?}, ${mem_mb:-?} MB memory, ports 80 and 443 free."
 }
 
 # The free space, in whole GB, of the filesystem $1 will live on (its nearest existing parent).
@@ -2033,13 +2539,15 @@ check_dns_points_here() {
   local public_ip="" host addr found
   public_ip=$(curl -fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null || true)
   if [[ ! "$public_ip" =~ ^[0-9.]+$ && ! "$public_ip" =~ ^[0-9A-Fa-f:]+$ ]]; then
-    log "Could not find this host's public address -- skipping the DNS check. Make sure both domains point here before Caddy asks for certificates."
+    warn "Could not find this host's public address, so the DNS check was skipped. Make sure both domains point here before Caddy asks for certificates." \
+      "Could not find this host's public address -- skipping the DNS check. Make sure both domains point here before Caddy asks for certificates."
     return 0
   fi
   for host in "$ANSWER_DOMAIN" "$ANSWER_ADMIN_DOMAIN"; do
     found=$(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u || true)
     if [[ -z "$found" ]]; then
-      log "WARNING: $host does not resolve yet -- certificates will fail until DNS points it at this host ($public_ip)."
+      warn "$host does not resolve yet; certificates will fail until DNS points it at this host ($public_ip)." \
+        "$host does not resolve yet -- certificates will fail until DNS points it at this host ($public_ip)."
       continue
     fi
     local match=false
@@ -2047,9 +2555,10 @@ check_dns_points_here() {
       [[ "$addr" == "$public_ip" ]] && match=true
     done
     if $match; then
-      log "$host resolves to this host ($public_ip)."
+      say "  $SYM_OK $host resolves to this host ($public_ip)"
     else
-      log "WARNING: $host resolves to $(printf '%s' "$found" | head -n1), not to this host ($public_ip) -- certificates will fail until DNS points here."
+      warn "$host resolves to $(printf '%s' "$found" | head -n1), not to this host ($public_ip); certificates will fail until DNS points here." \
+        "$host resolves to $(printf '%s' "$found" | head -n1), not to this host ($public_ip) -- certificates will fail until DNS points here."
     fi
   done
 }
@@ -2070,13 +2579,14 @@ install_collect_answers() {
   # never changes the owner of a folder it did not create.
   if [[ -d "$INSTALL_DIR" ]]; then
     [[ -w "$INSTALL_DIR" ]] || die "$INSTALL_DIR already exists and you cannot write to it. This script does not change the owner of an existing folder: choose another folder (--dir), or make this one yours first (sudo chown $(id -un): $INSTALL_DIR)."
-    # Allowed entries: the downloaded script itself and its checksum list (what `curl -O` leaves).
+    # Allowed entries: the downloaded script itself and its checksum list (what `curl -O` leaves),
+    # and the logs folder a run that stopped early left.
     local _entry _extra=""
     for _entry in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
       [[ -e "$_entry" || -L "$_entry" ]] || continue
-      case "${_entry##*/}" in collhive.sh|SHA256SUMS) ;; *) _extra="x" ;; esac
+      case "${_entry##*/}" in collhive.sh|SHA256SUMS|logs) ;; *) _extra="x" ;; esac
     done
-    [[ -z "$_extra" ]] || die "$INSTALL_DIR already exists and is not empty (only collhive.sh and SHA256SUMS may be there). Choose an empty or new folder (--dir)."
+    [[ -z "$_extra" ]] || die "$INSTALL_DIR already exists and is not empty (only collhive.sh, SHA256SUMS and logs may be there). Choose an empty or new folder (--dir)."
   fi
   local free_gb
   free_gb=$(_free_disk_gb "$INSTALL_DIR")
@@ -2163,7 +2673,7 @@ generate_secrets() {
 }
 
 key_custody_step() {
-  cat >&2 <<'EOF'
+  _say_stdin <<'EOF'
 
 KEY CUSTODY -- please read.
   Two keys are about to be generated: MESSAGE_ENCRYPTION_KEY and PGCRYPTO_KEY.
@@ -2175,10 +2685,11 @@ KEY CUSTODY -- please read.
 EOF
   if $ASSUME_YES; then
     log "--yes: key custody accepted."
+    say "  $SYM_OK Key custody accepted (--yes)"
   else
     _ask "Type yes to confirm you understand" ""
     [[ "$(printf '%s' "$REPLY_VALUE" | tr '[:upper:]' '[:lower:]')" == "yes" ]] \
-      || { log "Key custody was not accepted -- nothing was installed."; exit 0; }
+      || { say "Key custody was not accepted -- nothing was installed."; exit 0; }
   fi
   if $NON_INTERACTIVE; then
     SAVE_KEYS_FILE=true
@@ -2204,7 +2715,8 @@ _create_install_dir() {
   fi
   local sudo_cmd=(sudo)
   if $NON_INTERACTIVE; then sudo_cmd=(sudo -n); fi
-  log "Creating $INSTALL_DIR needs elevated rights (its parent folder is not yours): running sudo mkdir, then chown of that new folder to $(id -un)."
+  warn "Creating $INSTALL_DIR needs elevated rights (its parent folder is not yours); sudo may ask for your password." \
+    "creating $INSTALL_DIR needs elevated rights (its parent folder is not yours): running sudo mkdir, then chown of that new folder to $(id -un)."
   "${sudo_cmd[@]}" mkdir -p "$INSTALL_DIR" || die "Could not create $INSTALL_DIR. Create it yourself and give it to your user (sudo mkdir -p $INSTALL_DIR && sudo chown $(id -un): $INSTALL_DIR), then run this again."
   "${sudo_cmd[@]}" chown "$(id -u):$(id -g)" "$INSTALL_DIR" || die "Could not give $INSTALL_DIR to your user (sudo chown $(id -un): $INSTALL_DIR)."
 }
@@ -2322,12 +2834,13 @@ install_release_files() {
   for f in docker-compose.yml Caddyfile env.example; do
     cp "$src/$f" "$INSTALL_DIR/$f"
   done
-  for f in collhive.sh update.sh; do
-    [[ -f "$src/$f" ]] || continue
-    cp "$src/$f" "$INSTALL_DIR/$f"
-    chmod +x "$INSTALL_DIR/$f"
-  done
+  if [[ -f "$src/collhive.sh" ]]; then
+    cp "$src/collhive.sh" "$INSTALL_DIR/collhive.sh"
+    chmod +x "$INSTALL_DIR/collhive.sh"
+  fi
   cp "$INSTALL_DIR/$CADDY_FILE" "$INSTALL_DIR/$CADDYFILE_SIDECAR"
+  # The key-custody step just covered what the update's backup reminders say.
+  : > "$INSTALL_DIR/$REMINDERS_MARKER"
 }
 
 # --- after the stack is up ----------------------------------------------------------------
@@ -2394,6 +2907,7 @@ EOF
 _install_exit() {
   local rc=$?
   [[ -z "$TMP_DIR" ]] || rm -rf "$TMP_DIR"
+  _log_close_output
   if ((rc != 0)) && ! $DRY_RUN && $INSTALL_DIR_CREATED; then
     {
       printf '\n'
@@ -2406,6 +2920,8 @@ _install_exit() {
       printf '[collhive] To start clean, delete %s (this deletes its data) and run install again; to carry on with the files that are there, use: cd %s && ./collhive.sh update\n' "$INSTALL_DIR" "$INSTALL_DIR"
     } >&2
   fi
+  _log_finish
+  return "$rc"
 }
 
 # The tunables that are numbers: a non-numeric one (a typo in a test or CI override) stops the
@@ -2424,6 +2940,12 @@ cmd_install() {
   TMP_DIR=$(mktemp -d)
   trap _install_exit EXIT
   STAMP="$(date +%Y%m%d-%H%M%S)"
+  # The terminal shows one line per step; the log file (opened once the install folder
+  # exists) gets everything, and what was logged meanwhile waits in a buffer for it.
+  if ! $DRY_RUN; then
+    LOG_BUFFERING=true
+    if ! $VERBOSE; then QUIET=true; fi
+  fi
 
   if ! $NON_INTERACTIVE && ! { : <"$PROMPT_TTY"; } 2>/dev/null; then
     die "No terminal to ask on ($PROMPT_TTY is not available). Run this from a terminal, or pass every answer as a flag with --non-interactive."
@@ -2434,12 +2956,18 @@ cmd_install() {
 
   print_install_summary
   if ! $NON_INTERACTIVE; then
-    _ask_yes_no "Continue?" yes || { log "Cancelled -- nothing was changed."; exit 0; }
+    _ask_yes_no "Continue?" yes || { say "Cancelled -- nothing was changed."; exit 0; }
   fi
 
   # Download and check the release's files first: a bad download or checksum stops here with
   # nothing created.
+  step_begin "Downloading the release files"
   fetch_assets "$TMP_DIR"
+  if [[ -n "$ASSETS_DIR" ]]; then
+    step_ok "Took the release files from $ASSETS_DIR and verified them"
+  else
+    step_ok "Downloaded and verified the release files"
+  fi
 
   generate_secrets
   key_custody_step
@@ -2449,12 +2977,14 @@ cmd_install() {
   else
     _create_install_dir
     INSTALL_DIR_CREATED=true
+    _log_open install "$INSTALL_DIR"
   fi
   if $SAVE_KEYS_FILE; then
     run "write $INSTALL_DIR/$KEYS_FILE_NAME (mode 0600) with MESSAGE_ENCRYPTION_KEY and PGCRYPTO_KEY -- move it off this server" -- write_keys_file
   fi
   run "write $INSTALL_DIR/.env from the release's env.example (mode 0600): the domains, the emails, the keys, the Postgres password${SANDBOX_ANSWER:+, the sandbox runner ($SANDBOX_ANSWER)}" -- write_env "$TMP_DIR/$ENV_EXAMPLE"
-  run "copy docker-compose.yml, Caddyfile, env.example, collhive.sh and update.sh into $INSTALL_DIR" -- install_release_files "$TMP_DIR"
+  run "copy docker-compose.yml, Caddyfile, env.example and collhive.sh into $INSTALL_DIR" -- install_release_files "$TMP_DIR"
+  if ! $DRY_RUN; then say "  $SYM_OK Wrote $INSTALL_DIR/.env and the release files"; fi
 
   if ! $DRY_RUN; then
     cd "$INSTALL_DIR"
@@ -2465,11 +2995,25 @@ cmd_install() {
     fi
   fi
 
-  do_pull_and_up || die "docker compose pull/up failed -- see the output above."
+  # Before any image is pulled: a failure here has started nothing.
+  if $DRY_RUN; then
+    ensure_blob_dir_ownership_or_stop
+  else
+    _ensure_blob_dir_ownership || exit 1
+  fi
+
+  do_pull_and_up "Started CollHive" || die "docker compose pull/up failed -- see the log file for Compose's output."
   INSTALL_STACK_STARTED=true
 
-  wait_for_health || die "The backend did not become healthy. See its log: cd $INSTALL_DIR && docker compose -f $COMPOSE_FILE logs --tail=100 backend"
-  check_caddy_after_up "" || die "Caddy is not running -- see the likely causes above."
+  if ! wait_for_health; then
+    step_fail
+    print_log_excerpt backend
+    die "The backend did not become healthy. See its log: cd $INSTALL_DIR && docker compose -f $COMPOSE_FILE logs --tail=100 backend"
+  fi
+  if ! check_caddy_after_up ""; then
+    print_log_excerpt caddy
+    die "Caddy is not running -- see the likely causes above."
+  fi
 
   local link=""
   if $DRY_RUN; then
@@ -2477,6 +3021,9 @@ cmd_install() {
   else
     link=$(wait_for_setup_link) || link=""
   fi
+  # The result goes to the terminal only: the setup link is a credential and never belongs in a
+  # log file. The output is pointed back at the terminal first (and a --verbose tee drained).
+  _log_close_output
   print_install_result "$link"
 }
 

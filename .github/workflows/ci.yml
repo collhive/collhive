@@ -324,7 +324,7 @@ jobs:
         run: .venv/bin/pytest -n auto --dist loadfile backend/tests/ -v
 
   # ---------------------------------------------------------------------------
-  # collhive.sh and the update.sh stand-in — fast, stub-only checks that
+  # collhive.sh — fast, stub-only checks that
   # need no Docker daemon and no live GitHub access (scripts/test-collhive-sh.sh fakes
   # docker/curl as recording shell scripts on PATH), so unlike the docker-build
   # job's real --assets-dir smoke below, this runs as an ordinary, ACTIVE CI job on
@@ -338,12 +338,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: bash -n
-        run: bash -n collhive.sh update.sh scripts/test-collhive-sh.sh
+        run: bash -n collhive.sh scripts/test-collhive-sh.sh
 
       - name: shellcheck
         run: |
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck collhive.sh update.sh scripts/test-collhive-sh.sh
+            shellcheck collhive.sh scripts/test-collhive-sh.sh
           else
             echo "::warning::shellcheck not found on this runner -- bash -n above still ran."
           fi
@@ -397,7 +397,6 @@ jobs:
               - 'backend/requirements*.lock'
               - 'docker-compose*.yml'
               - 'collhive.sh'
-              - 'update.sh'
               - 'scripts/test-collhive-sh.sh'
 
       - name: Set up Docker Buildx
@@ -504,10 +503,10 @@ jobs:
           EOF
           cp Caddyfile /tmp/update-smoke/assets/Caddyfile
           cp .env.example /tmp/update-smoke/assets/env.example
-          cp update.sh collhive.sh /tmp/update-smoke/assets/
+          cp collhive.sh /tmp/update-smoke/assets/
           # The release's checksum list, as release-qa.yml writes it: collhive.sh checks every
           # asset against it before using it.
-          (cd /tmp/update-smoke/assets && sha256sum docker-compose.yml Caddyfile env.example update.sh collhive.sh > SHA256SUMS)
+          (cd /tmp/update-smoke/assets && sha256sum docker-compose.yml Caddyfile env.example collhive.sh > SHA256SUMS)
 
           # The fake deployment dir collhive.sh runs from. Its OWN docker-compose.yml starts
           # out with a distinct (older) backend tag so the install step has something real
@@ -523,8 +522,8 @@ jobs:
           EOF
           cp Caddyfile /tmp/update-smoke/deploy/Caddyfile
           printf 'POSTGRES_USER=collhive\nPOSTGRES_DB=collhive\n' > /tmp/update-smoke/deploy/.env
-          cp update.sh collhive.sh /tmp/update-smoke/deploy/
-          chmod +x /tmp/update-smoke/deploy/update.sh /tmp/update-smoke/deploy/collhive.sh
+          cp collhive.sh /tmp/update-smoke/deploy/
+          chmod +x /tmp/update-smoke/deploy/collhive.sh
 
       - name: collhive.sh update smoke -- --dry-run (no docker/network side effects)
         if: steps.changes.outputs.docker == 'true'
@@ -565,7 +564,7 @@ jobs:
   # names, installs from a --assets-dir built from the repository's own assets (so the
   # compose file's local image tags are used and nothing is pulled), and asserts the
   # stack gets healthy and a setup link is printed; then collhive.sh update --dry-run
-  # (and the update.sh stand-in) run from that folder.
+  # run from that folder.
   #
   # Runs only when something it exercises changes -- the two scripts, the compose file,
   # .env.example, the Caddyfile, the images' Dockerfiles or the workflows -- like
@@ -590,7 +589,6 @@ jobs:
           filters: |
             install:
               - 'collhive.sh'
-              - 'update.sh'
               - 'docker-compose*.yml'
               - '.env.example'
               - 'Caddyfile'
@@ -645,9 +643,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/install-assets"
           cp docker-compose.prod.yml "$RUNNER_TEMP/install-assets/docker-compose.yml"
-          cp Caddyfile collhive.sh update.sh "$RUNNER_TEMP/install-assets/"
+          cp Caddyfile collhive.sh "$RUNNER_TEMP/install-assets/"
           cp .env.example "$RUNNER_TEMP/install-assets/env.example"
-          (cd "$RUNNER_TEMP/install-assets" && sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS)
+          (cd "$RUNNER_TEMP/install-assets" && sha256sum docker-compose.yml env.example Caddyfile collhive.sh > SHA256SUMS)
 
       # Ports 80 and 443 must be free for the wizard's own check (and for Caddy).
       - name: Free ports 80 and 443
@@ -665,7 +663,7 @@ jobs:
           MIN_DISK_GB: "2"
         run: |
           set -euo pipefail
-          chmod +x collhive.sh update.sh
+          chmod +x collhive.sh
           ./collhive.sh install --non-interactive --yes \
             --dir "$RUNNER_TEMP/ch" \
             --domain chat.ci.test --admin-domain admin.ci.test \
@@ -687,13 +685,12 @@ jobs:
           test -n "$key"
           if grep -qF "$key" "$RUNNER_TEMP/install.out"; then echo "::error::a key was printed"; exit 1; fi
 
-      - name: collhive.sh update --dry-run, and the update.sh stand-in, from the installed folder
+      - name: collhive.sh update --dry-run from the installed folder
         if: steps.changes.outputs.install == 'true'
         working-directory: ${{ runner.temp }}/ch
         run: |
           set -euo pipefail
           ./collhive.sh update --dry-run 9.9.9 --assets-dir "$RUNNER_TEMP/install-assets"
-          ./update.sh --dry-run 9.9.9 --assets-dir "$RUNNER_TEMP/install-assets"
 
       - name: Installed folder logs (on failure)
         if: failure() && steps.changes.outputs.install == 'true'
