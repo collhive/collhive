@@ -35,6 +35,7 @@ from backend.schemas.execution_environments import (
 from backend.services import definition_settings as settings_svc
 from backend.services import execution_environments as environments_svc
 from backend.services.errors import ValidationError
+from backend.telemetry.writer import drain_pending_writes
 from backend.tests.fixtures.environment_sessions import use_runner
 from backend.tests.integration.conftest import make_actor
 from backend.tests.integration.test_environment_sessions_persona import (
@@ -135,6 +136,7 @@ async def test_a_changed_value_reaches_the_next_call_and_is_audited():
         calls = fetch_calls(w)
         assert [c[1]["COLLHIVE_SETTING_RETRIES"] for c in calls] == ["3", "7"]
         assert calls[1][1]["COLLHIVE_SETTING_VERBOSE"] == "true"
+        await drain_pending_writes()
         async with w.maker() as s:
             rows = (
                 (
@@ -255,6 +257,7 @@ async def test_a_secret_setting_travels_on_stdin_only_and_is_scrubbed_from_the_o
         assert "COLLHIVE_SETTING_API_KEY" not in (env or {})
         assert env["COLLHIVE_SETTING_RETRIES"] == "3"
         assert TOKEN not in returned and "[secret API_KEY]" in returned
+        await drain_pending_writes()
         async with w.maker() as s:
             steps = (await s.execute(select(AuditToolCallStep))).scalars().all()
             actions = (await s.execute(select(AdminAction))).scalars().all()
@@ -403,6 +406,7 @@ async def test_an_update_keeps_fitting_values_resets_the_rest_and_restores_a_dro
         assert list(by_name) == ["RETRIES", "HOSTS"]
         assert by_name["RETRIES"].value == 3  # the default again
         assert [n.name for n in view.notices] == ["RETRIES"]
+        await drain_pending_writes()
         async with w.maker() as s:
             rows = (
                 (
