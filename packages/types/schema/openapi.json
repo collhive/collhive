@@ -29423,12 +29423,16 @@
           },
           "default": {
             "type": "integer",
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
             "title": "Default"
           },
           "min": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808
               },
               {
                 "type": "null"
@@ -29439,7 +29443,9 @@
           "max": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808
               },
               {
                 "type": "null"
