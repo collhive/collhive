@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { adminApiClient } from "./fixtures/adminApi";
+import { adminApiClient, seedMinimalSkillDependencies } from "./fixtures/adminApi";
 import { psql } from "./fixtures/db";
 import { loginAsDevAdmin } from "./fixtures/login";
 
@@ -100,8 +100,13 @@ async function assertFits(page: Page, route: string) {
       'button, a[href], input:not([type="hidden"]), select, textarea, [role="tab"]';
     const label = (el: Element) =>
       `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}`;
-    // A box that scrolls sideways on purpose (data-scroll-x): a table frame or a tab strip.
-    const intended = (el: Element) => el.hasAttribute("data-scroll-x");
+    // A box that scrolls sideways on purpose: marked data-scroll-x AND really scrolling
+    // (computed overflow-x auto or scroll) - a mark on a clipping box excuses nothing - or a
+    // pannable canvas (data-pan).
+    const intended = (el: Element) =>
+      el.hasAttribute("data-pan") ||
+      (el.hasAttribute("data-scroll-x") &&
+        ["auto", "scroll"].includes(getComputedStyle(el).overflowX));
     for (const el of [main, ...Array.from(main.querySelectorAll("*"))]) {
       const cs = getComputedStyle(el);
       if (
@@ -168,6 +173,7 @@ async function assertFits(page: Page, route: string) {
 test.describe("Studio pages fit a phone screen", () => {
   const cleanups: Array<() => Promise<void> | void> = [];
   const dynamic: string[] = [];
+  const blueprintRoute = () => dynamic.find((r) => r.includes("/workflows/")) as string;
 
   test.beforeAll(async () => {
     const client = adminApiClient();
@@ -208,6 +214,18 @@ test.describe("Studio pages fit a phone screen", () => {
     );
     cleanups.push(() => {
       psql(`DELETE FROM audit_tool_calls WHERE mcp_tool LIKE 'narrow_${LONG}_%';`);
+    });
+
+    // A persona to connect, so the Users personas search has something to list.
+    const deps = await seedMinimalSkillDependencies(client);
+    const persona = await client.admin.createPersona({
+      name: `E2E Narrow Persona ${stamp}`,
+      models: [{ model_id: deps.model.id }],
+      prompt: "You are a narrow-screen test persona.",
+    });
+    cleanups.push(async () => {
+      await client.admin.deletePersona(persona.id).catch(() => {});
+      await deps.cleanup();
     });
 
     // An environment (its page renders without a build), a block, and a blueprint with a
@@ -303,6 +321,75 @@ test.describe("Studio pages fit a phone screen", () => {
       await assertFits(page, route);
     }
   });
+
+  // Fixed-position popovers follow their anchor; the browser scrolling a frame a few pixels
+  // to show a focused input must not close the list.
+  async function openUserPersonasSearch(page: Page) {
+    await page.goto("/admin/users");
+    const kebab = page.getByRole("button", { name: /Actions for E2E Narrow .* 0$/ }).first();
+    await expect(kebab).toBeVisible();
+    await kebab.click();
+    await page.locator('[data-agent-id^="user-personas-"]').first().click();
+    const search = page.locator('[data-agent-id^="user-persona-select-"]').first();
+    await search.click();
+    return search;
+  }
+
+  test("Users: the personas search list stays open in an overflowing frame at 390", async ({
+    page,
+  }) => {
+    const search = await openUserPersonasSearch(page);
+    const frame = page.getByTestId("data-table-frame").first();
+    expect(await frame.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await page.waitForTimeout(600);
+    await expect(search).toBeFocused();
+    await expect(page.getByRole("listbox")).toBeVisible();
+  });
+
+  test("Users: the personas search list stays open at 1280 with the Assistant open", async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      localStorage.setItem("admin_assistant_collapsed", "0");
+      localStorage.setItem("admin_nav_collapsed", "0");
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openUserPersonasSearch(page);
+    await page.waitForTimeout(600);
+    await expect(page.getByRole("listbox")).toBeVisible();
+  });
+
+  // The composer toolbar is shared with the employee web chat: at ordinary desktop widths
+  // its controls sit on the title's row, they do not wrap onto a second one.
+  for (const [width, assistantOpen] of [
+    [1280, true],
+    [1280, false],
+    [1440, true],
+    [1440, false],
+  ] as const) {
+    test(`composer toolbar is one row at ${width} (Assistant ${assistantOpen ? "open" : "collapsed"})`, async ({
+      page,
+    }) => {
+      await page.evaluate((open) => {
+        localStorage.setItem("admin_assistant_collapsed", open ? "0" : "1");
+        localStorage.setItem("admin_nav_collapsed", "0");
+      }, assistantOpen);
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(blueprintRoute());
+      const save = page.locator("[data-automation-composer-save]");
+      await expect(save).toBeVisible();
+      const title = page.locator("main").getByText(/^E2E Narrow Blueprint /);
+      const [s, t] = [await save.boundingBox(), await title.first().boundingBox()];
+      expect(s).not.toBeNull();
+      expect(t).not.toBeNull();
+      if (s && t) {
+        expect(Math.abs(s.y + s.height / 2 - (t.y + t.height / 2))).toBeLessThan(8);
+      }
+      // Master's toolbar was a single 48px row; it still is.
+      const bar = await save.locator("xpath=../..").boundingBox();
+      expect(bar?.height ?? 999).toBeLessThanOrEqual(52);
+    });
+  }
 
   test("the Services table scrolls in its own frame and its row menu stays visible", async ({
     page,

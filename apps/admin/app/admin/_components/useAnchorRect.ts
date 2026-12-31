@@ -34,15 +34,32 @@ export function useAnchorRect(
 }
 
 /**
- * Calls `onClose` when a scroll (page, table frame, any scrolling ancestor, caught on
- * `window` in the capture phase) has moved the anchor away from where it was when the
- * popover opened, so a `fixed` popover never floats loose from its anchor. A scroll inside
- * the popover, or one that leaves the anchor where it was (the browser scrolling a freshly
- * focused control into view), does not close it.
+ * Whether any part of `el` is inside the visible area of every box that clips it: the
+ * window and each scrolling or clipping ancestor (`overflow` other than `visible`).
  */
-export function useCloseOnAnchorScroll(
+export function isAnchorVisible(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  if (r.right < 0 || r.bottom < 0 || r.left > window.innerWidth || r.top > window.innerHeight) {
+    return false;
+  }
+  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+    const cs = getComputedStyle(a);
+    if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+    const b = a.getBoundingClientRect();
+    if (r.right < b.left || r.left > b.right || r.bottom < b.top || r.top > b.bottom) return false;
+  }
+  return true;
+}
+
+/**
+ * Calls `onClose` once the anchor has scrolled out of the visible area of the boxes that
+ * scroll or clip it (page, table frame, any scrolling ancestor; scrolls are caught on
+ * `window` in the capture phase). While any part of the anchor stays visible the popover
+ * follows it (see `useAnchorRect`) and stays open: the browser scrolling a freshly focused
+ * input into view, a wheel nudge or a soft keyboard do not close it.
+ */
+export function useCloseWhenAnchorHidden(
   anchorRef: RefObject<HTMLElement | null>,
-  popoverRef: RefObject<HTMLElement | null>,
   active: boolean,
   onClose: () => void
 ): void {
@@ -50,20 +67,15 @@ export function useCloseOnAnchorScroll(
   closeRef.current = onClose;
   useEffect(() => {
     if (!active) return;
-    const start = anchorRef.current?.getBoundingClientRect();
-    function onScroll(e: Event) {
-      if (e.target instanceof Node && popoverRef.current?.contains(e.target)) return;
-      const now = anchorRef.current?.getBoundingClientRect();
-      if (
-        !start ||
-        !now ||
-        Math.abs(now.top - start.top) > 1 ||
-        Math.abs(now.left - start.left) > 1
-      ) {
-        closeRef.current();
-      }
+    function check() {
+      const el = anchorRef.current;
+      if (!el || !isAnchorVisible(el)) closeRef.current();
     }
-    window.addEventListener("scroll", onScroll, { capture: true });
-    return () => window.removeEventListener("scroll", onScroll, { capture: true });
-  }, [anchorRef, popoverRef, active]);
+    window.addEventListener("scroll", check, true);
+    window.addEventListener("resize", check);
+    return () => {
+      window.removeEventListener("scroll", check, true);
+      window.removeEventListener("resize", check);
+    };
+  }, [anchorRef, active]);
 }

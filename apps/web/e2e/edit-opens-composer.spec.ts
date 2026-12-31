@@ -73,6 +73,24 @@ test.describe("own automation page: Edit opens the composer", () => {
       // only the composer has the design's "+ Step".
       await expect(panel.getByRole("button", { name: new RegExp(`${name}$`) })).toBeVisible();
       await expect(panel.getByRole("button", { name: "+ Step" })).toBeVisible();
+      // The toolbar is one row at ordinary desktop widths: Save sits on the back button's row.
+      for (const width of [1280, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const back = await panel
+          .getByRole("button", { name: new RegExp(`${name}$`) })
+          .boundingBox();
+        const save = await panel.locator("[data-automation-composer-save]").boundingBox();
+        expect(back).not.toBeNull();
+        expect(save).not.toBeNull();
+        if (back && save) {
+          expect(Math.abs(save.y + save.height / 2 - (back.y + back.height / 2))).toBeLessThan(8);
+        }
+        const bar = await panel
+          .locator("[data-automation-composer-save]")
+          .locator("xpath=../..")
+          .boundingBox();
+        expect(bar?.height ?? 999).toBeLessThanOrEqual(52);
+      }
       await expect(panel.getByRole("button", { name: "Open automation" })).toHaveCount(0);
       await expect(panel.getByTestId("automation-edit-button")).toHaveCount(0);
 

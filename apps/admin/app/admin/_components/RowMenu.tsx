@@ -4,7 +4,7 @@ import { MoreVertical } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { focusNextTabbableAfter } from "./tabOrder";
-import { useAnchorRect, useCloseOnAnchorScroll } from "./useAnchorRect";
+import { useAnchorRect, useCloseWhenAnchorHidden } from "./useAnchorRect";
 
 /**
  * RowMenu — the design's `.kebab`/`.kebabmenu`: a per-row overflow menu,
@@ -154,9 +154,9 @@ export function RowMenu({
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [open]);
 
-  // The popover is `fixed` beside its kebab: a scroll that moves the kebab (the page, the
-  // table frame, a scrolling ancestor) would leave it floating away, so it closes.
-  useCloseOnAnchorScroll(triggerRef, menuRef, open, () => setOpen(false));
+  // The popover is `fixed` beside its kebab and follows it while scrolling; it closes once
+  // the kebab has scrolled out of view (page, table frame, any scrolling ancestor).
+  useCloseWhenAnchorHidden(triggerRef, open, () => setOpen(false));
 
   function close(refocusTrigger: boolean) {
     setOpen(false);

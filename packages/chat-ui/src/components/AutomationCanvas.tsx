@@ -194,7 +194,7 @@ export default function AutomationCanvas({
     // biome-ignore lint/a11y/noStaticElementInteractions: see comment above
     <div
       data-automation-canvas="true"
-      data-scroll-x
+      data-pan
       onMouseDown={handleMouseDown}
       style={{
         position: "relative",

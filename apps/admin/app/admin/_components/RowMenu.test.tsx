@@ -241,18 +241,45 @@ describe("RowMenu", () => {
     vi.restoreAllMocks();
   });
 
-  it("closes when a scroll moves the kebab; a scroll inside the menu, or one that leaves it in place, does not", () => {
+  it("stays open while the kebab is still visible after a scroll, and closes when it has scrolled out of view", () => {
     let top = 100;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
       () => ({ top, bottom: top + 28, left: 10, right: 38, width: 28, height: 28 }) as DOMRect
     );
     render(<RowMenu items={items()} aria-label="Row actions" />);
     fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
-    fireEvent.scroll(screen.getByRole("menu"));
-    fireEvent.scroll(document); // the kebab did not move
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    top = 60; // the page scrolled, the kebab moved
+    fireEvent.scroll(document); // nothing moved
+    top = 97; // a small wheel nudge
     fireEvent.scroll(document);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    top = -200; // scrolled out of the window
+    fireEvent.scroll(document);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("closes when the kebab scrolls out of the visible area of a scrolling ancestor", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return (
+        this.dataset.frame
+          ? { top: 0, bottom: 200, left: 0, right: 300, width: 300, height: 200 }
+          : { top: 400, bottom: 428, left: 10, right: 38, width: 28, height: 28 }
+      ) as DOMRect;
+    });
+    const { container } = render(
+      <div data-frame="1" style={{ overflowX: "auto", overflowY: "auto" }}>
+        <RowMenu items={items()} aria-label="Row actions" />
+      </div>
+    );
+    // The kebab opens while visible (frame check is by rect: it starts inside, then leaves).
+    const frame = container.firstElementChild as HTMLElement;
+    frame.dataset.frame = "";
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    frame.dataset.frame = "1";
+    fireEvent.scroll(frame);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     vi.restoreAllMocks();
   });

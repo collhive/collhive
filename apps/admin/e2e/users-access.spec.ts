@@ -259,7 +259,8 @@ test.describe("keyboard-only: change role and reset credential", () => {
       await page.goto("/admin/users");
       const row = page.locator(`[data-agent-id="${userId}"]`);
       await expect(row).toBeVisible();
-      const kebab = row.getByRole("button", { name: /Actions for/ });
+      const kebabs = page.getByRole("button", { name: /Actions for/ });
+      const kebab = kebabs.first();
 
       // Shift+Tab: back to the kebab itself, menu closed.
       await kebab.focus();
@@ -275,22 +276,8 @@ test.describe("keyboard-only: change role and reset credential", () => {
       await expect(page.getByRole("menuitem", { name: "Change role" })).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(page.getByRole("menu")).toHaveCount(0);
-      const where = await page.evaluate((id) => {
-        const trigger = document.querySelector(
-          `[data-agent-id="${id}"] button[aria-haspopup="menu"]`
-        );
-        const active = document.activeElement;
-        return {
-          sameElement: active === trigger,
-          inMenu: Boolean(active?.closest("[role=menu]")),
-          after: trigger
-            ? Boolean(
-                active && trigger.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING
-              )
-            : false,
-        };
-      }, userId);
-      expect(where).toEqual({ sameElement: false, inMenu: false, after: true });
+      // Exactly the next row's kebab: the first row's Tab lands on the second row's.
+      await expect(kebabs.nth(1)).toBeFocused();
     } finally {
       if (userId) deleteUserDirectly(userId);
     }

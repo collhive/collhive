@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useAnchorRect, useCloseOnAnchorScroll } from "./useAnchorRect";
+import { useAnchorRect, useCloseWhenAnchorHidden } from "./useAnchorRect";
 
 const LIST_MAX_HEIGHT = 220;
 
@@ -43,9 +43,9 @@ export function Combobox({
   const inputRect = useAnchorRect(inputRef, open);
   const listboxRef = useRef<HTMLDivElement>(null);
 
-  // The list is `fixed` under the input: a scroll that moves the input (page, table frame,
-  // any scrolling ancestor) would leave it floating away, so it closes, as a click outside does.
-  useCloseOnAnchorScroll(inputRef, listboxRef, open, () => setOpen(false));
+  // The list is `fixed` under the input and follows it while scrolling; it closes once the
+  // input has scrolled out of view (page, table frame, any scrolling ancestor).
+  useCloseWhenAnchorHidden(inputRef, open, () => setOpen(false));
 
   // Opens above the input when there is no room below it and more room above.
   const openAbove =

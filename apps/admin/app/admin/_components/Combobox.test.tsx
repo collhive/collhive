@@ -1,6 +1,5 @@
 /**
- * Tests for Combobox's fixed-position list: it closes when anything outside it scrolls
- * (the list would float away from the input), and opens above the input when there is no
+ * Tests for Combobox's fixed-position list: it closes when the input scrolls out of view, and opens above the input when there is no
  * room below.
  */
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -19,17 +18,17 @@ function renderBox() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Combobox list placement", () => {
-  it("closes when a scroll moves the input, not on a scroll inside the list or one that leaves it in place", () => {
+  it("stays open while the input is still visible after a scroll, closes when it scrolls out of view", () => {
     let top = 100;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
       () => ({ top, bottom: top + 40, left: 10, right: 210, width: 200, height: 40 }) as DOMRect
     );
     renderBox();
     fireEvent.focus(screen.getByRole("combobox"));
-    fireEvent.scroll(screen.getByRole("listbox"));
+    top = 84; // the browser scrolled the frame 16px to show the focused input
     fireEvent.scroll(document);
     expect(screen.getByRole("listbox")).toBeInTheDocument();
-    top = 50;
+    top = -300;
     fireEvent.scroll(document);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
