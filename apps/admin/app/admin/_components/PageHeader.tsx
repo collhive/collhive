@@ -5,7 +5,9 @@ import { usePublishPageTitle } from "./pageTitleContext";
 /**
  * PageHeader — the design's `.pagehead`:
  * Title + optional description on the left, an optional
- * actions slot pinned right. New primitive (no pre-existing page-header
+ * actions slot pinned right. The row wraps: when the page column is too narrow for the
+ * title block (a 16rem minimum) and the actions side by side, the actions drop onto
+ * their own row below, left-aligned, and wrap among themselves. New primitive (no pre-existing page-header
  * component to extend) — pages keep their own hand-rolled `<h1>` until
  * they are migrated onto this one.
  *
@@ -28,8 +30,8 @@ export function PageHeader({
 }) {
   usePublishPageTitle(title);
   return (
-    <div className="mb-6 flex items-start gap-4">
-      <div className="min-w-0 flex-1">
+    <div data-testid="page-header" className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3">
+      <div className="min-w-[min(16rem,100%)] flex-1">
         <h1
           className="text-2xl font-semibold"
           style={{ color: "var(--color-text-primary)", letterSpacing: "-0.01em" }}
@@ -45,7 +47,14 @@ export function PageHeader({
           </div>
         )}
       </div>
-      {actions && <div className="ml-auto flex shrink-0 gap-3 pt-1">{actions}</div>}
+      {actions && (
+        <div
+          data-testid="page-header-actions"
+          className="flex max-w-full flex-wrap gap-3 pt-1 [&>.flex]:max-w-full [&>.flex]:flex-wrap"
+        >
+          {actions}
+        </div>
+      )}
     </div>
   );
 }

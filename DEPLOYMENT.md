@@ -71,8 +71,7 @@ below if you're scripting against a release's assets directly), the
 default `Caddyfile` this release's images were built and tested against
 (needed the moment a release's `reverse_proxy` upstreams
 change, which this repo has no way to detect for you), `collhive.sh` (the
-install and update script; see below), `update.sh` (a few-line stand-in that
-runs `collhive.sh update`, so older habits and cron jobs keep working),
+install and update script; see below),
 `SHA256SUMS` (a checksum for each of the other assets) and release notes
 listing the image digests.
 
@@ -148,8 +147,8 @@ changing only the lines it owns — the domains, the emails, the keys, the
 Postgres password, and, with the sandbox runner on, `COMPOSE_PROFILES=environments`,
 `DOCKER_GID`, `SANDBOX_RUNNER_URL` and a generated `SANDBOX_RUNNER_TOKEN` —
 every other line stays as the example has it, mode 0600. It downloads the
-release's `docker-compose.yml`, `Caddyfile`, `env.example`, `collhive.sh` and
-`update.sh` into the folder (each checked against `SHA256SUMS` first; nothing is
+release's `docker-compose.yml`, `Caddyfile`, `env.example`, and `collhive.sh`
+into the folder (each checked against `SHA256SUMS` first; nothing is
 created if a check fails), creates `data/blobs` owned by `10001:10001` (with
 `sudo` only for that step, and it says why), pulls the images, starts the stack
 and waits for the backend to be healthy.
@@ -161,9 +160,10 @@ found it prints the `python -m backend.cli bootstrap-admin` command that makes
 a new one), and three next steps: sign in, set up single sign-on in System →
 Identity & SSO, and add definition sources.
 
-**If it fails after the stack started,** it prints the command for the logs
-(`docker compose -f docker-compose.yml logs --tail=100` in the folder) and
-leaves everything in place — it deletes nothing. A re-run refuses because
+**If it fails after the stack started,** it prints the reason, the backend's
+last warnings or errors, the command for the logs
+(`docker compose -f docker-compose.yml logs --tail=100` in the folder) and the
+log file's path, and leaves everything in place — it deletes nothing. A re-run refuses because
 `.env` exists: delete the folder for a clean start, or use `collhive.sh update`.
 
 **Unattended.** `--non-interactive` never reads the terminal: every answer comes
@@ -173,7 +173,11 @@ flags are `--dir` (`COLLHIVE_INSTALL_DIR`), `--domain` (`DOMAIN`), `--admin-doma
 (`BOOTSTRAP_ADMIN_EMAIL`), `--sandbox-runner` / `--no-sandbox-runner`, `--qa` /
 `--version`, and `--yes`, which accepts the key-custody step without typing
 (needed with `--non-interactive`). `--dry-run` prints every action and touches
-nothing. `collhive.sh install --help` lists them all.
+nothing. `--verbose` prints everything to the terminal; by default it shows one
+line per step and writes the full output to `logs/install-<timestamp>.log` in
+the install folder (mode `0600`; it never holds a key or the setup link, and
+the last line of the output names it). `collhive.sh install --help` lists them
+all.
 
 Out of scope for the script, still manual below: an external Postgres, your own
 proxy (see "Replacing Caddy with an existing ingress"), internal hosts with no
@@ -273,9 +277,10 @@ docker image inspect --format '{{index .RepoDigests 0}}' \
 ./collhive.sh update
 ```
 
-An install made before `collhive.sh` existed has only `update.sh`. Download
-`collhive.sh` and `SHA256SUMS` from the release page into the deployment
-directory (next to `.env`), check it, then run it:
+An old install may lack `collhive.sh` (and still carry the retired
+`update.sh`, which an update removes). Download `collhive.sh` and `SHA256SUMS`
+from the release page into the deployment directory (next to `.env`), check it,
+then run it:
 
 ```bash
 curl -fsSLO https://github.com/collhive/collhive/releases/latest/download/collhive.sh
@@ -284,19 +289,17 @@ sha256sum -c --ignore-missing SHA256SUMS
 chmod +x collhive.sh && ./collhive.sh update
 ```
 
-`./update.sh` keeps working too: after an upgrade, a second run fetches
-`collhive.sh` (an install that is already current exits "Already on X" first).
-
 Run from the deployment directory (where `.env`, `docker-compose.yml` and
 `Caddyfile` already live). `collhive.sh` is a release asset — every release
 attaches it alongside `docker-compose.yml`, `env.example` and `Caddyfile`
 (see "Installing a published release" above); `collhive.sh install` puts it in
 the install folder, and every successful update replaces it with the copy from
 the release it installs, so you never need to fetch it again by hand.
-**`./update.sh` still works**: it is a few-line stand-in that runs
-`collhive.sh update` with every argument unchanged (fetching `collhive.sh`
-from its own release, checked against `SHA256SUMS`, if it is not next to it
-yet), so existing cron jobs and habits need no change.
+A leftover `update.sh` in the folder is deleted by the update, with one line:
+"Removed update.sh: it is retired; use ./collhive.sh update". Change any cron job
+or script that calls `./update.sh` to `./collhive.sh update`, since the first
+update deletes it. (Releases still attach a tiny `update.sh` that only runs
+`collhive.sh update`, so that an older `collhive.sh` can update to them.)
 
 Options: `./collhive.sh update 0.3.0` for a specific
 version, `./collhive.sh update --qa` for the latest QA (prerelease) build instead of
@@ -309,13 +312,58 @@ to reinstall even if you're already on the target version,
 by default), `--accept-caddyfile` to break out of the Caddyfile
 guard (step 5 below) when it can't resolve a baseline to compare against,
 `--strict-probe` to make an unreachable hostname after the
-upgrade fail the whole thing (step 7 below; off by default), and `--yes`
-(below). `./collhive.sh update --help` lists all of them.
+upgrade fail the whole thing (step 7 below; off by default), `--verbose` to
+print everything (below), and `--yes` (below). `./collhive.sh update --help`
+lists all of them.
+
+**What it prints.** One line per step, a tick when the step is done, and
+nothing else:
+
+```
+CollHive update: 0.1.2 → 0.1.3 (QA)
+  Answer check, definition settings, improve my prompt, …
+  Release notes: https://github.com/collhive/collhive/releases/tag/v0.1.3
+
+Update to 0.1.3? [y/N]: y
+  ✓ Set the owner of the attachments folder (./data/blobs) to 10001:10001
+  ✓ Downloaded and verified the release files
+  ✓ Backed up the database (backups/pre-update-20261230-101500/collhive.dump)
+  ✓ Pulled the new images (24 s)
+  ✓ Started the new version
+  ✓ Backend healthy (21 s)
+  ✓ Reachable at https://chat.example.com and https://admin.example.com
+CollHive 0.1.3 is running.
+Backups: a dump only restores with the same PGCRYPTO_KEY and MESSAGE_ENCRYPTION_KEY that are in .env, and the attachments folder (data/blobs) is not in it.
+  Keep both somewhere other than this server (see DEPLOYMENT.md "Backups"). This note is shown once.
+Log: ./logs/update-20261230-101500.log
+```
+
+The versions appear once, the release notes as one line and a link. In a
+terminal a step that takes a while is one line that counts the seconds in
+place; without one (cron, CI, a pipe) there are no in-place updates, only the
+finished lines, plus a plain progress line every 30 seconds for a long wait. A
+problem that does not stop the update (a hostname that does not answer through
+Caddy, a service that is not healthy, new settings your `.env` lacks) is one
+`!` line. The backup reminders are shown the first time and not again (the
+`.backup-reminders-shown` file in the folder records it; `install` creates it).
+
+**The log file.** Everything else goes to `logs/update-<timestamp>.log` in the
+deployment folder (`logs/install-<timestamp>.log` for `install`): the commands
+run, Compose's own pull and start output, Caddy's output, every health poll,
+the checksum lines and the reminders. It is created with mode `0600` because it
+names your hostnames, it never holds a value from `.env` (keys, passwords) and
+never the setup link, and the **last line of the output names it**, on success
+and on failure. A run that did nothing (already up to date, declined at the
+question, or stopped by a check before anything was written, such as a
+refused downgrade or a failed preflight) keeps no log; once the first file is
+written or an image is pulled, the log is kept.
+`--verbose` (`-v`) prints all of it to the terminal as well, as the log holds
+it. `--dry-run` writes no log and prints every command it would run.
 
 **Interactive in a terminal.** When both stdin and stdout are terminals — for a
 plain update, `--qa` or a version alike — `collhive.sh update` first shows the
-version you are running and the target release's notes (the first 40 lines of
-its GitHub release body), asks "Update to X?" (default no), and then, for each
+version you are running and the target release (a one-line summary of its notes
+and a link to them), asks "Update to X?" (default no), and then, for each
 setting this release added to `env.example` that your `.env` lacks, shows its
 comment and default and asks for a value. Enter keeps the default; the value is
 appended to `.env` (written atomically, mode kept at 0600), and nothing is added
@@ -325,10 +373,9 @@ without echo and never shown back. Then the normal update runs. The other flags
 `--strict-probe`) do not change whether it asks.
 
 **Scripted and cron updates need no change.** Without a terminal (cron, CI, a
-pipe) it asks nothing and runs as `update.sh` always did, with the same exit
-codes (its output gains the "Verified N files" checksum line, or a warning when a
-release has no `SHA256SUMS`), and warns about new `env.example` settings instead of
-asking. For a run in a terminal that should not ask either, pass `--yes`: it
+pipe) it asks nothing and runs with the same exit
+codes as ever, and warns about new `env.example` settings instead of asking. Its output
+is the short one above (and a warning when a release has no `SHA256SUMS`). For a run in a terminal that should not ask either, pass `--yes`: it
 accepts the defaults and adds no new settings. `--dry-run` never asks.
 
 The backend entrypoint runs `alembic upgrade head` before binding a port, so
@@ -399,7 +446,7 @@ true whether you run `collhive.sh update` or the manual recipe below.
    that are in `.env` right now — this script does not back those up
    anywhere; see "Backups" below for where they belong.
 4. **Download the release assets** — `docker-compose.yml`, `Caddyfile`,
-   `env.example`, `update.sh`, `collhive.sh` and the release's `SHA256SUMS` —
+   `env.example`, `collhive.sh` and the release's `SHA256SUMS` —
    into a temp directory, then verifies each one actually landed and checks
    every asset against `SHA256SUMS` with `sha256sum -c`: a mismatch, or an asset
    the list has no entry for, stops the update before anything is installed. A
@@ -453,26 +500,30 @@ true whether you run `collhive.sh update` or the manual recipe below.
    `Caddyfile.new` into your `Caddyfile` and re-running changes nothing,
    since there's still no baseline to resolve.
 6. **Pull and restart** — `docker compose pull` (all three images, skipped
-   under `--assets-dir`), then creates `BLOB_DATA_PATH` (default
-   `./data/blobs`) if it doesn't exist yet and `chown`s it to `10001:10001`
-   — the backend's fixed uid/gid — trying plain `chown` first, then
-   `sudo -n chown` (non-interactive; never prompts) if that fails. **This
-   is the step that makes the first upgrade introducing this mount not
-   crash-loop** (without it, Docker
-   creates the directory root-owned on first use and the non-root backend
-   container can't write to it). If BOTH `chown` and `sudo -n chown` fail,
-   `collhive.sh update` stops HERE — before touching `docker compose` at all —
-   printing the exact `sudo chown -R 10001:10001 <path>` command to run by
-   hand (deliberately no `chmod 1777`
-   world-writable fallback — that would make the directory world-
-   *listable*, letting any local user on the host enumerate every
-   attachment owner's user id). Once ownership is fixed, `docker compose
-   up -d --remove-orphans` runs — the pull/up pair "Upgrading to the next
-   release" below explains the `--remove-orphans` flag for. **A failure
-   here (a bad tag, a registry outage, a Compose error, or the ownership
-   fix itself) is never silent** — it goes straight to the same
-   log-tail-plus-rollback-block failure path as a health check failure
-   (step 7).
+   under `--assets-dir`), then `docker compose up -d --remove-orphans` — the
+   pull/up pair "Upgrading to the next release" below explains the
+   `--remove-orphans` flag for. **A failure here (a bad tag, a registry
+   outage, a Compose error) is never silent** — it goes straight to the same
+   failure report as a health check failure (step 7).
+
+   **The attachments folder is checked first, before anything is downloaded,
+   swapped or pulled** (right after the question, in a terminal), so that
+   failure leaves nothing to roll back. It creates `BLOB_DATA_PATH` (default
+   `./data/blobs`) if it doesn't exist yet and gives it to `10001:10001` — the
+   backend's fixed uid/gid — unless it is already theirs: plain `chown` first,
+   then `sudo -n chown` (non-interactive; it never prompts, and works with a
+   passwordless rule or a sudo login you already have; the line says "using
+   sudo (it needed no password)"). **This is what makes the first upgrade
+   introducing this mount not crash-loop** (without it, Docker creates the
+   directory root-owned on first use and the non-root backend container can't
+   write to it). If both fail and there is a terminal (and no `--yes`), it asks
+   "The attachments folder must be owned by the backend's user (10001:10001).
+   Run `sudo chown -R 10001:10001 <path>` now? [y/N]" and, on yes, runs that
+   `sudo` interactively. With no terminal, with `--yes`, or on no, it prints
+   just that command and exits non-zero — no log file, no rollback block, since
+   nothing was changed (deliberately no `chmod 1777` world-writable fallback —
+   that would make the directory world-*listable*, letting any local user on
+   the host enumerate every attachment owner's user id).
 7. **Apply the Caddyfile, wait for health, confirm Caddy is actually
    running, and (advisory) probe Caddy** — if `caddy` is part of this
    deployment and already running, reloads it (`caddy reload`, no
@@ -494,8 +545,8 @@ true whether you run `collhive.sh update` or the manual recipe below.
    definition"; or something else already holding port 80/443) would
    otherwise go unnoticed until a real client tried a hostname. **This
    check is fatal, not advisory** — unlike the reachability probe below —
-   and prints Caddy's own last 30 log lines plus the two likely causes
-   before failing. Once the backend is healthy and `caddy` is part of the
+   and prints the two likely causes and the last warnings or errors of Caddy's own
+   log before failing. Once the backend is healthy and `caddy` is part of the
    deployment, also probes both `DOMAIN`/`ADMIN_DOMAIN` hostnames THROUGH
    Caddy if they're set in `.env` (`https://`, or `http://` if
    `PUBLIC_URL` is `http://`; `-k` under the "Internal / no public DNS"
@@ -505,22 +556,28 @@ true whether you run `collhive.sh update` or the manual recipe below.
    DNS, or `curl` simply not being installed there), so an unreachable
    hostname prints a WARNING naming the likely cause and the upgrade still
    succeeds. Pass `--strict-probe` if you want that same failure to fail
-   the whole update instead. On success: prints `docker compose ps` and
+   the whole update instead. On success: names any service that is not running
+   and healthy (nothing when all are; there is no `docker compose ps` table) and
    the version now running, then does step 8. On a genuine failure
    (pull/up, backend health never reaching `ok`, Caddy never reporting
    `running`, or, only with `--strict-probe`, the Caddy reachability
-   probe): prints the backend's last 100 log lines — a **refused
+   probe): prints, in this order, the reason, at most 20 lines of the
+   backend's log that are warnings or errors (the backend logs JSON with a
+   `level`, read with `jq`; a line that is not JSON is kept when it mentions an
+   error or exception, and without `jq`, or with a log that has no JSON, the
+   plain last 20 lines are shown instead; the access log is not) — a **refused
    migration** (e.g. `0099`'s persona-name collision guard above) surfaces
    here, since the backend never binds a port and every health poll fails
-   until the window runs out — and a ready-to-paste rollback block, in
+   until the window runs out — then a ready-to-paste rollback block, and as the
+   last line the log file's path. The rollback block, in
    order: `docker compose down --remove-orphans` (stop everything before
    touching config, so a broken new version isn't churning mid-rollback,
    and so a rename release's now-differently-named services don't linger),
    restore the STAMPED `.bak.<timestamp>` files, `docker compose up -d
    postgres` + `pg_restore` (if a backup was taken — the pre-upgrade dump
    from step 3), then `docker compose up -d --remove-orphans`.
-8. **Self-update** — replaces `collhive.sh` and the `update.sh` stand-in with the
-   copies just downloaded, last, only once everything above succeeded.
+8. **Self-update** — replaces `collhive.sh` with the copy just downloaded,
+   last, only once everything above succeeded, and removes a leftover `update.sh`.
 
 `./collhive.sh update --assets-dir DIR` skips GitHub and the registry entirely,
 taking the assets (and a `SHA256SUMS`, when the directory has one) from a local directory instead (requires an explicit
@@ -1256,7 +1313,7 @@ The backend with `SANDBOX_RUNNER_URL` set, and the runner itself, refuse to boot
 - It is hardened like the runner (read-only, no capabilities, no published ports) and joins only the `egress` network.
 - **The `egress_rules` volume**: the runner writes each sandbox's egress rule to a file on this named volume, which the proxy mounts read-only. Compose creates it; there is nothing to configure. If the file is missing or damaged, the proxy refuses every connection until the runner's next sweep (within a minute) rewrites it.
 - **The `egress_reports` volume**: for a workspace limited to a list of sites, the proxy counts the host names it refused and writes them (host, count, first and last time seen; nothing else) to a file on this named volume every few seconds when something changed. The proxy mounts it read-write and the runner read-only; the runner serves the file to CollHive (`GET /egress/refusals`), which polls it each minute for Studio's **Blocked sites** card. Compose creates it; there is nothing to configure, and it is not worth backing up. If it is missing or not writable the proxy keeps refusing as before and logs one warning; only the card stays empty.
-- **Update the proxy with the runner.** The runner and the proxy come from the same image, so a normal update (`update.sh`) does both. A rule of a site-limited workspace carries two keys (`public_only`, `report_key`) that a proxy from before this change does not know; it treats a rules file with a key it does not know as invalid and **refuses every connection of every sandbox** (fail closed, never a plain allowlist) until it is updated. Do not run an old proxy beside a new runner.
+- **Update the proxy with the runner.** The runner and the proxy come from the same image, so a normal update (`collhive.sh update`) does both. A rule of a site-limited workspace carries two keys (`public_only`, `report_key`) that a proxy from before this change does not know; it treats a rules file with a key it does not know as invalid and **refuses every connection of every sandbox** (fail closed, never a plain allowlist) until it is updated. Do not run an old proxy beside a new runner.
 - **Limiting a workspace to some sites** needs nothing to configure: an admin sets the list on the workspace (Studio, Tools, Environments, "Internet access: Only these sites"); it applies to the workspace's next sandbox. The backend's housekeeping reads each runner's refusal report every minute (so the "Blocked sites" card trails a refusal by about a minute and a half at most); a runner or proxy that is down only delays it.
 - **Address ranges:** change `ENVIRONMENT_SANDBOX_NETWORK_POOL` (default `10.213.0.0/16`, carved into /29s) or `EGRESS_NETWORK_SUBNET` (default `172.31.255.128/26`) only if they collide with a network you need. Keep `EGRESS_PROXY_BIND` identical on the proxy and the runner.
 - **Same host as the runner:** the runner attaches the proxy container to each sandbox network on its own Docker daemon, so a runner on another host needs the proxy there too.
@@ -1420,6 +1477,10 @@ restore to a scratch stack and verify a known conversation renders first.
 Alembic migrates forward only. A dump taken on a newer release restored
 under an older image will fail or corrupt — always restore onto an image at
 least as new as the one the dump came from.
+
+### Session tokens in logs (WebSocket URLs)
+
+Older releases sent the session token in the WebSocket URL (`/ws/admin/agent?token=…`), so uvicorn's own access line wrote it to the container's output (stdout/stderr, which a log driver or shipper may keep). The token now travels in the socket's first frame, and every log line redacts a `token=` query value even from an older client (the `?token=` form is deprecated and will be removed in a later release). The shipped Caddyfile writes no access log; if you add one, drop or filter the query string. If logs written by an older release were shipped or pasted anywhere, sign everyone out by rotating `WEB_SESSION_SIGNING_KEY` (there is no admin action for it); every user then signs in again.
 
 ## Upgrading: never rotate keys
 

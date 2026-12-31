@@ -203,4 +203,84 @@ describe("RowMenu", () => {
       "Reset credential"
     );
   });
+
+  it("links the trigger to its portalled menu (aria-controls and id) while open", () => {
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    const trigger = screen.getByRole("button", { name: "Row actions" });
+    expect(trigger).not.toHaveAttribute("aria-controls");
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(menu.id).not.toBe("");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+  });
+
+  it("Shift+Tab closes the menu and focuses the trigger", () => {
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    const trigger = screen.getByRole("button", { name: "Row actions" });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Tab", shiftKey: true });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("Tab closes the menu and focuses the next tabbable after the trigger, not the end of the page", () => {
+    render(
+      <div>
+        <RowMenu items={items()} aria-label="Row actions" />
+        <button type="button">Next control</button>
+      </div>
+    );
+    // jsdom has no layout: give every element a box so it counts as visible.
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
+      {},
+    ] as unknown as DOMRectList);
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Tab" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next control" })).toHaveFocus();
+    vi.restoreAllMocks();
+  });
+
+  it("stays open while the kebab is still visible after a scroll, and closes when it has scrolled out of view", () => {
+    let top = 100;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => ({ top, bottom: top + 28, left: 10, right: 38, width: 28, height: 28 }) as DOMRect
+    );
+    render(<RowMenu items={items()} aria-label="Row actions" />);
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    fireEvent.scroll(document); // nothing moved
+    top = 97; // a small wheel nudge
+    fireEvent.scroll(document);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    top = -200; // scrolled out of the window
+    fireEvent.scroll(document);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("closes when the kebab scrolls out of the visible area of a scrolling ancestor", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return (
+        this.dataset.frame
+          ? { top: 0, bottom: 200, left: 0, right: 300, width: 300, height: 200 }
+          : { top: 400, bottom: 428, left: 10, right: 38, width: 28, height: 28 }
+      ) as DOMRect;
+    });
+    const { container } = render(
+      <div data-frame="1" style={{ overflowX: "auto", overflowY: "auto" }}>
+        <RowMenu items={items()} aria-label="Row actions" />
+      </div>
+    );
+    // The kebab opens while visible (frame check is by rect: it starts inside, then leaves).
+    const frame = container.firstElementChild as HTMLElement;
+    frame.dataset.frame = "";
+    fireEvent.click(screen.getByRole("button", { name: "Row actions" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    frame.dataset.frame = "1";
+    fireEvent.scroll(frame);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
 });

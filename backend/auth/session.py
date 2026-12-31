@@ -1,7 +1,8 @@
 """Session validation for the employee web app (cookie) and native (bearer) sessions.
 
 Cookie format: "{session_id}.{hmac_sha256(session_id, signing_key)}"
-Bearer format: same string — stored in Authorization: Bearer header or WS ?token= param.
+Bearer format: same string — stored in Authorization: Bearer header or sent as the WS first
+frame (or, deprecated, the WS ?token= param).
 
 The session_id is a UUID.  The signature uses the WEB_SESSION_SIGNING_KEY env var.
 Token format is identical for cookie and bearer; HMAC provides integrity without

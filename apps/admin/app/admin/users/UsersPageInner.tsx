@@ -1060,7 +1060,7 @@ export function UsersPageInner() {
   const mainTableTotalCount = pinnedInMainList ? Math.max(0, total - 1) : total;
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Users"
         description="Local accounts and SSO-provisioned access across the workspace."

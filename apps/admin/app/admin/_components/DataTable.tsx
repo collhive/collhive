@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Inbox } from "lucide-react";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Btn } from "./Btn";
 import type { RowMenuItem } from "./RowMenu";
 import { RowMenu, rowMenuTriggerId } from "./RowMenu";
@@ -158,6 +158,20 @@ export function DataTable<T>({
   hideHeader = false,
 }: DataTableProps<T>) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  // Whether the table is wider than its frame right now. Only then does the frame become a
+  // keyboard stop (a scrollable region), so a table that fits keeps today's tab order.
+  const [scrollable, setScrollable] = useState(false);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || typeof ResizeObserver === "undefined") return;
+    const measure = () => setScrollable(frame.scrollWidth > frame.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    if (frame.firstElementChild) observer.observe(frame.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
   const columnCount = columns.length + (rowMenu ? 1 : 0);
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
   const start = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -179,10 +193,20 @@ export function DataTable<T>({
   };
 
   return (
-    <div>
+    // min-w-0: as a flex/grid item the table's own width must not set the page's minimum.
+    <div className="min-w-0">
+      {/* The scroll frame: a table wider than the page column scrolls here, never the
+          page. Popovers inside a row (RowMenu, tooltips) are placed `fixed` so this
+          frame does not clip them. While it scrolls it is a labelled, focusable
+          region, so keyboard users can scroll it even where a column has no control;
+          while the table fits it adds no tab stop. */}
       <div
+        ref={frameRef}
+        data-testid="data-table-frame"
+        data-scroll-x
+        {...(scrollable ? { tabIndex: 0, role: "region", "aria-label": ariaLabel } : {})}
         className="rounded-none"
-        style={{ border: "1px solid var(--color-border-dark)", overflow: "visible" }}
+        style={{ border: "1px solid var(--color-border-dark)", overflowX: "auto" }}
       >
         <table
           aria-label={ariaLabel}

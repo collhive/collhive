@@ -56,7 +56,8 @@ timeout is a decline, not a hang.
 
 Auth
 ----
-Bearer token only, passed as `?token=<jwt-or-collhive-session-token>` -- the
+Bearer token only, sent as the first frame `{"type":"auth","token":...}` (the
+deprecated `?token=` query form still works; a URL is logged) -- the
 admin portal (`apps/admin`) always authenticates with a bearer token, never the
 employee web app's (`apps/web`) cookie session, so there is no cookie/CSRF
 branch here (unlike `chat.py::_auth`). The auth itself lives at the auth
@@ -90,7 +91,7 @@ from backend.admin_agent.scrub import DEBUG_TRUNCATION_CHARS, is_debug_payload_e
 from backend.admin_agent.tools import AdminTool, ConfirmCallback
 from backend.admin_agent.tools.wrapper import turn_secret_values
 from backend.agents.llm import debug_mode_ctx
-from backend.api.ws_router import FrameRouter, PendingReplyRegistry
+from backend.api.ws_router import FrameRouter, PendingReplyRegistry, read_auth_frame
 from backend.auth.jwt import authenticate_admin_ws
 from backend.constants import ADMIN_CONFIRM_TIMEOUT_SECONDS, ADMIN_MODEL_REFUSED_DETAIL
 from backend.db.constants import TraceEventType
@@ -115,6 +116,9 @@ router = APIRouter(tags=["admin-agent-ws"])
 
 @router.websocket("/ws/admin/agent")
 async def admin_agent_websocket(websocket: WebSocket, token: str | None = None) -> None:
+    # `token` (the query form) is DEPRECATED: a URL is logged. Clients send the token in the
+    # first frame (`{"type":"auth","token":...}`); the query form stays only for the parked
+    # native apps and stale clients, and is removed in the release ARCHITECTURE.md names.
     await _handle_admin_agent(websocket, token)
 
 
@@ -124,6 +128,8 @@ async def _handle_admin_agent(websocket: WebSocket, token: str | None) -> None:
 
     # --- initial auth (one-shot; establishes the admin identity for logging) -----
     try:
+        if not token:
+            token = await read_auth_frame(websocket)
         admin = await authenticate_admin_ws(token)
     except Exception:
         logger.warning("Admin agent WS auth failed", exc_info=True)

@@ -75,10 +75,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 
 from fastapi import WebSocket, WebSocketDisconnect
+
+from backend.constants import WS_AUTH_FRAME_MAX_BYTES, WS_AUTH_FRAME_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +248,38 @@ TurnHandler = Callable[[dict], Coroutine[None, None, None]]
 # ---------------------------------------------------------------------------
 # Frame router
 # ---------------------------------------------------------------------------
+
+
+async def read_auth_frame(websocket: WebSocket) -> str:
+    """Read the session token a client sends as its FIRST frame, ``{"type":"auth","token":"..."}``.
+
+    The token travels in a frame, not in the URL, because a URL is written to access logs
+    (uvicorn's own WebSocket line, a proxy's). Raises ``ValueError`` when the frame is missing,
+    late (``WS_AUTH_FRAME_TIMEOUT_SECONDS``), binary, longer than ``WS_AUTH_FRAME_MAX_BYTES``
+    (refused BEFORE it is parsed), not JSON or not an auth frame; the caller closes the socket
+    exactly as it does for a bad token. The frame is never logged. This runs before the client
+    is authenticated, so it is read as a raw message, never through ``receive_json``.
+    """
+    try:
+        message = await asyncio.wait_for(websocket.receive(), WS_AUTH_FRAME_TIMEOUT_SECONDS)
+    except Exception:
+        raise ValueError("Missing auth credentials") from None
+    text = message.get("text") if message.get("type") == "websocket.receive" else None
+    # A character is at least one byte, so a long string is refused without encoding it.
+    if (
+        not isinstance(text, str)
+        or len(text) > WS_AUTH_FRAME_MAX_BYTES
+        or len(text.encode("utf-8")) > WS_AUTH_FRAME_MAX_BYTES
+    ):
+        raise ValueError("Missing auth credentials")
+    try:
+        frame = json.loads(text)
+    except ValueError:
+        raise ValueError("Missing auth credentials") from None
+    token = frame.get("token") if isinstance(frame, dict) and frame.get("type") == "auth" else None
+    if not isinstance(token, str) or not token:
+        raise ValueError("Missing auth credentials")
+    return token
 
 
 class FrameRouter:

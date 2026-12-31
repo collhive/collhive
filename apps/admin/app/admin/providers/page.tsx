@@ -763,7 +763,7 @@ export default function ProvidersPage() {
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-8">
       <div className="mb-8">
         <PageHeader
           title="Providers"
@@ -991,7 +991,7 @@ export default function ProvidersPage() {
                 {!changingKey ? (
                   <div className="flex max-w-[520px] items-center gap-2">
                     <code
-                      className="flex-1 font-mono text-sm"
+                      className="min-w-0 flex-1 truncate font-mono text-sm"
                       style={{
                         height: 36,
                         lineHeight: "34px",
@@ -1081,7 +1081,7 @@ export default function ProvidersPage() {
                 </p>
                 <div className="flex max-w-[520px] gap-2">
                   <input
-                    className="flex-1 px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
+                    className="min-w-0 flex-1 px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
                     style={{
                       background: "color-mix(in srgb, var(--color-text-primary) 4%, transparent)",
                       border: "1px solid var(--color-border-dark)",
@@ -1096,7 +1096,7 @@ export default function ProvidersPage() {
                     type="button"
                     onClick={saveDiscoveryUrl}
                     disabled={savingDiscoveryUrl}
-                    className="flex items-center gap-1.5 border px-3 py-2 text-xs font-semibold uppercase tracking-wider transition-opacity disabled:opacity-40"
+                    className="flex shrink-0 items-center gap-1.5 border px-3 py-2 text-xs font-semibold uppercase tracking-wider transition-opacity disabled:opacity-40"
                     style={{
                       border: "1px solid var(--color-border-dark)",
                       color: "var(--color-text-secondary)",

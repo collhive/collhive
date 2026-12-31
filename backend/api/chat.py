@@ -25,7 +25,8 @@ Protocol:
     ChatIncomingMessage.resume_of).
 
 Auth (two paths):
-  Electron — Bearer JWT passed as `?token=<jwt>` query parameter.
+  Bearer   — token sent as the first frame `{"type":"auth","token":...}` (the parked
+             native apps; the deprecated `?token=` query form still works).
   Web      — Session cookie (`collhive_web_session`, see
              backend/auth/session.py) + `?csrf=<token>` query parameter.
              Browsers send the cookie automatically; the CSRF token prevents CSRF attacks.
@@ -123,6 +124,7 @@ from backend.api.ws_router import (
     WATCH_FRAME_TYPE,
     FrameRouter,
     PendingReplyRegistry,
+    read_auth_frame,
 )
 from backend.api_wrappers.runtime import WrapperDispatchError
 from backend.auth.dev import get_or_create_dev_admin
@@ -130,7 +132,7 @@ from backend.auth.jwt import (
     _warn_if_dev_token_with_bypass_disabled,
     resolve_idp_user,
 )
-from backend.auth.session import load_and_renew_session, parse_session_token
+from backend.auth.session import _COOKIE_NAME, load_and_renew_session, parse_session_token
 from backend.constants import (
     ALLOWED_IMAGE_MEDIA_TYPES,
     ANSWER_INTERRUPTED_DETAIL,
@@ -336,6 +338,10 @@ async def chat_websocket(
     token: str | None = None,
     csrf: str | None = None,
 ) -> None:
+    # `token` (the query form) is DEPRECATED: a URL is logged. A bearer client sends the token in
+    # the first frame (`{"type":"auth","token":...}`); the query form stays only for the parked
+    # native apps and stale clients, and is removed in the release ARCHITECTURE.md names. The web
+    # app's cookie + `csrf` form is unchanged.
     await _handle_chat(websocket, token, csrf)
 
 
@@ -516,6 +522,8 @@ async def _handle_chat(
     # session per turn (Supervisor.run / conversations.persistence /
     # oauth.consent all take a db until they are moved out of this module).
     try:
+        if not token and not (csrf and websocket.cookies.get(_COOKIE_NAME)):
+            token = await read_auth_frame(websocket)
         async with session() as auth_db:
             # The connection keeps the frozen Actor, never the ORM
             # row. A turn's session rolls back on its error path, which expires

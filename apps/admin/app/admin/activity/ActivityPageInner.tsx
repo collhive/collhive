@@ -42,7 +42,7 @@ export function ActivityPageInner() {
   }, [data]);
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Activity"
         description="What the platform is doing right now: database connections, chat turns and the model and tool calls in flight."

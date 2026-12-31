@@ -107,7 +107,7 @@ export function ProviderNewPageInner() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <PageHeader title="Add Provider" />
 
         <div className="grid max-w-[1180px] grid-cols-2 gap-8">

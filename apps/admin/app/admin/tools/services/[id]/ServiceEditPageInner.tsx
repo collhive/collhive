@@ -244,7 +244,7 @@ export function ServiceEditPageInner({ serviceId }: { serviceId: string }) {
   );
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-8">
       <div className="mx-auto flex w-full flex-col gap-5" style={{ maxWidth: 960 }}>
         <ServiceHeader
           service={service}

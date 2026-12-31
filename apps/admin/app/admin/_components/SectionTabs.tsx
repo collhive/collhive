@@ -37,7 +37,8 @@ export function SectionTabs({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
-        className="flex shrink-0 items-center gap-6 border-b px-6"
+        data-scroll-x
+        className="flex shrink-0 items-center gap-6 overflow-x-auto border-b px-6"
         style={{ borderColor: "var(--color-border-dark)" }}
       >
         {tabs.map((tab) => {
@@ -48,7 +49,7 @@ export function SectionTabs({
               href={tab.href}
               aria-current={active ? "page" : undefined}
               data-agent-id={`${agentIdPrefix}-${tab.label.toLowerCase()}`}
-              className="px-0.5 py-3 text-[13px]"
+              className="shrink-0 whitespace-nowrap px-0.5 py-3 text-[13px]"
               style={{
                 fontWeight: active ? 600 : 400,
                 color: active ? "var(--color-accent-text)" : "var(--color-text-secondary)",

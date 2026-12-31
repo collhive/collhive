@@ -242,6 +242,47 @@ test.describe("keyboard-only: change role and reset credential", () => {
     }
   });
 
+  test("Tab and Shift+Tab out of an open row menu land beside the kebab, not at the page's ends", async ({
+    page,
+  }) => {
+    const client = adminApiClient();
+    let userId: string | null = null;
+    try {
+      const created = await client.admin.createUser({
+        email: `e2e-users-access-kbd-tabout-${Date.now()}@example.com`,
+        display_name: "E2E Users Keyboard Tab Out",
+        role: "user",
+      });
+      userId = created.user.id;
+
+      await loginAsDevAdmin(page);
+      await page.goto("/admin/users");
+      const row = page.locator(`[data-agent-id="${userId}"]`);
+      await expect(row).toBeVisible();
+      const kebabs = page.getByRole("button", { name: /Actions for/ });
+      const kebab = kebabs.first();
+
+      // Shift+Tab: back to the kebab itself, menu closed.
+      await kebab.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("menuitem", { name: "Change role" })).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(kebab).toBeFocused();
+      await expect(page.getByRole("menu")).toHaveCount(0);
+
+      // Tab: the next tabbable element after the kebab in document order (the menu lives at
+      // the end of <body>, so a plain Tab would jump to the far end of the page).
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("menuitem", { name: "Change role" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      // Exactly the next row's kebab: the first row's Tab lands on the second row's.
+      await expect(kebabs.nth(1)).toBeFocused();
+    } finally {
+      if (userId) deleteUserDirectly(userId);
+    }
+  });
+
   test("reset credential: keyboard-only through the ConfirmModal to the reveal band and Done", async ({
     page,
   }) => {
