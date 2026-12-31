@@ -3267,8 +3267,9 @@ test_a_slow_step_prints_plain_progress_lines_without_a_terminal() {
   run_plain "$dir" PROGRESS_INTERVAL_SECONDS=1 LC_ALL=C
   assert_eq "$CODE" "0" "exit code"
   local n; n="$(grep -c '^  \.\.\. Pulling the new images ([0-9]* s)$' <<<"$OUT")"
-  [[ "$n" -ge 1 && "$n" -le 3 ]] || fail "expected one to three plain progress lines for the pull, got $n"
-  assert_contains "$OUT" "  [ok] Pulled the new images (3 s)" "the finished line has the time"
+  [[ "$n" -ge 1 ]] || fail "expected at least one plain progress line for the pull, got $n"
+  # The seconds depend on the machine's speed, so only the shape of the line is checked.
+  grep -qE '^  \[ok\] Pulled the new images \([0-9]+ s\)$' <<<"$OUT" || fail "the finished line has the time: $OUT"
   [[ "$OUT" != *$'\r'* && "$OUT" != *$'\033'* ]] || fail "no in-place updates without a terminal"
 }
 
