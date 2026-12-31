@@ -23,10 +23,10 @@ export function CollapsibleSection({
   return (
     <div>
       <div
-        className="flex items-center justify-between px-3 py-2"
+        className="flex flex-wrap items-center justify-between gap-y-1 px-3 py-2"
         style={{ borderBottom: "1px solid var(--color-border-dark)" }}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-1.5">
           <button
             type="button"
             aria-label={isExpanded ? "Collapse section" : "Expand section"}
@@ -44,7 +44,9 @@ export function CollapsibleSection({
             )}
           </span>
         </div>
-        {headerRight && <div className="flex shrink-0 items-center gap-1">{headerRight}</div>}
+        {headerRight && (
+          <div className="flex max-w-full flex-wrap items-center gap-1">{headerRight}</div>
+        )}
       </div>
       {isExpanded && <div>{children}</div>}
     </div>

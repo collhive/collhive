@@ -269,7 +269,7 @@ export function ModelsPageInner() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <PageHeader title="Models" description="Configure which LLM models handle each role." />
 
         <div className="max-w-2xl space-y-8">

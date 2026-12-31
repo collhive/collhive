@@ -59,7 +59,7 @@ export function PrimitivesGallery() {
   const [confirmOpen, setConfirmOpen] = useState<"primary" | "danger" | null>(null);
 
   return (
-    <div className="flex flex-1 flex-col gap-10 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-10 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Primitives Gallery"
         description="Every shared primitive, in every documented state — dev-only, 404 elsewhere."

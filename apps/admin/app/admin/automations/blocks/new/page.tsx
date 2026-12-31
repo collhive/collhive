@@ -20,7 +20,7 @@ export default function BlockNewPage() {
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-8">
       <div className="mb-6">
         <BlockBreadcrumb current="New block" />
         <PageHeader title="New block" />

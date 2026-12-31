@@ -241,7 +241,7 @@ export function WorkflowsPageInner() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Automations"
         description="Admin-authored blueprints — each employee who enables one gets their own instance: their schedule, their tokens, their runs. Unpublishing stops NEW enablement; anyone already enabled keeps running."

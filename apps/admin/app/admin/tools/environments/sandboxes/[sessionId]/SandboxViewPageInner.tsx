@@ -98,7 +98,7 @@ export function SandboxViewPageInner({ sessionId }: { sessionId: string }) {
 
   if (!detail) {
     return (
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
         {back}
         {loading && !error ? (
           <div className="flex flex-1 items-center justify-center">
@@ -120,7 +120,7 @@ export function SandboxViewPageInner({ sessionId }: { sessionId: string }) {
 
   const ended = detail.status === "ended";
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       {back}
       <PageHeader
         title={sandboxName(detail.environment.display_name)}

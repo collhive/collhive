@@ -131,7 +131,7 @@ export function PersonaNewPageInner() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-8">
+    <div className="flex-1 overflow-y-auto p-4 sm:p-8">
       <div className="w-full max-w-md">
         <Link
           href="/admin/personas"

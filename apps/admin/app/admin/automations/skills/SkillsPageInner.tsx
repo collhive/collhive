@@ -195,7 +195,7 @@ export function SkillsPageInner() {
       </HideableListPanel>
 
       {/* ── Right panel ── */}
-      <div className="flex flex-1 flex-col overflow-y-auto p-8">
+      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto p-4 sm:p-8">
         {panel.kind === "empty" && (
           <div
             className="flex flex-1 flex-col items-center justify-center gap-4"

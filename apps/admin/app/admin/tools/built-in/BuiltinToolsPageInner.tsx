@@ -86,7 +86,7 @@ export function BuiltinToolsPageInner() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-8">
       <PageHeader
         title="Built-in tools"
         description="Tools that ship with the product and run inside it, with no server to connect. Attach to a persona to make it available."

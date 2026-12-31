@@ -164,9 +164,13 @@ export default function AutomationBoard({
       )}
 
       <div
+        // On a narrow column the four columns keep a minimum width and the board scrolls
+        // sideways in its own box.
+        data-scroll-x
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(4, 1fr)",
+          gridTemplateColumns: "repeat(4, minmax(8rem, 1fr))",
+          overflowX: "auto",
           gap: 1,
           background: "var(--color-composer-hairline)",
           alignContent: "start",

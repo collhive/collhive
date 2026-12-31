@@ -72,7 +72,7 @@ export function McpServerNewPageInner() {
 
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <div className="mx-auto w-full" style={{ maxWidth: 1180 }}>
           <PageHeader
             title="Add a server"
@@ -83,7 +83,7 @@ export function McpServerNewPageInner() {
             }
           />
 
-          <div className="mb-6 flex gap-3">
+          <div className="mb-6 flex flex-wrap gap-3">
             <KindCard
               kind="native_mcp"
               label="Native MCP"
@@ -110,7 +110,10 @@ export function McpServerNewPageInner() {
           </div>
 
           {kind === "native_mcp" && (
-            <div className="grid gap-6" style={{ gridTemplateColumns: "1fr 1fr" }}>
+            <div
+              className="grid gap-6"
+              style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(20rem, 100%), 1fr))" }}
+            >
               <div className="max-w-md">
                 <NativeServerForm onCreated={handleNativeCreated} onCancel={() => goToList()} />
               </div>

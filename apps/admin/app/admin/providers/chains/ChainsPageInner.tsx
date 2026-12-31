@@ -136,7 +136,7 @@ export function ChainsPageInner() {
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto p-8">
+    <div className="flex flex-1 flex-col overflow-y-auto p-4 sm:p-8">
       <div className="mb-8">
         <PageHeader
           title="Model chains"
