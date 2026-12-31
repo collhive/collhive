@@ -671,6 +671,17 @@ class WatchFrame(BaseModel):
     conversation_id: UUID
 
 
+class PresenceFrame(BaseModel):
+    """Client -> server: an open chat window (this socket) says which conversation it shows and
+    whether it is visible, when either changes and every ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while
+    visible. Every window reports, with notifications on or not. While a report that names a
+    conversation is fresh, no device of the employee is sent a notification about it. No reply."""
+
+    type: Literal["presence"] = "presence"
+    conversation_id: UUID | None = None
+    visible: bool
+
+
 class ConversationActivityFrame(BaseModel):
     """User channel: a conversation's sidebar dot
     changed. Sent to every chat socket of the owner (and no one else) on every

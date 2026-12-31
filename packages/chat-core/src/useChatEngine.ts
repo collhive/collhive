@@ -3491,6 +3491,22 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     clientRef.current?.markConversationSeen(conversationId).catch(() => {});
   }
 
+  /**
+   * Tell the server which conversation this window shows and whether it is visible: a
+   * conversation open on any window of the employee is not notified on any of their devices
+   * (phone and desktop notifications). Every window reports, with notifications on or not.
+   * Best effort, no reply.
+   */
+  function sendPresence(conversationId: string | null, visible: boolean) {
+    const conn = connectionRef.current;
+    if (wsStatus !== "open" || !conn) return;
+    try {
+      conn.sendRaw({ type: "presence", conversation_id: conversationId, visible });
+    } catch {
+      // The socket closed under us: the reconnect reports again.
+    }
+  }
+
   const pending = anyTurnInFlight(turns);
   const canStop = wsStatus === "open" && canStopTurns(turns) && !!openConversationId;
   const showToggle = viewMode === "default_on" || viewMode === "default_off";
@@ -3749,6 +3765,7 @@ export function useChatEngine(onSignOut: () => void | Promise<void>, opts?: Chat
     stopTurn,
     canStop,
     markSeen,
+    sendPresence,
     retryTurn,
     resumeTurn,
     continueTurn,

@@ -96,7 +96,7 @@ describe("web chat settings menu — Theme group", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((el) => el.textContent)
-    ).toEqual(["Tokens", "Tools I'm not asked about", "Automations", "Sign out"]);
+    ).toEqual(["Tokens", "Tools I'm not asked about", "Notifications", "Automations", "Sign out"]);
   });
 
   it("choosing Light applies it and stores it under collhive_web_theme, never the admin's key", async () => {

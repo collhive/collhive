@@ -116,6 +116,38 @@ def pytest_configure(config) -> None:
         "default_own_automation_persona: give a directly-built owned Automation "
         "the owner's first persona",
     )
+    config.addinivalue_line(
+        "markers",
+        "push_hooks: keep the turn runner's and the automation engine's phone and desktop "
+        "notification hooks (they are switched off for every other test)",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_push_notification_hooks(request, monkeypatch):
+    """A turn's end and an automation run's close each start a background push send. Under the
+    suite's one shared session it would query beside the test; only the tests that are about the
+    hooks (``@pytest.mark.push_hooks``) keep them."""
+    if request.node.get_closest_marker("push_hooks") is not None:
+        return
+    monkeypatch.setattr(
+        "backend.services._automations_engine._spawn_run_notification", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "backend.turns.in_process.InProcessTurnRunner._notify_device",
+        lambda self, turn, activity: None,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _push_hosts_resolve_publicly(monkeypatch):
+    """A push endpoint's name is resolved at send time (and must resolve to a global address);
+    the suite has no network, so every name resolves to one public address."""
+
+    async def _resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("backend.services.webpush.resolve_public_addresses", _resolve)
 
 
 @pytest.fixture(autouse=True)

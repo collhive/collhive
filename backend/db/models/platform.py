@@ -136,6 +136,11 @@ class SystemConfig(Base):
     automations_allow_writes = sa.Column(
         sa.Boolean, nullable=False, default=True, server_default=sa.text("true")
     )
+    # Migration 0224: "Phone and desktop notifications" - on by default. Off: nothing is sent,
+    # the chat hides the Notifications item, and subscriptions stay but are unused.
+    push_notifications_enabled = sa.Column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.text("true")
+    )
     # When the one-time upgrade backfill of write-tool approvals for personal-skill
     # steps ran (NULL = not yet; ``automation_approval_backfill``).
     automation_approvals_backfilled_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)

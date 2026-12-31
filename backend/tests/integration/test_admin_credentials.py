@@ -470,6 +470,54 @@ async def test_rekey_reencrypts_sandbox_runner_tokens(db, monkeypatch):
     ).scalar_one() is None
 
 
+@pytest.mark.asyncio
+async def test_rekey_reencrypts_push_subscriptions_and_the_vapid_key(db, monkeypatch):
+    """A notification device's endpoint and keys, and the install's VAPID private key, are under
+    the platform key: left behind they would be unreadable after the rekey."""
+    monkeypatch.setenv("PGCRYPTO_KEY_NEW", NEW_KEY)
+    admin = await _make_admin(db)
+    sub_id = uuid.uuid4()
+    await db.execute(
+        text(
+            "INSERT INTO push_subscriptions (id, user_id, endpoint_hash, endpoint, p256dh, auth)"
+            " VALUES (:id, :u, :h, pgp_sym_encrypt('https://push.example/ep', :k),"
+            " pgp_sym_encrypt('p256-key', :k), pgp_sym_encrypt('auth-secret', :k))"
+        ),
+        {"id": sub_id, "u": admin.id, "h": "f" * 64, "k": OLD_KEY},
+    )
+    await db.execute(text("DELETE FROM push_vapid_keys"))
+    await db.execute(
+        text(
+            "INSERT INTO push_vapid_keys (id, public_key, private_key)"
+            " VALUES (1, 'pub', pgp_sym_encrypt('vapid-private', :k))"
+        ),
+        {"k": OLD_KEY},
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=_make_app(admin)), base_url="http://test"
+    ) as client:
+        assert (await client.post("/api/admin/credentials/rekey")).status_code == 204
+
+    for column, expected in (
+        ("endpoint", "https://push.example/ep"),
+        ("p256dh", "p256-key"),
+        ("auth", "auth-secret"),
+    ):
+        got = await _decrypt(
+            db,
+            f"SELECT pgp_sym_decrypt({column}, :k) FROM push_subscriptions WHERE id = :id",
+            {"k": NEW_KEY, "id": sub_id},
+        )
+        assert got == expected
+    assert (
+        await _decrypt(
+            db, "SELECT pgp_sym_decrypt(private_key, :k) FROM push_vapid_keys", {"k": NEW_KEY}
+        )
+        == "vapid-private"
+    )
+
+
 # ---------------------------------------------------------------------------
 # rekey — the operational hazard
 # ---------------------------------------------------------------------------
@@ -562,6 +610,8 @@ async def test_rekey_writes_an_audit_row_naming_every_table_it_touched(
         "service_secrets",
         "definition_sources",
         "sandbox_runners",
+        "push_subscriptions",
+        "push_vapid_keys",
     }
 
 

@@ -19,6 +19,7 @@ import {
   invocableSkills,
   isEndActivity,
   isPersonaSelectionMissing,
+  NOTIFICATIONS_TITLE,
   peekCachedConversation,
   pollAutomationRunUntilTerminal,
   REPICK_ACTION_LABEL,
@@ -58,13 +59,17 @@ import { useConversation } from "../hooks/useConversation";
 import { useConversations } from "../hooks/useConversations";
 import { useDeliveries } from "../hooks/useDeliveries";
 import { useFittedPlaceholder } from "../hooks/useFittedPlaceholder";
+import { useForgetStaleDevice } from "../hooks/useForgetStaleDevice";
 import { useImprovePrompt } from "../hooks/useImprovePrompt";
 import { useMyTokens } from "../hooks/useMyTokens";
+import { useOpenConversationRequests } from "../hooks/useOpenConversationRequests";
 import { usePersonas } from "../hooks/usePersonas";
+import { usePushPresence } from "../hooks/usePushPresence";
 import { useSkills } from "../hooks/useSkills";
 import { useWorkforceOpenKeys } from "../hooks/useWorkforceOpenKeys";
 import { getSetting, setSetting } from "../localUserSettings";
 import { isNarrowWindow } from "../narrowWindow";
+import { signOutForgettingDevice } from "../pushSignOut";
 import { focusIsOnAControl, latestQuestionCard } from "../questionCard";
 import AttachButton from "./AttachButton";
 import AttachmentThumbnailRow from "./AttachmentThumbnailRow";
@@ -87,6 +92,7 @@ import ImprovePromptUndo from "./ImprovePromptUndo";
 import InvokedSkillChip from "./InvokedSkillChip";
 import LocalFileButton from "./LocalFileButton";
 import MessageBubble from "./MessageBubble";
+import NotificationsPanel from "./NotificationsPanel";
 import PersonaRepickPanel from "./PersonaRepickPanel";
 import PersonaSelector from "./PersonaSelector";
 import PromptHistoryButton from "./PromptHistoryButton";
@@ -186,6 +192,8 @@ export default function ChatScreen({
   const [tokensOpen, setTokensOpen] = useState(false);
   // The "Tools I'm not asked about" list.
   const [toolAsksOpen, setToolAsksOpen] = useState(false);
+  // The Notifications panel.
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   // The conversation whose Usage panel is open (its ⋯ menu entry).
   const [usageForId, setUsageForId] = useState<string | null>(null);
   // What the chat column shows under its top bar: the
@@ -894,6 +902,21 @@ export default function ChatScreen({
     revalidateAttachments,
     attachmentError,
   } = session;
+
+  // Phone and desktop notifications: this window tells the server which conversation it shows and
+  // whether it is visible (a conversation open anywhere is not notified on any device), and a tapped
+  // notification opens its conversation, here or in a page opened on `/?conversation=<id>`.
+  usePushPresence({
+    enabled: me?.push_notifications_enabled !== false,
+    socketOpen: wsStatus === "open",
+    conversationId: selectedId,
+    onScreen: panel.kind === "chat",
+    send: session.sendPresence,
+  });
+  useForgetStaleDevice(session.readyClient, adapter.push);
+  useOpenConversationRequests((conversationId) =>
+    requestShowChat(() => setSelectedId(conversationId))
+  );
 
   // Every conversation runs under at least one of
   // the caller's connected personas — there is no "automatic" mode. A caller
@@ -1685,6 +1708,18 @@ export default function ChatScreen({
                   setToolAsksOpen(true);
                 },
               },
+              ...(adapter.push && me?.push_notifications_enabled !== false
+                ? [
+                    {
+                      id: "notifications",
+                      label: NOTIFICATIONS_TITLE,
+                      onClick: () => {
+                        setSettingsMenuOpen(false);
+                        setNotificationsOpen(true);
+                      },
+                    },
+                  ]
+                : []),
               {
                 id: "automations",
                 label: "Automations",
@@ -1699,9 +1734,12 @@ export default function ChatScreen({
                 onClick: () => {
                   setSettingsMenuOpen(false);
                   requestLeave(() => {
+                    // This device's notifications go off first (the call needs the session).
                     // A sign-out that fails leaves the screen, and its unsaved
                     // flag, as they were.
-                    void session.signOut().catch(() => {});
+                    void signOutForgettingDevice(session.readyClient, adapter.push, () =>
+                      session.signOut()
+                    ).catch(() => {});
                   });
                 },
               },
@@ -1742,6 +1780,14 @@ export default function ChatScreen({
             onClose={() => setTokensOpen(false)}
             localConsents={localConsents}
             onRevokeLocal={onRevokeLocal}
+          />
+        )}
+
+        {notificationsOpen && session.readyClient && adapter.push && (
+          <NotificationsPanel
+            client={session.readyClient}
+            push={adapter.push}
+            onClose={() => setNotificationsOpen(false)}
           />
         )}
 

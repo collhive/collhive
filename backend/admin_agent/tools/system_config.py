@@ -35,7 +35,7 @@ class GetSystemConfigInput(BaseModel):
         "<name>_models list of models and model chains, entry 1 the first "
         "choice; empty = not set), "
         "chat-policy fields, tool_error_policy, ask_before_tool, "
-        "automations_allow_writes, update channel, "
+        "automations_allow_writes, push_notifications_enabled, update channel, "
         "offline/maintenance mode. No secrets are stored here. Read-only."
     ),
 )

@@ -43,6 +43,7 @@ real (session-owning) service instead.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -75,6 +76,7 @@ from backend.services._persona_scope import (
     blueprints_offered_to,
     persona_reach,
 )
+from backend.telemetry.writer import track_background_write
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -459,6 +461,22 @@ async def _announce_run_state(
     await announce_run_states(db, [(run_id, instance_id, status)])
 
 
+def _spawn_run_notification(run_id: UUID, status: str) -> None:
+    """Start the run's notification (``push_notifications.notify_automation_run`` decides whether
+    this status sends one) without waiting for it."""
+    if status == AutomationRunStatus.RUNNING.value:
+        return
+    from backend.services import push_notifications
+
+    try:
+        task = asyncio.get_running_loop().create_task(
+            push_notifications.notify_automation_run(run_id, status)
+        )
+    except RuntimeError:  # pragma: no cover - a commit with no loop (a sync test)
+        return
+    track_background_write(task)
+
+
 async def announce_run_states(db: AsyncSession, runs: list[tuple[UUID, UUID, str]]) -> None:
     """Tell each run owner's chat sockets (the user channel) that a run started or
     finished: ``(run_id, instance_id, status)`` each - ids and status only.
@@ -501,6 +519,10 @@ async def announce_run_states(db: AsyncSession, runs: list[tuple[UUID, UUID, str
                 runner.publish_user(owner, frame)
         except Exception:
             logger.debug("automation_run_state not published", exc_info=True)
+        # A phone or desktop notification for a run that delivered or failed, from a task of its
+        # own once the rows are committed (never delays the run).
+        for run_id, _instance_id, status in runs:
+            _spawn_run_notification(run_id, status)
 
     event.listen(db.sync_session, "after_commit", publish, once=True)
 

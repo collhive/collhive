@@ -52,6 +52,7 @@ from backend.constants import (
     CHAT_TURN_LIVENESS_INTERVAL_SECONDS,
 )
 from backend.db.constants import ConversationActivity
+from backend.telemetry.writer import track_background_write
 from backend.turns.frame_bus import FrameBus
 from backend.turns.frames import activity_frame
 from backend.turns.runner import (
@@ -179,6 +180,8 @@ class _Turn:
         self.progress: dict[str, Any] | None = None
         # The persona step of a chained turn in flight (see `note_frame`).
         self.chain_step = 0
+        # The name of the persona that answers (its `routed` frame), for a notification's text.
+        self.persona_name: str | None = None
         self.task: asyncio.Task[None] | None = None
         self._stop_requested = False
         self._finishing = False
@@ -207,6 +210,8 @@ class _Turn:
             self.text_so_far = ""
             self.progress = None
             self.chain_step = int(frame.get("step") or 0)
+        if kind == "routed" and frame.get("persona_name"):
+            self.persona_name = str(frame["persona_name"])
         if kind in ("response", "error"):
             # The answer is complete and stored: its text is no longer "so far". Kept, a
             # client that reads the conversation before the next step's `chain_step` frame
@@ -586,6 +591,34 @@ class InProcessTurnRunner:
     def _announce(self, turn: _Turn, activity: ConversationActivity) -> None:
         if turn.conversation_id is not None:
             self.publish_user(turn.user_id, activity_frame(turn.conversation_id, activity))
+            self._notify_device(turn, activity)
+
+    def _notify_device(self, turn: _Turn, activity: ConversationActivity | None) -> None:
+        """A phone or desktop notification for the turn's end or pause, from a task of its own: a
+        slow or failing push service never delays the turn (``push_notifications`` catches
+        everything it raises). The dot is unchanged; this adds the notification on top of it."""
+        if turn.conversation_id is None:
+            return
+        from backend.services import push_notifications as push
+
+        if activity is ConversationActivity.READY:
+            kind = push.PushKind.ANSWER
+        elif activity is ConversationActivity.FAILED:
+            kind = push.PushKind.FAILED
+        elif activity is ConversationActivity.NEEDS_INPUT:
+            kind = push.kind_of_pause(turn.paused_reason)
+        else:
+            return
+        if kind is None:
+            return
+        task = asyncio.create_task(
+            push.notify_turn(turn.user_id, turn.conversation_id, kind, turn.persona_name)
+        )
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        # Shutdown and every test's teardown await it like an audit write: it holds a database
+        # session, which must not be cancelled inside a transaction.
+        track_background_write(task)
 
     def supersede_paused(self, user_id: UUID, conversation_id: UUID) -> None:
         turn = self._by_conversation.get((user_id, conversation_id))
@@ -875,6 +908,7 @@ class InProcessTurnRunner:
         if newer is not None and newer is not turn:
             return  # a newer turn already owns the dot
         self.publish_user(turn.user_id, activity_frame(turn.conversation_id, activity))
+        self._notify_device(turn, activity)
 
     def _cleanup(self, turn: _Turn) -> None:
         self._turns.discard(turn)

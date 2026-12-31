@@ -123,6 +123,7 @@ from backend.api.me import router as me_router  # noqa: E402
 from backend.api.oauth_mcp import pending_router as oauth_pending_router  # noqa: E402
 from backend.api.oauth_mcp import router as oauth_mcp_router  # noqa: E402
 from backend.api.prompt_improvement import router as prompt_improvement_router  # noqa: E402
+from backend.api.push import router as push_router  # noqa: E402
 from backend.api.tenant import router as tenant_router  # noqa: E402
 from backend.automations.manual_run import request_cancel_in_flight_runs  # noqa: E402
 from backend.automations.scheduler import run_scheduler_loop  # noqa: E402
@@ -688,6 +689,7 @@ def create_app() -> FastAPI:
     app.include_router(automation_webhooks_router)
     app.include_router(conversations_router)
     app.include_router(prompt_improvement_router)
+    app.include_router(push_router)
     app.include_router(dashboard_router)
     app.include_router(live_view_router)
     app.include_router(local_mcp_servers_router)

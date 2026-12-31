@@ -46,6 +46,8 @@ class MeProfile:
     created_at: datetime
     # Whether the Prompt improvement model list is set (the composer's Improve my prompt button).
     prompt_improvement: bool = False
+    # Whether the workspace allows phone and desktop notifications (the chat's Notifications item).
+    push_notifications: bool = True
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,12 @@ async def _prompt_improvement_enabled(db) -> bool:
     from backend.services import prompt_improvement
 
     return await prompt_improvement.is_enabled(db)
+
+
+async def _push_notifications_enabled(db) -> bool:
+    from backend.services import push_notifications
+
+    return await push_notifications.workspace_enabled(db)
 
 
 async def touch_last_seen_and_get_profile(user_id: UUID) -> MeProfile:
@@ -109,6 +117,7 @@ async def touch_last_seen_and_get_profile(user_id: UUID) -> MeProfile:
             last_seen_at=user.last_seen_at,
             created_at=user.created_at,
             prompt_improvement=await _prompt_improvement_enabled(db),
+            push_notifications=await _push_notifications_enabled(db),
         )
 
 

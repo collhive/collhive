@@ -203,3 +203,28 @@ describe("ChatDataTab — Allow automations to write", () => {
     expect(onDraftChange).not.toHaveBeenCalled();
   });
 });
+
+describe("ChatDataTab — Phone and desktop notifications", () => {
+  it("is on by default and reads a stored off", () => {
+    const { unmount } = renderTab();
+    expect(screen.getByRole("switch", { name: "Phone and desktop notifications" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    unmount();
+    renderTab({ systemDraft: { push_notifications_enabled: false } });
+    expect(screen.getByRole("switch", { name: "Phone and desktop notifications" })).toHaveAttribute(
+      "aria-checked",
+      "false"
+    );
+  });
+
+  it("patches only push_notifications_enabled through onSystemDraftChange", () => {
+    const onSystemDraftChange = vi.fn();
+    const onDraftChange = vi.fn();
+    renderTab({ onSystemDraftChange, onDraftChange });
+    fireEvent.click(screen.getByRole("switch", { name: "Phone and desktop notifications" }));
+    expect(onSystemDraftChange).toHaveBeenCalledWith({ push_notifications_enabled: false });
+    expect(onDraftChange).not.toHaveBeenCalled();
+  });
+});

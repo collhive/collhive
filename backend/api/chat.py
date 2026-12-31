@@ -117,6 +117,7 @@ from backend.api.chat_pauses import (
 from backend.api.relay_registry import RelayConnection, relay_registry
 from backend.api.schemas.chat import error_retryable
 from backend.api.ws_router import (
+    PRESENCE_FRAME_TYPE,
     SEEN_FRAME_TYPE,
     STOP_FRAME_TYPE,
     UNWATCH_FRAME_TYPE,
@@ -205,7 +206,7 @@ from backend.identity.tokens import OAuthTransientError
 from backend.mcp_client.client import McpCallError
 from backend.oauth.consent import OAuthConsentRequired, begin_consent, get_server_for_consent
 from backend.providers.refusal import RefusalCategory, classify_model_refusal, log_model_refusal
-from backend.services import _supervisor, message_secrets
+from backend.services import _supervisor, message_secrets, push_notifications
 from backend.services._conversations_persistence import (
     ContinueNotAllowed,
     ConversationTurnInProgressError,
@@ -496,6 +497,9 @@ def _log_task_failure(task: asyncio.Task) -> None:
         logger.error("Resuming paused turns failed", exc_info=task.exception())
 
 
+# A push device id: the SHA-256 of its endpoint, hex (see ``push_notifications.hash_endpoint``).
+
+
 def _uuid_or_none(value: object) -> UUID | None:
     try:
         return UUID(str(value)) if value else None
@@ -711,7 +715,21 @@ async def _handle_chat(
         if await mark_conversation_seen(actor.id, conversation_id):
             runner.publish_user(actor.id, seen_frame(conversation_id))
 
+    # This socket's presence row (made on its first report, removed when it closes: a closed
+    # socket looks at nothing, and another window's row is untouched).
+    presence_window: list[UUID | None] = [None]
+
+    async def _on_presence(data: dict) -> None:
+        # {"conversation_id", "visible"}: this window shows the conversation (visible) or does not.
+        # Every window reports, whether or not its device has notifications on.
+        conversation_id = _uuid_or_none(data.get("conversation_id"))
+        looking = conversation_id if data.get("visible") is True else None
+        presence_window[0] = await push_notifications.set_presence(
+            actor.id, presence_window[0], looking
+        )
+
     frame_router.frame_handlers = {
+        PRESENCE_FRAME_TYPE: _on_presence,
         SEEN_FRAME_TYPE: _on_seen,
         STOP_FRAME_TYPE: _on_stop,
         WATCH_FRAME_TYPE: _on_watch,
@@ -772,6 +790,8 @@ async def _handle_chat(
         # A disconnect only unsubscribes this socket: a running
         # turn is the runner's, and goes on to save its answer.
         runner.unsubscribe(subscriber)
+        with contextlib.suppress(Exception):
+            await push_notifications.clear_presence(actor.id, presence_window[0])
         for watch_task in list(watch_tasks):
             watch_task.cancel()
         frame_router.close()

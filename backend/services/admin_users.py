@@ -115,7 +115,13 @@ from backend.schemas.users import (
     UserListSortLiteral,
     UserUsageVisibilityRequest,
 )
-from backend.services import _auth_shared, auth_local, service_forget, service_sessions
+from backend.services import (
+    _auth_shared,
+    auth_local,
+    push_notifications,
+    service_forget,
+    service_sessions,
+)
 from backend.services._automations_engine import activate_user_skipping_missed_slots
 from backend.services._conversations_persistence import (
     collect_attachment_blob_refs,
@@ -741,6 +747,8 @@ async def deactivate_user(actor: Actor, user_id: UUID) -> UserAdminResponse:
 
         user.active = False
         user.credential_version = user.credential_version + 1
+        # A deactivated account gets no notification on any device.
+        await push_notifications.delete_for_user(db, user_id)
         await db.commit()
         await db.refresh(user)
 

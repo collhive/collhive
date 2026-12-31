@@ -151,11 +151,15 @@ else
   # manual recipe's `<32-byte-hex>` placeholder breaks when
   # copy-pasted in literally as if it were a real value. Leaving it unset
   # is the documented, correct way to run this harness locally.
+  # PUSH_ALLOW_LOCAL_ENDPOINTS: the push-notifications spec subscribes a device whose push service
+  # is a stub on 127.0.0.1; the backend refuses such an endpoint without it (and honours it only
+  # when ENVIRONMENT is a development one).
   DATABASE_URL="$E2E_DATABASE_URL" \
   PROCESS_ROLE="$E2E_BACKEND_PROCESS_ROLE" \
   DEV_AUTH_BYPASS=true \
   PUBLIC_URL="$E2E_BACKEND_URL" \
   ENVIRONMENT=dev \
+  PUSH_ALLOW_LOCAL_ENDPOINTS=true \
   PGCRYPTO_KEY=dev-pgcrypto-key-change-in-prod \
   WEB_SESSION_SIGNING_KEY="$E2E_WEB_SESSION_SIGNING_KEY" \
   nohup .venv/bin/python3 -m uvicorn backend.main:app --port "$E2E_BACKEND_PORT" \
@@ -195,6 +199,7 @@ else
   DEV_AUTH_BYPASS=true \
   PUBLIC_URL="$E2E_BACKEND_URL" \
   ENVIRONMENT=dev \
+  PUSH_ALLOW_LOCAL_ENDPOINTS=true \
   PGCRYPTO_KEY=dev-pgcrypto-key-change-in-prod \
   WEB_SESSION_SIGNING_KEY="$E2E_WEB_SESSION_SIGNING_KEY" \
   nohup .venv/bin/python3 -m uvicorn backend.main:app --port "$E2E_BACKEND2_PORT" \

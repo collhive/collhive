@@ -392,3 +392,10 @@ def write_audit_tool_call_step(
         )
     )
     return step_id
+
+
+def track_background_write(task: asyncio.Task) -> asyncio.Task:
+    """Register another fire-and-forget task that reads or writes the database (a push
+    notification's send) so shutdown and every test's teardown await it like an audit write,
+    instead of cancelling it inside a transaction."""
+    return _track(task)

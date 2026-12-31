@@ -1,6 +1,7 @@
 import { openOAuthPopupAndAwaitHandle } from "@collhive/api-client";
 import type { DeclinedConsents, GrantedLocalConsent, PlatformAdapter } from "@collhive/chat-ui";
 import { WEB_THEME_STORAGE_KEY } from "./lib/theme";
+import { webPushDevice } from "./lib/webPush";
 
 const DECLINED_KEY = "collhive:declined-consents";
 
@@ -92,6 +93,9 @@ export const webAdapter: PlatformAdapter = {
   getThemeStorageKey() {
     return WEB_THEME_STORAGE_KEY;
   },
+
+  // This browser's Web Push subscription (the settings menu's Notifications item).
+  push: webPushDevice,
 
   getCsrfToken() {
     if (typeof document === "undefined") return null;

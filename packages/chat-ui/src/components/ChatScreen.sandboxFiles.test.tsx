@@ -26,7 +26,7 @@ class FakeWebSocket {
   send(data: string) {
     const frame = JSON.parse(data);
     // The bearer token's first frame is the transport's, not a chat frame.
-    if (frame.type !== "auth") this.sentFrames.push(frame);
+    if (frame.type !== "auth" && frame.type !== "presence") this.sentFrames.push(frame);
   }
   close() {}
   triggerOpen() {
