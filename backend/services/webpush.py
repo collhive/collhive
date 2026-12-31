@@ -121,8 +121,23 @@ def validate_endpoint(endpoint: str, *, allow_local: bool = False) -> None:
         if _NUMERIC_LABEL.match(host.rsplit(".", 1)[-1]):
             raise PushEndpointError("The push endpoint is not a public host.") from None
         return
-    if not address.is_global:
+    if not _is_public(address):
         raise PushEndpointError("The push endpoint is not a public address.")
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _is_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether the address is global, after unwrapping an embedded IPv4 one: an IPv4-mapped
+    ``::ffff:a.b.c.d`` or a NAT64 ``64:ff9b::a.b.c.d`` reaches that IPv4 host, so it is judged
+    as that host is."""
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped.is_global
+        if address in _NAT64:
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF).is_global
+    return address.is_global
 
 
 def allow_local_endpoints() -> bool:
@@ -241,7 +256,7 @@ async def resolve_public_addresses(host: str) -> list[str]:
     addresses: list[str] = []
     for _family, _type, _proto, _canon, sockaddr in infos:
         address = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
-        if not address.is_global:
+        if not _is_public(address):
             raise PushEndpointError("The push endpoint resolves to a non-public address.")
         if sockaddr[0] not in addresses:
             addresses.append(sockaddr[0])
@@ -277,18 +292,37 @@ async def send(
     marker = _SENDING.set(True)
     try:
         async with asyncio.timeout(timeout):
-            target, headers, extensions = endpoint, {}, {}
-            if not local:
+            if local:
+                response = await _post(
+                    client, endpoint, endpoint, body, vapid, ttl_seconds, timeout, {}, {}
+                )
+            else:
                 parts = urlsplit(endpoint)
                 host = parts.hostname or ""
-                address = (await resolve_public_addresses(host))[0]
-                literal = f"[{address}]" if ":" in address else address
-                target = parts._replace(netloc=literal).geturl()
-                headers = {"Host": host}
-                extensions = {"sni_hostname": host}
-            response = await _post(
-                client, endpoint, target, body, vapid, ttl_seconds, timeout, headers, extensions
-            )
+                addresses = await resolve_public_addresses(host)
+                # Each attempt may use only a share of the budget to connect, so one address that
+                # does not answer (a host with broken IPv6) leaves time for the next.
+                limits = httpx.Timeout(timeout, connect=timeout / (len(addresses) + 1))
+                response = None
+                for index, address in enumerate(addresses):
+                    literal = f"[{address}]" if ":" in address else address
+                    target = parts._replace(netloc=literal).geturl()
+                    try:
+                        response = await _post(
+                            client,
+                            endpoint,
+                            target,
+                            body,
+                            vapid,
+                            ttl_seconds,
+                            limits,
+                            {"Host": host},
+                            {"sni_hostname": host},
+                        )
+                        break
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        if index == len(addresses) - 1:
+                            raise
     finally:
         _SENDING.reset(marker)
     return response.status_code
@@ -301,7 +335,7 @@ async def _post(
     body: bytes,
     vapid: VapidIdentity,
     ttl_seconds: int,
-    timeout: float,
+    timeout: float | httpx.Timeout,
     extra_headers: dict[str, str],
     extensions: dict[str, str],
 ) -> httpx.Response:

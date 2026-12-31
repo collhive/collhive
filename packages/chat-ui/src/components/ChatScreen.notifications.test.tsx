@@ -73,8 +73,14 @@ const PERSONA = {
 // AutomationsScreen calls on mount.
 // ---------------------------------------------------------------------------
 
+/** The calls the chat made to this device's push routes, in order. */
+let pushCalls: string[] = [];
+/** What `GET /api/push/subscriptions/{hash}` answers: 404 = the server does not know the device. */
+let pushSettingsStatus = 200;
+
 function makeFakeFetch(me: Record<string, unknown>) {
-  return vi.fn().mockImplementation((url: string) => {
+  return vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
     const tenantConfig = {
       detailed_view_mode: "default_off",
       app_display_name: "CollHive",
@@ -91,6 +97,15 @@ function makeFakeFetch(me: Record<string, unknown>) {
           { status: 200 }
         )
       );
+    }
+    if (url.includes("/api/push/subscriptions/")) {
+      pushCalls.push(`${method} push`);
+      if (method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "not found" }), { status: pushSettingsStatus })
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
     }
     if (url.includes("/api/personas")) {
       return Promise.resolve(new Response(JSON.stringify([PERSONA]), { status: 200 }));
@@ -149,6 +164,8 @@ let originalWebSocket: typeof WebSocket;
 let originalFetch: typeof fetch;
 
 beforeEach(() => {
+  pushCalls = [];
+  pushSettingsStatus = 200;
   originalWebSocket = globalThis.WebSocket;
   originalFetch = globalThis.fetch;
   // biome-ignore lint/suspicious/noExplicitAny: replacing global for tests
@@ -262,5 +279,51 @@ describe("ChatScreen - presence", () => {
     } finally {
       Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     }
+  });
+});
+
+describe("ChatScreen - this device's subscription and the session", () => {
+  it("Sign out removes this device's subscription while the session still exists, then signs out", async () => {
+    const events: string[] = [];
+    const push = { ...makePush(), unsubscribe: vi.fn(async () => void events.push("unsubscribe")) };
+    globalThis.fetch = makeFakeFetch({
+      push_notifications_enabled: true,
+    }) as unknown as typeof fetch;
+    const base = globalThis.fetch;
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url).includes("/api/push/subscriptions/") && init?.method === "DELETE") {
+        events.push("delete");
+      }
+      return (base as unknown as typeof fetch)(url, init);
+    }) as unknown as typeof fetch;
+    const onSignOut = vi.fn(() => void events.push("signOut"));
+    render(
+      <PlatformAdapterProvider adapter={makeAdapter({ push })}>
+        <ChatScreen onSignOut={onSignOut} />
+      </PlatformAdapterProvider>
+    );
+    await waitFor(() => expect(FakeWebSocket.lastInstance).not.toBeNull());
+    await act(async () => {
+      FakeWebSocket.lastInstance?.triggerOpen();
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /test/i }));
+    await userEvent.click(await screen.findByText("Sign out"));
+    await waitFor(() => expect(onSignOut).toHaveBeenCalledOnce());
+    expect(events).toEqual(["delete", "unsubscribe", "signOut"]);
+  });
+
+  it("drops a subscription the server does not know for this employee when the chat loads", async () => {
+    pushSettingsStatus = 404;
+    const push = { ...makePush(), unsubscribe: vi.fn(async () => {}) };
+    await renderWith({ push_notifications_enabled: true }, makeAdapter({ push }));
+    await waitFor(() => expect(push.unsubscribe).toHaveBeenCalledOnce());
+    expect(pushCalls).toContain("GET push");
+  });
+
+  it("keeps it when the server knows the device", async () => {
+    const push = { ...makePush(), unsubscribe: vi.fn(async () => {}) };
+    await renderWith({ push_notifications_enabled: true }, makeAdapter({ push }));
+    await waitFor(() => expect(pushCalls).toContain("GET push"));
+    expect(push.unsubscribe).not.toHaveBeenCalled();
   });
 });

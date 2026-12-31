@@ -143,6 +143,10 @@ def test_the_vapid_token_names_the_push_service_and_verifies_with_the_public_key
         "https://fcm.googleapis.com:8443/fcm/send/abc",
         "https://fcm.googleapis.com:22/x",
         "https://fcm.googleapis.com:0/x",
+        # An address that is only a wrapper of an inward IPv4 one (mapped, NAT64).
+        "https://[::ffff:127.0.0.1]/push",
+        "https://[64:ff9b::7f00:1]/push",
+        "https://[64:ff9b::a00:1]/push",
     ],
 )
 def test_an_endpoint_that_is_not_a_public_https_url_is_refused(endpoint):
@@ -332,3 +336,57 @@ async def test_a_server_that_drips_forever_is_cut_off_at_the_deadline(monkeypatc
     finally:
         server.close()
     assert time.monotonic() - started < 2.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", ["64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "::ffff:10.0.0.1"])
+async def test_a_wrapped_inward_answer_is_refused(monkeypatch, address):
+    async def fake_getaddrinfo(self, host, port, **kw):
+        return [(10, 1, 6, "", (address, port, 0, 0))]
+
+    monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(webpush.PushEndpointError):
+        await webpush.resolve_public_addresses("push.example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_public_answer_is_accepted(monkeypatch):
+    async def fake_getaddrinfo(self, host, port, **kw):
+        return [(10, 1, 6, "", ("64:ff9b::808:808", port, 0, 0))]
+
+    monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", fake_getaddrinfo)
+    assert await webpush.resolve_public_addresses("push.example.com") == ["64:ff9b::808:808"]
+
+
+@pytest.mark.asyncio
+async def test_the_next_address_is_tried_when_the_first_refuses_the_connection(monkeypatch):
+    async def resolve(host):
+        return ["2a00:1450::1", "142.250.1.95"]
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
+    tried: list[str] = []
+
+    def handler(request):
+        tried.append(request.url.host)
+        if request.url.host == "2a00:1450::1":
+            raise httpx.ConnectError("network unreachable")
+        return httpx.Response(201)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await _send(client) == 201
+    assert tried == ["2a00:1450::1", "142.250.1.95"]
+
+
+@pytest.mark.asyncio
+async def test_every_address_refusing_raises_the_last_connect_error(monkeypatch):
+    async def resolve(host):
+        return ["2a00:1450::1", "142.250.1.95"]
+
+    monkeypatch.setattr(webpush, "resolve_public_addresses", resolve)
+
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.ConnectError):
+            await _send(client)
