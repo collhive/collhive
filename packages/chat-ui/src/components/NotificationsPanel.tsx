@@ -19,7 +19,7 @@ interface Props {
   client: CollHiveClient;
   push: PushDevice;
   onClose: () => void;
-  /** A switch was turned on or off here (the page then reports its presence at once). */
+  /** A switch was turned on or off here. */
   onChanged?: () => void;
 }
 

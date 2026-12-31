@@ -32,7 +32,7 @@ export interface PushDevice {
   unsubscribe(): Promise<void>;
 }
 
-/** The chat repeats its presence report this often while the page is visible (the server stops
+/** The chat repeats its presence report this often while the window is visible (the server stops
  * counting a report after a little over twice this long). */
 export const PUSH_PRESENCE_HEARTBEAT_MS = 60_000;
 

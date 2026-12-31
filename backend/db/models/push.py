@@ -15,10 +15,6 @@ class PushSubscription(Base):
     to the chat, which derives the same hash from the subscription its browser keeps. Unique:
     one browser install is one row, whoever signed in last owns it.
 
-    ``viewing_conversation_id`` / ``viewing_at`` are the device's last presence report (the chat
-    page is visible and shows that conversation); a notification for that conversation is skipped
-    while the report is fresh (``PUSH_PRESENCE_FRESH_SECONDS``). No FK: a deleted conversation
-    simply never matches.
     """
 
     __tablename__ = "push_subscriptions"
@@ -47,12 +43,39 @@ class PushSubscription(Base):
         sa.Boolean, nullable=False, default=True, server_default=sa.text("true")
     )
     label = sa.Column(sa.Text, nullable=True)
-    viewing_conversation_id = sa.Column(UUID(as_uuid=True), nullable=True)
-    viewing_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
     created_at = sa.Column(
         sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.text("now()")
     )
     last_used_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+
+
+class ChatPresence(Base):
+    """One open chat window (one WebSocket) of an employee and what it shows (migration 0224).
+
+    ``id`` is made by the server when the socket reports first. ``conversation_id`` is the
+    conversation the window shows while it is visible, NULL while it is hidden or shows none.
+    A notification for a conversation is skipped for EVERY device of the employee while any of
+    their rows shows it and was seen within ``PUSH_PRESENCE_FRESH_SECONDS``. The row goes when the
+    socket closes, and a dead one is reaped. No FK on the conversation: a deleted one never
+    matches. Whether the window has notifications on is irrelevant: it still reports.
+    """
+
+    __tablename__ = "chat_presence"
+    __table_args__ = (
+        sa.Index("ix_chat_presence_user_id", "user_id"),
+        sa.Index("ix_chat_presence_seen_at", "seen_at"),
+    )
+
+    id = sa.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = sa.Column(
+        UUID(as_uuid=True),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    conversation_id = sa.Column(UUID(as_uuid=True), nullable=True)
+    seen_at = sa.Column(
+        sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.text("now()")
+    )
 
 
 class PushVapidKey(Base):

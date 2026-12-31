@@ -46986,16 +46986,12 @@
         "type": "object"
       },
       "PresenceFrame": {
-        "description": "Client -> server: the chat page of a device with notifications on says which\nconversation it shows and whether the page is visible, when either changes and every\n``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while visible. A device whose last report is fresh and names\na conversation is not sent a notification about that conversation. ``device`` is the SHA-256\n(hex) of the device's push endpoint. No reply.",
+        "description": "Client -> server: an open chat window (this socket) says which conversation it shows and\nwhether it is visible, when either changes and every ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while\nvisible. Every window reports, with notifications on or not. While a report that names a\nconversation is fresh, no device of the employee is sent a notification about it. No reply.",
         "properties": {
           "type": {
             "const": "presence",
             "default": "presence",
             "title": "Type",
-            "type": "string"
-          },
-          "device": {
-            "title": "Device",
             "type": "string"
           },
           "conversation_id": {
@@ -47017,7 +47013,6 @@
           }
         },
         "required": [
-          "device",
           "visible"
         ],
         "title": "PresenceFrame",

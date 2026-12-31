@@ -17152,21 +17152,16 @@ export type WatchFrame = {
 /**
  * PresenceFrame
  *
- * Client -> server: the chat page of a device with notifications on says which
- * conversation it shows and whether the page is visible, when either changes and every
- * ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while visible. A device whose last report is fresh and names
- * a conversation is not sent a notification about that conversation. ``device`` is the SHA-256
- * (hex) of the device's push endpoint. No reply.
+ * Client -> server: an open chat window (this socket) says which conversation it shows and
+ * whether it is visible, when either changes and every ``PUSH_PRESENCE_HEARTBEAT_SECONDS`` while
+ * visible. Every window reports, with notifications on or not. While a report that names a
+ * conversation is fresh, no device of the employee is sent a notification about it. No reply.
  */
 export type PresenceFrame = {
     /**
      * Type
      */
     type?: 'presence';
-    /**
-     * Device
-     */
-    device: string;
     /**
      * Conversation Id
      */

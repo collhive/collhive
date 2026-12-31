@@ -192,9 +192,8 @@ export default function ChatScreen({
   const [tokensOpen, setTokensOpen] = useState(false);
   // The "Tools I'm not asked about" list.
   const [toolAsksOpen, setToolAsksOpen] = useState(false);
-  // The Notifications panel, and a counter bumped when this device turned them on or off.
+  // The Notifications panel.
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [pushVersion, setPushVersion] = useState(0);
   // The conversation whose Usage panel is open (its ⋯ menu entry).
   const [usageForId, setUsageForId] = useState<string | null>(null);
   // What the chat column shows under its top bar: the
@@ -904,17 +903,15 @@ export default function ChatScreen({
     attachmentError,
   } = session;
 
-  // Phone and desktop notifications: this page tells the server which conversation it shows and
-  // whether it is visible (a device looking at a conversation is not notified of it), and a tapped
+  // Phone and desktop notifications: this window tells the server which conversation it shows and
+  // whether it is visible (a conversation open anywhere is not notified on any device), and a tapped
   // notification opens its conversation, here or in a page opened on `/?conversation=<id>`.
   usePushPresence({
-    push: adapter.push,
     enabled: me?.push_notifications_enabled !== false,
     socketOpen: wsStatus === "open",
     conversationId: selectedId,
     onScreen: panel.kind === "chat",
     send: session.sendPresence,
-    version: pushVersion,
   });
   useForgetStaleDevice(session.readyClient, adapter.push);
   useOpenConversationRequests((conversationId) =>
@@ -1791,7 +1788,6 @@ export default function ChatScreen({
             client={session.readyClient}
             push={adapter.push}
             onClose={() => setNotificationsOpen(false)}
-            onChanged={() => setPushVersion((v) => v + 1)}
           />
         )}
 

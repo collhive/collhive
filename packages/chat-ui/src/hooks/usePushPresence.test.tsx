@@ -1,18 +1,9 @@
-/** The page's report: sent at once, again every minute while visible, and not while hidden. */
-import { PUSH_PRESENCE_HEARTBEAT_MS, type PushDevice } from "@collhive/chat-core";
+/** The window's report: sent at once (with no push subscription needed), again every minute while
+ * visible, and not while hidden. */
+import { PUSH_PRESENCE_HEARTBEAT_MS } from "@collhive/chat-core";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePushPresence } from "./usePushPresence";
-
-const HASH = "c".repeat(64);
-const push: PushDevice = {
-  support: () => "supported",
-  permission: () => "granted",
-  requestPermission: async () => "granted",
-  deviceId: async () => HASH,
-  subscribe: vi.fn(),
-  unsubscribe: vi.fn(),
-};
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
@@ -30,13 +21,11 @@ afterEach(() => {
 function mount(send = vi.fn()) {
   const view = renderHook(() =>
     usePushPresence({
-      push,
       enabled: true,
       socketOpen: true,
       conversationId: "conv-1",
       onScreen: true,
       send,
-      version: 0,
     })
   );
   return { send, ...view };
@@ -49,7 +38,7 @@ describe("usePushPresence", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenLastCalledWith(HASH, "conv-1", true);
+    expect(send).toHaveBeenLastCalledWith("conv-1", true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(PUSH_PRESENCE_HEARTBEAT_MS);
     });
@@ -70,7 +59,7 @@ describe("usePushPresence", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(send).toHaveBeenLastCalledWith(HASH, "conv-1", false);
+    expect(send).toHaveBeenLastCalledWith("conv-1", false);
     const calls = send.mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(PUSH_PRESENCE_HEARTBEAT_MS * 3);

@@ -1,9 +1,10 @@
 """Migration 0224 - phone and desktop notifications.
 
 A real up / down / up on a private database: ``push_subscriptions`` (``endpoint_hash`` unique, the
-three flags true by default, ``user_id`` cascading), ``push_vapid_keys`` (a singleton) and
+three flags true by default, ``user_id`` cascading), ``push_vapid_keys`` (a singleton),
+``chat_presence`` (one row per open chat window, ``user_id`` cascading) and
 ``system_config.push_notifications_enabled`` (NOT NULL, true for the existing row); the downgrade
-drops all three and leaves the users and the config row.
+drops all four and leaves the users and the config row.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ def test_up_down_up(migrated_db):
     user_id = uuid.uuid4()
     try:
         assert "push_subscriptions" not in tables() and "push_vapid_keys" not in tables()
+        assert "chat_presence" not in tables()
         assert "push_notifications_enabled" not in config_columns()
         with engine.begin() as conn:
             conn.execute(
@@ -65,11 +67,11 @@ def test_up_down_up(migrated_db):
             row = conn.execute(
                 T(
                     "SELECT notify_answers, notify_waiting, notify_automations, created_at, "
-                    "last_used_at, viewing_at FROM push_subscriptions"
+                    "last_used_at FROM push_subscriptions"
                 )
             ).one()
             assert row[:3] == (True, True, True)
-            assert row[3] is not None and row[4] is None and row[5] is None
+            assert row[3] is not None and row[4] is None
         with pytest.raises(sqlalchemy.exc.IntegrityError), engine.begin() as conn:
             conn.execute(
                 T(
@@ -93,9 +95,15 @@ def test_up_down_up(migrated_db):
                 )
             )
         with engine.begin() as conn:
+            conn.execute(
+                T("INSERT INTO chat_presence (id, user_id) VALUES (:i, :u)"),
+                {"i": uuid.uuid4(), "u": user_id},
+            )
             conn.execute(T("DELETE FROM users WHERE id = :u"), {"u": user_id})
             # The device goes with its owner.
             assert conn.execute(T("SELECT count(*) FROM push_subscriptions")).scalar_one() == 0
+            # ... and so do its open windows.
+            assert conn.execute(T("SELECT count(*) FROM chat_presence")).scalar_one() == 0
             conn.execute(
                 T(
                     "INSERT INTO users (id, email, display_name, sso_subject, role) "
@@ -106,6 +114,7 @@ def test_up_down_up(migrated_db):
 
         command.downgrade(db.cfg, "0223")
         assert "push_subscriptions" not in tables() and "push_vapid_keys" not in tables()
+        assert "chat_presence" not in tables()
         assert "push_notifications_enabled" not in config_columns()
         with engine.begin() as conn:
             assert (
@@ -118,6 +127,7 @@ def test_up_down_up(migrated_db):
 
         command.upgrade(db.cfg, "0224")
         assert "push_subscriptions" in tables() and "push_vapid_keys" in tables()
+        assert "chat_presence" in tables()
         assert "push_notifications_enabled" in config_columns()
     finally:
         engine.dispose()

@@ -498,7 +498,6 @@ def _log_task_failure(task: asyncio.Task) -> None:
 
 
 # A push device id: the SHA-256 of its endpoint, hex (see ``push_notifications.hash_endpoint``).
-_DEVICE_HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _uuid_or_none(value: object) -> UUID | None:
@@ -716,19 +715,18 @@ async def _handle_chat(
         if await mark_conversation_seen(actor.id, conversation_id):
             runner.publish_user(actor.id, seen_frame(conversation_id))
 
-    # Devices this socket reported on (cleared when it closes: a closed socket looks at nothing).
-    presence_devices: set[str] = set()
+    # This socket's presence row (made on its first report, removed when it closes: a closed
+    # socket looks at nothing, and another window's row is untouched).
+    presence_window: list[UUID | None] = [None]
 
     async def _on_presence(data: dict) -> None:
-        # {"device": sha256-hex of the push endpoint, "conversation_id", "visible"}: the page of a
-        # device with notifications on shows the conversation (visible) or does not.
-        device = data.get("device")
-        if not isinstance(device, str) or not _DEVICE_HASH.fullmatch(device):
-            return
+        # {"conversation_id", "visible"}: this window shows the conversation (visible) or does not.
+        # Every window reports, whether or not its device has notifications on.
         conversation_id = _uuid_or_none(data.get("conversation_id"))
         looking = conversation_id if data.get("visible") is True else None
-        presence_devices.add(device)
-        await push_notifications.set_presence(actor.id, device, looking)
+        presence_window[0] = await push_notifications.set_presence(
+            actor.id, presence_window[0], looking
+        )
 
     frame_router.frame_handlers = {
         PRESENCE_FRAME_TYPE: _on_presence,
@@ -792,9 +790,8 @@ async def _handle_chat(
         # A disconnect only unsubscribes this socket: a running
         # turn is the runner's, and goes on to save its answer.
         runner.unsubscribe(subscriber)
-        if presence_devices:
-            with contextlib.suppress(Exception):
-                await push_notifications.clear_presence(actor.id, presence_devices)
+        with contextlib.suppress(Exception):
+            await push_notifications.clear_presence(actor.id, presence_window[0])
         for watch_task in list(watch_tasks):
             watch_task.cancel()
         frame_router.close()

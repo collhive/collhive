@@ -10,7 +10,7 @@
 
 import type { PlatformAdapter, PushDevice } from "@collhive/chat-core";
 import { PlatformAdapterProvider } from "@collhive/chat-core";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -225,21 +225,23 @@ describe("ChatScreen - the Notifications item", () => {
 });
 
 describe("ChatScreen - presence", () => {
-  it("reports the page as visible, on no conversation yet, once the socket is open", async () => {
+  it("reports the window as visible, on no conversation yet, once the socket is open", async () => {
     await renderWith({ push_notifications_enabled: true }, makeAdapter({ push: makePush() }));
     await waitFor(() => expect(presenceFrames().length).toBeGreaterThan(0));
     expect(presenceFrames()[0]).toEqual({
       type: "presence",
-      device: DEVICE,
       conversation_id: null,
       visible: true,
     });
   });
 
-  it("reports nothing on a device with no subscription", async () => {
+  it("reports on a device with no push subscription, and on a platform with no push device", async () => {
+    // A window with notifications off still silences the other devices' notifications.
     await renderWith({ push_notifications_enabled: true }, makeAdapter({ push: makePush(false) }));
-    await new Promise((r) => setTimeout(r, 50));
-    expect(presenceFrames()).toEqual([]);
+    await waitFor(() => expect(presenceFrames().length).toBeGreaterThan(0));
+    cleanup();
+    await renderWith({ push_notifications_enabled: true }, makeAdapter());
+    await waitFor(() => expect(presenceFrames().length).toBeGreaterThan(0));
   });
 
   it("reports nothing when the workspace turned notifications off", async () => {

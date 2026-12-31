@@ -29,8 +29,9 @@ import { sendMessage } from "./fixtures/sendMessage";
  * encryption and the VAPID header.
  *
  * 1. The employee turns it on in Settings > Notifications; the device is registered.
- * 2. A turn that ends in the conversation on screen sends NOTHING; the same, in one the device is
- *    not looking at, sends "your answer is ready" with the conversation's title and no answer text.
+ * 2. A turn that ends in a conversation open in another window of the employee (one with no push
+ *    subscription at all) sends NOTHING to any device; the same, in one no window shows, sends
+ *    "your answer is ready" with the conversation's title and no answer text.
  * 3. A turn that pauses for a tool approval sends "is waiting for your approval".
  * 4. An automation run delivered into a conversation sends "delivered".
  * 5. A box that is turned off sends nothing of its kind.
@@ -144,15 +145,29 @@ test.describe("phone and desktop notifications", () => {
       });
       await page.keyboard.press("Escape");
 
-      // --- 2a. a turn that ends in the conversation on screen sends nothing -----------------
-      await page.getByRole("button", { name: "+ New", exact: true }).click();
-      await selectPersona(page, seeded.personaName);
-      mockLlm.script([{ type: "text", content: answer }]);
-      await sendMessage(page.getByPlaceholder("Message…"), "Look at this one.");
-      await expect(page.getByText(/SECRET-ANSWER-TEXT/)).toBeVisible({ timeout: 30000 });
-      // Give a (wrongly) sent push time to arrive.
-      await page.waitForTimeout(3000);
-      expect(service.received).toHaveLength(0);
+      // --- 2a. a conversation open in ANOTHER window silences every device ------------------
+      // The subscribed page rests on another conversation; a second page of the same employee
+      // with NO push subscription shows the conversation whose turn ends. Nothing is sent.
+      await rowOf(page, "Older chat").click();
+      const watcher = await page.context().newPage();
+      try {
+        await watcher.goto("/");
+        await waitForChatReady(watcher);
+        // The page reopens the conversation the other page rested on; leave it for a new one.
+        await expect(watcher.getByText("Loading conversation…")).toHaveCount(0, {
+          timeout: 15000,
+        });
+        await watcher.getByRole("button", { name: "+ New", exact: true }).click();
+        await selectPersona(watcher, seeded.personaName);
+        mockLlm.script([{ type: "text", content: answer, startDelayMs: 3000 }]);
+        await sendMessage(watcher.getByPlaceholder("Message…"), "Look at this one.");
+        await expect(watcher.getByText(/SECRET-ANSWER-TEXT/)).toBeVisible({ timeout: 30000 });
+        // Give a (wrongly) sent push time to arrive.
+        await page.waitForTimeout(3000);
+        expect(service.received).toHaveLength(0);
+      } finally {
+        await watcher.close();
+      }
 
       // --- 2b. the same, in a conversation the device is not looking at ---------------------
       await page.getByRole("button", { name: "+ New", exact: true }).click();

@@ -29,7 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from backend.auth.dual import get_current_user_dual
 from backend.auth.jwt import get_current_user
-from backend.constants import PUSH_PRESENCE_FRESH_SECONDS, PUSH_SUBSCRIPTIONS_PER_USER_MAX
+from backend.constants import (
+    PUSH_PRESENCE_FRESH_SECONDS,
+    PUSH_PRESENCE_REAP_AFTER_SECONDS,
+    PUSH_PRESENCE_WINDOWS_PER_USER_MAX,
+    PUSH_SUBSCRIPTIONS_PER_USER_MAX,
+)
 from backend.db.constants import (
     DEFAULT_TEST_DB_URL_ASYNC,
     ENV_TEST_DATABASE_URL_ASYNC,
@@ -37,7 +42,7 @@ from backend.db.constants import (
 )
 from backend.db.models.automations import AutomationRun
 from backend.db.models.platform import SystemConfig
-from backend.db.models.push import PushSubscription, PushVapidKey
+from backend.db.models.push import ChatPresence, PushSubscription, PushVapidKey
 from backend.main import create_app
 from backend.services import admin_users, webpush
 from backend.services import push_notifications as push
@@ -383,50 +388,135 @@ async def test_the_text_is_a_name_and_the_title_and_never_message_content(db, se
         assert "Acme" not in json.dumps(payload) and "merger" not in json.dumps(payload)
 
 
+async def _windows(db, user_id=None):
+    query = select(ChatPresence)
+    if user_id is not None:
+        query = query.where(ChatPresence.user_id == user_id)
+    return (await db.execute(query)).scalars().all()
+
+
 @pytest.mark.asyncio
-async def test_a_device_looking_at_the_conversation_is_skipped_while_the_report_is_fresh(
-    db, services
-):
+async def test_a_visible_window_with_no_push_silences_every_device_of_the_employee(db, services):
+    """Decision 2026-12-30: a conversation open on ANY window silences it on ALL devices - the
+    window need not have notifications on."""
     user = await make_user(db)
     conv, other = await _conversation(db, user), await _conversation(db, user, title="Other")
-    watching, elsewhere, away = (services.add(Device()) for _ in range(3))
-    for d in (watching, elsewhere, away):
-        await _subscribe(user, d)
-    await push.set_presence(user.id, watching.hash, conv.id)
-    await push.set_presence(user.id, elsewhere.hash, other.id)
-    await push.set_presence(user.id, away.hash, conv.id)
-    await push.set_presence(user.id, away.hash, None)  # the page went to the background
+    phone, tablet = services.add(Device()), services.add(Device())
+    await _subscribe(user, phone)
+    await _subscribe(user, tablet)
+    # A desktop tab with no push subscription at all reports the conversation.
+    await push.set_presence(user.id, None, conv.id)
     with services.patch():
-        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 2
-    assert not watching.received and elsewhere.received and away.received
-
-    # A report that stopped (the socket died) stops suppressing.
-    await db.execute(
-        update(PushSubscription)
-        .where(PushSubscription.endpoint_hash == watching.hash)
-        .values(viewing_at=datetime.now(UTC) - timedelta(seconds=PUSH_PRESENCE_FRESH_SECONDS + 5))
-    )
-    with services.patch():
-        await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales")
-    assert len(watching.received) == 1
-
-    # A closed socket clears what it reported.
-    await push.set_presence(user.id, watching.hash, conv.id)
-    await push.clear_presence(user.id, {watching.hash})
-    with services.patch():
-        await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales")
-    assert len(watching.received) == 2
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 0
+        assert not phone.received and not tablet.received
+        # Another conversation is not silenced.
+        assert await push.notify_turn(user.id, other.id, PushKind.ANSWER, "Sales") == 2
 
 
 @pytest.mark.asyncio
-async def test_presence_of_another_employees_device_is_ignored(db, services):
+async def test_a_hidden_window_or_one_showing_nothing_does_not_silence(db, services):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+    window = await push.set_presence(user.id, None, conv.id)
+    await push.set_presence(user.id, window, None)  # the tab went to the background
+    await push.set_presence(user.id, None, None)  # another with no conversation open
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 1
+
+
+@pytest.mark.asyncio
+async def test_closing_one_of_two_windows_keeps_the_other_ones_silence(db, services):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+    first = await push.set_presence(user.id, None, conv.id)
+    second = await push.set_presence(user.id, None, conv.id)
+    assert first != second
+    await push.clear_presence(user.id, first)
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 0
+        await push.clear_presence(user.id, second)
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 1
+    assert await _windows(db, user.id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_stopped_no_longer_silences(db, services):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+    await push.set_presence(user.id, None, conv.id)
+    await db.execute(
+        update(ChatPresence).values(
+            seen_at=datetime.now(UTC) - timedelta(seconds=PUSH_PRESENCE_FRESH_SECONDS + 5)
+        )
+    )
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 1
+
+
+@pytest.mark.asyncio
+async def test_presence_never_crosses_employees_or_names_a_conversation_that_is_not_theirs(
+    db, services
+):
     alice, bob = await make_user(db), await make_user(db)
     conv = await _conversation(db, alice)
     device = services.add(Device())
     await _subscribe(alice, device)
-    await push.set_presence(bob.id, device.hash, conv.id)
+    # Bob's window reports Alice's conversation id: refused (stored as showing nothing).
+    await push.set_presence(bob.id, None, conv.id)
+    assert [w.conversation_id for w in await _windows(db, bob.id)] == [None]
+    # Bob's window on his own conversation does not silence Alice's devices either.
+    bobs = await _conversation(db, bob)
+    await push.set_presence(bob.id, None, bobs.id)
     with services.patch():
         assert await push.notify_turn(alice.id, conv.id, PushKind.ANSWER, "Sales") == 1
+    # Another employee's window id cannot be updated.
+    window = (await _windows(db, bob.id))[0].id
+    assert await push.set_presence(alice.id, window, conv.id) != window
+
+
+@pytest.mark.asyncio
+async def test_the_windows_of_one_employee_are_bounded_and_the_dead_ones_reaped(db, services):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+    ids = [
+        await push.set_presence(user.id, None, None)
+        for _ in range(PUSH_PRESENCE_WINDOWS_PER_USER_MAX)
+    ]
+    assert None not in ids
+    # One more is not recorded, and so cannot silence anything (fail open).
+    assert await push.set_presence(user.id, None, conv.id) is None
+    assert len(await _windows(db, user.id)) == PUSH_PRESENCE_WINDOWS_PER_USER_MAX
+    with services.patch():
+        assert await push.notify_turn(user.id, conv.id, PushKind.ANSWER, "Sales") == 1
+    # Windows whose socket was cut without closing are reaped when a new one reports.
+    await db.execute(
+        update(ChatPresence).values(
+            seen_at=datetime.now(UTC) - timedelta(seconds=PUSH_PRESENCE_REAP_AFTER_SECONDS + 5)
+        )
+    )
+    fresh = await push.set_presence(user.id, None, conv.id)
+    assert fresh is not None
+    assert [w.id for w in await _windows(db, user.id)] == [fresh]
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_conversation_that_is_open_silences_the_automation_push(db, services):
+    user = await make_user(db)
+    conv = await _conversation(db, user)
+    device = services.add(Device())
+    await _subscribe(user, device)
+    await push.set_presence(user.id, None, conv.id)
+    with services.patch():
+        assert await push._dispatch(user.id, PushKind.AUTOMATION_DELIVERED, "Weekly", conv.id) == 0
+        assert await push._dispatch(user.id, PushKind.AUTOMATION_DELIVERED, "Weekly", None) == 1
 
 
 @pytest.mark.asyncio

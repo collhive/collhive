@@ -17,9 +17,12 @@ delivered or failed. The sidebar dot is unchanged; this adds a notification on t
 * **What is said** is a name and the conversation's title - never message content. The title is
   decrypted here (it is encrypted per user in the database); the payload itself is encrypted to
   the device by ``backend.services.webpush``.
-* **Who is skipped**: a device whose last presence report (the chat page visible and showing this
-  conversation) is fresh; a device whose flag for the kind is off; everything when the workspace
-  switch (``system_config.push_notifications_enabled``) is off; an inactive user.
+* **Who is skipped**: EVERY device of the employee while any open chat window of theirs
+  (``chat_presence``, one row per socket, on any device, notifications on or not) is visible and
+  shows the conversation and reported within ``PUSH_PRESENCE_FRESH_SECONDS`` (decision 2026-12-30:
+  a conversation open anywhere silences it everywhere); a device whose flag for the kind is off;
+  everything when the workspace switch (``system_config.push_notifications_enabled``) is off; an
+  inactive user.
 * **Logs** carry the kind, an outcome and a status code or an error type - never an endpoint, a
   key or any text.
 """
@@ -34,10 +37,10 @@ import weakref
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import case, delete, false, func, select, true, update
+from sqlalchemy import case, delete, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from backend.constants import (
@@ -46,6 +49,8 @@ from backend.constants import (
     PUSH_KEY_MAX_CHARS,
     PUSH_LABEL_MAX_CHARS,
     PUSH_PRESENCE_FRESH_SECONDS,
+    PUSH_PRESENCE_REAP_AFTER_SECONDS,
+    PUSH_PRESENCE_WINDOWS_PER_USER_MAX,
     PUSH_SEND_CONCURRENCY,
     PUSH_SEND_PROCESS_CONCURRENCY,
     PUSH_SEND_TIMEOUT_SECONDS,
@@ -58,7 +63,7 @@ from backend.db.models.automations import Automation, AutomationInstance, Automa
 from backend.db.models.conversations import Conversation
 from backend.db.models.identity import User
 from backend.db.models.platform import SystemConfig
-from backend.db.models.push import PushSubscription, PushVapidKey
+from backend.db.models.push import ChatPresence, PushSubscription, PushVapidKey
 from backend.db.models.tenant import TenantConfig
 from backend.services import webpush
 from backend.services._conversations_crypto import try_decrypt_message_content
@@ -300,8 +305,6 @@ async def subscribe(
         # a browser changes hands.
         insert = pg_insert(PushSubscription).values(
             endpoint_hash=digest,
-            viewing_conversation_id=None,
-            viewing_at=None,
             **values,
         )
         table = PushSubscription.__table__
@@ -311,8 +314,6 @@ async def subscribe(
                 index_elements=[table.c.endpoint_hash],
                 set_={
                     **{key: insert.excluded[key] for key in values},
-                    "viewing_conversation_id": None,
-                    "viewing_at": None,
                     **{
                         flag: case((same_owner, table.c[flag]), else_=true())
                         for flag in ("notify_answers", "notify_waiting", "notify_automations")
@@ -401,37 +402,87 @@ async def delete_for_user(db, user_id: UUID) -> None:
     await db.execute(delete(PushSubscription).where(PushSubscription.user_id == user_id))
 
 
-async def set_presence(user_id: UUID, endpoint_hash: str, conversation_id: UUID | None) -> None:
-    """The device reports that its chat page is visible and shows *conversation_id* (``None``:
-    hidden, or no conversation open). A device that is not the employee's is ignored."""
+async def set_presence(
+    user_id: UUID, window_id: UUID | None, conversation_id: UUID | None
+) -> UUID | None:
+    """An open chat window (one socket) reports the conversation it shows while visible
+    (``None``: hidden, or no conversation open). Returns the window's id (made on the first
+    report, to be passed again) or ``None`` when the window was not recorded (the employee has the
+    most windows already: a notification then goes out - fail open). A conversation that is not
+    the employee's is treated as none."""
     async with session() as db:
-        await db.execute(
-            update(PushSubscription)
-            .where(
-                PushSubscription.user_id == user_id, PushSubscription.endpoint_hash == endpoint_hash
+        if conversation_id is not None:
+            owned = (
+                await db.execute(
+                    select(Conversation.id).where(
+                        Conversation.id == conversation_id, Conversation.user_id == user_id
+                    )
+                )
+            ).scalar_one_or_none()
+            conversation_id = owned
+        now = datetime.now(UTC)
+        if window_id is not None:
+            updated = await db.execute(
+                update(ChatPresence)
+                .where(ChatPresence.id == window_id, ChatPresence.user_id == user_id)
+                .values(conversation_id=conversation_id, seen_at=now)
             )
-            .values(
-                viewing_conversation_id=conversation_id,
-                viewing_at=datetime.now(UTC) if conversation_id is not None else None,
+            if updated.rowcount:
+                await db.commit()
+                return window_id
+        # A new window: first reap what is certainly dead, then respect the employee's bound.
+        await db.execute(
+            delete(ChatPresence).where(
+                ChatPresence.seen_at < now - timedelta(seconds=PUSH_PRESENCE_REAP_AFTER_SECONDS)
             )
         )
+        count = (
+            await db.execute(
+                select(func.count())
+                .select_from(ChatPresence)
+                .where(ChatPresence.user_id == user_id)
+            )
+        ).scalar_one()
+        if count >= PUSH_PRESENCE_WINDOWS_PER_USER_MAX:
+            await db.commit()
+            return None
+        new_id = uuid4()
+        db.add(
+            ChatPresence(id=new_id, user_id=user_id, conversation_id=conversation_id, seen_at=now)
+        )
         await db.commit()
+        return new_id
 
 
-async def clear_presence(user_id: UUID, endpoint_hashes: set[str]) -> None:
-    """The socket that reported these devices closed: they are no longer looking."""
-    if not endpoint_hashes:
+async def clear_presence(user_id: UUID, window_id: UUID | None) -> None:
+    """The socket closed: its window no longer shows anything (other windows are untouched)."""
+    if window_id is None:
         return
     async with session() as db:
         await db.execute(
-            update(PushSubscription)
-            .where(
-                PushSubscription.user_id == user_id,
-                PushSubscription.endpoint_hash.in_(endpoint_hashes),
+            delete(ChatPresence).where(
+                ChatPresence.id == window_id, ChatPresence.user_id == user_id
             )
-            .values(viewing_conversation_id=None, viewing_at=None)
         )
         await db.commit()
+
+
+async def _is_being_looked_at(db, user_id: UUID, conversation_id: UUID | None) -> bool:
+    """Whether any open, visible chat window of the employee - on any device, with notifications
+    on or not - shows the conversation and reported within ``PUSH_PRESENCE_FRESH_SECONDS``."""
+    if conversation_id is None:
+        return False
+    fresh_after = datetime.now(UTC) - timedelta(seconds=PUSH_PRESENCE_FRESH_SECONDS)
+    found = await db.execute(
+        select(ChatPresence.id)
+        .where(
+            ChatPresence.user_id == user_id,
+            ChatPresence.conversation_id == conversation_id,
+            ChatPresence.seen_at > fresh_after,
+        )
+        .limit(1)
+    )
+    return found.first() is not None
 
 
 # --- sending --------------------------------------------------------------------------------------
@@ -448,23 +499,17 @@ class _Device:
 async def _devices_for(
     db, user_id: UUID, kind: PushKind, conversation_id: UUID | None
 ) -> list[_Device]:
-    """The employee's devices that want this kind and are not looking at the conversation."""
+    """The employee's devices that want this kind; none while a window of theirs shows the
+    conversation."""
     flag = getattr(PushSubscription, _FLAG_OF_KIND[kind])
-    fresh_after = datetime.now(UTC) - timedelta(seconds=PUSH_PRESENCE_FRESH_SECONDS)
+    if await _is_being_looked_at(db, user_id, conversation_id):
+        return []
     query = select(
         PushSubscription.id,
         decrypt_column(PushSubscription.endpoint),
         decrypt_column(PushSubscription.p256dh),
         decrypt_column(PushSubscription.auth),
     ).where(PushSubscription.user_id == user_id, flag.is_(True))
-    if conversation_id is not None:
-        # (coalesce: a device that never reported has NULLs, and NOT NULL would drop its row)
-        looking = func.coalesce(
-            (PushSubscription.viewing_conversation_id == conversation_id)
-            & (PushSubscription.viewing_at > fresh_after),
-            false(),
-        )
-        query = query.where(~looking)
     rows = (await db.execute(query)).all()
     return [_Device(r[0], r[1], r[2], r[3]) for r in rows]
 

@@ -4451,11 +4451,17 @@ PUSH_SEND_CONCURRENCY = 8
 #: The most sends this PROCESS has in flight at once, across every event and employee: a device
 #: that answers slowly holds a socket for up to the timeout above, and the rest wait.
 PUSH_SEND_PROCESS_CONCURRENCY = 16
-#: A device counts as "looking at the conversation" while its last presence report is this fresh;
-#: the chat repeats the report at `PUSH_PRESENCE_HEARTBEAT_SECONDS`, so a socket that died
-#: without saying so stops suppressing notifications after at most this long.
+#: An open chat window counts as "looking at the conversation" while its last presence report is
+#: this fresh; the chat repeats the report at `PUSH_PRESENCE_HEARTBEAT_SECONDS`, so a socket that
+#: died without saying so stops suppressing notifications after at most this long.
 PUSH_PRESENCE_FRESH_SECONDS = 150
 PUSH_PRESENCE_HEARTBEAT_SECONDS = 60
+#: The most chat windows (sockets) of one employee that hold a presence row at once; a window
+#: beyond it is simply not recorded (a notification then goes out: fail open).
+PUSH_PRESENCE_WINDOWS_PER_USER_MAX = 20
+#: A presence row this old is certainly dead (its socket was cut without closing): removed
+#: whenever a new window reports, so rows never pile up.
+PUSH_PRESENCE_REAP_AFTER_SECONDS = 3600
 #: The most devices one employee may register, and the bounds of what a client may send.
 PUSH_SUBSCRIPTIONS_PER_USER_MAX = 20
 PUSH_ENDPOINT_MAX_CHARS = 2048
