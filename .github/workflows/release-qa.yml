@@ -2,8 +2,9 @@ name: Release — cut QA
 
 # Stage 1 of a two-stage promotion model:
 #
-#   cut QA  (this file)  -> builds images once, tags them :<version> and :qa,
-#                           creates the git tag and a GitHub PRE-release
+#   cut QA  (this file)  -> checks collhive.sh, builds images once and tags them
+#                           :<version>, creates the git tag and a GitHub PRE-release,
+#                           then moves :qa onto those images (the last step)
 #   promote (promote-prod.yml) -> retags THAT EXACT build :prod and :latest
 #
 # Nothing is ever rebuilt for production. Promotion moves tags by digest, so
@@ -89,6 +90,92 @@ jobs:
             exit 1
           fi
 
+      # -----------------------------------------------------------------
+      # ORDER OF THE STEPS (so that a failed check leaves nothing behind).
+      # Everything that can fail without the images -- the compose file, the
+      # collhive.sh checks and tests, the checksums -- runs first. Only then
+      # are the :X.Y.Z images built and pushed, the release created (the git
+      # tag is created by GitHub as part of it) and, as the LAST step, :qa moved onto
+      # the pushed digests. A check that failed after the tag or the :qa move
+      # used to leave an orphan tag (a re-run then refused the version) and a
+      # :qa that pointed at a build with no release.
+      # -----------------------------------------------------------------
+
+      # -----------------------------------------------------------------
+      # Publish the artifacts a customer needs alongside the images.
+      # -----------------------------------------------------------------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Generate the pinned compose file
+        run: |
+          pip install --quiet PyYAML
+          python scripts/make-release-compose.py \
+            --version "${{ steps.validate.outputs.version }}" \
+            --owner "${{ github.repository_owner }}" \
+            -o docker-compose.yml
+          echo "--- generated ---"
+          grep -E "^\s+image:" docker-compose.yml
+
+      # GitHub rewrites a leading-dot asset filename on upload -- an asset
+      # uploaded as `.env.example` comes back on the release page named
+      # `default.env.example`, which collhive.sh's ASSET_NAMES never matched. Uploading it
+      # under a dotless name instead avoids the rewrite entirely; collhive.sh stays
+      # tolerant of the rewritten name too (and of the literal `.env.example`).
+      - name: Prepare the env.example asset (GitHub renames leading-dot filenames)
+        run: cp .env.example env.example
+
+      # collhive.sh is attached next to the three above, and a
+      # SHA256SUMS over all four. `chmod +x` isn't preserved by a GitHub release asset download
+      # either way (it's just bytes over HTTP), so DEPLOYMENT.md's steps run the script with
+      # `bash` or tell the operator to set the bit. Validated here, before the release is
+      # created, so what gets shellchecked and tested is visibly what gets shipped.
+      - name: Validate collhive.sh before attaching them as release assets
+        run: |
+          bash -n collhive.sh scripts/test-collhive-sh.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck collhive.sh scripts/test-collhive-sh.sh
+          else
+            echo "::warning::shellcheck not found on this runner -- falling back to 'bash -n' only."
+          fi
+          ./scripts/test-collhive-sh.sh
+
+      # The release's version goes into the copy this release attaches (the one line the
+      # script keeps for it): `collhive.sh --version` prints it. Done AFTER the harness above, which runs
+      # the scripts as they are in the repository, and BEFORE the checksums.
+      - name: Stamp the release version into collhive.sh
+        env:
+          V: ${{ steps.validate.outputs.version }}
+        run: |
+          sed -i "s/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION=\"$V\"/" collhive.sh
+          grep -n '^COLLHIVE_SH_VERSION=' collhive.sh
+          bash -n collhive.sh
+          test "$(bash collhive.sh --version)" = "collhive.sh $V"
+
+      # Older collhive.sh versions (before update.sh was retired) require an update.sh asset next
+      # to the others and refuse a release without it, so one more is attached: a shim that only
+      # runs `collhive.sh update`. The current collhive.sh never downloads it and deletes the one
+      # an older version left in the install folder.
+      - name: Write the retired update.sh shim
+        run: |
+          cat > update.sh <<'SHIM'
+          #!/usr/bin/env bash
+          # Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.
+          exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"
+          SHIM
+          chmod +x update.sh
+
+      # One checksum list over every asset attached below. collhive.sh checks each file it
+      # downloads against it.
+      # promote-prod.yml only flips this release's flags and notes: the assets and this list
+      # stay exactly as they are here.
+      - name: Write SHA256SUMS over the release assets
+        run: |
+          sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS
+          cat SHA256SUMS
+
+
       - name: Set up QEMU (for the emulated arm64 build)
         # Required for linux/arm64: this runner is x86-64, so the arm64
         # layers are built under emulation, which is why this job is slow.
@@ -149,7 +236,6 @@ jobs:
             RELEASE_BUILT_AT=${{ steps.built_at.outputs.value }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-backend:${{ steps.validate.outputs.version }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-backend:qa
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -166,7 +252,6 @@ jobs:
             RELEASE_COMMIT=${{ github.sha }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:${{ steps.validate.outputs.version }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-studio:qa
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -183,36 +268,8 @@ jobs:
             RELEASE_COMMIT=${{ github.sha }}
           tags: |
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:${{ steps.validate.outputs.version }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/collhive-web:qa
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      # -----------------------------------------------------------------
-      # Publish the artifacts a customer needs alongside the images.
-      # -----------------------------------------------------------------
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Generate the pinned compose file
-        run: |
-          pip install --quiet PyYAML
-          python scripts/make-release-compose.py \
-            --version "${{ steps.validate.outputs.version }}" \
-            --owner "${{ github.repository_owner }}" \
-            -o docker-compose.yml
-          echo "--- generated ---"
-          grep -E "^\s+image:" docker-compose.yml
-
-      - name: Tag the source
-        # The tag is what makes a release reproducible after the fact: it is
-        # how you get back to the exact tree an image was built from.
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "v${{ steps.validate.outputs.version }}" \
-            -m "Release v${{ steps.validate.outputs.version }} (QA)"
-          git push origin "v${{ steps.validate.outputs.version }}"
 
       - name: Write release notes
         env:
@@ -273,64 +330,11 @@ jobs:
             echo "Source: \`${{ github.sha }}\`"
           } > release-notes.md
 
-      # GitHub rewrites a leading-dot asset filename on upload -- an asset
-      # uploaded as `.env.example` comes back on the release page named
-      # `default.env.example`, which collhive.sh's ASSET_NAMES never matched. Uploading it
-      # under a dotless name instead avoids the rewrite entirely; collhive.sh stays
-      # tolerant of the rewritten name too (and of the literal `.env.example`).
-      - name: Prepare the env.example asset (GitHub renames leading-dot filenames)
-        run: cp .env.example env.example
-
-      # collhive.sh is attached next to the three above, and a
-      # SHA256SUMS over all four. `chmod +x` isn't preserved by a GitHub release asset download
-      # either way (it's just bytes over HTTP), so DEPLOYMENT.md's steps run the script with
-      # `bash` or tell the operator to set the bit. Validated here, before the release is
-      # created, so what gets shellchecked and tested is visibly what gets shipped.
-      - name: Validate collhive.sh before attaching them as release assets
-        run: |
-          bash -n collhive.sh scripts/test-collhive-sh.sh
-          if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck collhive.sh scripts/test-collhive-sh.sh
-          else
-            echo "::warning::shellcheck not found on this runner -- falling back to 'bash -n' only."
-          fi
-          ./scripts/test-collhive-sh.sh
-
-      # The release's version goes into the copy this release attaches (the one line the
-      # script keeps for it): `collhive.sh --version` prints it. Done AFTER the harness above, which runs
-      # the scripts as they are in the repository, and BEFORE the checksums.
-      - name: Stamp the release version into collhive.sh
-        env:
-          V: ${{ steps.validate.outputs.version }}
-        run: |
-          sed -i "s/^COLLHIVE_SH_VERSION=.*/COLLHIVE_SH_VERSION=\"$V\"/" collhive.sh
-          grep -n '^COLLHIVE_SH_VERSION=' collhive.sh
-          bash -n collhive.sh
-          test "$(bash collhive.sh --version)" = "collhive.sh $V"
-
-      # Older collhive.sh versions (before update.sh was retired) require an update.sh asset next
-      # to the others and refuse a release without it, so one more is attached: a shim that only
-      # runs `collhive.sh update`. The current collhive.sh never downloads it and deletes the one
-      # an older version left in the install folder.
-      - name: Write the retired update.sh shim
-        run: |
-          cat > update.sh <<'SHIM'
-          #!/usr/bin/env bash
-          # Retired: kept as a release asset only so older collhive.sh versions can update. Use ./collhive.sh update.
-          exec "$(dirname "$(readlink -f "$0")")/collhive.sh" update "$@"
-          SHIM
-          chmod +x update.sh
-
-      # One checksum list over every asset attached below. collhive.sh checks each file it
-      # downloads against it.
-      # promote-prod.yml only flips this release's flags and notes: the assets and this list
-      # stay exactly as they are here.
-      - name: Write SHA256SUMS over the release assets
-        run: |
-          sha256sum docker-compose.yml env.example Caddyfile collhive.sh update.sh > SHA256SUMS
-          cat SHA256SUMS
-
-      - name: Create the GitHub pre-release
+      - name: Create the GitHub pre-release (GitHub creates the tag with it)
+        # --target makes GitHub create the git tag v<version> on this commit when the
+        # release is published, so a failed or partial release leaves no tag behind.
+        # The tag is what makes a release reproducible after the fact: it is how you
+        # get back to the exact tree an image was built from. Nothing needs it annotated.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -338,9 +342,38 @@ jobs:
             --title "v${{ steps.validate.outputs.version }} (QA)" \
             --notes-file release-notes.md \
             --prerelease \
+            --target "${{ github.sha }}" \
             docker-compose.yml \
             env.example \
             Caddyfile \
             collhive.sh \
             update.sh \
             SHA256SUMS
+
+      # The last step: :qa moves only once the release exists. It is retagged
+      # from the pushed digests, with no rebuild, so :qa is byte-for-byte the
+      # :X.Y.Z that was just released. If this step fails the release already exists; move :qa by
+      # hand: docker buildx imagetools create --tag <registry>/<owner>/<image>:qa <registry>/<owner>/<image>@<digest>
+      # (the digests are in the release notes).
+      - name: Move :qa onto the released images
+        run: |
+          set -euo pipefail
+          OWNER="${{ github.repository_owner }}"
+          retag() {
+            docker buildx imagetools create \
+              --tag "$REGISTRY/$OWNER/$1:qa" "$REGISTRY/$OWNER/$1@$2"
+          }
+          retag collhive-backend "${{ steps.backend.outputs.digest }}"
+          retag collhive-studio "${{ steps.admin.outputs.digest }}"
+          retag collhive-web "${{ steps.web.outputs.digest }}"
+          # Verify, as promote-prod.yml does: :qa must resolve to the digest just released.
+          check() {
+            got="$(docker buildx imagetools inspect "$REGISTRY/$OWNER/$1:qa" --format '{{.Manifest.Digest}}')"
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1:qa resolves to $got, expected $2. The release exists; fix :qa by hand with: docker buildx imagetools create --tag $REGISTRY/$OWNER/$1:qa $REGISTRY/$OWNER/$1@$2"
+              exit 1
+            fi
+          }
+          check collhive-backend "${{ steps.backend.outputs.digest }}"
+          check collhive-studio "${{ steps.admin.outputs.digest }}"
+          check collhive-web "${{ steps.web.outputs.digest }}"

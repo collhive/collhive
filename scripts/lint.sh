@@ -14,6 +14,7 @@ CHECKS=(
   lint:ruff-format   # ruff format --check
   lint:imports       # import-linter backend package boundaries
   lint:db-access:strict
+  lint:timing-asserts # no exact elapsed time in an assertion of the collhive.sh test suite
   lint:components    # one React component per .tsx
   lint:colors
   lint:brand-copies

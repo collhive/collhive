@@ -26,6 +26,7 @@
     "lint:ruff": "$(test -x .venv/bin/ruff && echo .venv/bin/ruff || echo ruff) check .",
     "lint:ruff-format": "$(test -x .venv/bin/ruff && echo .venv/bin/ruff || echo ruff) format --check .",
     "lint:files": "$(test -x .venv/bin/pre-commit && echo .venv/bin/pre-commit || echo pre-commit) run --all-files --hook-stage manual",
+    "lint:timing-asserts": "node scripts/check-no-timing-asserts.mjs",
     "lint:components": "node scripts/check-single-component.mjs",
     "lint:brand-copies": "node scripts/check-brand-copies.mjs",
     "lint:colors": "npm run lint:colors --workspace apps/admin",
