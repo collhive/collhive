@@ -18,6 +18,7 @@ function makeConfig(overrides: Partial<ClientConfig> = {}): ClientConfig {
 // Minimal WebSocket stub that records the URL it was constructed with.
 class StubWebSocket {
   static lastUrl: string | null = null;
+  static last: StubWebSocket | null = null;
   onopen: (() => void) | null = null;
   onerror: ((e: Event) => void) | null = null;
   onclose: ((e: CloseEvent) => void) | null = null;
@@ -26,6 +27,7 @@ class StubWebSocket {
 
   constructor(url: string) {
     StubWebSocket.lastUrl = url;
+    StubWebSocket.last = this;
   }
   send(data: string) {
     this.sentMessages.push(data);
@@ -62,9 +64,31 @@ describe("connectChat — WebSocket URL building", () => {
     expect(StubWebSocket.lastUrl).toBe("ws://localhost:8000/ws/chat");
   });
 
-  it("appends ?token=... when a token is provided", () => {
-    connectChat(makeConfig({ getToken: () => "tok123" }), { onFrame: vi.fn() });
-    expect(StubWebSocket.lastUrl).toContain("?token=tok123");
+  it("keeps the token out of the URL and sends it as the first frame on every open", () => {
+    const onOpen = vi.fn();
+    connectChat(makeConfig({ getToken: () => "tok123" }), { onFrame: vi.fn(), onOpen });
+    expect(StubWebSocket.lastUrl).toBe("ws://localhost:8000/ws/chat");
+    expect(StubWebSocket.last?.sentMessages).toEqual([]);
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages.map((m) => JSON.parse(m))).toEqual([
+      { type: "auth", token: "tok123" },
+    ]);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // A reconnect is a new connection: it authenticates again.
+    connectChat(makeConfig({ getToken: () => "tok456" }), { onFrame: vi.fn() });
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages.map((m) => JSON.parse(m))).toEqual([
+      { type: "auth", token: "tok456" },
+    ]);
+  });
+
+  it("sends no auth frame for the cookie session (csrf only)", () => {
+    connectChat(makeConfig({ getToken: () => null, getCsrfToken: () => "csrf-xyz" }), {
+      onFrame: vi.fn(),
+    });
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages).toEqual([]);
   });
 
   it("appends ?csrf=... when no token but getCsrfToken returns a value", () => {

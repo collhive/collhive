@@ -18,6 +18,7 @@ function makeConfig(overrides: Partial<ClientConfig> = {}): ClientConfig {
 
 class StubWebSocket {
   static lastUrl: string | null = null;
+  static last: StubWebSocket | null = null;
   readyState = 1; // OPEN
   onopen: (() => void) | null = null;
   onerror: ((e: Event) => void) | null = null;
@@ -27,6 +28,7 @@ class StubWebSocket {
 
   constructor(url: string) {
     StubWebSocket.lastUrl = url;
+    StubWebSocket.last = this;
   }
   send(data: string) {
     this.sentMessages.push(data);
@@ -136,5 +138,44 @@ describe("connectAdminAgent — confirm_request / confirm_reply", () => {
     conn.sendConfirmReply("req-1", false);
 
     expect(stubInstance.sentMessages).toHaveLength(0);
+  });
+});
+
+describe("connectAdminAgent — token transport", () => {
+  let originalWS: typeof WebSocket;
+
+  beforeEach(() => {
+    originalWS = globalThis.WebSocket;
+    // biome-ignore lint/suspicious/noExplicitAny: replacing the global for test purposes
+    (globalThis as any).WebSocket = StubWebSocket;
+    StubWebSocket.lastUrl = null;
+  });
+
+  afterEach(() => {
+    globalThis.WebSocket = originalWS;
+  });
+
+  it("keeps the token out of the URL and sends it as the first frame on every open", () => {
+    const onOpen = vi.fn();
+    connectAdminAgent(makeConfig({ getToken: () => "tok-a" }), { onOpen });
+    expect(StubWebSocket.lastUrl).toBe("ws://localhost:8000/ws/admin/agent");
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages.map((m) => JSON.parse(m))).toEqual([
+      { type: "auth", token: "tok-a" },
+    ]);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // A reconnect is a new connection: it authenticates again.
+    connectAdminAgent(makeConfig({ getToken: () => "tok-b" }), {});
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages.map((m) => JSON.parse(m))).toEqual([
+      { type: "auth", token: "tok-b" },
+    ]);
+  });
+
+  it("sends no auth frame without a token", () => {
+    connectAdminAgent(makeConfig({ getToken: () => null }), {});
+    StubWebSocket.last?.onopen?.();
+    expect(StubWebSocket.last?.sentMessages).toEqual([]);
   });
 });

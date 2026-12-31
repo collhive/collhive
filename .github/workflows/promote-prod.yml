@@ -126,7 +126,7 @@ jobs:
           done
 
       # Only the release's flags (prerelease off, latest on), its title and its notes change
-      # here. Its assets -- docker-compose.yml, env.example, Caddyfile, collhive.sh, update.sh
+      # here. Its assets -- docker-compose.yml, env.example, Caddyfile, collhive.sh
       # and the SHA256SUMS over them -- stay exactly as release-qa.yml attached them, so
       # `releases/latest/download/collhive.sh` is the promoted release's script and every
       # checksum in SHA256SUMS still holds.

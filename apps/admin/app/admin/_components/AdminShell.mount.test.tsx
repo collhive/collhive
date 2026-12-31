@@ -133,6 +133,48 @@ describe("AdminShell — single stable tree across the ready flip", () => {
     expect(screen.getByTestId("page-content")).toBeVisible();
   });
 
+  // Signing in moves from the bare login route to the full chrome: the
+  // chrome appears around `children`, which must not be remounted.
+  it("does not remount children when sign-in switches from bare to full chrome", async () => {
+    const { usePathname } = await import("next/navigation");
+    let mountCount = 0;
+    function CountingChild() {
+      useEffect(() => {
+        mountCount += 1;
+      }, []);
+      return <div data-testid="page-content">Page</div>;
+    }
+    mockUseAuth.mockReturnValue({
+      token: null,
+      ready: true,
+      setToken: vi.fn(),
+      clearToken: vi.fn(),
+    });
+    vi.mocked(usePathname).mockReturnValue("/admin/login");
+    const { rerender } = render(
+      <AdminShell>
+        <CountingChild />
+      </AdminShell>
+    );
+    expect(screen.queryByTestId("agent-panel")).not.toBeInTheDocument();
+    expect(mountCount).toBe(1);
+
+    mockUseAuth.mockReturnValue({
+      token: "dev",
+      ready: true,
+      setToken: vi.fn(),
+      clearToken: vi.fn(),
+    });
+    vi.mocked(usePathname).mockReturnValue("/admin");
+    rerender(
+      <AdminShell>
+        <CountingChild />
+      </AdminShell>
+    );
+    expect(screen.getByTestId("agent-panel")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+  });
+
   // (c) Source-level guard: app/admin/layout.tsx must stay a Server
   // Component. Re-adding "use client" there would silently restore bug #1
   // from the original diagnosis (Next commits the shell before a

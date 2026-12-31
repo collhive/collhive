@@ -1,0 +1,1 @@
+`collhive-0.1.3.sh` is `collhive.sh` as released in 0.1.3, unchanged. That version requires an `update.sh` asset (and its line in `SHA256SUMS`) in every release it updates to, so `scripts/test-collhive-sh.sh` runs it against the current fixtures to prove an old install can still update. Do not edit it or run a formatter over it.
