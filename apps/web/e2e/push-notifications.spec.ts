@@ -146,22 +146,29 @@ test.describe("phone and desktop notifications", () => {
       await page.keyboard.press("Escape");
 
       // --- 2a. a conversation open in ANOTHER window silences every device ------------------
-      // The subscribed page rests on another conversation; a second page of the same employee
-      // with NO push subscription shows the conversation whose turn ends. Nothing is sent.
+      // The subscribed page starts a turn and moves to another conversation; a second page of
+      // the same employee with NO push subscription is opened on the running conversation (the
+      // link a notification carries), so nothing depends on what the picker or the last-opened
+      // conversation shows. The turn ends while only that second page looks at it: nothing is sent.
+      await page.getByRole("button", { name: "+ New", exact: true }).click();
+      await selectPersona(page, seeded.personaName);
+      mockLlm.script([{ type: "text", content: answer, startDelayMs: 15000 }]);
+      await sendMessage(page.getByPlaceholder("Message…"), "Look at this one.");
+      await expect
+        .poll(async () => (await client.listConversations({ limit: 20 })).length, {
+          timeout: 15000,
+        })
+        .toBeGreaterThan(1);
+      const watched = (await client.listConversations({ limit: 20 })).find(
+        (c) => c.title !== "Older chat"
+      );
       await rowOf(page, "Older chat").click();
       const watcher = await page.context().newPage();
       try {
-        await watcher.goto("/");
+        await watcher.goto(`/?conversation=${watched?.id as string}`);
         await waitForChatReady(watcher);
-        // The page reopens the conversation the other page rested on; leave it for a new one.
-        await expect(watcher.getByText("Loading conversation…")).toHaveCount(0, {
-          timeout: 15000,
-        });
-        await watcher.getByRole("button", { name: "+ New", exact: true }).click();
-        await selectPersona(watcher, seeded.personaName);
-        mockLlm.script([{ type: "text", content: answer, startDelayMs: 3000 }]);
-        await sendMessage(watcher.getByPlaceholder("Message…"), "Look at this one.");
-        await expect(watcher.getByText(/SECRET-ANSWER-TEXT/)).toBeVisible({ timeout: 30000 });
+        await expect(watcher.getByText("Look at this one.")).toBeVisible({ timeout: 15000 });
+        await expect(watcher.getByText(/SECRET-ANSWER-TEXT/)).toBeVisible({ timeout: 45000 });
         // Give a (wrongly) sent push time to arrive.
         await page.waitForTimeout(3000);
         expect(service.received).toHaveLength(0);
