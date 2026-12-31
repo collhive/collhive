@@ -3280,6 +3280,7 @@ test_a_terminal_updates_one_line_in_place() {
   # TERM is set here: the pty tool (script) sets TERM=dumb when it is unset, as on a CI runner.
   run_tty "y\n\n" bash -c "cd '$dir' && TERM=xterm LC_ALL=C ./collhive.sh update"
   assert_eq "$CODE" "0" "exit code"
+  # timing-ok: the first paint is always at 0 s, whatever the machine's speed
   assert_contains "$OUT" $'\033[K  ... Pulling the new images (0 s)' "the line is painted in place"
   assert_contains "$OUT" $'\033[K  ... Pulling the new images (' "and repainted as it counts"
   assert_contains "$OUT" $'\033[K  [ok] Pulled the new images (' "then replaced by the finished line"
