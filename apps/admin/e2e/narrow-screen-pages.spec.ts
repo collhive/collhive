@@ -68,6 +68,7 @@ const DYNAMIC_ROUTES = [
 ];
 
 const LONG = "a-very-long-unbroken-identifier-that-would-widen-any-column-if-it-could";
+const LONG_TITLE = "of a deliberately long title that people do write in practice";
 
 async function assertFits(page: Page, route: string) {
   const m = await page.evaluate(() => {
@@ -255,7 +256,7 @@ test.describe("Studio pages fit a phone screen", () => {
       display_name: `E2E Narrow Delivery ${stamp}`,
     });
     const blueprint = await client.admin.createBlueprint({
-      display_name: `E2E Narrow Blueprint ${stamp}`,
+      display_name: `E2E Narrow Blueprint ${LONG_TITLE} ${stamp}`,
     });
     cleanups.push(async () => {
       await client.admin.deleteBlueprint(blueprint.id).catch(() => {});
@@ -362,6 +363,7 @@ test.describe("Studio pages fit a phone screen", () => {
   // The composer toolbar is shared with the employee web chat: at ordinary desktop widths
   // its controls sit on the title's row, they do not wrap onto a second one.
   for (const [width, assistantOpen] of [
+    [1024, false],
     [1280, true],
     [1280, false],
     [1440, true],
@@ -386,7 +388,7 @@ test.describe("Studio pages fit a phone screen", () => {
         expect(Math.abs(s.y + s.height / 2 - (t.y + t.height / 2))).toBeLessThan(8);
       }
       // Master's toolbar was a single 48px row; it still is.
-      const bar = await save.locator("xpath=../..").boundingBox();
+      const bar = await page.getByTestId("automation-composer-toolbar").boundingBox();
       expect(bar?.height ?? 999).toBeLessThanOrEqual(52);
     });
   }

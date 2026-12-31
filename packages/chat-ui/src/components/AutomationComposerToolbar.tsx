@@ -154,9 +154,10 @@ export default function AutomationComposerToolbar({
 
   return (
     <div
+      data-testid="automation-composer-toolbar"
       style={{
         // Two groups: the left one (back, title, status) shrinks first and truncates the
-        // title; the right cluster stays whole and only drops to its own row when even the
+        // title (the persona label gives way before the name does); the right cluster stays whole and only drops to its own row when even the
         // shrunken left group cannot sit beside it, so Validate and Save stay reachable.
         minHeight: 48,
         flexShrink: 0,
@@ -191,7 +192,10 @@ export default function AutomationComposerToolbar({
               fontSize: 11,
               color: "var(--color-composer-text-dim-2)",
               cursor: "pointer",
-              flexShrink: 0,
+              flexShrink: 2,
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
               whiteSpace: "nowrap",
             }}
           >
@@ -288,7 +292,7 @@ export default function AutomationComposerToolbar({
           <div
             style={{
               minWidth: 0,
-              flexShrink: 0.3,
+              flexShrink: 6,
               overflow: "hidden",
               whiteSpace: "nowrap",
               textOverflow: "ellipsis",

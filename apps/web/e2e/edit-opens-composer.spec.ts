@@ -30,7 +30,7 @@ test.describe("own automation page: Edit opens the composer", () => {
         (b) => b.subtype === "chat"
       );
       if (!digest || !scheduled || !chat) throw new Error("seeded automation blocks not found");
-      const name = `Own edit ${Date.now()}`;
+      const name = `Own edit of a deliberately long automation title ${Date.now()}`;
       const own = await client.createAutomation({
         display_name: name,
         persona_id: seededPersona.personaId,
@@ -74,7 +74,7 @@ test.describe("own automation page: Edit opens the composer", () => {
       await expect(panel.getByRole("button", { name: new RegExp(`${name}$`) })).toBeVisible();
       await expect(panel.getByRole("button", { name: "+ Step" })).toBeVisible();
       // The toolbar is one row at ordinary desktop widths: Save sits on the back button's row.
-      for (const width of [1280, 1440]) {
+      for (const width of [1024, 1280, 1440]) {
         await page.setViewportSize({ width, height: 800 });
         const back = await panel
           .getByRole("button", { name: new RegExp(`${name}$`) })
@@ -85,11 +85,17 @@ test.describe("own automation page: Edit opens the composer", () => {
         if (back && save) {
           expect(Math.abs(save.y + save.height / 2 - (back.y + back.height / 2))).toBeLessThan(8);
         }
-        const bar = await panel
-          .locator("[data-automation-composer-save]")
-          .locator("xpath=../..")
-          .boundingBox();
+        const bar = await panel.getByTestId("automation-composer-toolbar").boundingBox();
         expect(bar?.height ?? 999).toBeLessThanOrEqual(52);
+        // The name keeps more room than the persona label.
+        const nameBox = await panel.getByRole("textbox", { name: /./ }).count();
+        // The label sits in a clipping wrapper; its visible width is the wrapper's.
+        const label = await panel
+          .getByText(/^Runs as /)
+          .locator("..")
+          .boundingBox();
+        const heading = await panel.getByText(name, { exact: true }).last().boundingBox();
+        if (label && heading && nameBox === 0) expect(heading.width).toBeGreaterThan(label.width);
       }
       await expect(panel.getByRole("button", { name: "Open automation" })).toHaveCount(0);
       await expect(panel.getByTestId("automation-edit-button")).toHaveCount(0);
