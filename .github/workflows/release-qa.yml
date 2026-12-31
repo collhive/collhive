@@ -95,7 +95,7 @@ jobs:
       # Everything that can fail without the images -- the compose file, the
       # collhive.sh checks and tests, the checksums -- runs first. Only then
       # are the :X.Y.Z images built and pushed, the release created (the git
-      # tag is pushed right before it) and, as the LAST step, :qa moved onto
+      # tag is created by GitHub as part of it) and, as the LAST step, :qa moved onto
       # the pushed digests. A check that failed after the tag or the :qa move
       # used to leave an orphan tag (a re-run then refused the version) and a
       # :qa that pointed at a build with no release.
@@ -330,22 +330,19 @@ jobs:
             echo "Source: \`${{ github.sha }}\`"
           } > release-notes.md
 
-      - name: Tag the source and create the GitHub pre-release
-        # The tag is what makes a release reproducible after the fact: it is
-        # how you get back to the exact tree an image was built from. It is
-        # pushed here, as late as possible, right before the release.
+      - name: Create the GitHub pre-release (GitHub creates the tag with it)
+        # --target makes GitHub create the git tag v<version> on this commit when the
+        # release is published, so a failed or partial release leaves no tag behind.
+        # The tag is what makes a release reproducible after the fact: it is how you
+        # get back to the exact tree an image was built from. Nothing needs it annotated.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "v${{ steps.validate.outputs.version }}" \
-            -m "Release v${{ steps.validate.outputs.version }} (QA)"
-          git push origin "v${{ steps.validate.outputs.version }}"
           gh release create "v${{ steps.validate.outputs.version }}" \
             --title "v${{ steps.validate.outputs.version }} (QA)" \
             --notes-file release-notes.md \
             --prerelease \
+            --target "${{ github.sha }}" \
             docker-compose.yml \
             env.example \
             Caddyfile \
@@ -355,7 +352,9 @@ jobs:
 
       # The last step: :qa moves only once the release exists. It is retagged
       # from the pushed digests, with no rebuild, so :qa is byte-for-byte the
-      # :X.Y.Z that was just released.
+      # :X.Y.Z that was just released. If this step fails the release already exists; move :qa by
+      # hand: docker buildx imagetools create --tag <registry>/<owner>/<image>:qa <registry>/<owner>/<image>@<digest>
+      # (the digests are in the release notes).
       - name: Move :qa onto the released images
         run: |
           set -euo pipefail
@@ -367,3 +366,14 @@ jobs:
           retag collhive-backend "${{ steps.backend.outputs.digest }}"
           retag collhive-studio "${{ steps.admin.outputs.digest }}"
           retag collhive-web "${{ steps.web.outputs.digest }}"
+          # Verify, as promote-prod.yml does: :qa must resolve to the digest just released.
+          check() {
+            got="$(docker buildx imagetools inspect "$REGISTRY/$OWNER/$1:qa" --format '{{.Manifest.Digest}}')"
+            if [ "$got" != "$2" ]; then
+              echo "::error::$1:qa resolves to $got, expected $2. The release exists; fix :qa by hand with: docker buildx imagetools create --tag $REGISTRY/$OWNER/$1:qa $REGISTRY/$OWNER/$1@$2"
+              exit 1
+            fi
+          }
+          check collhive-backend "${{ steps.backend.outputs.digest }}"
+          check collhive-studio "${{ steps.admin.outputs.digest }}"
+          check collhive-web "${{ steps.web.outputs.digest }}"

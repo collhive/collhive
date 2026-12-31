@@ -3270,6 +3270,10 @@ test_a_slow_step_prints_plain_progress_lines_without_a_terminal() {
   [[ "$n" -ge 1 ]] || fail "expected at least one plain progress line for the pull, got $n"
   # The seconds depend on the machine's speed, so only the shape of the line is checked.
   grep -qE '^  \[ok\] Pulled the new images \([0-9]+ s\)$' <<<"$OUT" || fail "the finished line has the time: $OUT"
+  # With an interval of 1 s, no more than one progress line per elapsed second: at most N lines
+  # for a step that took N s, however slow the machine is.
+  local took; took="$(sed -nE 's/^  \[ok\] Pulled the new images \(([0-9]+) s\)$/\1/p' <<<"$OUT")"
+  [[ -n "$took" && "$n" -le "$took" ]] || fail "expected at most $took progress lines (one per second), got $n: $OUT"
   [[ "$OUT" != *$'\r'* && "$OUT" != *$'\033'* ]] || fail "no in-place updates without a terminal"
 }
 
@@ -3280,9 +3284,8 @@ test_a_terminal_updates_one_line_in_place() {
   # TERM is set here: the pty tool (script) sets TERM=dumb when it is unset, as on a CI runner.
   run_tty "y\n\n" bash -c "cd '$dir' && TERM=xterm LC_ALL=C ./collhive.sh update"
   assert_eq "$CODE" "0" "exit code"
-  # timing-ok: the first paint is always at 0 s, whatever the machine's speed
+  # timing-ok: painted at once by the step's start, so 0 s unless a second boundary falls between two reads (practically never)
   assert_contains "$OUT" $'\033[K  ... Pulling the new images (0 s)' "the line is painted in place"
-  assert_contains "$OUT" $'\033[K  ... Pulling the new images (' "and repainted as it counts"
   assert_contains "$OUT" $'\033[K  [ok] Pulled the new images (' "then replaced by the finished line"
   assert_contains "$OUT" "CollHive 2.0.0 is running." "it finished"
   assert_contains "$OUT" "Log: ./logs/update-" "and names the log"
